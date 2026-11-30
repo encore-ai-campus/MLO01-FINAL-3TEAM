@@ -35,7 +35,7 @@ def review_and_send(cn, snapshot, reviewer, category, sentiment, urgent):
         """, (feature, reviewer, sentiment, category, urgent))
         reply = cn.execute("""
             INSERT INTO public.ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,
-                delivery_status,created_at,reviewed_feature_id)
+                delivery_status,created_at,reviewed_feature_snapshot_id)
             VALUES (%s,%s,'시연 답변','staff','reply','sending',clock_timestamp(),%s)
             RETURNING ticket_message_id
         """, (ticket, reviewer, feature)).fetchone()["ticket_message_id"]

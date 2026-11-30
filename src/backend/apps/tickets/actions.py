@@ -230,7 +230,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
         cursor.execute(f"""
             INSERT INTO ticket_message
                 (ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,created_at,request_key,
-                 reviewed_feature_id)
+                 reviewed_feature_snapshot_id)
             VALUES (%s,%s,%s,'staff',%s,%s,now(),%s,
                     CASE WHEN %s THEN voc.ticket_feature_uuid(%s) END) RETURNING {repo.MESSAGE_FIELDS}
         """, (ticket_id, actor["staff_user_id"], body, message_type, status, request_key,
