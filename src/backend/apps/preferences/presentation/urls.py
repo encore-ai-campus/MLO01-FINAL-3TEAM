@@ -4,7 +4,8 @@ from . import lineage, model_operations, training, views
 
 app_name = "preferences"
 urlpatterns = [
-    path("settings/lineage/", lineage.page, name="lineage"),
+    path("lineage/", lineage.page, name="lineage"),
+    path("settings/lineage/", lineage.page, name="legacy-lineage"),
     path("settings/", views.index, name="index"),
     path("settings/display/", views.display, name="display"),
     path("settings/display/cards/", views.home_cards, name="home-cards"),

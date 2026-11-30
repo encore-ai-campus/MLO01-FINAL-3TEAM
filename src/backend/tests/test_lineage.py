@@ -16,7 +16,7 @@ from tests.database import use_database
 
 class LineageAccessTests(SimpleTestCase):
     def setUp(self):
-        self.actor = {"role": "admin", "is_company_admin": True, "company_id": str(uuid4()), "visible_sidebar": [], "name": "관리자"}
+        self.actor = {"role": "admin", "is_company_admin": True, "company_id": str(uuid4()), "visible_sidebar": ["analytics"], "name": "관리자"}
         self.enterContext(patch("apps.preferences.presentation.lineage.current_actor", return_value=self.actor))
         self.client = Client()
 
@@ -26,7 +26,7 @@ class LineageAccessTests(SimpleTestCase):
                 self.actor["role"] = role
                 self.actor["is_company_admin"] = False
                 for view in ("flow", "event", "model"):
-                    self.assertEqual(self.client.get("/settings/lineage/", {"view": view}).status_code, 403)
+                    self.assertEqual(self.client.get("/lineage/", {"view": view}).status_code, 403)
             events.assert_not_called()
             models.assert_not_called()
 
@@ -59,14 +59,15 @@ class LineageAccessTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         query.assert_called_once_with(self.actor["company_id"], "00000012", 1)
 
-    def test_settings_home_shows_lineage_card_to_both_admin_roles(self):
+    def test_settings_page_sidebar_links_to_lineage_for_both_admin_roles(self):
         with patch("apps.preferences.presentation.views.current_actor", return_value=self.actor):
             for role in ("admin", "super_admin", "agent"):
                 self.actor.update(role=role, is_company_admin=role in {"admin", "super_admin"})
                 response = self.client.get("/settings/")
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual('<strong>데이터 리니지</strong>' in response.content.decode(),
-                                 role in {"admin", "super_admin"})
+                html = response.content.decode()
+                self.assertEqual(html.count('href="/lineage/"'), int(self.actor["is_company_admin"]))
+                self.assertNotIn("<strong>데이터 리니지</strong>", html)
 
     def test_invalid_inputs_do_not_query_data(self):
         with patch.object(lineage, "event_trace") as query:
@@ -75,11 +76,17 @@ class LineageAccessTests(SimpleTestCase):
             query.assert_not_called()
 
     def test_existing_layout_and_empty_states_render(self):
-        flow = self.client.get("/settings/lineage/")
-        self.assertEqual(flow.status_code, 200)
+        flow = self.client.get("/lineage/?step=ticket")
         self.assertContains(flow, '/static/shared/desk.css')
-        self.assertContains(flow, '/static/preferences/settings.css')
-        self.assertContains(flow, 'class="desk-nav"')
+        self.assertContains(flow, '/static/preferences/lineage.css')
+        self.assertContains(flow, 'aria-current="step"')
+        self.assertContains(flow, "ticket_message.body / body_version")
+        html = flow.content.decode()
+        self.assertLess(html.index('href="/analytics/"'), html.index('href="/lineage/"'))
+        self.assertLess(html.index('href="/lineage/"'), html.index('<details class="desk-settings-menu">'))
+        self.assertContains(self.client.get("/lineage/?step=bronze"), "bronze_message.raw_payload_json")
+        self.assertContains(self.client.get("/lineage/?step=gold"), "feature_snapshot_label.feature_snapshot_label_id")
+        self.assertContains(self.client.get("/lineage/?step=model"), "training_run.train_dataset_id / eval_dataset_id")
         with patch.object(lineage, "model_history", return_value={"runs": []}):
             self.assertContains(self.client.get("/settings/lineage/?view=model"), "등록된 학습 이력이 없습니다.")
         with patch.object(lineage, "event_trace", side_effect=DatabaseError):
@@ -101,17 +108,18 @@ class LineageDatabaseTests(TestCase):
                 cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(cls.database)))
         cls.addClassCleanup(cls.drop_database)
         cls.dsn = make_dsn(cls.base_dsn, dbname=cls.database)
-        cls.company, cls.foreign, cls.event, cls.foreign_event = (str(uuid4()) for _ in range(4))
+        cls.company, cls.foreign, cls.event, cls.foreign_event, cls.raw_event = (str(uuid4()) for _ in range(5))
         with closing(psycopg2.connect(cls.dsn)) as conn, conn.cursor() as c:
             c.execute("""
                 CREATE SCHEMA voc;
                 CREATE TABLE public.company(company_id uuid, name text, email_domain text);
                 CREATE TABLE public.ticket(ticket_id uuid, company_id uuid, ticket_number text, title text,
                     created_at timestamptz DEFAULT now(), source_event_id uuid, sentiment_status text, category_status text);
+                CREATE TABLE public.ticket_message(ticket_id uuid, source_event_id uuid, body text, body_version integer);
                 CREATE TABLE voc.bronze_message(event_id uuid, source_company_id text, source_channel_type text, source_connection_id text,
-                    source_message_id text, received_at timestamptz DEFAULT now(), raw_payload_json jsonb DEFAULT '{}');
+                    source_message_id text, origin text, received_at timestamptz DEFAULT now(), raw_payload_json jsonb DEFAULT '{}');
                 CREATE TABLE voc.silver_message(event_id uuid, schema_version integer, body_version integer,
-                    source_channel_id text, standardized_at timestamptz);
+                    source_channel_id text, standardized_at timestamptz, title text, body_text text);
                 CREATE TABLE voc.ticket_source_connection(company_id uuid, source_company_id text, source_channel_type text,
                     source_connection_id text, source_channel_id text);
                 CREATE TABLE voc.feature_snapshot(feature_snapshot_id uuid, company_id uuid, silver_event_id uuid,
@@ -124,10 +132,13 @@ class LineageDatabaseTests(TestCase):
                 CREATE TABLE voc.model_version(workflow_ref text, model_name text, registry_version integer);
             """)
             for company, event, title in ((cls.company, cls.event, "내 회사"), (cls.foreign, cls.foreign_event, "다른 회사")):
+                ticket = str(uuid4())
                 c.execute("INSERT INTO public.company VALUES (%s,%s,'example.test')", (company, title))
                 c.execute("INSERT INTO public.ticket(ticket_id,company_id,ticket_number,title,source_event_id) VALUES (%s,%s,'00000012',%s,%s)",
-                          (str(uuid4()), company, title, event))
+                          (ticket, company, title, event))
                 c.execute("INSERT INTO voc.bronze_message(event_id,source_message_id,source_channel_type) VALUES (%s,%s,'gmail')", (event, title))
+                c.execute("INSERT INTO voc.silver_message VALUES (%s,4,2,NULL,now(),%s,'표준화 본문')", (event, title))
+                c.execute("INSERT INTO public.ticket_message VALUES (%s,%s,'표준화 본문',2)", (ticket, event))
                 feature, dataset = str(uuid4()), str(uuid4())
                 c.execute("INSERT INTO voc.feature_snapshot VALUES (%s,%s,%s,1,1,now())", (feature, company, event))
                 c.execute("INSERT INTO voc.training_dataset(dataset_id,company_id,dataset_version,purpose) VALUES (%s,%s,%s,'train')",
@@ -135,6 +146,19 @@ class LineageDatabaseTests(TestCase):
                 c.execute("INSERT INTO voc.training_dataset_item VALUES (%s,%s)", (dataset, feature))
                 c.execute("INSERT INTO voc.training_run(workflow_ref,train_dataset_id,eval_dataset_id) VALUES (%s,%s,%s)",
                           (title, dataset, dataset))
+                c.execute("INSERT INTO voc.model_version VALUES (%s,%s,3)", (title, title))
+            c.execute("""
+                INSERT INTO voc.training_run(workflow_ref,train_dataset_id,eval_dataset_id)
+                SELECT '교차 실행', train.dataset_id, evaluation.dataset_id
+                FROM voc.training_dataset train CROSS JOIN voc.training_dataset evaluation
+                WHERE train.company_id=%s AND evaluation.company_id=%s
+            """, (cls.company, cls.foreign))
+            c.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'tenant','discord','guild','support')",
+                      (cls.company,))
+            c.execute("""
+                INSERT INTO voc.bronze_message(event_id,source_company_id,source_channel_type,source_connection_id,source_message_id,origin,raw_payload_json)
+                VALUES (%s,'tenant','discord','guild','gateway-message','discord_gateway','{"d":{"channel_id":"support"}}')
+            """, (cls.raw_event,))
             conn.commit()
 
     @classmethod
@@ -150,7 +174,10 @@ class LineageDatabaseTests(TestCase):
     def test_number_collision_and_foreign_event_are_company_scoped(self):
         result = lineage.event_trace(self.company, "00000012", 1)
         self.assertEqual(result["event"]["source_message_id"], "내 회사")
+        self.assertEqual(result["event"]["ticket_body_length"], 6)
+        self.assertEqual(result["event"]["ticket_body_version"], 2)
         self.assertEqual([row["dataset_version"] for row in result["datasets"]], ["내 회사"])
+        self.assertEqual([row["workflow_ref"] for row in result["runs"]], ["내 회사"])
         self.assertNotIn("event", lineage.event_trace(self.company, self.foreign_event, 1))
         self.assertEqual([row["title"] for row in lineage.event_trace(self.company, "", 1)["tickets"]], ["내 회사"])
         actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
@@ -159,6 +186,22 @@ class LineageDatabaseTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("내 회사", response.content.decode())
         self.assertNotIn("다른 회사", response.content.decode())
+
+    def test_event_model_stage_shows_the_linked_registered_version(self):
+        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/?view=event&q=12&step=model")
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("내 회사 v3", html)
+        self.assertNotIn("교차 실행", html)
+        self.assertNotIn("다른 회사", html)
+
+    def test_gateway_event_can_be_traced_by_its_registered_company_before_standardization(self):
+        raw = lineage.event_trace(self.company, self.raw_event, 1)
+        self.assertEqual(raw["event"]["source_message_id"], "gateway-message")
+        self.assertIsNone(raw["event"]["schema_version"])
+        self.assertNotIn("event", lineage.event_trace(self.foreign, self.raw_event, 1))
 
     def test_training_runs_are_company_scoped(self):
         self.assertEqual([row["workflow_ref"] for row in lineage.model_history(self.company, 1)["runs"]], ["내 회사"])

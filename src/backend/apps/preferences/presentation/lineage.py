@@ -38,7 +38,7 @@ def page(request):
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
                               "company": request.GET.get("company", "")})
-    context = {"actor": actor, "active": "settings", "form": form, "flow": lineage.FLOW}
+    context = {"actor": actor, "active": "lineage", "form": form}
     if is_operator:
         try:
             choices = [(row["id"], row["name"]) for row in lineage.companies()]
@@ -67,4 +67,26 @@ def page(request):
             status = 503
     else:
         status = 400
+
+    event = context.get("event")
+    records = {}
+    if event:
+        records = {
+            "bronze": "수집 확인",
+            "silver": "표준화 확인" if event["schema_version"] else "",
+            "ticket": "적재 확인" if event["ticket_id"] else "",
+            "feature": "저장 확인" if context["features"] else "",
+            "gold": "포함 확인" if context["datasets"] else "",
+            "model": ("등록 확인" if any(run["registry_version"] for run in context["runs"])
+                      else "학습 실행 확인" if context["runs"] else ""),
+        }
+    step = request.GET.get("step", "bronze")
+    if step not in lineage.FLOW:
+        step = "bronze"
+    context["steps"] = [
+        {"key": key, "title": title, "layer": layer, "table": table, "status": records.get(key)}
+        for key, (title, layer, table, _) in lineage.FLOW.items()
+    ]
+    context["stage"] = next(stage for stage in context["steps"] if stage["key"] == step)
+    context["mappings"] = lineage.FLOW[step][3]
     return render(request, "preferences/lineage.html", context, status=status)

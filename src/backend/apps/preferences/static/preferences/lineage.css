@@ -1,0 +1,156 @@
+.lineage-page {
+  --lineage-ink: #12383a;
+  --lineage-accent: #14796f;
+  --lineage-border: #c6ddd7;
+  --lineage-soft: #e8f5f0;
+}
+
+.lineage-tabs {
+  gap: 22px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--desk-line);
+}
+.lineage-tabs .desk-button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding-inline: 2px;
+  background: transparent;
+  color: var(--desk-muted);
+}
+.lineage-tabs [aria-current="page"] {
+  color: var(--lineage-ink);
+  border-bottom-color: var(--lineage-accent);
+}
+.lineage-search {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 16px;
+}
+.lineage-search p { flex: 1 1 200px; max-width: 360px; }
+.lineage-search label { font-size: 13px; }
+
+.lineage-flow {
+  padding: 24px;
+  border: 1px solid var(--lineage-border);
+  border-radius: 14px;
+  background: linear-gradient(136deg, #f6fbf8, #edf4f2);
+  color: var(--lineage-ink);
+}
+.lineage-flow header, .lineage-stage header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.lineage-flow h2, .lineage-stage h2 { font-size: 19px; }
+.lineage-flow header p, .lineage-stage header p {
+  margin-top: 4px;
+  color: var(--desk-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.lineage-flow header > div { min-width: 0; }
+.lineage-flow .desk-button { border-color: var(--lineage-border); }
+.lineage-track {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 24px;
+  list-style: none;
+  padding: 0;
+  margin: 22px 0 0;
+}
+.lineage-track li { position: relative; }
+.lineage-track li + li::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  width: 24px;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--lineage-accent) 0 3px, transparent 3px 8px);
+  animation: lineage-move 1s linear 3;
+}
+@keyframes lineage-move { to { background-position: 8px 0; } }
+.lineage-track li.lineage-unrecorded::before {
+  opacity: .42;
+  animation: none;
+}
+.lineage-track a {
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  min-height: 86px;
+  height: 100%;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--lineage-border);
+  background: var(--paper);
+}
+.lineage-track a:hover, .lineage-track a[aria-current] { border-color: var(--lineage-accent); }
+.lineage-track a[aria-current] {
+  background: var(--lineage-soft);
+  box-shadow: inset 0 0 0 1px var(--lineage-accent);
+}
+.lineage-track span, .lineage-track small { color: #40665f; font-size: 11px; }
+.lineage-track strong { font-size: 14px; }
+.lineage-track .lineage-unrecorded a { border-style: dashed; }
+.lineage-track .lineage-unrecorded a:not([aria-current]) { background: transparent; }
+
+.lineage-stage {
+  margin-top: 14px;
+  padding: 20px 24px;
+  scroll-margin-top: calc(var(--bar) + 16px);
+}
+.lineage-stage header > code {
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--lineage-soft);
+  color: var(--lineage-ink);
+  overflow-wrap: anywhere;
+}
+.lineage-stage .desk-table th { background: #f3f7f6; }
+.lineage-stage .desk-table td { color: var(--heading); }
+.lineage-stage td code { color: var(--lineage-ink); }
+.lineage-record {
+  margin-top: 20px;
+  border-top: 1px solid var(--desk-line);
+}
+.lineage-record h3 { font-size: 15px; }
+.lineage-record dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.lineage-record dl div { padding: 10px 12px; border-radius: 6px; background: #f3f7f6; }
+.lineage-record dt { font-size: 12px; color: var(--desk-muted); overflow-wrap: anywhere; }
+.lineage-record dd { margin: 4px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+
+@media (max-width: 1040px) {
+  .lineage-track { grid-template-columns: 1fr; gap: 12px; }
+  .lineage-track li + li::before {
+    top: auto;
+    bottom: 100%;
+    left: 25px;
+    height: 12px;
+    width: 2px;
+    background: repeating-linear-gradient(var(--lineage-accent) 0 3px, transparent 3px 8px);
+    animation: none;
+  }
+  .lineage-track a {
+    grid-template-columns: minmax(70px, auto) 1fr auto;
+    align-items: center;
+    min-height: 46px;
+  }
+}
+@media (max-width: 520px) {
+  .lineage-flow, .lineage-stage { padding: 16px; }
+  .lineage-record dl { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lineage-track li + li::before { animation: none; }
+}
