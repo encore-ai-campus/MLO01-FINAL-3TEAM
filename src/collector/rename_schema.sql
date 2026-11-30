@@ -51,7 +51,10 @@ BEGIN
         ('public.ticket_category_team_route', 'TABLE', ARRAY['company_uuid:company_id','domain_uuid:domain_id','category_uuid:category_id','team_uuid:team_id']),
         ('public.ticket_duplicate_candidate', 'TABLE', ARRAY['ticket_uuid:ticket_id','candidate_ticket_uuid:candidate_ticket_id']),
         ('public.ticket_event', 'TABLE', ARRAY['ticket_event_uuid:ticket_event_id','ticket_uuid:ticket_id','event_type_uuid:event_type_id','actor_uuid:actor_id','recipient_uuid:recipient_id','collab_request_uuid:collab_request_id','details:detail_json']),
-        ('public.ticket_message', 'TABLE', ARRAY['ticket_message_uuid:ticket_message_id','ticket_uuid:ticket_id','staff_user_uuid:staff_user_id','reviewed_feature_uuid:reviewed_feature_id']),
+        ('public.ticket_message', 'TABLE', ARRAY[
+            'ticket_message_uuid:ticket_message_id','ticket_uuid:ticket_id','staff_user_uuid:staff_user_id',
+            'reviewed_feature_uuid:reviewed_feature_snapshot_id','reviewed_feature_id:reviewed_feature_snapshot_id'
+        ]),
         ('public.ticket_message_attachment', 'TABLE', ARRAY['attachment_uuid:attachment_id','ticket_message_uuid:ticket_message_id']),
         ('public.ticket_review_channel', 'TABLE', ARRAY['review_channel_uuid:review_channel_id','company_uuid:company_id']),
         ('public.ticket_review_channel_member', 'TABLE', ARRAY['company_uuid:company_id','review_channel_uuid:review_channel_id','staff_user_uuid:staff_user_id']),

@@ -174,7 +174,7 @@ CREATE OR REPLACE FUNCTION voc.ticket_feature_uuid(ticket_id uuid) RETURNS uuid 
         AND s.body_version=f.body_version AND s.message_kind='customer_inquiry'
     WHERE f.ticket_id=$1 ORDER BY f.preprocess_version DESC LIMIT 1;
 $$;
-ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS reviewed_feature_id uuid REFERENCES voc.feature_snapshot;
+ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS reviewed_feature_snapshot_id uuid REFERENCES voc.feature_snapshot;
 
 CREATE TABLE IF NOT EXISTS voc.counselor_review (
     review_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -219,7 +219,7 @@ BEGIN
 
     WITH current_input AS (
         SELECT f.*,t.sentiment,t.category_id FROM voc.feature_snapshot f JOIN public.ticket t USING(ticket_id)
-        WHERE f.feature_snapshot_id=NEW.reviewed_feature_id AND f.ticket_id=NEW.ticket_id
+        WHERE f.feature_snapshot_id=NEW.reviewed_feature_snapshot_id AND f.ticket_id=NEW.ticket_id
           AND f.available_at<=NEW.sent_at
     ), edits AS (
         SELECT label.kind,label.value,e.ticket_event_id,e.created_at,e.actor_id,
@@ -268,7 +268,7 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER capture_reply_gold AFTER UPDATE OF sent_at ON public.ticket_message
     FOR EACH ROW WHEN (OLD.sent_at IS NULL AND NEW.sent_at IS NOT NULL AND NEW.sender_type='staff'
-        AND NEW.message_type='reply' AND NEW.delivery_status='sent' AND NEW.reviewed_feature_id IS NOT NULL)
+        AND NEW.message_type='reply' AND NEW.delivery_status='sent' AND NEW.reviewed_feature_snapshot_id IS NOT NULL)
     EXECUTE FUNCTION voc.capture_reply_gold();
 
 CREATE SEQUENCE IF NOT EXISTS voc.training_dataset_number;

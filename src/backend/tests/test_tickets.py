@@ -784,15 +784,19 @@ class TicketTests(unittest.TestCase):
         path = f"/api/tickets/{ticket}/messages"
         payload = {"message_type": "reply", "body": "고객 답변", "request_key": str(uuid4())}
         with patch("apps.tickets.delivery.send_reply", return_value="delivery-1") as send:
-            self.assertEqual(self.client.post(path, payload, content_type="application/json").status_code, 200)
-            self.assertEqual(self.client.post(path, payload, content_type="application/json").status_code, 200)
+            first = self.client.post(path, payload, content_type="application/json")
+            retry = self.client.post(path, payload, content_type="application/json")
+            self.assertEqual((first.status_code, retry.status_code), (200, 200))
+            self.assertEqual(first.json(), retry.json())
+            self.assertEqual(first.json()["ticket_status"], "답변완료")
         send.assert_called_once()
         self.cur.execute("""
-            SELECT g.label_kind,g.sentiment_value,m.sent_at IS NOT NULL,g.evidence ? 'ticket_event_uuid'
+            SELECT g.label_kind,g.sentiment_value,m.sent_at IS NOT NULL,g.evidence ? 'ticket_event_uuid',
+                   m.reviewed_feature_snapshot_id
             FROM voc.feature_snapshot_label g JOIN public.ticket_message m ON m.ticket_message_id=g.completion_message_id
             WHERE g.feature_snapshot_id=%s
         """, (feature,))
-        self.assertEqual(self.cur.fetchall(), [("sentiment", "부정", True, True)])
+        self.assertEqual(self.cur.fetchall(), [("sentiment", "부정", True, True, feature)])
         self.cur.execute("SELECT sentiment FROM ticket WHERE ticket_id=%s", (ticket,))
         self.assertEqual(self.cur.fetchone()[0], "매우 부정")
 

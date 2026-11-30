@@ -10,6 +10,9 @@ CREATE TABLE voc.ticket_source_connection (
 CREATE TABLE voc.bronze_messages (event_id uuid PRIMARY KEY, company_id text, raw_payload jsonb);
 CREATE TABLE voc.silver_messages (event_id uuid PRIMARY KEY REFERENCES voc.bronze_messages);
 CREATE TABLE voc.feature_snapshot (feature_uuid uuid PRIMARY KEY, avg_first_reply_7d_seconds double precision);
+CREATE TABLE public.ticket_message (
+    ticket_message_uuid uuid PRIMARY KEY, reviewed_feature_uuid uuid REFERENCES voc.feature_snapshot
+);
 CREATE TABLE voc.staff_assignment_policy (company_uuid uuid, staff_user_uuid uuid, enabled boolean);
 CREATE TABLE public.staff_assignment_policy (LIKE voc.staff_assignment_policy);
 CREATE TABLE voc.quick_reply (
@@ -23,6 +26,9 @@ VALUES ('00000000-0000-4000-8000-000000000002', 'source-a', '{"message":"origina
 INSERT INTO voc.silver_messages SELECT event_id FROM voc.bronze_messages;
 INSERT INTO voc.feature_snapshot VALUES
     ('00000000-0000-4000-8000-000000000003', 2.5), ('00000000-0000-4000-8000-000000000004', NULL);
+INSERT INTO public.ticket_message VALUES
+    ('00000000-0000-4000-8000-000000000005', '00000000-0000-4000-8000-000000000003'),
+    ('00000000-0000-4000-8000-000000000006', NULL);
 INSERT INTO voc.staff_assignment_policy SELECT company_uuid, gen_random_uuid(), true FROM public.company;
 INSERT INTO public.staff_assignment_policy SELECT company_uuid, staff_user_uuid, false FROM voc.staff_assignment_policy;
 INSERT INTO voc.quick_reply
@@ -35,10 +41,14 @@ CREATE TEMP TABLE existing_relations AS
 SELECT * FROM (VALUES
     ('voc.bronze_message', 'voc.bronze_messages'::regclass),
     ('voc.silver_message', 'voc.silver_messages'::regclass),
+    ('public.ticket_message', 'public.ticket_message'::regclass),
     ('voc.staff_assignment_policy', 'voc.staff_assignment_policy'::regclass),
     ('public.staff_assignment_policy', 'public.staff_assignment_policy'::regclass)
 ) AS relations(name, original);
+CREATE TEMP TABLE existing_snapshot_fk AS
+SELECT oid FROM pg_constraint WHERE conrelid='public.ticket_message'::regclass AND contype='f';
 
+SAVEPOINT before_rename;
 \ir rename_schema.sql
 \ir rename_schema.sql
 
@@ -51,6 +61,12 @@ BEGIN
             FROM voc.bronze_message b JOIN voc.silver_message s USING (event_id));
     ASSERT (SELECT count(*)=2 AND count(avg_first_reply_7d_ms)=1 AND max(avg_first_reply_7d_ms)=2500
             FROM voc.feature_snapshot);
+    ASSERT (SELECT array_agg(reviewed_feature_snapshot_id ORDER BY ticket_message_id)
+                = ARRAY['00000000-0000-4000-8000-000000000003'::uuid, NULL]
+            FROM public.ticket_message);
+    ASSERT (SELECT c.confrelid='voc.feature_snapshot'::regclass AND c.conkey=ARRAY[a.attnum]
+            FROM pg_constraint c JOIN existing_snapshot_fk USING (oid)
+            JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attname='reviewed_feature_snapshot_id');
     ASSERT (SELECT v.is_enabled AND NOT p.is_enabled
             FROM voc.staff_assignment_policy v JOIN public.staff_assignment_policy p USING (company_id, staff_user_id));
     ASSERT (SELECT reply_id IS NOT NULL AND company_id IS NOT NULL AND owner_id IS NULL
@@ -63,6 +79,19 @@ BEGIN
         RAISE EXCEPTION 'Company foreign key was lost';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
+END $$;
+ROLLBACK TO before_rename;
+
+ALTER TABLE public.ticket_message RENAME COLUMN reviewed_feature_uuid TO reviewed_feature_id;
+\ir rename_schema.sql
+\ir rename_schema.sql
+
+DO $$ BEGIN
+    ASSERT (SELECT array_agg(reviewed_feature_snapshot_id ORDER BY ticket_message_id)
+                = ARRAY['00000000-0000-4000-8000-000000000003'::uuid, NULL]
+            FROM public.ticket_message);
+    ASSERT NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.ticket_message'::regclass
+                        AND NOT attisdropped AND attname IN ('reviewed_feature_uuid', 'reviewed_feature_id'));
 END $$;
 ROLLBACK;
 

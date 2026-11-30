@@ -329,8 +329,15 @@ def main(previous, sha):
         legacy_schema = read(
             "docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
             "-U", "voc", "-d", "voc", "-c",
-            "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.company') "
-            "AND attname='company_uuid' AND NOT attisdropped)",
+            """
+            SELECT EXISTS (
+                SELECT FROM pg_attribute WHERE NOT attisdropped AND (
+                    (attrelid=to_regclass('public.company') AND attname='company_uuid')
+                    OR (attrelid=to_regclass('public.ticket_message')
+                        AND attname IN ('reviewed_feature_uuid','reviewed_feature_id'))
+                )
+            )
+            """,
         )
         if legacy_schema == "t":
             raise RuntimeError("Apply the PostgreSQL maintenance upgrade in src/collector/README.md before releasing")
