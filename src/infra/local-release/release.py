@@ -10,6 +10,8 @@ import tempfile
 import time
 from urllib.request import ProxyHandler, build_opener
 
+import lan
+
 ROOT = Path(__file__).resolve().parents[3]
 LIVE = Path(os.environ.get("VOC_LIVE", ".")).resolve()
 COLLECTOR = LIVE.parent.parent
@@ -170,10 +172,11 @@ def release_training(sha, changed, undo):
 def pipeline(sha, changed, directory, undo):
     collector = changed("src/collector", "src/infra/channel_probe", "compose.yaml")
     monitoring = changed("src/monitoring", "compose.yaml")
-    if not (collector or monitoring):
+    grafana = monitoring or changed("src/infra/local-release/lan.py")
+    if not (collector or grafana):
         return
     files = ["-f", ROOT / "compose.yaml"]
-    if monitoring:
+    if grafana:
         files += ["-f", ROOT / "src/monitoring/compose.monitoring.yaml", "-f", COLLECTOR / ".local/monitoring/compose.lan.json"]
     profile = json.loads(read("docker", "compose", "--project-directory", COLLECTOR,
                               "--env-file", COLLECTOR / ".env", *files, "config", "--format", "json"))
@@ -199,6 +202,9 @@ def pipeline(sha, changed, directory, undo):
         tag = f"voc-metrics:develop-{sha[:12]}"
         build(tag, "src/monitoring/Dockerfile", "src/monitoring")
         services["metrics"].update(image=tag)
+    if grafana:
+        # Compose merges ports by IP. Replace the merged list in the saved release.
+        lan.configure_grafana(services["grafana"])
         # Bind the verified monitoring sources for the entire life of this release.
         import shutil
         assets = directory / "monitoring"
@@ -210,7 +216,7 @@ def pipeline(sha, changed, directory, undo):
                     relative = {"grafana": target.removeprefix("/etc/"), "monitor-db": "schema.sql",
                                 "prometheus": "prometheus.yml"}[svc]
                     vol["source"] = str(assets / relative)
-        deploy += ["metrics","prometheus","grafana","model-metrics-receiver"]
+        deploy += ["metrics","prometheus","grafana","model-metrics-receiver"] if monitoring else ["grafana"]
     # Reuse the original Compose configurations for rollback, including their bind mounts.
     for name in deploy:
         services[name].pop("build", None)
@@ -220,11 +226,18 @@ def pipeline(sha, changed, directory, undo):
         tag = f"voc-release-prior/{name}:{sha[:12]}"
         run("docker","tag",image_id,tag)
         override = directory / (name + "-rollback.json")
-        put(override, {"services": {name: {"image": tag}}})
         args = ["docker","compose","--env-file",COLLECTOR / ".env"]
         for f in original.split(","):
             args += ["-f", f]
-        undo.callback(run,*args,"-f",override,"up","-d","--no-deps","--no-build",name)
+        if name == "grafana":
+            prior = json.loads(read(*args, "config", "--no-env-resolution", "--format", "json", name))
+            lan.configure_grafana(prior["services"][name])
+            prior["services"][name]["image"] = tag
+            put(override, prior)
+            undo.callback(compose, override, name)
+        else:
+            put(override, {"services": {name: {"image": tag}}})
+            undo.callback(run,*args,"-f",override,"up","-d","--no-deps","--no-build",name)
     file = directory / "pipeline.json"
     put(file, profile)
     if monitoring and changed("src/monitoring/schema.sql"):
@@ -262,6 +275,25 @@ def configure_training_services(profile, tag, directory):
     scheduler.update(command=["python", "manage.py", "run_retraining_scheduler"], restart="unless-stopped", init=True)
     for name in ("web", "assign", "retraining-scheduler"):
         services[name]["image"] = tag
+
+
+def verify_lan():
+    endpoints = (
+        (WEB, "8000/tcp", lan.WEB_PORT, lan.WEB_URL + "/login/"),
+        ("encore-voc-collector-grafana-1", "3000/tcp", lan.GRAFANA_PORT, lan.GRAFANA_URL + "/api/health"),
+    )
+    for container, target, port, url in endpoints:
+        ports = json.loads(read("docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", container))
+        published = {key: bindings for key, bindings in (ports or {}).items() if bindings}
+        expected = {target: [{"HostIp": lan.HOST, "HostPort": str(port)}]}
+        if published != expected:
+            raise RuntimeError(f"{container}: expected {expected}, found {published}")
+        with HTTP.open(url, timeout=8) as response:
+            if response.status != 200 or response.geturl() != url:
+                raise RuntimeError(f"{url}: unexpected response {response.status} from {response.geturl()}")
+            if port == lan.GRAFANA_PORT and json.load(response).get("database") != "ok":
+                raise RuntimeError(f"{url}: Grafana database is not ready")
+        print(f"{container}: LAN binding and health OK ({url})", flush=True)
 
 
 def verify():
@@ -307,11 +339,10 @@ for lane,kind in [('STABLE','sentiment'),('STABLE','category'),('CANARY','sentim
         state = json.loads(read("docker","inspect","-f","{{json .State}}",f"encore-voc-collector-{name}-1"))
         if not state["Running"] or state.get("Health",{}).get("Status","healthy") != "healthy":
             raise RuntimeError(name + " is not ready")
-    for url in ("http://192.168.0.16:8000/login/","http://127.0.0.1:13000/api/health",
-                "http://127.0.0.1:19090/-/ready"):
-        with HTTP.open(url, timeout=8) as resp:
-            if resp.status != 200:
-                raise RuntimeError(f"{url}: {resp.status}")
+    verify_lan()
+    with HTTP.open("http://127.0.0.1:19090/-/ready", timeout=8) as resp:
+        if resp.status != 200:
+            raise RuntimeError(f"Prometheus is not ready: {resp.status}")
     with HTTP.open("http://127.0.0.1:18081/jobs/overview", timeout=8) as resp:
         if not any(job["state"] == "RUNNING" for job in json.load(resp)["jobs"]):
             raise RuntimeError("Silver Flink job is not running")
@@ -354,10 +385,14 @@ def main(previous, sha):
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
         existing = [name for name in ("web","assign","retraining-scheduler") if name in profile["services"]]
+        lan.configure_web(profile["services"]["web"])
+        # A previous release can have loopback bindings in web.json even when an
+        # override made its running container LAN-only. Keep LAN on rollback too.
+        previous_profile = copy.deepcopy(profile)
         configure_training_services(profile, tag, directory)
         profile["services"]["web"]["environment"].setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
         undo.callback(compose, PROFILE, *existing)
-        undo.callback(atomic, PROFILE, PROFILE.read_bytes())
+        undo.callback(put, PROFILE, previous_profile)
         put(PROFILE, profile)
         if "retraining-scheduler" not in existing:
             undo.callback(run,"docker","compose","-f",PROFILE,"rm","--stop","--force","retraining-scheduler")
@@ -379,6 +414,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1:] == ["verify"]:
         verify()
+    elif sys.argv[1:] == ["verify-lan"]:
+        verify_lan()
     else:
         import fcntl
         with (LIVE / ".deploy-web.lock").open("a") as lock:
