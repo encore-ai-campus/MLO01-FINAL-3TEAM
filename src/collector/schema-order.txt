@@ -1,6 +1,7 @@
 collector/rename_schema.sql
 collector/schema.sql
 collector/ticket_schema.sql
+collector/knowledge_schema.sql
 collector/training_schema.sql
 collector/retraining_schema.sql
 collector/model_policy_schema.sql

@@ -5,6 +5,7 @@ from django.conf import settings
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
+from apps.skills.handover.scripts.summarize import summarize as summarize_handover
 from config.database import read_snapshot
 from config.http import DeskError
 
@@ -52,7 +53,7 @@ class TicketDesk:
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])
 
-    def summary_source(self, ticket_id):
+    def summary_source(self, ticket_id, handover=False):
         require_work_permission(self._cursor, self.actor, TICKET_HANDLE)
         source = repository.summary_source(self._cursor, self.actor["company_id"], ticket_id)
         if source is None:
@@ -61,6 +62,10 @@ class TicketDesk:
             raise DeskError(409, "TICKET_CLOSED", "종료된 문의는 요약할 수 없습니다.")
         if not (source["body"] or "").strip():
             raise DeskError(422, "TICKET_BODY_EMPTY", "요약할 고객 문의 본문이 없습니다.")
+        if handover:
+            source["messages"] = repository.handover_messages(self._cursor, self.actor["company_id"], ticket_id)
+            if not any(row["role"] == "customer" for row in source["messages"]):
+                source["messages"].insert(0, {"role": "customer", "source_id": str(ticket_id), "body": source["body"]})
         return source
 
     def detail(self, ticket_id, with_controls=False):
@@ -88,15 +93,17 @@ def open_desk(token):
         yield TicketDesk(cursor, actor)
 
 
-def summarize_ticket(token, ticket_id):
+def summarize_ticket(token, ticket_id, *, handover=False):
     with open_desk(token) as desk:
-        source = desk.summary_source(ticket_id)
+        source = desk.summary_source(ticket_id, handover)
     # Release the read transaction before waiting for inference.
     try:
+        if handover:
+            return summarize_handover(source["messages"], source["channel"])
         return summary.summarize_inquiry(source["body"], source["channel"], settings.VOC_OLLAMA_URL)
     except summary.EmptyInquiry:
         raise DeskError(422, "SUMMARY_QUOTED_ONLY", "인용된 메일을 제외하면 요약할 본문이 없습니다.") from None
     except (OSError, HTTPException):
         raise DeskError(503, "SUMMARY_UNAVAILABLE", "요약 모델에 연결할 수 없습니다.") from None
     except ValueError:
-        raise DeskError(502, "SUMMARY_INVALID", "모델이 유효한 한 줄 요약을 만들지 못했습니다.") from None
+        raise DeskError(502, "SUMMARY_INVALID", "모델이 유효한 요약을 만들지 못했습니다.") from None

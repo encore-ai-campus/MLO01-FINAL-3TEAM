@@ -1,0 +1,122 @@
+from io import BytesIO
+from unittest import TestCase
+from unittest.mock import patch
+
+from docx import Document
+
+from apps.skills.handover.scripts.summarize import summarize
+from apps.skills.policy.scripts.answer import answer
+from apps.skills.policy.scripts.parse_docx import DocumentError, parse_docx
+
+
+def policy_file(text="구매일부터 7일 이내이고 사용 기록이 없으면 환불할 수 있다."):
+    document = Document()
+    document.add_heading("환불 기준", level=1)
+    document.add_paragraph(text)
+    table = document.add_table(rows=2, cols=2)
+    for row, values in zip(table.rows, [("사용 여부", "처리"), ("사용 이력 있음", "담당 부서 개별 심사")]):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    document.add_paragraph("다만, 단체 이용권은 별도 심사한다.")
+    document.add_heading("결제 수단", level=1)
+    document.add_paragraph("카드 결제는 승인번호로 조회한다.")
+    file = BytesIO()
+    document.save(file)
+    return file.getvalue()
+
+
+class CounselorSkillTests(TestCase):
+    def test_docx_preserves_clause_table_and_exception(self):
+        sections = parse_docx("정책.DOCX", policy_file())
+        self.assertEqual([s["heading"] for s in sections], ["환불 기준", "결제 수단"])
+        lines = sections[0]["body"].splitlines()
+        self.assertIn("사용 여부 · 사용 이력 있음 | 처리 · 담당 부서 개별 심사", lines)
+        self.assertTrue(lines[-1].startswith("다만"))
+        self.assertEqual(sections[0]["positions"], ["문단 2", "표 1 · 1행", "표 1 · 2행", "문단 3"])
+        for filename, data in [("규정.doc", policy_file()), ("규정.docx", b"bad file")]:
+            with self.assertRaises(DocumentError):
+                parse_docx(filename, data)
+
+    def test_word_numbering_and_merged_cells_keep_source_order(self):
+        document = Document()
+        document.add_heading("상담 절차", level=1)
+        document.add_paragraph("승인번호를 확인한다.", style="List Number")
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "취소 방식"
+        table.cell(1, 0).text = "카드"
+        table.cell(1, 1).text = "승인 취소"
+        document.add_paragraph("계좌를 확인한다.", style="List Number")
+        file = BytesIO()
+        document.save(file)
+        section, = parse_docx("절차.docx", file.getvalue())
+        lines = section["body"].splitlines()
+        self.assertEqual(lines[0], "1. 승인번호를 확인한다.")
+        self.assertEqual(lines[-1], "2. 계좌를 확인한다.")
+        self.assertEqual(lines[1], "취소 방식")
+        self.assertIn("취소 방식 · 카드 | 취소 방식 · 승인 취소", lines)
+        self.assertEqual(section["positions"], ["문단 2", "표 1 · 1행", "표 1 · 2행", "문단 3"])
+
+    def test_key_value_table_keeps_independent_rules(self):
+        document = Document()
+        table = document.add_table(rows=2, cols=2)
+        for row, rule in zip(table.rows, [("환불", "7일 이내"), ("교환", "14일 이내")]):
+            for cell, text in zip(row.cells, rule):
+                cell.text = text
+        file = BytesIO()
+        document.save(file)
+        section, = parse_docx("기한.docx", file.getvalue())
+        self.assertEqual(section["body"], "환불 | 7일 이내\n교환 | 14일 이내")
+
+    @patch("apps.skills.handover.scripts.summarize.run_skill")
+    def test_handover_preserves_request_scope_and_enforces_speaker(self, model):
+        model.return_value = {"title": "중복 결제 취소 요청", "background": [1], "request": [1], "progress": [1]}
+        inquiry = {"role": "customer", "source_id": "m1",
+                   "body": "오류가 나서 두 번 결제했습니다. 중복된 한 건만 취소해 주세요.\n> 예전 메일"}
+        sent = {"role": "staff", "source_id": "m2", "body": "승인번호를 알려주시면 확인하겠습니다."}
+        result = summarize([inquiry, sent], "gmail")
+        self.assertIn("한 건만", result["request"])
+        self.assertNotIn("예전 메일", str(model.call_args.args[1]))
+        self.assertEqual(result["progress"], sent["body"])
+        self.assertEqual(result["evidence"]["progress"], ["m2"])
+        result = summarize([inquiry], "gmail")
+        self.assertEqual(result["progress"], "후속 상담 기록 없음")
+        self.assertEqual(result["evidence"]["progress"], [])
+
+    @patch("apps.skills.handover.scripts.summarize.run_skill")
+    def test_a_later_request_supersedes_an_earlier_request(self, model):
+        model.return_value = {"title": "취소 범위 정정", "background": [], "request": [1], "progress": []}
+        initial = {"role": "customer", "source_id": "m1", "body": "중복된 한 건만 취소해 주세요."}
+        latest = {"role": "customer", "source_id": "m2", "body": "정정합니다. 12,000원 전액을 취소해 주세요."}
+        result = summarize([initial, latest], "discord")
+        self.assertEqual(result["request"], "12,000원 전액을 취소해 주세요.")
+        self.assertIn("12,000원", result["background"])
+        self.assertEqual(result["evidence"]["request"], ["m2"])
+        model.return_value["request"] = []
+        status = {**initial, "body": "배송이 오늘 도착했습니다."}
+        self.assertEqual(summarize([status], "discord")["request"], "명시된 고객 요청 없음")
+
+    @patch("apps.skills.policy.scripts.answer.run_skill")
+    def test_policy_builds_answer_from_original_and_includes_exception(self, model):
+        model.return_value = {"evidence": [1]}
+        body = "7일 이내 신청한다.\n다만, 사용 이력이 있으면 별도 심사한다."
+        sources = ["표 1 · 2행", "문단 3"]
+        result = answer("사용한 이용권의 환불은?", body, sources)
+        self.assertEqual([q["text"] for q in result["quotes"]], body.splitlines())
+        self.assertEqual([q["location"] for q in result["quotes"]], sources)
+        self.assertEqual(result["answer"], body)
+        model.return_value = {"evidence": []}
+        self.assertEqual(answer("배송비는?", body, sources)["quotes"], [])
+        model.return_value = {"evidence": [99]}
+        with self.assertRaises(ValueError):
+            answer("배송비는?", body, sources)
+
+    @patch("apps.skills.policy.scripts.answer.run_skill")
+    def test_long_clause_retains_matching_row_and_exception_with_original_locators(self, model):
+        lines = ["일반 안내 문장입니다. " * 12 for _ in range(110)]
+        lines[85], lines[105] = "배송비는 3,000원이다.", "다만, 도서 지역은 별도 심사한다."
+        locations = [f"문단 {i}" for i in range(1, len(lines) + 1)]
+        model.return_value = {"evidence": [86]}
+        result = answer("배송비는?", "\n".join(line.strip() for line in lines), locations)
+        self.assertTrue(result["partial"])
+        self.assertEqual([q["location"] for q in result["quotes"]], ["문단 86", "문단 106"])
+        self.assertIn(86, model.call_args.args[1]["원문"])

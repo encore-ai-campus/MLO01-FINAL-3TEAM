@@ -120,6 +120,24 @@ def summary_source(cursor, company_id, ticket_id):
     return next(iter(fetch_rows(cursor)), None)
 
 
+def handover_messages(cursor, company_id, ticket_id):
+    cursor.execute("""
+        SELECT m.ticket_message_id AS source_id, m.sender_type AS role,
+               coalesce(nullif(h.model_text,''), m.body) AS body
+        FROM visible_ticket t JOIN ticket_message m USING(ticket_id)
+        LEFT JOIN LATERAL (
+          SELECT model_text FROM voc.model_text_history
+          WHERE company_id=t.company_id AND event_id=m.source_event_id AND m.sender_type='customer'
+          ORDER BY body_version DESC, preprocess_version DESC LIMIT 1
+        ) h ON true
+        WHERE t.company_id=%s AND t.ticket_id=%s AND
+          ((m.sender_type='customer' AND m.message_type='inquiry') OR
+           (m.sender_type='staff' AND m.message_type='reply' AND m.delivery_status='sent'))
+        ORDER BY coalesce(m.sent_at,m.created_at), m.ticket_message_id
+    """, (company_id, ticket_id))
+    return fetch_rows(cursor)
+
+
 def _id_filter(conditions, params, column, entries):
     if entries:
         ids = [entry for entry in entries if entry != "unassigned"]

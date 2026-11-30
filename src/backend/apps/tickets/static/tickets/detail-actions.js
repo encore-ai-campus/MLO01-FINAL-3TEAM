@@ -64,7 +64,7 @@ if (composer) {
 }
 
 const summaryToggle = document.querySelector('#ticket-summary-toggle');
-if (summaryToggle && composer) {
+if (summaryToggle) {
   const panel = document.querySelector('#ticket-summary-panel');
   const status = panel.querySelector('[role="status"]');
   const retry = panel.querySelector('button');
@@ -74,12 +74,14 @@ if (summaryToggle && composer) {
     const response = await fetch(summaryToggle.dataset.url, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {'X-CSRFToken': composer.elements.csrfmiddlewaretoken.value, 'Accept': 'application/json'},
+      headers: {'X-CSRFToken': panel.querySelector('[name="csrfmiddlewaretoken"]').value, 'Accept': 'application/json'},
+      body: new URLSearchParams({view: 'handover'}),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail?.message || '요약을 불러오지 못했습니다.');
-    if (data.partial) return '문의 일부를 바탕으로 요약\n' + data.text;
-    return data.text;
+    return [data.partial ? '문의 일부를 바탕으로 요약' : '', data.text,
+      '발생 배경 · ' + data.background, '고객 요청 · ' + data.request, '이후 경과 · ' + data.progress]
+      .filter(Boolean).join('\n');
   }
 
   async function showSummary() {

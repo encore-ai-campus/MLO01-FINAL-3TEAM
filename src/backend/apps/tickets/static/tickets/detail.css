@@ -121,7 +121,7 @@
 .ticket-actions .detail-summary-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; margin-bottom: 4px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .detail-summary-toggle input { margin: 0; width: 16px; height: 16px; accent-color: var(--primary); }
 .detail-summary-panel { margin-bottom: 8px; padding: 8px 10px; background: var(--desk-soft); border-radius: 7px; font-size: 13px; }
-.detail-summary-panel p { margin: 0; max-height: 10rem; overflow-y: auto; }
+.detail-summary-panel p { margin: 0; max-height: 12rem; overflow-y: auto; white-space: pre-line; }
 .detail-summary-panel button:not([hidden]) { margin-top: 6px; }
 .detail-summary-panel [hidden], .detail-summary-panel[hidden] { display: none; }
 .detail-composer textarea { height: 113px; min-height: 64px; max-height: 45vh; resize: vertical; }

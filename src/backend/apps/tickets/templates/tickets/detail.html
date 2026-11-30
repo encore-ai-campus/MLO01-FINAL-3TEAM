@@ -26,6 +26,7 @@
       AI 요약
     </label>
     <div id="ticket-summary-panel" class="detail-summary-panel" hidden>
+      {% csrf_token %}
       <p role="status" aria-live="polite" aria-atomic="true"></p>
       <button type="button" class="desk-button" hidden>다시 시도</button>
     </div>
@@ -134,5 +135,5 @@
     </aside>
   </div>
 </section>
-{% if can_conduct %}<script src="{% static 'tickets/detail-actions.js' %}?v=5" defer></script>{% endif %}
+{% if can_conduct %}<script src="{% static 'tickets/detail-actions.js' %}?v=6" defer></script>{% endif %}
 {% endblock %}

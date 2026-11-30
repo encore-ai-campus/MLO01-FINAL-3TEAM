@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block title %}업무 홈{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'shared/desk.css' %}">
+  {% if actor.can_lookup_policy %}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">
+  <script defer src="{% static 'chat/policy.js' %}"></script>{% endif %}
   {% block styles %}{% endblock %}
   <script defer src="{% static 'shared/legacy.js' %}"></script>
   {% if actor.can_read and not show_followup_history %}<script defer src="{% static 'followup/badge.js' %}"></script>{% endif %}
@@ -15,6 +17,7 @@
     {% include "includes/header.html" %}
     {% include "includes/sidebar.html" %}
     <main class="desk-content" id="main-content">{% block content %}{% endblock %}</main>
+    {% if actor.can_lookup_policy %}{% include "chat/widget.html" %}{% endif %}
   </div>
   {% block scripts %}{% endblock %}
 </body>

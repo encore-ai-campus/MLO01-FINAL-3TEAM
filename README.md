@@ -69,15 +69,20 @@ VALUES (:'company_id'::uuid,lower(:'email'),:'staff_name',:'password_hash');
 
 티켓 목록·상세는 PostgreSQL에서 조회한다. 업무 홈·수신함·분석 화면의 예시 데이터는 화면에 시연용으로 표시한다. [화면 설계](docs/화면설계.md)
 
-### 티켓 상세의 AI 요약
+### 상담사용 Qwen 스킬
 
-상담 권한이 있는 직원은 개인 담당자 배정 전에도 티켓 상세에서 **AI 요약**을 선택할 수 있다. Django가 고객 문의 본문을 로컬 Ollama에 보내고 해당 화면에 요약을 표시한다. 문의가 종료되면 요약 컨트롤도 닫힌다. Mac에서 Ollama를 실행하고 저장소 루트에서 아래 명령으로 모델을 한 번 등록한다.
+상담 권한이 있는 직원은 개인 담당자 배정 전에도 티켓 상세의 **AI 요약**에서 발생 배경, 고객 요청, 이후 상담 경과를 확인할 수 있다. 고객 문의와 발송된 상담 답변을 시간순으로 읽고, 후속 답변이 없으면 화면에 표시한다. 문의가 종료되면 요약 컨트롤도 닫힌다.
+
+회사 관리자는 **설정 → 사내 규정 관리**에서 DOCX를 끌어 놓고 추출한 본문과 표를 확인한 뒤 게시한다. 같은 분류와 문서명으로 등록하면 새 개정판이 된다. 상담사는 우측 하단 **사내 규정 찾기**에서 질문을 입력하고 조항을 선택한다. 자기 회사에서 당일 시행 중인 게시본을 키워드로 검색하고, 선택한 답변에 문서명·버전·시행일·원문 위치를 표시한다. 기존 PostgreSQL 초기화 순서에 `knowledge` 스키마의 문서, 개정판, 조항 테이블이 포함된다.
+
+두 스킬은 각각의 `SKILL.md`를 Qwen의 시스템 메시지로 사용한다. 업무별 실행 코드는 [인수인계 요약](src/backend/apps/skills/handover/scripts/summarize.py)과 [규정 답변](src/backend/apps/skills/policy/scripts/answer.py)에 있다. Ollama가 실행되는 호스트에서 모델을 준비한다.
 
 ```sh
+ollama pull qwen2.5:1.5b
 ollama create voc-ticket-summary:qwen2.5-1.5b-v2 -f src/ml/ticket-summary/Modelfile
 ```
 
-v2는 고객 문의를 ‘카드 캐릭터 교체 요청’ 같은 한 줄 제목으로 작성한다. 긴 문의는 구간별 요약을 하나의 제목으로 합친다. 기존 모델을 설치한 Mac에서도 위 명령으로 v2를 등록한다.
+기존 한 줄 요약 API는 `voc-ticket-summary:qwen2.5-1.5b-v2`를 사용한다.
 
 Mac에서 직접 실행한 Django는 기본적으로 `http://127.0.0.1:11434`에 연결한다. Docker Desktop의 Compose 및 Mac 시연 배포에서는 `http://host.docker.internal:11434`를 쓴다. 다른 구성에서는 웹 서비스의 `VOC_OLLAMA_URL`로 주소를 설정한다.
 
