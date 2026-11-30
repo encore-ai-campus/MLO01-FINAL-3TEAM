@@ -18,6 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from tests.database import use_database
+from tests.test_counselor_skills import policy_file
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -40,7 +41,8 @@ class TicketTests(unittest.TestCase):
         cls.addClassCleanup(cls.cn.close)
         cls.cur = cls.cn.cursor()
         cls.addClassCleanup(cls.cur.close)
-        for filename in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql", "followup_schema.sql"):
+        for filename in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql",
+                         "followup_schema.sql", "knowledge_schema.sql"):
             cls.cur.execute((SRC / "collector" / filename).read_text(encoding="utf-8"))
         password_hash = PasswordHasher().hash("SamplePass1!")
         cls.employees = []
@@ -608,6 +610,80 @@ class TicketTests(unittest.TestCase):
         generate.side_effect = None
         generate.return_value = "입력 문장을 그대로 복사했어요."
         self.assertEqual(browser.post(endpoint, HTTP_X_CSRFTOKEN=browser.cookies["csrftoken"].value).status_code, 502)
+
+    @patch("apps.skills.handover.scripts.summarize.run_skill")
+    def test_handover_endpoint_reads_only_sent_replies(self, model):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[1]
+        for kind, state in (("memo", None), ("reply", "failed"), ("reply", "sent")):
+            self.cur.execute("""
+                INSERT INTO ticket_message(ticket_id,staff_user_id,sender_type,message_type,body,delivery_status,created_at)
+                VALUES (%s,%s,'staff',%s,%s,%s,now()) RETURNING ticket_message_id
+            """, (ticket, self.employees[0], kind, "상담 기록 " + str(state), state))
+            self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
+        model.return_value = {"title": "배송 요청", "background": [1], "request": [1], "progress": []}
+        response = self.client.post(reverse("tickets:summary", args=[ticket]), {"view": "handover"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["progress"], "상담 기록 sent")
+        evidence = str(model.call_args.args[1])
+        self.assertNotIn("상담 기록 failed", evidence)
+        self.assertNotIn("상담 기록 None", evidence)
+        self.assertEqual(self.client.post(reverse("tickets:summary", args=[self.tickets[-1]]),
+                                          {"view": "handover"}).status_code, 404)
+
+    @patch("apps.skills.policy.scripts.answer.run_skill")
+    def test_policy_upload_publish_scope_and_revisions(self, model):
+        self.login()
+        upload = reverse("policy:documents")
+        search = reverse("policy:search")
+        def send(content, start):
+            return self.client.post(upload, {"title": "이용권 정책", "category": "환불", "effective_from": start,
+                                             "document": SimpleUploadedFile("규정.docx", content)})
+        self.assertEqual(self.client.get(search, {"question": "환불"}).status_code, 403)
+        self.assertEqual(send(b"bad", "2024-01-01").status_code, 403)
+        self.grant_conduct()
+        self.assertContainsHTML(self.client.get(reverse("tickets:list")), "data-policy-widget")
+        self.assertEqual(send(policy_file(), "2024-01-01").status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        content = policy_file()
+        draft = send(content, "2024-01-01")
+        self.assertEqual(draft.status_code, 302, draft.text)
+        self.assertEqual(send(content, "2024-01-01").url, draft.url)
+        self.assertContainsHTML(self.client.get(draft.url), "담당 부서 개별 심사")
+        self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
+        self.cur.execute("SELECT section_id FROM knowledge.section WHERE version_id=%s ORDER BY section_order LIMIT 1",
+                         (draft.url.rstrip("/").split("/")[-1],))
+        draft_section = self.cur.fetchone()[0]
+        self.assertEqual(self.client.post(reverse("policy:ask", args=[draft_section]), {"question": "환불"}).status_code, 404)
+        self.client.post(draft.url + "publish/")
+        first = self.client.get(search, {"question": "사용한 이용권도 환불돼?"}).json()["items"][0]
+        endpoint = reverse("policy:ask", args=[first["section_id"]])
+        model.return_value = {"evidence": [3]}
+        result = self.client.post(endpoint, {"question": "사용한 이용권의 환불은?"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn("담당 부서 개별 심사", result.json()["quotes"][0]["text"])
+        self.assertEqual(result.json()["quotes"][0]["location"], "표 1 · 2행")
+        self.assertEqual(send(b"broken", "2025-01-01").status_code, 422)
+        future = send(policy_file("새 규정"), "2099-01-01")
+        self.client.post(future.url + "publish/")
+        self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"][0]["version_no"], 1)
+        current = send(policy_file("당일 개정 규정"), "2024-01-01")
+        self.client.post(current.url + "publish/")
+        self.assertEqual(self.client.post(endpoint, {"question": "환불"}).status_code, 404)
+        active = self.client.get(search, {"question": "환불"}).json()["items"][0]
+        self.assertEqual(active["version_no"], 3)
+        self.login(company=2)
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='chat.handle'",
+                         (self.employees[1],))
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_permission USING permission WHERE "
+                        "staff_permission.permission_id=permission.permission_id AND code='chat.handle' AND staff_user_id=%s",
+                        (self.employees[1],))
+        self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
+        self.assertEqual(self.client.post(reverse("policy:ask", args=[active["section_id"]]),
+                                          {"question": "환불"}).status_code, 404)
+        model.assert_called_once()
 
     def test_list_link_opens_detail_and_memo_requires_conduct_permission(self):
         self.login()

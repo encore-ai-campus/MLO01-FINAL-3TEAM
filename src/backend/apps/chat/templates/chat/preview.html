@@ -1,0 +1,18 @@
+{% extends "preferences/base.html" %}
+{% load static %}
+{% block title %}{{ item.title }} · 규정 미리보기{% endblock %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">{% endblock %}
+{% block settings_content %}
+  <a class="desk-back" href="{% url 'policy:documents' %}">사내 규정 관리로</a>
+  <div class="desk-heading"><h1>{{ item.title }} · v{{ item.version_no }}</h1></div>
+  <p>{{ item.category }} · {{ item.original_name }} · {{ item.effective_from|date:"Y-m-d" }} 시행{% if item.effective_to %} · {{ item.effective_to|date:"Y-m-d" }}부터 대체{% endif %}</p>
+  {% if item.published_at %}<p>게시됨</p>{% else %}
+  <form method="post" action="{% url 'policy:publish' item.version_id %}">{% csrf_token %}
+    <p>원문과 아래 조항의 조건·예외를 확인하세요. 그림 안의 글자는 추출되지 않습니다.</p>
+    <button type="submit" class="desk-button">이 버전 게시</button>
+  </form>{% endif %}
+  {% for section in item.sections %}
+    <article class="desk-card policy-preview"><h2>{{ section.heading_path }}</h2>
+      <small>{{ section.source_locator }}</small><p>{{ section.body_text }}</p></article>
+  {% endfor %}
+{% endblock %}

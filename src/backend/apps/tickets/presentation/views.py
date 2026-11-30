@@ -84,7 +84,8 @@ def detail_controls(request, ticket_id, control):
 
 @require_POST
 def ticket_summary(request, ticket_id):
-    return JsonResponse(services.summarize_ticket(session_token(request), ticket_id))
+    return JsonResponse(services.summarize_ticket(session_token(request), ticket_id,
+                                                 handover=request.POST.get("view") == "handover"))
 
 
 @require_POST

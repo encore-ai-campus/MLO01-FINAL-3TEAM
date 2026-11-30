@@ -1,0 +1,14 @@
+<aside class="policy-widget" aria-label="상담사용 사내 규정 찾기" data-policy-widget
+       data-search="{% url 'policy:search' %}" data-answer="{% url 'policy:ask' '00000000-0000-0000-0000-000000000000' %}">
+  <section id="policy-panel" class="policy-panel" aria-label="사내 규정 검색" hidden>
+    <header><h2>사내 규정 찾기</h2><button type="button" data-close aria-label="규정 찾기 닫기">닫기</button></header>
+    <form class="policy-search" role="search">
+      {% csrf_token %}<label for="policy-question">질문 또는 키워드</label>
+      <div><input id="policy-question" name="question" maxlength="400" placeholder="예: 사용한 이용권 환불" required>
+      <button type="submit">검색</button></div>
+    </form>
+    <p role="status" data-status></p>
+    <div class="policy-content"><div data-response></div><div data-results></div></div>
+  </section>
+  <button type="button" class="policy-launch" aria-controls="policy-panel" aria-expanded="false">사내 규정 찾기</button>
+</aside>

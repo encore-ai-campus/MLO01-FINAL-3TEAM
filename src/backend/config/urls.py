@@ -10,4 +10,5 @@ urlpatterns = [
     path("", include("apps.assignment.presentation.urls")),
     path("", include("apps.preferences.presentation.urls")),
     path("", include("apps.followup.presentation.urls")),
+    path("", include("apps.chat.urls")),
 ]

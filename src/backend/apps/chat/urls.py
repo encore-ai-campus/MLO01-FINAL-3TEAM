@@ -1,0 +1,12 @@
+from django.urls import path
+
+from . import views
+
+app_name = "policy"
+urlpatterns = [
+    path("settings/policies/", views.documents, name="documents"),
+    path("settings/policies/<uuid:version>/", views.preview, name="preview"),
+    path("settings/policies/<uuid:version>/publish/", views.publish, name="publish"),
+    path("api/policies/search", views.search, name="search"),
+    path("api/policies/sections/<uuid:section>/answer", views.ask, name="ask"),
+]

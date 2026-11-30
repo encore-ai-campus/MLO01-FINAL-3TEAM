@@ -9,5 +9,6 @@ COPY collector/__main__.py collector/events.py collector/pipeline.py collector/s
 COPY collector/ticket_schema.sql collector/training_schema.sql collector/channel_intake_schema.sql collector/settings_schema.sql collector/followup_schema.sql /app/src/collector/
 COPY collector/retraining_schema.sql collector/model_policy_schema.sql /app/src/collector/
 COPY collector/schema-order.txt collector/rename_schema.sql /app/src/collector/
+COPY collector/knowledge_schema.sql /app/src/collector/
 COPY workers/classification/schema.sql /app/src/workers/classification/
 ENTRYPOINT ["python", "-m", "collector"]

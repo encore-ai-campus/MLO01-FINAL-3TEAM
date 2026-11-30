@@ -65,6 +65,9 @@ def find_staff(cursor, token):
                to_jsonb(s)->>'display_preferences_json' AS display_preferences_json,
                to_jsonb(s)->>'team_id' AS team_id,
                {TICKET_READ} AS can_read,
+               EXISTS (SELECT FROM staff_permission sp JOIN permission p USING(permission_id)
+                       WHERE sp.staff_user_id=s.staff_user_id AND p.code IN ('ticket.handle','chat.handle'))
+                   AS can_lookup_policy,
                -- Before settings setup the permission does not exist and admins have dashboard access.
                CASE WHEN dashboard.permission_id IS NULL THEN coalesce(to_jsonb(s)->>'role' IN ('admin','super_admin'), false)
                     ELSE dashboard_grant.staff_user_id IS NOT NULL END AS can_read_dashboard
