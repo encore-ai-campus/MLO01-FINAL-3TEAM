@@ -1,0 +1,10 @@
+{% load ticket_ui %}
+<button type="button" class="detail-history-row" aria-haspopup="dialog"
+  data-detail-dialog="{{ preview_prefix }}{{ item.ticket_id }}">
+  <span class="detail-history-title">
+    <strong{% if item.current %} aria-current="page"{% endif %}>#{{ item.ticket_number }} {{ item.title }}</strong>
+    <span class="detail-history-badge" data-status="{{ item.status }}">{{ item.status }}</span>
+  </span>
+  <small>{% if item.current %}현재 티켓 · {% elif item.is_previous %}이전 티켓 · {% endif %}{{ item.channel|channel_label }} · {{ item|analysis_label:'category' }} · {{ item.source_received_at|detail_time }} 접수</small>
+  <svg class="detail-history-chevron" aria-hidden="true"><use href="#desk-right"></use></svg>
+</button>

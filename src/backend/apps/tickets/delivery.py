@@ -55,11 +55,25 @@ def discord_payload(payload, files):
     return b''.join(parts), f'multipart/form-data; boundary={boundary}'
 
 
+def reply_credentials(source):
+    return json.loads(os.getenv('TASK3_REPLY_CONNECTIONS', '{}'))[
+        str(source['company_id'])][source['source_kind']][source['connection_id']]
+
+
+def gmail_access_token(credentials):
+    return post(
+        'https://oauth2.googleapis.com/token',
+        urlencode({'grant_type': 'refresh_token', 'client_id': credentials['client_id'],
+                   'client_secret': credentials['client_secret'],
+                   'refresh_token': credentials['refresh_token']}).encode(),
+        'application/x-www-form-urlencoded',
+    )['access_token']
+
+
 def send_reply(source, body, *, files=()):
     kind = source['source_kind']
     try:
-        credentials = json.loads(os.getenv('TASK3_REPLY_CONNECTIONS', '{}'))[
-            str(source['company_id'])][kind][source['connection_id']]
+        credentials = reply_credentials(source)
         if kind == 'gmail':
             mailbox = source['connection_id']
             address = source['reply_address']
@@ -77,13 +91,7 @@ def send_reply(source, body, *, files=()):
             for file in files:
                 maintype, subtype = file["content_type"].split("/", 1)
                 message.add_attachment(file["content"], maintype, subtype, filename=file["filename"])
-            token = post(
-                'https://oauth2.googleapis.com/token',
-                urlencode({'grant_type': 'refresh_token', 'client_id': credentials['client_id'],
-                           'client_secret': credentials['client_secret'],
-                           'refresh_token': credentials['refresh_token']}).encode(),
-                'application/x-www-form-urlencoded',
-            )['access_token']
+            token = gmail_access_token(credentials)
             url = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
             payload = {'threadId': source['source_conversation_id'],
                        'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}

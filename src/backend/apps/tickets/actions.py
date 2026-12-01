@@ -59,9 +59,13 @@ def complete_ticket(token, ticket_id):
         transaction.on_commit(lambda: refill_after_completion(ticket_id), robust=True)
 
 
-def assign(token, ticket_id, recipient):
+def assign(token, ticket_id, recipient=None):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
-        if ticket["inquiry_state"] in ("classifying", "review"):
+        if recipient is None:
+            recipient = actor["staff_user_id"]
+            if ticket["assignee_id"] not in (None, recipient):
+                raise DeskError(409, "TICKET_ALREADY_ASSIGNED", "다른 상담사에게 배정된 티켓입니다.")
+        elif ticket["inquiry_state"] in ("classifying", "review"):
             if recipient != actor["staff_user_id"] or ticket["assignee_id"] not in (None, recipient):
                 raise DeskError(403, "INQUIRY_SELF_ASSIGN_ONLY", "검토 중인 미배정 문의는 내게 할당할 수 있습니다.")
         elif not actor["is_company_admin"]:
