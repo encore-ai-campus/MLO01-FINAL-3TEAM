@@ -709,17 +709,22 @@ class TicketTests(unittest.TestCase):
         self.login()
         self.grant_conduct()
         ticket = self.tickets[1]
+        self.cur.execute("""INSERT INTO ticket_message(ticket_id,sender_type,message_type,body,created_at)
+                            VALUES (%s,'customer','inquiry',%s,now()) RETURNING ticket_message_id""",
+                         (ticket, "도착 예정일을 알 수 없어 배송 일정을 확인해 주실 수 있나요?"))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
         for kind, state in (("memo", None), ("reply", "failed"), ("reply", "sent")):
             self.cur.execute("""
                 INSERT INTO ticket_message(ticket_id,staff_user_id,sender_type,message_type,body,delivery_status,created_at)
                 VALUES (%s,%s,'staff',%s,%s,%s,now()) RETURNING ticket_message_id
             """, (ticket, self.employees[0], kind, "상담 기록 " + str(state), state))
             self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
-        model.return_value = {"title": "배송 요청", "background": [1], "request": [1], "progress": []}
+        model.return_value = {"topic": "", "summary": "배송 일정 확인을 문의했다.", "sources": [2]}
         response = self.client.post(reverse("tickets:summary", args=[ticket]), {"view": "handover"})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["progress"], "상담 기록 sent")
+        self.assertEqual(response.json()["text"], "배송 일정 확인을 문의했다.")
         evidence = str(model.call_args.args[1])
+        self.assertIn("상담 기록 sent", evidence)
         self.assertNotIn("상담 기록 failed", evidence)
         self.assertNotIn("상담 기록 None", evidence)
         self.assertEqual(self.client.post(reverse("tickets:summary", args=[self.tickets[-1]]),

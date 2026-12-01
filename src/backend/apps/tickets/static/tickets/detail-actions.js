@@ -68,6 +68,7 @@ if (summaryToggle) {
   const panel = document.querySelector('#ticket-summary-panel');
   const status = panel.querySelector('[role="status"]');
   const retry = panel.querySelector('button');
+  const coverage = panel.querySelector('[data-partial]');
   let pending = null;
 
   async function requestSummary() {
@@ -79,14 +80,13 @@ if (summaryToggle) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail?.message || '요약을 불러오지 못했습니다.');
-    return [data.partial ? '문의 일부를 바탕으로 요약' : '', data.text,
-      '발생 배경 · ' + data.background, '고객 요청 · ' + data.request, '이후 경과 · ' + data.progress]
-      .filter(Boolean).join('\n');
+    return data;
   }
 
   async function showSummary() {
     panel.hidden = !summaryToggle.checked;
     retry.hidden = true;
+    coverage.hidden = true;
     if (panel.hidden) {
       status.textContent = '';
       return;
@@ -95,8 +95,11 @@ if (summaryToggle) {
     if (pending) return;
     pending = requestSummary();
     try {
-      const text = await pending;
-      if (summaryToggle.checked) status.textContent = text;
+      const summary = await pending;
+      if (summaryToggle.checked) {
+        status.textContent = summary.text;
+        coverage.hidden = !summary.partial;
+      }
     } catch (error) {
       if (summaryToggle.checked) {
         status.textContent = error instanceof TypeError || error instanceof SyntaxError
@@ -112,6 +115,7 @@ if (summaryToggle) {
     summaryToggle.checked = false;
     panel.hidden = true;
     status.textContent = '';
+    coverage.hidden = true;
     retry.hidden = true;
   }
   resetSummary();
