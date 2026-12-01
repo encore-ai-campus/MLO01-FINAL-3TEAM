@@ -10,7 +10,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor, require_settings_admin
 from apps.skills.policy.scripts.answer import answer
-from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, DocumentError, parse_policy
+from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
 from . import repository
@@ -19,10 +19,13 @@ from . import repository
 class FileForm(forms.Form):
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
-    document = forms.FileField(label="규정 파일", widget=forms.FileInput(attrs={
-        "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE,
-        "aria-describedby": "policy-file-help policy-file-status",
-    }))
+    document = forms.FileField(
+        label="규정 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
+        widget=forms.FileInput(attrs={
+            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE,
+            "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
+        }),
+    )
 
 
 class UploadForm(FileForm):

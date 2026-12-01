@@ -28,6 +28,8 @@
 .policy-edit { align-self: end; }
 .policy-drop { border: 2px dashed var(--desk-line); border-radius: 8px; padding: 18px; margin: 12px 0; }
 .policy-drop label { font-weight: 600; cursor: pointer; }
+.policy-file-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.policy-file-choice input { max-width: 100%; }
 .policy-drop [role="status"]:empty { display: none; }
 .policy-drop [data-error] { color: #a52a28; }
 .policy-drop:focus-within, .policy-drop.is-dragging { border-color: var(--primary); background: var(--desk-soft); }

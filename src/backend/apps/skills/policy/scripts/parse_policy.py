@@ -8,28 +8,37 @@ from zlib import error as ZlibError
 
 from lxml.etree import XMLSyntaxError
 from openpyxl.utils.exceptions import CellCoordinatesException, IllegalCharacterError, InvalidFileException
+from pptx.exc import PythonPptxError
 
 from .document import MAX_FILE, DocumentError, checked_members
 from .parse_docx import parse_docx
+from .parse_excel import parse_excel
 from .parse_hwpx import parse_hwpx
-from .parse_xlsm import parse_xlsm
+from .parse_pptx import parse_pptx
 
-FORMATS = ("docx", "hwpx", "xlsm")
+FORMATS = ("docx", "hwpx", "xlsx", "xlsm", "pptx")
+UNSUPPORTED_FORMAT = "지원하지 않는 파일 형식입니다."
 
 
 def parse_policy(filename, content):
     fmt = Path(filename).suffix.lower().lstrip(".")
-    if fmt not in FORMATS or not content or len(content) > MAX_FILE:
-        raise DocumentError("8 MiB 이하의 DOCX, HWPX 또는 XLSM 파일 한 개를 선택해 주세요.")
+    if fmt not in FORMATS:
+        raise DocumentError(UNSUPPORTED_FORMAT)
+    if not content or len(content) > MAX_FILE:
+        raise DocumentError("내용이 있는 8 MiB 이하의 규정 파일을 선택해 주세요.")
     try:
         if fmt == "docx":
             return parse_docx(filename, content)
         with ZipFile(BytesIO(content)) as archive:
             checked_members(archive)
-            return parse_hwpx(archive) if fmt == "hwpx" else parse_xlsm(archive, content)
+            if fmt == "hwpx":
+                return parse_hwpx(archive)
+            if fmt == "pptx":
+                return parse_pptx(archive, content)
+            return parse_excel(archive, content, fmt)
     except DocumentError:
         raise
-    except (BadZipFile, StructError, ZlibError, XMLSyntaxError, ParseError, InvalidFileException, CellCoordinatesException,
-            IllegalCharacterError, ArithmeticError, LookupError,
+    except (BadZipFile, StructError, ZlibError, XMLSyntaxError, ParseError, InvalidFileException,
+            CellCoordinatesException, IllegalCharacterError, PythonPptxError, ArithmeticError, LookupError,
             TypeError, AttributeError, ValueError, RuntimeError, OSError, EOFError) as error:
         raise DocumentError(f"{fmt.upper()} 파일을 읽을 수 없습니다. 원본 편집기에서 해당 형식으로 다시 저장해 주세요.") from error

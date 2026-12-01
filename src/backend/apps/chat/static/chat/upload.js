@@ -6,10 +6,10 @@ if (dropZone) {
   const select = (files, dropped) => {
     const file = files[0];
     let error = '';
-    if (files.length !== 1) {
+    if (Array.from(files).some(item => !allowed.some(ext => item.name.toLowerCase().endsWith(ext)))) {
+      error = input.dataset.unsupported;
+    } else if (files.length !== 1) {
       error = '규정 파일 한 개를 선택해 주세요.';
-    } else if (!allowed.some(ext => file.name.toLowerCase().endsWith(ext))) {
-      error = 'DOCX, HWPX 또는 XLSM 파일을 선택해 주세요.';
     } else if (!file.size || file.size > Number(input.dataset.maxSize)) {
       error = '내용이 있는 8 MiB 이하의 파일을 선택해 주세요.';
     }
