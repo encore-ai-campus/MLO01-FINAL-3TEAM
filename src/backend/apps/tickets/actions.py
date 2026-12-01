@@ -50,7 +50,7 @@ def complete_ticket(token, ticket_id):
         """)
         repo.add_event(cursor, ticket_id, actor, "ticket_manually_completed",
                        from_status=ticket["status"], to_status="답변완료")
-        cursor.execute("UPDATE ticket SET status='답변완료',updated_at=now() WHERE ticket_id=%s", (ticket_id,))
+        cursor.execute("UPDATE ticket SET status='답변완료',recontact_pending_at=NULL,updated_at=now() WHERE ticket_id=%s", (ticket_id,))
         transaction.on_commit(lambda: refill_after_completion(ticket_id), robust=True)
 
 
@@ -255,7 +255,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
             INSERT INTO ticket_message
                 (ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,created_at,request_key,
                  reviewed_feature_snapshot_id,reply_source_event_id)
-            VALUES (%s,%s,%s,'staff',%s,%s,now(),%s,
+            VALUES (%s,%s,%s,'staff',%s,%s,clock_timestamp(),%s,
                     CASE WHEN %s THEN voc.ticket_feature_uuid(%s) END,%s) RETURNING {repo.MESSAGE_FIELDS}
         """, (ticket_id, actor["staff_user_id"], body, message_type, status, request_key,
               status == "sending", ticket_id, source and source["source_event_id"]))
@@ -278,8 +278,8 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
 
     # The unique active-delivery record survives timeouts and prevents an unsafe retry.
     with transaction.atomic(), connection.cursor() as cursor:
-        cursor.execute("SELECT status FROM ticket WHERE ticket_id=%s FOR UPDATE", (ticket_id,))
-        ticket_status = cursor.fetchone()[0]
+        cursor.execute("SELECT status,recontact_pending_at FROM ticket WHERE ticket_id=%s FOR UPDATE", (ticket_id,))
+        ticket_status, recontact_pending_at = cursor.fetchone()
         cursor.execute(f"""
             UPDATE ticket_message SET delivery_status=%s,provider_message_id=%s,
                 sent_at=coalesce(sent_at,%s)
@@ -295,11 +295,17 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                       AND coalesce(s.occurred_at,s.received_at)>%s
                 )
             """, (ticket_id, acknowledged_at))
-            has_newer_inquiry = cursor.fetchone()[0]
+            has_newer_inquiry = cursor.fetchone()[0] or (
+                recontact_pending_at is not None and recontact_pending_at > message["created_at"]
+            )
         if status == "sent" and not has_newer_inquiry and ticket_status != "답변완료":
             repo.add_event(cursor, ticket_id, actor, "ticket_reply_completed",
                            from_status=ticket_status, to_status="답변완료")
             ticket_status = "답변완료"
             transaction.on_commit(lambda: refill_after_completion(ticket_id), robust=True)
-        cursor.execute("UPDATE ticket SET status=%s,updated_at=now() WHERE ticket_id=%s", (ticket_status, ticket_id))
+        cursor.execute("""
+            UPDATE ticket SET status=%s,updated_at=now(),
+                recontact_pending_at=CASE WHEN %s THEN NULL ELSE recontact_pending_at END
+            WHERE ticket_id=%s
+        """, (ticket_status, status == "sent" and not has_newer_inquiry, ticket_id))
     return {"message": message, "ticket_status": ticket_status}

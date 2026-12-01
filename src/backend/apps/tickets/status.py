@@ -5,7 +5,20 @@ CLOSE_AT_SQL = """
         SELECT max(m.sent_at) + interval '72 hours'
         FROM ticket_message m
         WHERE m.ticket_id = t.ticket_id AND m.message_type = 'reply'
-          AND m.delivery_status = 'sent'
+          AND m.delivery_status = 'sent' AND m.linked_ticket_id IS NULL
     ) END
 """
 STATUS_SQL = f"CASE WHEN t.inquiry_state = 'linked' OR ({CLOSE_AT_SQL}) <= now() THEN '문의 종료' ELSE t.status END"
+
+PROCESSING_STATUSES = ("신규", "재문의", "답변완료", "해결")
+RESOLVED_AT_SQL = f"""
+    CASE WHEN t.inquiry_state = 'linked' THEN t.inquiry_decided_at ELSE ({CLOSE_AT_SQL}) END
+"""
+PROCESSING_STATUS_SQL = f"""
+    CASE
+        WHEN t.inquiry_state = 'linked' OR ({CLOSE_AT_SQL}) <= now() THEN '해결'
+        WHEN t.status = '답변완료' THEN '답변완료'
+        WHEN t.status = '미처리' AND t.recontact_pending_at IS NOT NULL THEN '재문의'
+        ELSE '신규'
+    END
+"""
