@@ -10,6 +10,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 
 from infra.channel_probe.providers import gmail_get
+from .discord_forms import DiscordForms, form_categories
 from .events import COMPANY, DISCORD_CHANNEL, GMAIL_LABEL, ROOT, make_event, status
 from .spool import CaptureStore, Checkpoint, Scope
 
@@ -57,6 +58,9 @@ async def run_discord():
     starting_position = str(discord.utils.time_snowflake(datetime.now(timezone.utc)))
     channel = None
     history_task = None
+    forms = None
+    if os.getenv("DISCORD_FORM_INTAKE") == "1":
+        forms = DiscordForms(client, store, channel_id, form_categories(os.getenv("DISCORD_FORM_CATEGORIES", "")))
 
     async def history():
         scope = Scope(COMPANY, "discord", str(channel.guild.id), str(channel_id))
@@ -97,7 +101,9 @@ async def run_discord():
             status("discord", "ready", channel_id=str(channel_id), history=bool(can_read))
             print(f"READY discord history={can_read}", flush=True)
             if history_task is None:
-                history_task = asyncio.create_task(history())
+                if forms:
+                    await forms.start(channel)
+                history_task = asyncio.create_task(forms.recover() if forms else history())
                 history_task.add_done_callback(history_done)
         except Exception as exc:
             if not fail.done():
@@ -113,7 +119,9 @@ async def run_discord():
             raw = frame if isinstance(frame, dict) else json.loads(frame)
             if raw.get("op") == 0 and raw.get("t") == "MESSAGE_CREATE":
                 msg = raw["d"]
-                if msg.get("guild_id") and msg.get("channel_id") == str(channel_id):
+                if forms:
+                    await forms.capture(msg, raw)
+                elif msg.get("guild_id") and msg.get("channel_id") == str(channel_id):
                     thread = msg.get("channel_type") in (10, 11, 12) or isinstance(channel, discord.Thread)
                     scope = Scope(COMPANY, "discord", str(msg["guild_id"]), str(channel_id))
                     event = discord_event(msg, raw, "discord_gateway", scope, thread, getattr(channel, "name", None))

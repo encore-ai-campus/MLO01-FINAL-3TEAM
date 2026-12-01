@@ -56,7 +56,7 @@ def reply_source(cursor, ticket_id, source_event=None):
         JOIN voc.ticket_source_connection route ON
             (route.source_company_id, route.source_channel_type, route.source_connection_id, route.source_channel_id,
              route.company_id, route.channel_id) =
-            (s.source_company_id, s.source_channel_type, s.source_connection_id, COALESCE(s.source_channel_id,''), t.company_id, t.channel_id)
+            (s.source_company_id, s.source_channel_type, s.source_connection_id, voc.source_intake_room(s.source_channel_id,b.context_json), t.company_id, t.channel_id)
         WHERE t.ticket_id=%s AND s.message_kind='customer_inquiry'
           AND (%s::uuid IS NULL OR s.event_id=%s)
         ORDER BY coalesce(s.occurred_at,s.received_at) DESC, s.received_at DESC, s.event_id DESC LIMIT 1
