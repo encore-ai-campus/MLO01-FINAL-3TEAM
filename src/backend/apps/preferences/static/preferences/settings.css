@@ -1,3 +1,4 @@
+/* Bump the settings.css version in preferences/base.html when the shared layout changes. */
 .settings-page { max-width: 1016px; }
 .settings-page .desk-heading { margin-bottom: 26px; }
 .settings-link-group { margin-block: 30px; }
