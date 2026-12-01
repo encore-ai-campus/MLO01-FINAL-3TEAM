@@ -1755,6 +1755,87 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual([item["name"] for item in result.json()["items"]], [expected])
 
+    def test_self_assignment_never_replaces_an_existing_owner(self):
+        self.login()
+        unassigned, assigned = self.tickets[:2]
+        assign_url = reverse("tickets:self-assign", args=[unassigned])
+        self.assertEqual(self.client.post(assign_url).status_code, 403)
+        self.grant_conduct()
+        self.assertEqual(self.client.get(assign_url).status_code, 405)
+        self.cur.execute("SELECT assignee_id,assigned_team_id,updated_at FROM ticket WHERE ticket_id=%s", (unassigned,))
+        before = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,updated_at=%s WHERE ticket_id=%s",
+                        (*before, unassigned))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s AND event_type_id=(
+                SELECT event_type_id FROM event_type WHERE code='ticket_manually_assigned'
+            )
+        """, (unassigned,))
+        self.assertEqual(self.client.post(assign_url, {"recipient_id": self.employees[1]}).status_code, 302)
+        self.assertEqual(self.client.post(assign_url).status_code, 302)
+        self.cur.execute("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", (unassigned,))
+        self.assertEqual(self.cur.fetchone()[0], self.employees[0])
+        self.login(company=2)
+        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned])).status_code, 403)
+        self.login()
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash,role)
+            SELECT company_id,'other-assignee@qa1.test','다른 상담사',password_hash,'agent'
+            FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
+        """, (self.employees[0],))
+        other = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (other,))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (other, assigned))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], assigned))
+        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned])).status_code, 409)
+
+    def test_similar_tickets_return_same_company_matches_in_preview(self):
+        self.login()
+        current, match, unrelated = self.tickets[:3]
+        foreign = self.tickets[-1]
+        identifiers = (current, match, unrelated, foreign)
+        self.cur.execute("SELECT title,ticket_id FROM ticket WHERE ticket_id IN (%s,%s,%s,%s)", identifiers)
+        for title, ticket in self.cur.fetchall():
+            self.addCleanup(self.cur.execute, "UPDATE ticket SET title=%s WHERE ticket_id=%s", (title, ticket))
+        self.cur.execute("SELECT body,ticket_message_id FROM ticket_message WHERE ticket_id=%s", (current,))
+        for body, message in self.cur.fetchall():
+            self.addCleanup(self.cur.execute, "UPDATE ticket_message SET body=%s WHERE ticket_message_id=%s", (body, message))
+        self.cur.execute("UPDATE ticket_message SET body='구독 환불 지연' WHERE ticket_id=%s AND sender_type='customer'", (current,))
+        for ticket, title in zip(identifiers, ("구독 환불 지연", "구독 환불 처리", "오배송", "구독 환불 지연 외부 고객사")):
+            self.cur.execute("UPDATE ticket SET title=%s WHERE ticket_id=%s", (title, ticket))
+        results = reverse("tickets:similar", args=[current])
+        response = self.client.get(results)
+        self.assertContainsHTML(response, 'data-result-count="1"')
+        self.assertContainsHTML(response, f'id="similar-preview-{match}"')
+        self.assertContainsHTML(response, "티켓으로 이동")
+        self.assertNotIn("티켓 연결", response.text)
+        self.assertNotIn(f'similar-preview-{foreign}', response.text)
+        self.assertEqual(self.client.get(reverse("tickets:similar", args=[foreign])).status_code, 404)
+        self.cur.execute("UPDATE ticket SET title='새어휘없음' WHERE ticket_id=%s", (current,))
+        self.cur.execute("UPDATE ticket_message SET body='새어휘없음' WHERE ticket_id=%s", (current,))
+        self.assertContainsHTML(self.client.get(results), 'data-result-count="0"')
+
+    def test_original_gmail_attachment_download_is_ticket_scoped(self):
+        self.login()
+        ticket, unrelated = self.tickets[:2]
+        self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        source = self.cur.fetchone()[0]
+        self.cur.execute("SELECT raw_payload_json::text FROM voc.bronze_message WHERE event_id=%s", (source,))
+        original = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s",
+                        (original, source))
+        attachment = '{"payload":{"parts":[{"filename":"receipt.pdf","mimeType":"application/pdf","body":{"data":"JVBERi0x","size":6}}]}}'
+        self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s", (attachment, source))
+        endpoint = reverse("tickets:original-attachment", args=[ticket, source, 0])
+        preview = self.client.get(endpoint, {"preview": "1"})
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.content, b"%PDF-1")
+        self.assertTrue(preview.headers["Content-Disposition"].startswith("inline"))
+        self.assertTrue(self.client.get(endpoint).headers["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(self.client.get(reverse("tickets:original-attachment", args=[unrelated, source, 0])).status_code, 404)
+        self.login(company=2)
+        self.assertEqual(self.client.get(endpoint).status_code, 404)
+
     def assign_unassigned_ticket(self, ticket):
         self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
         self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ticket,))

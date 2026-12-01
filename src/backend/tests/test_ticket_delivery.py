@@ -7,7 +7,8 @@ from http.client import IncompleteRead
 from unittest.mock import Mock, patch
 
 
-from apps.tickets import delivery
+from apps.tickets import delivery, original_attachments
+from config.http import DeskError
 
 
 class ChannelReplyTests(unittest.TestCase):
@@ -59,6 +60,30 @@ class ChannelReplyTests(unittest.TestCase):
             'allowed_mentions': {'parse': [], 'replied_user': False},
             'message_reference': {'message_id': '987654321', 'fail_if_not_exists': True},
         })
+
+    def test_discord_original_file_uses_fresh_cdn_url_on_the_original_thread(self):
+        source = {
+            "company_id": "company-a", "connection_id": "guild-a", "source_kind": "discord",
+            "source_channel_id": "123", "source_message_id": "456",
+            "event_id": "event", "received_at": None,
+            "raw_payload": json.dumps({"d": {"attachments": [
+                {"id": "789", "filename": "receipt.png", "content_type": "image/png", "size": 10},
+            ]}}),
+        }
+        file, = original_attachments.files(source)
+        self.assertTrue(file["preview"])
+        cdn_url = "https://cdn.discordapp.com/attachments/123/789/receipt.png"
+        fresh_message = json.dumps({"attachments": [{"id": "789", "url": cdn_url}]}).encode()
+        with patch.object(original_attachments, "get", side_effect=[fresh_message, b"image-data"]) as read:
+            self.assertEqual(original_attachments.content(source, file), b"image-data")
+        self.assertEqual(read.call_args_list[0].args, ("https://discord.com/api/v10/channels/123/messages/456", "Bot bot-placeholder"))
+        self.assertEqual(read.call_args_list[1].args, (cdn_url,))
+        invalid_url = json.dumps({"attachments": [{"id": "789", "url": "https://outside.example/attachments/789"}]}).encode()
+        with patch.object(original_attachments, "get", return_value=invalid_url) as read:
+            with self.assertRaises(DeskError) as result:
+                original_attachments.content(source, file)
+            self.assertEqual(result.exception.status, 502)
+            read.assert_called_once()
 
     def test_incomplete_provider_response_is_an_unknown_delivery(self):
         opener = Mock()

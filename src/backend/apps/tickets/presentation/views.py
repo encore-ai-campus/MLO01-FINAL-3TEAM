@@ -11,7 +11,7 @@ from apps.followup.presentation.forms import TicketFollowUpForm
 from apps.followup.presentation.page import page_url
 from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
-from .. import actions, recontact, services
+from .. import actions, original_attachments, recontact, services
 from . import action_forms
 from .forms import MemoForm, parse_query
 
@@ -154,6 +154,35 @@ def ticket_action(request, ticket_id, action, as_json=False):
     if action == "messages" and message[0] == "memo":
         params["memos"] = "1"
     return redirect(f"{url}?{params.urlencode()}" if params else url)
+
+
+@require_POST
+def self_assign(request, ticket_id):
+    actions.assign(session_token(request), ticket_id)
+    return redirect(reverse("tickets:detail", args=(ticket_id,), query=request.GET))
+
+
+@require_GET
+def similar_tickets(request, ticket_id):
+    with services.open_desk(session_token(request)) as desk:
+        matches = desk.similar_tickets(ticket_id)
+    response = render(request, "tickets/includes/similar_results.html", {"similar_items": matches})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@require_GET
+def original_attachment(request, ticket_id, event_id, index):
+    with services.open_desk(session_token(request)) as desk:
+        source, file = desk.original_attachment(ticket_id, event_id, index)
+    body = original_attachments.content(source, file)
+    preview = file["preview"] and request.GET.get("preview") == "1"
+    response = HttpResponse(body, content_type=file["content_type"] if preview else "application/octet-stream")
+    response.headers["Content-Disposition"] = content_disposition_header(not preview, file["filename"])
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_POST
