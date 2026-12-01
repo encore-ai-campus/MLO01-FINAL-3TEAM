@@ -1,11 +1,12 @@
 """Tenant-scoped policy draft, publication and counselor queries."""
 import hashlib
+from pathlib import Path
 
 from apps.skills.policy.keywords import keywords
 from config.database import fetch_rows
 
 VERSION = """
-    SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name,
+    SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
            v.effective_from, v.effective_to, v.published_at
     FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
 """
@@ -93,9 +94,10 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
         raise RevisionConflict
     cursor.execute("""
         INSERT INTO knowledge.document_version
-          (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING version_id
-    """, (company, document_id, next_no, start, filename, content, digest, actor["staff_user_id"]))
+          (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by,source_format)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING version_id
+    """, (company, document_id, next_no, start, filename, content, digest, actor["staff_user_id"],
+          Path(filename).suffix.lower()[1:]))
     version_id = cursor.fetchone()[0]
     cursor.executemany("""
         INSERT INTO knowledge.section(version_id, section_order, heading_path, body_text, source_locator, source_positions)

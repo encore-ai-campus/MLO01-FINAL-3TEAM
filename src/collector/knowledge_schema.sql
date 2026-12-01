@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS knowledge.document_version (
     FOREIGN KEY (company_id, uploaded_by) REFERENCES public.staff_user(company_id, staff_user_id),
     UNIQUE (document_id, version_no)
 );
+-- Existing revisions are all DOCX. Keep the original bytea across mixed-format revisions.
+ALTER TABLE knowledge.document_version ADD COLUMN IF NOT EXISTS source_format text NOT NULL DEFAULT 'docx'
+    CHECK (source_format IN ('docx', 'hwpx', 'xlsm'));
 -- Explicit revisions may intentionally reuse the original on the same effective date.
 ALTER TABLE knowledge.document_version DROP CONSTRAINT IF EXISTS document_version_document_id_file_sha256_effective_from_key;
 CREATE INDEX IF NOT EXISTS knowledge_published_dates ON knowledge.document_version

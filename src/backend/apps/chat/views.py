@@ -10,7 +10,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor, require_settings_admin
 from apps.skills.policy.scripts.answer import answer
-from apps.skills.policy.scripts.parse_docx import MAX_FILE, DocumentError, parse_docx
+from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
 from . import repository
@@ -19,7 +19,10 @@ from . import repository
 class FileForm(forms.Form):
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
-    document = forms.FileField(label="DOCX 파일", widget=forms.FileInput(attrs={"accept": ".docx"}))
+    document = forms.FileField(label="규정 파일", widget=forms.FileInput(attrs={
+        "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE,
+        "aria-describedby": "policy-file-help policy-file-status",
+    }))
 
 
 class UploadForm(FileForm):
@@ -74,10 +77,12 @@ def documents(request, document=None):
         fields = form.cleaned_data
         upload = fields["document"]
         try:
+            if len(request.FILES.getlist("document")) != 1:
+                raise DocumentError("규정 파일 한 개를 선택해 주세요.")
             if upload.size > MAX_FILE:
-                raise DocumentError("8 MiB 이하의 DOCX 문서를 선택해 주세요.")
+                raise DocumentError("8 MiB 이하의 규정 파일을 선택해 주세요.")
             content = upload.read()
-            sections = parse_docx(upload.name, content)
+            sections = parse_policy(upload.name, content)
         except DocumentError as error:
             form.add_error("document", str(error))
         else:

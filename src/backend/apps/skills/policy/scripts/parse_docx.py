@@ -8,17 +8,10 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
 from lxml.etree import XMLSyntaxError
+from .document import ARTICLE, HEADER, MAX_EXPANDED, MAX_FILE, DocumentError, checked_members, clause_column
 from .numbering import WordNumbering
 
-MAX_FILE = 8 * 1024 * 1024
-MAX_EXPANDED = 32 * 1024 * 1024
-ARTICLE = re.compile(r"^제\s*\d+\s*([편장절조])(?:의\s*\d+)?(?=$|[\s(（\[.:：·])")
 STYLE = re.compile(r"(?:Heading|제목)\s*(\d+)", re.I)
-HEADER = re.compile(r"(?:구분|유형|분류|구간|종류|항목|내용|대상|조건|사유|여부|기준|방식|기간|기한|금액|수수료|처리|처리 방법|절차|예외|비고)$")
-
-
-class DocumentError(ValueError):
-    pass
 
 
 def heading(paragraph, text):
@@ -34,13 +27,6 @@ def heading(paragraph, text):
         if level < 9:
             return level + 1
     return None
-
-
-CLAUSE_COLUMNS = {"조항", "조문", "조항명", "조항번호", "조문번호"}
-
-
-def clause_column(label):
-    return "".join(label.split()) in CLAUSE_COLUMNS
 
 
 def table_headers(row, cells):
@@ -124,11 +110,8 @@ def parse_docx(filename, content):
         raise DocumentError("8 MiB 이하의 DOCX 문서를 선택해 주세요.")
     try:
         with ZipFile(BytesIO(content)) as archive:
-            members = archive.infolist()
-            names = set(archive.namelist())
-            if (len(members) > 1500 or sum(m.file_size for m in members) > MAX_EXPANDED
-                    or len(names) != len(members) or "word/document.xml" not in names
-                    or any(n.lower().endswith("vbaproject.bin") for n in names)):
+            names = checked_members(archive)
+            if "word/document.xml" not in names or any(n.lower().endswith("vbaproject.bin") for n in names):
                 raise DocumentError("지원하는 DOCX 형식과 문서 크기를 확인해 주세요.")
         document = Document(BytesIO(content))
         if document.element.xpath(".//w:ins | .//w:del | .//w:txbxContent | .//w:footnoteReference | .//w:endnoteReference"):
