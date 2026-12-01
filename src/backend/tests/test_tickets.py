@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from tests.database import use_database
 from tests.test_counselor_skills import policy_file
-from tests.test_policy_formats import hwpx_file, xlsm_file
+from tests.test_policy_formats import excel_file, hwpx_file, pptx_file, xlsm_file
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -788,8 +788,12 @@ class TicketTests(unittest.TestCase):
         self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "형식 검증"})
         url = reverse("policy:documents")
         fields = {"title": "형식 검증용", "category": "형식 검증", "effective_from": "2024-01-01"}
-        for version, (fmt, make_file, locator) in enumerate([
-                ("hwpx", hwpx_file, "구역 1 · 문단 2"), ("xlsm", xlsm_file, "'상담 규정'!A2")], 1):
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("미지원.pdf", b"sample")})
+        self.assertEqual(bad.status_code, 422)
+        self.assertEqual(bad.context["form"].errors["document"], ["지원하지 않는 파일 형식입니다."])
+        formats = [("hwpx", hwpx_file, "구역 1 · 문단 2"), ("xlsm", xlsm_file, "'상담 규정'!A2"),
+                   ("xlsx", excel_file, "'상담 규정'!A2"), ("pptx", pptx_file, "슬라이드 1 · 도형 3 · 문단 1")]
+        for version, (fmt, make_file, locator) in enumerate(formats, 1):
             content = make_file()
             def submit(data):
                 return self.client.post(url, {**fields, "document": SimpleUploadedFile("상담." + fmt, data)})
@@ -809,8 +813,39 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(item["version_no"], version)
             result = self.client.post(reverse("policy:ask", args=[item["section_id"]]), {"question": "환불"}).json()
             self.assertEqual(result["quotes"][0]["location"], locator)
-            url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": 2}
-        self.assertEqual(model.call_count, 2)
+            url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": version + 1}
+        self.assertEqual(model.call_count, len(formats))
+
+    def test_policy_format_check_upgrades_an_existing_database(self):
+        schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
+        with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
+            # Recreate the CHECK installed by the DOCX/HWPX/XLSM release in this transaction.
+            cursor.execute("""
+                ALTER TABLE knowledge.document_version
+                    DROP CONSTRAINT document_version_supported_format,
+                    ADD CONSTRAINT document_version_source_format_check CHECK (source_format IN ('docx','hwpx','xlsm'))
+            """)
+            cursor.execute("INSERT INTO knowledge.document(company_id,title,category) "
+                           "SELECT company_id,'이전 규정','이행 검증' FROM staff_user WHERE staff_user_id=%s "
+                           "RETURNING company_id,document_id", (self.employees[0],))
+            company, document = cursor.fetchone()
+            insert = """INSERT INTO knowledge.document_version
+                        (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by,source_format)
+                        VALUES (%s,%s,%s,CURRENT_DATE,%s,%s,repeat('0',64),%s,%s)"""
+            def add(number, fmt):
+                cursor.execute(insert, (company, document, number, "규정." + fmt, b"previous original", self.employees[0], fmt))
+            add(1, "hwpx")
+            cursor.execute(schema)
+            cursor.execute(schema)
+            add(2, "xlsx")
+            add(3, "pptx")
+            cursor.execute("SELECT source_format,original_docx FROM knowledge.document_version "
+                           "WHERE document_id=%s ORDER BY version_no", (document,))
+            rows = cursor.fetchall()
+            self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx"])
+            self.assertEqual(bytes(rows[0][1]), b"previous original")
+            with self.assertRaises(psycopg2.errors.CheckViolation):
+                add(4, "pdf")
 
     def test_policy_category_revision_and_document_deletion(self):
         self.login()

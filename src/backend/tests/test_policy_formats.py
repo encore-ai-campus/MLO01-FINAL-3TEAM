@@ -4,9 +4,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree
 from openpyxl import Workbook
+from pptx import Presentation
+from pptx.util import Inches
 
 from apps.skills.policy.scripts.parse_policy import DocumentError, parse_policy
-from apps.skills.policy.scripts.parse_xlsm import MAIN
+from apps.skills.policy.scripts.parse_xlsm import MAIN, parse_xlsm
 
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 HS = "http://www.hancom.co.kr/hwpml/2011/section"
@@ -45,7 +47,7 @@ def cell(row, col, body, height=1, width=1):
             f'<hp:cellSpan colSpan="{width}" rowSpan="{height}"/></hp:tc>')
 
 
-def xlsm_file(book=None, cached=None):
+def excel_file(book=None, cached=None, *, macro_enabled=False):
     if book is None:
         book = Workbook()
         book.active.title = "상담 규정"
@@ -56,14 +58,30 @@ def xlsm_file(book=None, cached=None):
     with ZipFile(stream) as archive:
         parts = {name: archive.read(name) for name in archive.namelist()}
     types = etree.fromstring(parts["[Content_Types].xml"])
-    next(x for x in types if x.get("PartName") == "/xl/workbook.xml").set("ContentType", MAIN)
-    parts["[Content_Types].xml"] = etree.tostring(types)
+    if macro_enabled:
+        next(x for x in types if x.get("PartName") == "/xl/workbook.xml").set("ContentType", MAIN)
+        parts["[Content_Types].xml"] = etree.tostring(types)
     if cached:
         sheet = etree.fromstring(parts["xl/worksheets/sheet1.xml"])
         for address, value in cached.items():
             sheet.find(f".//{{*}}c[@r='{address}']/{{*}}v").text = value
         parts["xl/worksheets/sheet1.xml"] = etree.tostring(sheet)
     return packed(parts)
+
+
+def xlsm_file(book=None, cached=None):
+    return excel_file(book, cached, macro_enabled=True)
+
+
+def pptx_file(deck=None):
+    if deck is None:
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[5])
+        slide.shapes.title.text = "제1조 환불"
+        slide.shapes.add_textbox(Inches(1), Inches(2), Inches(6), Inches(1)).text = "환불은 결제 내역 확인 후 처리한다."
+    stream = BytesIO()
+    deck.save(stream)
+    return stream.getvalue()
 
 
 class PolicyFormatTests(TestCase):
@@ -113,6 +131,86 @@ class PolicyFormatTests(TestCase):
         self.assertIn("'환불''규정'!A3:C3 (병합 B2)", refund["positions"])
         self.assertNotIn("지급 중단", refund["body"])
         self.assertTrue(sections[-1]["heading"].endswith("제2조 예외"))
+
+    def test_xlsx_preserves_xlsm_results_and_rejects_mislabeled_packages(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["제1조 환불"])
+        sheet.merge_cells("A1:C1")
+        sheet.append(["처리", "기한", "금액"])
+        sheet.append(["환불", "7일", "=30000/10"])
+        sheet["C3"].number_format = '#,##0"원"'
+        xlsx = excel_file(book, {"C3": "3000"})
+        xlsm = xlsm_file(book, {"C3": "3000"})
+        result = parse_policy("규정.XLSX", xlsx)
+        self.assertEqual(result, parse_policy("규정.xlsm", xlsm))
+        with ZipFile(BytesIO(xlsm)) as archive:
+            self.assertEqual(result, parse_xlsm(archive, xlsm))
+        self.assertIn("금액 · 3,000원", result[0]["body"])
+        with self.assertRaisesRegex(DocumentError, "C3"):
+            parse_policy("규정.xlsx", excel_file(book))
+        for name, data in [("규정.xlsm", xlsx), ("규정.xlsx", xlsm), ("규정.pptx", xlsx), ("규정.xlsx", pptx_file())]:
+            with self.subTest(name=name), self.assertRaises(DocumentError):
+                parse_policy(name, data)
+        for name, data, macro in [("규정.xlsx", xlsx, "xl/vbaProject.bin"), ("규정.pptx", pptx_file(), "ppt/vbaProject.bin")]:
+            with ZipFile(BytesIO(data)) as archive:
+                parts = {key: archive.read(key) for key in archive.namelist()}
+            with self.subTest(name=name), self.assertRaisesRegex(DocumentError, "매크로"):
+                parse_policy(name, packed({**parts, macro: b"placeholder"}))
+
+    def test_pptx_slide_order_groups_tables_and_hidden_content(self):
+        deck = Presentation()
+        last = deck.slides.add_slide(deck.slide_layouts[5])
+        last.shapes.title.text = "제2조 배송"
+        first = deck.slides.add_slide(deck.slide_layouts[5])
+        first.shapes.title.text = "제1조 환불"
+        # This text is inserted first (lower z-order) but appears below the table.
+        first.shapes.add_textbox(0, Inches(5), Inches(5), Inches(1)).text = "다만, 장애 환불은 별도 심사한다."
+        group = first.shapes.add_group_shape().shapes.add_group_shape()
+        group.shapes.add_textbox(0, Inches(1), Inches(5), Inches(1)).text = "이용권 조건"
+        table = first.shapes.add_table(4, 3, 0, Inches(2), Inches(6), Inches(2)).table
+        rows = [("대상", "처리", "금액"), ("미사용", "승인", "3,000원"), ("", "보류", "5,000원"), ("결합 상품", "", "별도 심사")]
+        for row, values in enumerate(rows):
+            for col, value in enumerate(values):
+                table.cell(row, col).text = value
+        table.cell(1, 0).merge(table.cell(2, 0))
+        table.cell(3, 0).merge(table.cell(3, 1))
+        hidden_group = first.shapes.add_group_shape()
+        hidden_group.shapes.add_textbox(0, 0, Inches(2), Inches(1)).text = "비공개 도형"
+        hidden_group.element.xpath("./*/p:cNvPr")[0].set("hidden", "1")
+        first.notes_slide.notes_text_frame.text = "발표자 전용 메모"
+        hidden_slide = deck.slides.add_slide(deck.slide_layouts[5])
+        hidden_slide.shapes.title.text = "비공개 초안"
+        hidden_slide.element.set("show", "0")
+        # The physical file named slide1.xml is last in the actual presentation.
+        ids = deck.slides._sldIdLst
+        ids.append(ids[0])
+        refund, delivery = parse_policy("규정.PPTX", pptx_file(deck))
+        self.assertEqual([refund["heading"], delivery["heading"]], ["제1조 환불", "제2조 배송"])
+        self.assertEqual(delivery["positions"], ["슬라이드 3 · 제목"])
+        lines = list(zip(refund["positions"], refund["body"].splitlines(), strict=True))
+        self.assertRegex(lines[1][0], r"슬라이드 1 · 그룹 \d+ · 그룹 \d+ · 도형 \d+ · 문단 1")
+        self.assertEqual(lines[1][1], "이용권 조건")
+        self.assertIn(("슬라이드 1 · 표 1 · 2행 · 1~3열", "대상 · 미사용 | 처리 · 승인 | 금액 · 3,000원"), lines)
+        self.assertIn(("슬라이드 1 · 표 1 · 3행 · 1~3열 (병합 2행 1열)", "대상 · 미사용 | 처리 · 보류 | 금액 · 5,000원"), lines)
+        self.assertEqual(refund["body"].count("결합 상품"), 1)
+        self.assertTrue(refund["body"].endswith("다만, 장애 환불은 별도 심사한다."))
+        self.assertNotRegex(str([refund, delivery]), "비공개|발표자 전용")
+
+    def test_pptx_table_clause_column_and_empty_slides(self):
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        with self.assertRaisesRegex(DocumentError, "추출할 본문"):
+            parse_policy("빈.pptx", pptx_file(deck))
+        table = slide.shapes.add_table(3, 2, 0, 0, Inches(6), Inches(2)).table
+        for row, (clause, rule) in enumerate([("조항", "내용"), ("제1조 결제", "승인번호 확인"), ("제2조 환불", "결제 취소")]):
+            table.cell(row, 0).text = clause
+            table.cell(row, 1).text = rule
+        sections = parse_policy("표.pptx", pptx_file(deck))
+        self.assertEqual(len(sections), 2)
+        self.assertTrue(sections[0]["heading"].endswith("제1조 결제"))
+        self.assertEqual(sections[-1]["heading"], "슬라이드 1 › 제2조 환불")
+        self.assertNotIn("결제 취소", sections[0]["body"])
 
     def test_unusable_visible_formulas_stop_import_at_the_cell(self):
         for value in ("=1+2", "#DIV/0!"):
