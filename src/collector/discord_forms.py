@@ -49,12 +49,15 @@ class Inquiry(discord.ui.Modal, title="문의 접수"):
 
 
 class DiscordForms:
-    def __init__(self, client, store, parent_id, categories):
+    def __init__(self, client, store, parent_id, categories, *, command_name="문의접수"):
         self.client = client
         self.store = store
         self.parent_id = parent_id
         self.categories = categories
         self.category_ids = {value for _, value in categories}
+        self.command_name = command_name
+        self.tree = None
+        self.command = None
         self.parent = None
         self.guild_id = None
         self.threads = {}
@@ -66,16 +69,21 @@ class DiscordForms:
         self.guild_id = str(channel.guild.id)
         rows = await asyncio.to_thread(self.store.discord_form_threads, COMPANY, self.guild_id, str(self.parent_id))
         self.threads = {room: (root, owner, category) for room, root, owner, category in rows}
-        tree = app_commands.CommandTree(self.client)
+        if self.tree is None:
+            self.tree = app_commands.CommandTree(self.client)
 
-        @tree.command(name="문의접수", description="문의 양식을 열어 새 티켓을 접수합니다.", guild=channel.guild)
-        async def open_form(interaction: discord.Interaction):
-            if not self.allowed(interaction):
-                await interaction.response.send_message("문의접수 채널에서 실행해 주세요.", ephemeral=True)
-                return
-            await interaction.response.send_modal(Inquiry(self))
+            @self.tree.command(name=self.command_name, description="문의 양식을 열어 새 티켓을 접수합니다.", guild=channel.guild)
+            async def open_form(interaction: discord.Interaction):
+                if not self.allowed(interaction):
+                    await interaction.response.send_message("문의 접수 채널에서 실행해 주세요.", ephemeral=True)
+                    return
+                await interaction.response.send_modal(Inquiry(self))
 
-        await tree.sync(guild=channel.guild)
+            self.command = open_form
+        # The team bot can have other guild commands. Update just this command.
+        await self.client.http.upsert_guild_command(
+            self.client.application_id, channel.guild.id, self.command.to_dict(self.tree)
+        )
 
     def allowed(self, interaction):
         return interaction.guild_id == self.parent.guild.id and interaction.channel_id == self.parent_id

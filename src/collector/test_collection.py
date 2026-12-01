@@ -13,7 +13,9 @@ from unittest.mock import Mock, patch
 
 from collector import pipeline, sources
 from collector.discord_forms import Inquiry
-from collector.events import COMPANY, archive_path, atomic_json, make_event
+from collector.events import (
+    COMPANY, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, archive_path, atomic_json, make_event,
+)
 from collector.spool import CaptureStore, Checkpoint, Scope
 
 
@@ -65,6 +67,31 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(event["context"]["form_category_id"], shipping)
         self.assertIsNone(service.followup(message, message, "discord_history", "12"))
         self.assertIsNone(service.followup(dict(message, author={"id": "2099"}), message, "discord_history", "11"))
+
+    def test_team_form_scope_and_category_resolution(self):
+        parent = int(TEAM_DISCORD_CHANNEL)
+        guild = int(TEAM_DISCORD_GUILD)
+        form = sources.DiscordForms(None, self.store, parent, [("배송", "배송"), ("결제", "결제")],
+                                    command_name="문의하기")
+        form.parent = Mock()
+        form.parent.guild.id = guild
+        self.assertTrue(form.allowed(Mock(guild_id=guild, channel_id=parent)))
+        self.assertFalse(form.allowed(Mock(guild_id=guild, channel_id=parent + 1)))
+        self.assertFalse(form.allowed(Mock(guild_id=guild + 1, channel_id=parent)))
+        cn = Mock()
+        for label, ident in (("배송", "11111111-1111-4111-8111-111111111111"),
+                             ("결제", "22222222-2222-4222-8222-222222222222")):
+            form_event = make_event("discord", TEAM_DISCORD_GUILD, "100", "discord_history", {},
+                                    form_parent=TEAM_DISCORD_CHANNEL, form_category_id=label)
+            cn.execute.return_value.fetchall.return_value = [{"identifier": ident}]
+            self.assertEqual(pipeline.resolve_team_form_category(cn, form_event)["form_category_id"], ident)
+            self.assertEqual(cn.execute.call_args.args[1], (COMPANY, TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL, label))
+            cn.execute.return_value.fetchall.return_value = [{"identifier": ident}, {"identifier": ident}]
+            self.assertEqual(pipeline.resolve_team_form_category(cn, form_event)["form_category_id"], label)
+        cn.reset_mock()
+        normal_event = self.discord_event(101)
+        self.assertEqual(pipeline.resolve_team_form_category(cn, normal_event), normal_event["context"])
+        cn.execute.assert_not_called()
 
     def test_concurrent_receipt_and_publish_ack_crash(self):
         event = self.discord_event(1001)

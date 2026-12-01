@@ -11,7 +11,10 @@ from google.oauth2.credentials import Credentials
 
 from infra.channel_probe.providers import gmail_get
 from .discord_forms import DiscordForms, form_categories
-from .events import COMPANY, DISCORD_CHANNEL, GMAIL_LABEL, ROOT, make_event, status
+from .events import (
+    COMPANY, DISCORD_CHANNEL, GMAIL_LABEL, ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD,
+    TEAM_FORM_CATEGORIES, make_event, status,
+)
 from .spool import CaptureStore, Checkpoint, Scope
 
 
@@ -58,9 +61,23 @@ async def run_discord():
     starting_position = str(discord.utils.time_snowflake(datetime.now(timezone.utc)))
     channel = None
     history_task = None
+    form_task = None
     forms = None
-    if os.getenv("DISCORD_FORM_INTAKE") == "1":
-        forms = DiscordForms(client, store, channel_id, form_categories(os.getenv("DISCORD_FORM_CATEGORIES", "")))
+    form_only = os.getenv("DISCORD_FORM_INTAKE") == "1"
+
+    async def run_forms():
+        while True:
+            try:
+                await forms.start(channel)
+                break
+            except discord.HTTPException as exc:
+                print(f"Discord form registration retry: HTTP {exc.status}", flush=True)
+                await asyncio.sleep(30)
+        await forms.recover()
+
+    def form_done(task):
+        if not task.cancelled() and task.exception():
+            print(f"Discord form processing stopped: {type(task.exception()).__name__}", flush=True)
 
     async def history():
         scope = Scope(COMPANY, "discord", str(channel.guild.id), str(channel_id))
@@ -92,7 +109,7 @@ async def run_discord():
 
     @client.event
     async def on_ready():
-        nonlocal channel, history_task
+        nonlocal channel, history_task, form_task, forms, form_only
         try:
             channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
             if not isinstance(channel, (discord.TextChannel, discord.Thread)) or not channel.permissions_for(channel.guild.me).view_channel:
@@ -100,11 +117,21 @@ async def run_discord():
             can_read = channel.permissions_for(channel.guild.me).read_message_history
             status("discord", "ready", channel_id=str(channel_id), history=bool(can_read))
             print(f"READY discord history={can_read}", flush=True)
-            if history_task is None:
-                if forms:
-                    await forms.start(channel)
-                history_task = asyncio.create_task(forms.recover() if forms else history())
-                history_task.add_done_callback(history_done)
+            if history_task is None and form_task is None:
+                team_channel = isinstance(channel, discord.TextChannel) and (
+                    str(channel.guild.id), str(channel_id)
+                ) == (TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL)
+                form_only = form_only and not team_channel
+                if not form_only:
+                    history_task = asyncio.create_task(history())
+                    history_task.add_done_callback(history_done)
+                if team_channel or form_only:
+                    categories = ([(label, label) for label in TEAM_FORM_CATEGORIES] if team_channel else
+                                  form_categories(os.getenv("DISCORD_FORM_CATEGORIES", "")))
+                    forms = DiscordForms(client, store, channel_id, categories,
+                                         command_name="문의하기" if team_channel else "문의접수")
+                    form_task = asyncio.create_task(run_forms())
+                    form_task.add_done_callback(history_done if form_only else form_done)
         except Exception as exc:
             if not fail.done():
                 fail.set_exception(exc)
@@ -121,7 +148,7 @@ async def run_discord():
                 msg = raw["d"]
                 if forms:
                     await forms.capture(msg, raw)
-                elif msg.get("guild_id") and msg.get("channel_id") == str(channel_id):
+                if not form_only and msg.get("guild_id") and msg.get("channel_id") == str(channel_id):
                     thread = msg.get("channel_type") in (10, 11, 12) or isinstance(channel, discord.Thread)
                     scope = Scope(COMPANY, "discord", str(msg["guild_id"]), str(channel_id))
                     event = discord_event(msg, raw, "discord_gateway", scope, thread, getattr(channel, "name", None))
@@ -138,9 +165,10 @@ async def run_discord():
             for task in done:
                 task.result()
         finally:
-            if history_task:
-                history_task.cancel()
-                await asyncio.gather(history_task, return_exceptions=True)
+            active_tasks = [task for task in (history_task, form_task) if task is not None]
+            for task in active_tasks:
+                task.cancel()
+            await asyncio.gather(*active_tasks, return_exceptions=True)
             await client.close()
             connection.cancel()
             await asyncio.gather(connection, return_exceptions=True)
