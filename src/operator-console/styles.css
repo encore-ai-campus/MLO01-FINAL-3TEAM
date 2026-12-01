@@ -62,6 +62,7 @@ button:disabled { cursor: default; opacity: .55; }
 .nav-count { position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 3px; border: 1px solid var(--paper); border-radius: 8px; background: #9d3f36; color: var(--paper); font-size: 10px; text-align: center; font-weight: 700; }
 .nav-count:empty { display: none; }
 .account { gap: 7px; padding-left: 12px; border-left: 1px solid var(--line); white-space: nowrap; }
+.logout-form .button { min-height: 34px; white-space: nowrap; }
 .avatar { display: grid; position: relative; place-items: center; width: 29px; height: 29px; border-radius: 50%; background: var(--soft); font-weight: 700; }
 .avatar::after { position: absolute; content: ""; right: -1px; bottom: 0; width: 9px; height: 9px; background: #587c64; border: 2px solid var(--paper); border-radius: 50%; }
 .sidebar {
@@ -204,6 +205,8 @@ dialog .definition, dialog .fields { margin-top: 15px; }
   .identity { gap: 5px; }
   .account { padding-left: 5px; }
   .account strong { display: none; }
+  .logout-form .button { padding-inline: 8px; font-size: 12px; }
+  .identity:has(.logout-form) .demo { display: none; }
   .sidebar { position: static; height: auto; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
   .sidebar nav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   .sidebar nav a { min-height: 38px; font-size: 13px; gap: 8px; padding-inline: 8px; }
@@ -220,5 +223,5 @@ dialog .definition, dialog .fields { margin-top: 15px; }
   .fields.two { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 365px) {
-  .identity .demo { display: none; }
+  .identity .demo, .identity:has(.logout-form) .account { display: none; }
 }

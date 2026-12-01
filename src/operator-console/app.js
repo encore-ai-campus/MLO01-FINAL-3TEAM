@@ -564,6 +564,7 @@ document.addEventListener('change', event => {
 
 document.addEventListener('submit', event => {
   const form = event.target;
+  if (!form.matches('#confirm-form, #incident-form, #customer-form')) return;
   event.preventDefault();
   const error = form.querySelector('.app-error');
   error.textContent = '';
