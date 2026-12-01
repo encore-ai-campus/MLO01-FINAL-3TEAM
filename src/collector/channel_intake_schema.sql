@@ -16,7 +16,7 @@ LANGUAGE sql VOLATILE AS $$
     FROM voc.silver_message s
     JOIN voc.bronze_message b ON b.event_id=s.event_id
     JOIN voc.ticket_source_connection r ON (r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id)
-        =(s.source_company_id,s.source_channel_type,s.source_connection_id,coalesce(s.source_channel_id,''))
+        =(s.source_company_id,s.source_channel_type,s.source_connection_id,voc.source_intake_room(s.source_channel_id,b.context_json))
     WHERE s.event_id=source_event AND s.schema_version=4 AND s.message_kind='unknown'
       AND nullif(btrim(s.sender_ref),'') IS NOT NULL
       AND b.received_at >= r.auto_customer_start_at
@@ -48,8 +48,8 @@ BEGIN
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('source_channel_type-intake:' || NEW.source_company_id, 0));
     PERFORM voc.confirm_channel_intake(s.event_id)
-    FROM voc.silver_message s
-    WHERE (s.source_company_id,s.source_channel_type,s.source_connection_id,coalesce(s.source_channel_id,''))
+    FROM voc.silver_message s JOIN voc.bronze_message b USING(event_id)
+    WHERE (s.source_company_id,s.source_channel_type,s.source_connection_id,voc.source_intake_room(s.source_channel_id,b.context_json))
          =(NEW.source_company_id,NEW.source_channel_type,NEW.source_connection_id,NEW.source_channel_id)
       AND s.schema_version=4 AND s.message_kind='unknown' AND s.received_at >= NEW.auto_customer_start_at;
     RETURN NEW;

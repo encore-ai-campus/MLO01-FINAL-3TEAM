@@ -148,7 +148,10 @@ public class NormalizeMessage extends ScalarFunction {
         optional(out, "sender_display_name", name);
         boolean automated = author.path("bot").asBoolean() || author.path("system").asBoolean()
             || !text(message, "webhook_id").isBlank() || (type != 0 && type != 19);
-        out.put("message_kind", automated ? "other" : verifiedKind);
+        boolean formStarter = thread && id.equals(context.path("form_root").textValue())
+            && context.path("form_requester").isTextual() && context.path("form_category_id").isTextual()
+            && author.path("bot").asBoolean(false);
+        out.put("message_kind", automated && !formStarter ? "other" : verifiedKind);
         out.putNull("title");
         out.put("body_text", text(message, "content").strip());
         occurredAt(out, message, "timestamp", false);

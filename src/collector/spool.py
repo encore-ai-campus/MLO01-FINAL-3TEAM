@@ -43,6 +43,12 @@ class CaptureStore:
                     position TEXT NOT NULL, phase TEXT NOT NULL,
                     PRIMARY KEY(company_id,channel,connection_id,scope_id)
                 ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS discord_form_intake (
+                    company_id TEXT NOT NULL, guild_id TEXT NOT NULL, parent_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL, root_message_id TEXT NOT NULL, requester_id TEXT NOT NULL,
+                    category_id TEXT NOT NULL,
+                    PRIMARY KEY(company_id,guild_id,parent_id,thread_id)
+                ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS capture_issue (
                     company_id TEXT, channel TEXT, connection_id TEXT, scope_id TEXT,
                     reason TEXT, reference TEXT, recorded_at TEXT NOT NULL,
@@ -94,6 +100,19 @@ class CaptureStore:
     def stage(self, event):
         with self.connect() as db:
             return self._insert(db, event)
+
+    def stage_discord_form(self, event, parent_id, thread_id, requester_id, category_id):
+        with self.connect() as db:
+            db.execute("INSERT INTO discord_form_intake VALUES (?,?,?,?,?,?,?)",
+                       (event["company_id"], event["connection_id"], parent_id, thread_id,
+                        event["source_message_id"], requester_id, category_id))
+            self._insert(db, event)
+
+    def discord_form_threads(self, company, guild_id, parent_id):
+        with self.connect() as db:
+            return db.execute("""SELECT thread_id,root_message_id,requester_id,category_id FROM discord_form_intake
+                                 WHERE company_id=? AND guild_id=? AND parent_id=?""",
+                              (company, guild_id, parent_id)).fetchall()
 
     def contains(self, ident):
         with self.connect() as db:

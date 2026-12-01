@@ -1,4 +1,5 @@
 """Offline regressions for durable handoff, provider recovery and collection scope."""
+import asyncio
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from collector import pipeline, sources
+from collector.discord_forms import Inquiry
 from collector.events import COMPANY, archive_path, atomic_json, make_event
 from collector.spool import CaptureStore, Checkpoint, Scope
 
@@ -31,6 +33,38 @@ class CollectionTests(unittest.TestCase):
     def discord_event(self, ident):
         raw = {"op": 0, "t": "MESSAGE_CREATE", "d": self.message(ident)}
         return sources.discord_event(raw["d"], raw, "discord_gateway", self.scope, False)
+
+    def test_form_category_configuration_and_followup_scope(self):
+        shipping = "11111111-1111-4111-8111-111111111111"
+        payment = "22222222-2222-4222-8222-222222222222"
+        options = sources.form_categories(json.dumps({"배송": shipping, "결제": payment}))
+        self.assertEqual(options, [("배송", shipping), ("결제", payment)])
+        for raw in ("", "[]", '{"배송":"배송"}', json.dumps({"배송": shipping, "결제": shipping})):
+            with self.assertRaises(ValueError):
+                sources.form_categories(raw)
+        form = make_event("discord", "3003", "1001", "discord_history", self.message(1001))
+        self.store.stage_discord_form(form, "10", "11", "2002", shipping)
+        self.assertEqual(self.store.discord_form_threads(COMPANY, "3003", "10"), [("11", "1001", "2002", shipping)])
+        self.assertEqual(self.store.discord_form_threads(COMPANY, "3004", "10"), [])
+        service = sources.DiscordForms(None, self.store, 10, options)
+
+        async def inspect_modal():
+            modal = Inquiry(service)
+            self.assertEqual([item.text for item in modal.children], ["문의 유형", "제목", "문의 내용"])
+            self.assertEqual([(item.label, item.value) for item in modal.category.options], options)
+            self.assertTrue(all(item.required for item in (modal.category, modal.subject, modal.details)))
+            self.assertEqual((modal.category.min_values, modal.category.max_values), (1, 1))
+
+        asyncio.run(inspect_modal())
+        service.parent = Mock()
+        service.parent.name = "문의접수"
+        service.guild_id = "3003"
+        service.threads = {"11": ("1001", "2002", shipping)}
+        message = self.message(1002)
+        event = service.followup(message, message, "discord_history", "11")
+        self.assertEqual(event["context"]["form_category_id"], shipping)
+        self.assertIsNone(service.followup(message, message, "discord_history", "12"))
+        self.assertIsNone(service.followup(dict(message, author={"id": "2099"}), message, "discord_history", "11"))
 
     def test_concurrent_receipt_and_publish_ack_crash(self):
         event = self.discord_event(1001)

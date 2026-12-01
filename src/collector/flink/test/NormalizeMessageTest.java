@@ -104,6 +104,14 @@ public class NormalizeMessageTest {
         var gateway = event.put("origin", "discord_gateway").putObject("raw").put("op", 0).put("t","MESSAGE_CREATE");
         gateway.set("d", raw);
         field(accepted(event), "body_text", "text");
+        context.put("is_thread", true).put("form_root", "00Ab").put("form_requester", "003")
+            .put("form_category_id", "11111111-1111-4111-8111-111111111111");
+        event.remove("verified_message_kind");
+        field(accepted(event), "message_kind", "unknown");
+        event.put("verified_message_kind", "customer_inquiry");
+        field(accepted(event), "message_kind", "customer_inquiry");
+        context.remove("form_category_id");
+        field(accepted(event), "message_kind", "other");
     }
 
     private static void gmail() throws Exception {

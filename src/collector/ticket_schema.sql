@@ -281,6 +281,16 @@ LANGUAGE sql IMMUTABLE AS $$
         CASE WHEN nullif(btrim(subject),'') IS NULL THEN 40 ELSE 50 END)), ''), '문의')
 $$;
 
+CREATE OR REPLACE FUNCTION voc.source_intake_room(room text, capture jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN capture->'is_thread' = 'true'::jsonb
+                     AND capture->>'channel_id' = room
+                     AND capture->>'form_root' ~ '^[0-9]{1,20}$'
+                     AND capture->>'form_parent' ~ '^[0-9]{1,20}$'
+                     AND capture->>'form_requester' ~ '^[0-9]{1,20}$'
+                THEN capture->>'form_parent' ELSE coalesce(room,'') END
+$$;
+
 CREATE OR REPLACE FUNCTION voc.project_ticket(source_id uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     s voc.silver_message%ROWTYPE;
@@ -290,6 +300,9 @@ DECLARE
     projected_customer_id uuid;
     external_id text;
     issue text;
+    capture jsonb;
+    intake_room text;
+    form_category uuid;
 BEGIN
     SELECT * INTO STRICT s FROM voc.silver_message WHERE event_id=source_id AND schema_version=4;
     -- A route can be registered concurrently with the arrival of its first message.
@@ -302,15 +315,25 @@ BEGIN
         DELETE FROM voc.ticket_analysis_outbox WHERE event_id=source_id AND published_at IS NULL;
         RETURN;
     END IF;
+    SELECT context_json INTO STRICT capture FROM voc.bronze_message WHERE event_id=source_id;
+    intake_room := voc.source_intake_room(s.source_channel_id,capture);
     SELECT ticket_id,company_id INTO projected_ticket_id,owner_id FROM public.ticket WHERE source_event_id=source_id;
     IF projected_ticket_id IS NULL THEN
         SELECT c.company_id, c.domain_id, r.channel_id INTO destination
         FROM voc.ticket_source_connection r JOIN public.company c USING(company_id)
         WHERE (r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id) =
-              (s.source_company_id,s.source_channel_type,s.source_connection_id,coalesce(s.source_channel_id,''));
+              (s.source_company_id,s.source_channel_type,s.source_connection_id,intake_room);
         issue := CASE WHEN NOT FOUND THEN 'unregistered_source'
                       WHEN destination.domain_id IS NULL THEN 'missing_company_domain'
                       WHEN nullif(btrim(s.sender_ref),'') IS NULL THEN 'missing_sender' END;
+        IF issue IS NULL AND s.source_channel_type='discord' AND intake_room <> s.source_channel_id THEN
+            SELECT c.category_id INTO form_category FROM public.category c
+            WHERE c.domain_id=destination.domain_id AND c.category_id::text=capture->>'form_category_id'
+              AND s.sender_ref=capture->>'form_requester';
+            IF NOT FOUND THEN
+                issue := 'invalid_discord_form_category';
+            END IF;
+        END IF;
         IF issue IS NOT NULL THEN
             INSERT INTO voc.ticket_projection_issue(event_id,reason) VALUES (source_id,issue)
             ON CONFLICT (event_id) DO UPDATE SET reason=excluded.reason
@@ -324,9 +347,14 @@ BEGIN
         ON CONFLICT(company_id,source_type,external_customer_id) DO UPDATE SET name=coalesce(customer.name,excluded.name)
         RETURNING customer_id INTO projected_customer_id;
         INSERT INTO public.ticket(source_event_id,company_id,domain_id,channel_id,customer_id,
-                                  ticket_number,title,created_at,updated_at)
+                                  ticket_number,title,created_at,updated_at,category_id,category_status,is_category_manual)
         VALUES (source_id,owner_id,destination.domain_id,destination.channel_id,projected_customer_id,
-                voc.next_ticket_number(owner_id),voc.ticket_display_title(s.title,s.body_text),s.received_at,s.received_at)
+                voc.next_ticket_number(owner_id),
+                voc.ticket_display_title(
+                    CASE WHEN form_category IS NOT NULL AND capture->>'form_root'=s.source_message_id
+                         THEN capture->>'form_title' ELSE s.title END, s.body_text),
+                s.received_at,s.received_at,form_category,
+                CASE WHEN form_category IS NULL THEN 'pending' ELSE 'succeeded' END,form_category IS NOT NULL)
         RETURNING ticket_id INTO projected_ticket_id;
     END IF;
     DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
@@ -337,7 +365,12 @@ BEGIN
     INSERT INTO voc.model_text_history(company_id,event_id,preprocess_version,body_version,silver_schema_version,model_text)
     VALUES(owner_id,source_id,1,s.body_version,s.schema_version,s.body_text) ON CONFLICT DO NOTHING;
     INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)
-    VALUES(owner_id,source_id,1,s.body_version,'sentiment'),(owner_id,source_id,1,s.body_version,'category')
+    SELECT owner_id,source_id,1,s.body_version,kind
+    FROM (VALUES ('sentiment'),('category')) AS analyses(kind)
+    WHERE kind='sentiment' OR NOT EXISTS (
+        SELECT FROM public.ticket WHERE ticket_id=projected_ticket_id AND is_category_manual
+          AND s.source_channel_type='discord' AND intake_room <> s.source_channel_id
+    )
     ON CONFLICT DO NOTHING;
 END $$;
 
@@ -356,9 +389,10 @@ CREATE OR REPLACE FUNCTION voc.project_source_trigger() RETURNS trigger LANGUAGE
 DECLARE source_id uuid;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('ticket-route:' || NEW.source_company_id, 0));
-    FOR source_id IN SELECT s.event_id FROM voc.silver_message s WHERE s.schema_version=4
+    FOR source_id IN SELECT s.event_id FROM voc.silver_message s
+        JOIN voc.bronze_message b USING(event_id) WHERE s.schema_version=4
         AND s.message_kind='customer_inquiry' AND
-        (s.source_company_id,s.source_channel_type,s.source_connection_id,coalesce(s.source_channel_id,'')) =
+        (s.source_company_id,s.source_channel_type,s.source_connection_id,voc.source_intake_room(s.source_channel_id,b.context_json)) =
         (NEW.source_company_id,NEW.source_channel_type,NEW.source_connection_id,NEW.source_channel_id)
         ORDER BY s.received_at,s.event_id
     LOOP

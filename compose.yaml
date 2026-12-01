@@ -84,6 +84,8 @@ services:
     environment:
       VOC_COMPANY: ${VOC_COMPANY:-encore}
       DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:?Set DISCORD_CHANNEL_ID in .env}
+      DISCORD_FORM_INTAKE: ${DISCORD_FORM_INTAKE:-0}
+      DISCORD_FORM_CATEGORIES: ${DISCORD_FORM_CATEGORIES:-}
     volumes: *spool
     secrets: [discord_token]
     healthcheck:

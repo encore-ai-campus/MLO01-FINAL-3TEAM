@@ -10,6 +10,7 @@
 !collector/pipeline.py
 !collector/silver.py
 !collector/sources.py
+!collector/discord_forms.py
 !collector/spool.py
 !collector/test_collection.py
 !collector/schema.sql
