@@ -13,7 +13,7 @@
     <form method="post" class="settings-form">
       {% csrf_token %}
       {{ forms.default.as_p }}
-      <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit">기본 채널 저장 및 메신저 선택</button></div>
+      <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit"{% if actor.is_super_admin %} disabled{% endif %}>기본 채널 저장 및 메신저 선택</button></div>
     </form>
   </section>
   <section class="desk-card">
@@ -24,7 +24,7 @@
         <form method="post" class="settings-form">
           {% csrf_token %}
           {{ forms.team.as_p }}
-          <div class="settings-actions"><button class="desk-button" type="submit">팀 채널 저장</button></div>
+          <div class="settings-actions"><button class="desk-button" type="submit"{% if actor.is_super_admin %} disabled{% endif %}>팀 채널 저장</button></div>
         </form>
       </section>
       <section>
@@ -32,7 +32,7 @@
         <form method="post" class="settings-form">
           {% csrf_token %}
           {{ forms.staff.as_p }}
-          <div class="settings-actions"><button class="desk-button" type="submit">직원 채널 저장</button></div>
+          <div class="settings-actions"><button class="desk-button" type="submit"{% if actor.is_super_admin %} disabled{% endif %}>직원 채널 저장</button></div>
         </form>
       </section>
     </div>

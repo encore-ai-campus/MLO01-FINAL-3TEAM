@@ -35,19 +35,23 @@ class FollowUpDesk:
         self.company = actor["company_id"]
         self.staff = actor["staff_user_id"]
         self.can_read = actor["can_read"]
-        self.can_chat = CHAT_HANDLE in work_permissions(cursor, self.company, self.staff, (CHAT_HANDLE,))
+        self.can_chat = actor.get("is_super_admin") or CHAT_HANDLE in work_permissions(
+            cursor, self.company, self.staff, (CHAT_HANDLE,),
+        )
 
     def require_ticket_read(self):
         if not self.can_read:
             raise DeskError(403, "TICKET_READ_FORBIDDEN", "티켓 조회 권한이 없습니다.")
 
     def track(self, ticket):
+        require_voc(self.actor)
         self.require_ticket_read()
         if not repository.source_exists(self.cursor, self.company, ticket, None):
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
         return repository.add_track(self.cursor, self.company, self.staff, ticket)
 
     def untrack(self, ticket):
+        require_voc(self.actor)
         self.require_ticket_read()
         repository.remove_track(self.cursor, self.company, self.staff, ticket)
 
@@ -90,6 +94,7 @@ class FollowUpDesk:
         return contact["contact_id"], True
 
     def schedule(self, data, *, reminders=False):
+        require_voc(self.actor)
         if data["chat_id"]:
             self.require_chat()
         else:
@@ -112,6 +117,7 @@ class FollowUpDesk:
         return rows[0]
 
     def complete(self, ident, data):
+        require_voc(self.actor)
         record = self.contact(ident, lock=True)
         contacted_at, result = data["contacted_at"], data["result"]
         if record["contacted_at"] is not None:
@@ -139,7 +145,7 @@ class FollowUpDesk:
 def open_desk(token):
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(token, cursor)
-        require_voc(actor)
+        require_voc(actor, allow_super_admin=True)
         desk = FollowUpDesk(cursor, actor)
         if not (desk.can_read or desk.can_chat):
             raise DeskError(403, "WORK_PERMISSION_REQUIRED", "팔로업을 조회할 권한이 없습니다.")

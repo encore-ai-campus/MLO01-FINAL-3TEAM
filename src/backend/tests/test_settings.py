@@ -112,10 +112,10 @@ class SettingsTests(TestCase):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertContains(response, "/static/preferences/settings.css")
-                self.assertContains(response, 'class="desk-nav-item desk-nav-subitem" href="/settings/staff/"')
+                self.assertContains(response, 'class="desk-nav-item desk-nav-subitem" href="/settings/departments/"')
         employee = self.session(self.agent).get("/settings/account/")
         self.assertContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/account/"')
-        self.assertNotContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/staff/"')
+        self.assertNotContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/departments/"')
         self.assertNotContains(employee, 'href="/settings/assignment/"')
         self.assertNotContains(self.client.get("/home/"), "/static/preferences/settings.css")
 
@@ -132,6 +132,7 @@ class SettingsTests(TestCase):
         pages = (
             ("/settings/messenger/", "업무 관리", "메신저 연동"),
             ("/settings/assignment/", "업무 관리", "자동 배정"),
+            ("/settings/departments/", "인사 관리", "부서 관리"),
             ("/settings/staff/", "인사 관리", "사원 관리"),
             ("/settings/permissions/", "인사 관리", "권한 관리"),
         )
@@ -147,6 +148,53 @@ class SettingsTests(TestCase):
         self.assertContains(directory, "agent@inside.test")
         self.assertNotContains(directory, "admin@inside.test")
         self.assertNotContains(directory, "foreign@outside.test")
+
+    def test_department_registration_controls_staff_choices_and_is_company_scoped(self):
+        owner = self.session(self.make_staff("Owner", "inside.test", self.company, None, "super_admin"))
+        listing = "/settings/departments/"
+        create = listing + "new/"
+        self.assertEqual(owner.get("/").url, listing)
+        page = owner.get(listing)
+        self.assertContains(page, "inside.test")
+        self.assertNotContains(page, "outside.test")
+        self.assertLess(page.text.index(">부서 관리</a>"), page.text.index(">사원 관리</a>"))
+        self.assertContains(page, f'href="{create}"')
+
+        self.assertEqual(self.client.post(create, {"name": "차단 부서"}).status_code, 403)
+        self.assertEqual(owner.post(create, {"name": "지원부"}).status_code, 302)
+        self.assertEqual(owner.post(create, {"name": " 지원부 "}).status_code, 400)
+        self.cursor.execute("SELECT team_id FROM team WHERE company_id=%s AND name='지원부'", (self.company,))
+        team = str(self.cursor.fetchone()[0])
+        edit, delete = (f"{listing}{team}/{action}/" for action in ("edit", "delete"))
+        page = owner.get(listing)
+        self.assertContains(page, f'href="{edit}"')
+        self.assertContains(page, f'href="{delete}"')
+        self.assertEqual(owner.post(edit, {"name": "고객지원부"}).status_code, 302)
+        self.assertEqual(owner.post(f"{listing}{self.other_team}/edit/", {"name": "타사"}).status_code, 404)
+
+        staff_path = "/settings/staff/new/"
+        form = owner.get(staff_path)
+        self.assertContains(form, f'value="{team}"')
+        self.assertContains(form, "고객지원부")
+        self.assertNotContains(form, self.other_team)
+        payload = {"name": "지원 상담사", "email": "support@inside.test", "role": "agent",
+                   "password": "ExamplePass78!", "team_id": team}
+        self.assertEqual(owner.post(staff_path, {**payload, "team_id": str(uuid4())}).status_code, 400)
+        self.assertEqual(owner.post(staff_path, payload).status_code, 302)
+        self.cursor.execute("SELECT staff_user_id,team_id FROM staff_user WHERE email=%s", (payload["email"],))
+        staff_id, assigned_team = self.cursor.fetchone()
+        self.assertEqual(str(assigned_team), team)
+        page = owner.get("/settings/staff/")
+        self.assertContains(page, f'href="/settings/staff/{staff_id}/edit/"')
+        self.assertContains(page, f'href="/settings/staff/{staff_id}/delete/"')
+        self.assertEqual(owner.post(delete).status_code, 409)
+        self.assertEqual(owner.post(f"{listing}{self.other_team}/delete/").status_code, 404)
+
+        self.assertEqual(owner.post(create, {"name": "빈 부서"}).status_code, 302)
+        self.cursor.execute("SELECT team_id FROM team WHERE company_id=%s AND name='빈 부서'", (self.company,))
+        empty_team = self.cursor.fetchone()[0]
+        self.assertEqual(owner.post(f"{listing}{empty_team}/delete/").status_code, 302)
+        self.assertNotContains(owner.get(staff_path), str(empty_team))
 
     def test_change_password_checks_current_password_and_retires_other_sessions(self):
         old_password = "OldPass123!"
@@ -202,6 +250,25 @@ class SettingsTests(TestCase):
         self.assertEqual(agent.post(f"/settings/permissions/{self.agent}/", {}).status_code, 403)
         self.assertEqual(self.session(self.admin, csrf=True).post(
             f"/settings/permissions/{self.agent}/", {}).status_code, 403)
+
+    @override_settings(MLFLOW_TRACKING_URI="", ARGO_WORKFLOWS_URL="")
+    def test_super_admin_can_open_customer_pages_without_work_write_access(self):
+        staff = self.make_staff("Owner", "inside.test", self.company, None, "super_admin")
+        owner = self.session(staff)
+        pages = ("/home/", "/settings/account/", "/settings/display/", "/settings/replies/",
+                 "/settings/messenger/", "/settings/assignment/", "/settings/policies/",
+                 "/settings/staff/", "/settings/permissions/", "/lineage/", "/model-training/")
+        for path in pages:
+            with self.subTest(path=path):
+                self.assertEqual(owner.get(path).status_code, 200)
+        sidebar = owner.get("/home/")
+        for path in ("/home/", "/tickets/", "/inbox/", "/follow-up/", "/analytics/", "/lineage/",
+                     "/model-training/", "/settings/messenger/", "/settings/departments/"):
+            self.assertContains(sidebar, f'href="{path}"')
+        for path in ("/settings/messenger/", f"/settings/assignment/{self.agent}/", "/model-training/",
+                     "/model-training/schedule/", "/model-training/runs/example/stop/"):
+            with self.subTest(path=path):
+                self.assertEqual(owner.post(path, {}).status_code, 403)
 
     def test_account_creation_is_restricted_to_delegated_roles_and_company(self):
         path = "/settings/staff/new/"

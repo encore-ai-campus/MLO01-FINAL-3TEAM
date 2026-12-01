@@ -7,7 +7,7 @@ from apps.accounts.services import current_actor, require_voc
 
 def render_page(request, template_name, active, context=None):
     actor = current_actor(session_token(request))
-    require_voc(actor)
+    require_voc(actor, allow_super_admin=True)
     return render(request, template_name, {"actor": actor, "active": active, **(context or {})})
 
 

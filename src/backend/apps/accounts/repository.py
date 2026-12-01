@@ -4,6 +4,7 @@ from secrets import token_urlsafe
 
 from django.db import connection, transaction
 
+from apps.preferences.repository import company_teams
 from config.database import fetch_rows
 
 SESSION_SECONDS = 8 * 60 * 60
@@ -154,8 +155,42 @@ def company_employee(cursor, company_id, staff_uuid, *, lock=False):
 def account_options(cursor, company_id):
     cursor.execute("SELECT email_domain FROM company WHERE company_id=%s", (company_id,))
     domain = cursor.fetchone()[0]
-    cursor.execute("SELECT team_id,name FROM team WHERE company_id=%s ORDER BY name,team_id", (company_id,))
-    return domain, [(str(key), name) for key, name in cursor.fetchall()]
+    return domain, [(str(key), name) for key, name in company_teams(cursor, company_id)]
+
+
+def company_department(cursor, company_id, team_id, *, lock=False):
+    query = "SELECT name FROM team WHERE company_id=%s AND team_id=%s"
+    cursor.execute(query + (" FOR UPDATE" if lock else ""), (company_id, team_id))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def save_department(cursor, company_id, team_id, name):
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('team:' || %s::text, 0))", (company_id,))
+    cursor.execute("""
+        SELECT 1 FROM team
+        WHERE company_id=%s AND lower(trim(name))=lower(%s)
+          AND team_id IS DISTINCT FROM %s::uuid
+    """, (company_id, name, team_id))
+    if cursor.fetchone():
+        return False
+    if team_id is None:
+        cursor.execute("INSERT INTO team(company_id,name) VALUES (%s,%s)", (company_id, name))
+    else:
+        cursor.execute("UPDATE team SET name=%s WHERE company_id=%s AND team_id=%s", (name, company_id, team_id))
+    return True
+
+
+def delete_department(cursor, company_id, team_id):
+    # These company-owned records would otherwise be removed by cascading foreign keys.
+    for table in ("ticket_category_team_route", "quick_reply", "messenger_destination"):
+        cursor.execute("SELECT to_regclass(%s)", (table,))
+        if cursor.fetchone()[0]:
+            cursor.execute(f"SELECT 1 FROM {table} WHERE company_id=%s AND team_id=%s LIMIT 1", (company_id, team_id))
+            if cursor.fetchone():
+                return False
+    cursor.execute("DELETE FROM team WHERE company_id=%s AND team_id=%s", (company_id, team_id))
+    return True
 
 
 def account_email_available(cursor, email, exclude_id=None):

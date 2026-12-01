@@ -61,7 +61,7 @@ def saved_redirect(name, **params):
 
 @require_http_methods(["GET", "POST"])
 def schedule(request):
-    actor = training_actor(request)
+    actor = training_actor(request, write=request.method == "POST")
     company = actor["company_id"]
     policy = retraining.read_policy(company)
     notices = []

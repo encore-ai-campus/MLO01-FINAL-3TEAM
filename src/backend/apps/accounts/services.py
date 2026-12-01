@@ -10,7 +10,7 @@ from config.http import DeskError
 from . import repository
 from .repository import DASHBOARD_READ
 from .roles import (
-    ACCOUNT_ROLES, ENGINEER, ENGINEER_ADMIN, SUPER_ADMIN, VOC_ADMIN, VOC_ROLES, VOC_STAFF_ROLES, can_engineer, is_voc_role,
+    ACCOUNT_ROLES, ENGINEER, ENGINEER_ADMIN, SUPER_ADMIN, VOC_ADMIN, VOC_ROLES, VOC_STAFF_ROLES, can_view_engineering, is_voc_role,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,12 +70,16 @@ def current_actor(token, cursor=None, *, include_password=False, lock=False):
             actor = repository.find_staff(cursor, token, include_password=include_password, lock=lock)
         if actor:
             role = actor.get("role")
+            actor["is_super_admin"] = role == SUPER_ADMIN
             actor["is_company_admin"] = role == VOC_ADMIN
+            actor["can_view_work_settings"] = role in (SUPER_ADMIN, VOC_ADMIN)
             actor["can_manage_accounts"] = role in ACCOUNT_ROLES
-            actor["can_manage_permissions"] = role in (SUPER_ADMIN, VOC_ADMIN)
-            actor["can_engineer"] = can_engineer(role)
-            actor["can_work_voc"] = is_voc_role(role)
-            if not actor["can_work_voc"]:
+            actor["can_manage_permissions"] = actor["can_view_work_settings"]
+            actor["can_view_engineering"] = can_view_engineering(role)
+            actor["can_view_voc"] = actor["is_super_admin"] or is_voc_role(role)
+            if actor["is_super_admin"]:
+                actor.update(can_read=True, can_lookup_policy=True, can_read_dashboard=True)
+            elif not actor["can_view_voc"]:
                 actor.update(can_read=False, can_lookup_policy=False, can_read_dashboard=False)
             elif role != VOC_ADMIN:
                 actor["can_read_dashboard"] = False
@@ -84,8 +88,8 @@ def current_actor(token, cursor=None, *, include_password=False, lock=False):
     raise DeskError(401, "LOGIN_REQUIRED", "로그인해 주세요.")
 
 
-def require_settings_admin(actor):
-    if not actor["is_company_admin"]:
+def require_settings_admin(actor, *, write=True):
+    if not actor["is_company_admin"] and (write or not actor.get("is_super_admin")):
         raise DeskError(403, "SETTINGS_FORBIDDEN", "회사 관리자만 이 설정을 관리할 수 있습니다.")
 
 
@@ -111,8 +115,8 @@ def directory_staff(cursor, actor):
     return repository.company_staff(cursor, actor["company_id"], roles=roles)
 
 
-def require_voc(actor):
-    if not is_voc_role(actor.get("role")):
+def require_voc(actor, *, allow_super_admin=False):
+    if not is_voc_role(actor.get("role")) and not (allow_super_admin and actor.get("is_super_admin")):
         raise DeskError(403, "VOC_FORBIDDEN", "VoC 업무에 접근할 권한이 없습니다.")
 
 
@@ -129,10 +133,10 @@ def settings_employee(cursor, actor, staff_uuid, *, lock=False):
 
 
 def require_work_permission(cursor, actor, code):
-    require_voc(actor)
     if code == DASHBOARD_READ:
         allowed = actor["can_read_dashboard"]
     else:
+        require_voc(actor)
         allowed = repository.work_permissions(cursor, actor["company_id"], actor["staff_user_id"], (code,))
     if not allowed:
         raise DeskError(403, "WORK_PERMISSION_REQUIRED", "이 업무를 처리할 권한이 없습니다.")

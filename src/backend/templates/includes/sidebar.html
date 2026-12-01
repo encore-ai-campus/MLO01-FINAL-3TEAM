@@ -16,10 +16,10 @@
   <a class="desk-nav-item" href="/analytics/" {% if active == "analytics" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-analytics"></use></svg>분석 대시보드</a>
   {% endif %}
   {% endwith %}
-  {% if actor.can_engineer %}
+  {% if actor.can_view_engineering %}
   <a class="desk-nav-item" href="{% url 'preferences:model-training' %}" {% if active == "model_training" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-analytics"></use></svg>모델 학습</a>
   {% endif %}
-  {% if actor.can_engineer %}
+  {% if actor.can_view_engineering %}
   <a class="desk-nav-item" href="{% url 'preferences:lineage' %}" {% if active == "lineage" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-lineage"></use></svg>데이터 리니지</a>
   {% endif %}
   <details class="desk-settings-menu"{% if active == "settings" %} open{% endif %}>
@@ -29,11 +29,11 @@
     </summary>
     <div class="desk-settings-links" role="group" aria-label="설정 메뉴">
       <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:account' %}"{% if personal_tab %} aria-current="page"{% endif %}>개인 설정</a>
-      {% if actor.is_company_admin %}
+      {% if actor.can_view_work_settings %}
         <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:messenger' %}"{% if management_section == 'work' %} aria-current="page"{% endif %}>업무 관리</a>
       {% endif %}
       {% if actor.can_manage_accounts %}
-        <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:staff-directory' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:departments' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
       {% endif %}
     </div>
   </details>

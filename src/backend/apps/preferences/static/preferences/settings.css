@@ -223,10 +223,14 @@
 .settings-directory-table { background: var(--paper); border: 1px solid var(--desk-line); border-radius: 10px; }
 .settings-directory-table .desk-table { margin: 0; }
 .settings-directory-table :is(td, th) { padding: 12px 16px; }
+.settings-directory-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings-directory-actions .desk-button { white-space: nowrap; }
 .settings-directory-table tbody th { border-bottom: 1px solid var(--desk-line); }
 .settings-directory-table tbody tr:last-child th { border-bottom: 0; }
 
 @media (max-width: 650px) {
   .settings-management-directory { padding-top: 24px; }
+  .settings-directory-table :is(td, th) { padding-inline: 6px; }
+  .settings-directory-actions .desk-button { padding-inline: 6px; }
   .settings-messenger-targets { grid-template-columns: minmax(0, 1fr); }
 }

@@ -106,6 +106,23 @@ class TicketTests(unittest.TestCase):
     def setUp(self):
         self.client = Client()
 
+    def test_super_admin_can_read_customer_work_pages_within_company(self):
+        self.login()
+        staff_id = self.employees[0]
+        set_role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.cur.execute(set_role, ("super_admin", staff_id))
+        self.addCleanup(self.cur.execute, set_role, ("agent", staff_id))
+        for path in ("/tickets/", "/inbox/", "/follow-up/", f"/tickets/{self.tickets[0]}/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 200)
+        self.assertEqual(self.client.get(f"/tickets/{self.tickets[-1]}/").status_code, 404)
+        self.assertNotIn('data-follow-dialog="follow-register"', self.client.get("/follow-up/").text)
+        self.assertEqual(self.client.post(f"/api/follow-up/tracks/{self.tickets[0]}").status_code, 403)
+
+        self.assertEqual(self.client.post("/settings/policies/", {"current_password": "SamplePass1!"}).status_code, 302)
+        self.assertEqual(self.client.get("/settings/policies/manage/").status_code, 200)
+        self.assertEqual(self.client.post("/settings/policies/categories/", {"action": "add", "name": "차단"}).status_code, 403)
+
     def test_ticket_detail_registers_followup_and_opens_panel_on_row_selection(self):
         self.login()
         ticket = self.tickets[2]
@@ -516,7 +533,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.cookies["voc_session"]["httponly"])
 
-    def test_super_admin_with_stale_ticket_grant_cannot_open_tickets(self):
+    def test_super_admin_with_stale_ticket_grants_can_only_read_tickets(self):
         self.cur.execute("""
             INSERT INTO staff_user(company_id,email,name,password_hash,role)
             SELECT company_id,'operator@qa1.test','Operator',password_hash,'super_admin'
@@ -524,12 +541,17 @@ class TicketTests(unittest.TestCase):
         """, (self.employees[0],))
         operator = self.cur.fetchone()[0]
         self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (operator,))
-        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.handle'",
-                         (operator,))
+        self.cur.execute("""
+            INSERT INTO staff_permission SELECT %s,permission_id FROM permission
+            WHERE code IN ('ticket.read','ticket.handle')
+        """, (operator,))
         auth = self.client.post("/api/auth/login", {"email": "operator@qa1.test", "password": "SamplePass1!"},
                                 content_type="application/json")
         self.assertEqual(auth.status_code, 200)
-        self.assertEqual(self.client.get("/api/tickets").status_code, 403)
+        self.assertEqual(self.client.get("/api/tickets").status_code, 200)
+        self.assertEqual(self.client.post(
+            f"/api/tickets/{self.tickets[0]}/memos", {"body": "blocked"}, content_type="application/json",
+        ).status_code, 403)
 
     def test_identity_tenant_permissions_and_logout(self):
         self.assertEqual(self.client.get("/api/tickets").status_code, 401)

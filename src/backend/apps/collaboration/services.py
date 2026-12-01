@@ -3,7 +3,7 @@ from uuid import UUID
 
 from django.db import connection, transaction
 
-from apps.accounts.services import current_actor
+from apps.accounts.services import current_actor, require_voc
 from config.database import read_snapshot
 from config.http import DeskError
 from . import repository
@@ -28,6 +28,8 @@ def open_inbox(token, *, write=False):
             actor = current_actor(token, cursor)
             if not actor["can_read"]:
                 raise DeskError(403, "TICKET_READ_FORBIDDEN", "티켓 조회 권한이 없습니다.")
+            if write:
+                require_voc(actor)
             yield cursor, actor
 
 
