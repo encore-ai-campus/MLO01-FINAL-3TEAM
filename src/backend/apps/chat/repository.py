@@ -113,8 +113,39 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
     return version_id
 
 
-def versions(cursor, company):
-    cursor.execute(VERSION + " WHERE d.company_id=%s ORDER BY d.title,d.category,d.document_id,v.version_no DESC", (company,))
+def document_list(cursor, company, query, limit, offset):
+    # Pick one version per document, including an older revision when only it matches.
+    match = """
+        AND (strpos(lower(d.title), lower(%(q)s)) > 0 OR strpos(lower(d.category), lower(%(q)s)) > 0
+             OR strpos(lower(v.original_name), lower(%(q)s)) > 0 OR EXISTS (
+                 SELECT 1 FROM knowledge.section s WHERE s.version_id=v.version_id
+                 AND (strpos(lower(s.heading_path), lower(%(q)s)) > 0
+                      OR strpos(lower(s.body_text), lower(%(q)s)) > 0)))
+    """ if query else ""
+    cursor.execute("""
+        SELECT d.document_id, d.category, d.title, selected.*
+        FROM knowledge.document d
+        CROSS JOIN LATERAL (
+            SELECT v.version_id, v.version_no, v.effective_from, v.published_at
+            FROM knowledge.document_version v WHERE v.document_id=d.document_id AND v.company_id=d.company_id
+        """ + match + """
+            ORDER BY v.version_no DESC LIMIT 1
+        ) selected
+        WHERE d.company_id=%(company)s ORDER BY d.category, d.title, d.document_id
+        LIMIT %(limit)s OFFSET %(offset)s
+    """, {"q": query, "company": company, "limit": limit, "offset": offset})
+    return fetch_rows(cursor)
+
+
+def version_history(cursor, company, document, limit, offset):
+    cursor.execute("""
+        SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader,
+               v.effective_from, v.effective_to, v.published_at
+        FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
+        JOIN public.staff_user u ON u.company_id=v.company_id AND u.staff_user_id=v.uploaded_by
+        WHERE d.company_id=%s AND d.document_id=%s
+        ORDER BY v.version_no DESC LIMIT %s OFFSET %s
+    """, (company, document, limit, offset))
     return fetch_rows(cursor)
 
 

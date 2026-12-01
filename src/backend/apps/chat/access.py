@@ -19,7 +19,7 @@ ACCESS_AGE = 15 * 60
 DELETE_AGE = 5 * 60
 ACCESS_SALT = "chat.policy.management"
 DELETE_SALT = "chat.policy.delete"
-RETURN_VIEWS = {"policy:documents", "policy:revise", "policy:preview", "policy:categories", "policy:delete"}
+RETURN_VIEWS = {"policy:documents", "policy:revise", "policy:preview", "policy:categories", "policy:delete", "policy:history"}
 
 
 class ConfirmationRequired(Exception):
@@ -66,7 +66,7 @@ def management(view):
                 actor, _, request.policy_visit = verified_identity(request, cursor)
             return view(request, actor, *args, **kwargs)
         except ConfirmationRequired:
-            target = request.path_info
+            target = request.get_full_path()
             if request.resolver_match.view_name == "policy:publish":
                 target = reverse("policy:preview", kwargs=kwargs)
             return redirect(reverse("policy:entry") + "?" + urlencode({"next": destination(target)}))

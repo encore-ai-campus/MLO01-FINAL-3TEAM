@@ -917,6 +917,63 @@ class TicketTests(unittest.TestCase):
             with self.assertRaises(psycopg2.errors.CheckViolation):
                 add(5, "hwp")
 
+    def test_policy_library_finds_prior_revisions_and_scopes_history(self):
+        self.login()
+        library = reverse("policy:documents")
+        self.assertEqual(self.client.get(reverse("policy:history", args=[uuid4()])).status_code, 403)
+        for staff in self.employees:
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (staff,))
+            self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (staff,))
+        self.unlock_policy()
+        for name in ("서고 A", "서고 B"):
+            self.client.post(reverse("policy:categories"), {"action": "add", "name": name})
+            self.addCleanup(self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s AND company_id="
+                            "(SELECT company_id FROM staff_user WHERE staff_user_id=%s)", (name, self.employees[0]))
+
+        def upload(url, filename, text, **fields):
+            response = self.client.post(url, {"document": SimpleUploadedFile(filename, policy_file(text)),
+                                              "effective_from": "2024-01-01", **fields})
+            self.assertEqual(response.status_code, 302, response.text)
+            item = self.client.get(response.url).context["item"]
+            if "title" in fields:
+                key = (item["document_id"],)
+                self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", key)
+                self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", key)
+            return item
+
+        old = upload(library, "OLD.docx", "조항의 옛 문구 50%_감면", title="결제 운영", category="서고 B")
+        self.client.post(reverse("policy:publish", args=[old["version_id"]]))
+        revise = reverse("policy:revise", args=[old["document_id"]])
+        new = upload(revise, "NEW.docx", "새 시행 기준", expected=2)
+        upload(library, "별도.docx", "부록", title="보관", category="서고 A")
+        response = self.client.get(library, {"q": "서고"})
+        self.assertEqual([(r["category"], r["version_no"]) for r in response.context["items"]], [("서고 A", 1), ("서고 B", 2)])
+        for term in ("old.DOCX", "50%_감면"):
+            with self.subTest(term=term):
+                hits = self.client.get(library, {"q": term}).context["items"]
+                self.assertEqual([r["version_id"] for r in hits], [old["version_id"]])
+        self.assertEqual(self.client.get(library, {"q": "없는 문서"}).context["items"], [])
+        history = reverse("policy:history", args=[old["document_id"]])
+        back = library + "?q=OLD.docx"
+        timeline = self.client.get(history, {"back": back})
+        self.assertEqual(timeline.context["back_url"], back + "#policy-document-" + str(old["document_id"]))
+        self.assertEqual(timeline.context["items"][0]["uploader"], "시험 상담사")
+        self.assertEqual([v["version_id"] for v in timeline.context["items"]], [new["version_id"], old["version_id"]])
+        preview = self.client.get(reverse("policy:preview", args=[old["version_id"]]), {"back": history})
+        self.assertEqual(preview.context["back_url"], history)
+        with patch("apps.chat.views.PAGE_SIZE", 1):
+            first = self.client.get(library, {"q": "서고"})
+            second = self.client.get(library, {"q": "서고", "page": 2})
+            self.assertTrue(first.context["has_next"])
+            self.assertFalse(second.context["has_next"])
+            self.assertEqual(second.context["items"][0]["version_id"], new["version_id"])
+            self.assertEqual(self.client.get(history, {"page": 2}).context["items"][0]["version_id"], old["version_id"])
+        self.login(company=2)
+        self.assertEqual(self.client.get(history).status_code, 302)
+        self.unlock_policy()
+        self.assertEqual(self.client.get(history).status_code, 404)
+        self.assertEqual(self.client.get(library, {"q": "50%_감면"}).context["items"], [])
+
     def test_policy_category_revision_and_document_deletion(self):
         self.login()
         catalog = reverse("policy:categories")
