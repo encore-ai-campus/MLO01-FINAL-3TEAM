@@ -2,8 +2,9 @@
 .policy-heading h1, .policy-preview h2, .policy-versions li { min-width: 0; overflow-wrap: anywhere; }
 .policy-back svg { transform: rotate(180deg); }
 .policy-body { grid-template-columns: minmax(0, 1fr); }
+.policy-documents-page .policy-body { max-width: none; container-type: inline-size; }
 .policy-body > h2 { margin: 8px 0 0; font-size: 17px; }
-.policy-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 12px 16px; }
+.policy-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-items: end; gap: 12px 16px; }
 .policy-fields > div, .policy-drop-label > span:last-child { display: grid; gap: 6px; }
 .policy-edit { justify-self: start; }
 .policy-versions { list-style: none; margin: 0; }
@@ -43,17 +44,22 @@
 .policy-drop [role="status"] { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .policy-drop [role="status"]:empty { display: none; }
 .policy-drop [data-error], .policy-delete-dialog [role="alert"] { color: var(--error); }
-.policy-samples { font-size: 13px; }
-.policy-samples summary { width: fit-content; font-weight: 600; cursor: pointer; }
-.policy-samples > div { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-top: 10px; }
-.policy-samples a { text-decoration: underline; text-underline-offset: 3px; }
 .policy-delete-dialog h2, .policy-delete-dialog blockquote { overflow-wrap: anywhere; }
 .policy-delete-dialog h2 { margin: 0; }
 .policy-delete-dialog p, .policy-delete-dialog blockquote { color: var(--desk-muted); font-size: 14px; line-height: 21px; }
 .policy-delete-dialog blockquote { margin: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--desk-line); white-space: pre-line; }
 
-@media (max-width: 480px) {
-  .policy-fields { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 27rem) {
+  .policy-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .policy-revision-fields { grid-template-columns: minmax(10rem, 14rem) auto; }
+}
+@container (min-width: 48rem) {
+  .policy-fields:not(.policy-revision-fields) {
+    grid-template-columns: minmax(9rem, 1fr) minmax(14rem, 2fr) minmax(9rem, .85fr) auto;
+  }
+  .policy-drop { padding: 24px; }
+}
+@container (max-width: 27rem) {
   .policy-drop { padding: 14px; }
   .policy-drop .policy-drop-label { flex-direction: column; align-items: flex-start; gap: 8px; }
   .policy-drop-icon { width: 32px; height: 32px; }

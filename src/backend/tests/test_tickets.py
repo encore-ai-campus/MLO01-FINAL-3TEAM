@@ -6,9 +6,7 @@ import unittest
 from base64 import b64decode
 from contextlib import closing
 from datetime import timedelta
-from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -984,10 +982,10 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.get(entry).status_code, 403)
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        for name in ["documents", "categories", "preview", "revise", "delete", "publish", "sample"]:
-            args = {"preview": [uuid4()], "revise": [uuid4()], "delete": [uuid4()], "publish": [uuid4()], "sample": ["all"]}
+        for name in ["documents", "categories", "preview", "revise", "delete", "publish"]:
+            args = {"preview": [uuid4()], "revise": [uuid4()], "delete": [uuid4()], "publish": [uuid4()]}
             path = reverse("policy:" + name, args=args.get(name))
-            method = self.client.get if name in {"sample", "preview"} else self.client.post
+            method = self.client.get if name == "preview" else self.client.post
             self.assertTrue(method(path).url.startswith(entry + "?next="), name)
         denied = self.client.post(entry, {"current_password": "Incorrect!", "email": "different@example.test"})
         self.assertEqual(denied.status_code, 422)
@@ -1001,7 +999,11 @@ class TicketTests(unittest.TestCase):
         marker = response.cookies[COOKIE]
         self.assertTrue(marker["httponly"])
         self.assertEqual(marker["samesite"], "Strict")
-        self.assertContainsHTML(self.client.get(gated), "등록하고 미리보기")
+        upload_page = self.client.get(gated)
+        self.assertContainsHTML(upload_page, "등록하고 미리보기")
+        self.assertNotIn("/settings/policies/samples/", upload_page.text)
+        for sample in ("all", "hwpx", "pdf-scan"):
+            self.assertEqual(self.client.get(f"/settings/policies/samples/{sample}/").status_code, 404)
         self.client.get(reverse("preferences:messenger"), HTTP_SEC_FETCH_DEST="empty")
         self.assertEqual(self.client.get(gated).status_code, 200)
         self.client.get(reverse("preferences:messenger"), HTTP_SEC_FETCH_DEST="document")
@@ -1068,25 +1070,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(remove(url, confirm(2), "SamplePass1!").status_code, 302)
         self.assertEqual(self.client.get(url).status_code, 404)
         self.assertEqual(self.client.get(other_url).status_code, 200)
-
-    def test_policy_sample_downloads_match_the_bundle(self):
-        from apps.chat.samples import FILES
-        self.login()
-        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
-        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
-        bundle = self.client.get(reverse("policy:sample", args=["all"]))
-        self.assertEqual(bundle.status_code, 200)
-        self.assertIn("attachment", bundle["Content-Disposition"])
-        with ZipFile(BytesIO(b"".join(bundle.streaming_content))) as archive:
-            self.assertIsNone(archive.testzip())
-            self.assertCountEqual(archive.namelist(), [name for _, name in FILES.values()])
-            for key, (_, name) in FILES.items():
-                response = self.client.get(reverse("policy:sample", args=[key]))
-                self.assertEqual(response.status_code, 200)
-                self.assertIn("attachment", response["Content-Disposition"])
-                self.assertEqual(b"".join(response.streaming_content), archive.read(name))
-        self.assertEqual(self.client.get(reverse("policy:sample", args=["unknown"])).status_code, 404)
 
     def test_list_link_opens_detail_and_memo_requires_conduct_permission(self):
         self.login()

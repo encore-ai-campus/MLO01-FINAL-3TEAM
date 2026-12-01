@@ -1,12 +1,11 @@
 from django.urls import path
 
-from . import samples, views
+from . import views
 
 app_name = "policy"
 urlpatterns = [
     path("settings/policies/", views.entry, name="entry"),
     path("settings/policies/manage/", views.documents, name="documents"),
-    path("settings/policies/samples/<slug:kind>/", samples.download, name="sample"),
     path("settings/policies/categories/", views.categories, name="categories"),
     path("settings/policies/documents/<uuid:document>/revise/", views.documents, name="revise"),
     path("settings/policies/documents/<uuid:document>/delete/", views.delete_document, name="delete"),
