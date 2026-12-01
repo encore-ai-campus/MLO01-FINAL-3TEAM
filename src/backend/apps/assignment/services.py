@@ -96,6 +96,9 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
         ticket = repo.lock_result_ticket(cursor, company_id, event_id)
         if ticket is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        # A counselor may have linked the ticket after the worker selected its job.
+        if ticket["inquiry_state"] == "linked":
+            return assignment_result(ticket, "linked")
         if ticket["is_category_manual"]:
             return assignment_result(ticket, "manual_preserved")
         if current_version != version:

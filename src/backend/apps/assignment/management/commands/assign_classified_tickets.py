@@ -5,19 +5,20 @@ from uuid import UUID
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection, transaction
 
+from apps.assignment.repository import ASSIGNABLE_INQUIRY
 from apps.assignment.services import apply_category_result
 
 
 def assign_next(company, version):
     with transaction.atomic(), connection.cursor() as cursor:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT j.request_id,j.event_id,j.preprocess_version,j.body_version,p.value::uuid,p.request_id
             FROM voc.classification_job j
             LEFT JOIN voc.classification_projection p ON p.request_id=j.request_id AND p.status='succeeded'
             WHERE j.company_id=%s AND j.model_version=%s AND j.analysis_kind='category'
               AND j.state='succeeded' AND j.applied AND j.assignment_checked_at IS NULL
               AND EXISTS (SELECT FROM visible_ticket t WHERE t.company_id=j.company_id AND t.source_event_id=j.event_id
-                          AND coalesce(t.inquiry_state,'standalone')='standalone')
+                          AND {ASSIGNABLE_INQUIRY})
             ORDER BY j.finished_at,j.request_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
         """, (company, version))
         row = cursor.fetchone()

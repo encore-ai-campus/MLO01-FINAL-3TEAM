@@ -78,6 +78,8 @@ def decide(token, ticket_id, target):
             cursor.execute("SELECT voc.link_inquiry(%s,%s,%s)", (ticket_id, target, actor["staff_user_id"]))
             if not cursor.fetchone()[0]:
                 raise DeskError(409, "INQUIRY_CANDIDATE_UNAVAILABLE", "현재 연결할 수 있는 후보인지 다시 확인해 주세요.")
+            if ticket["assignee_id"] and ticket["assigned_team_id"]:
+                refill_team(cursor, actor["company_id"], ticket["assigned_team_id"])
             return {"state": "linked", "target_id": target}
 
         cursor.execute("""
@@ -141,7 +143,7 @@ def merge_into(token, destination_id, source_id):
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || %s,0))",
                        (str(actor["company_id"]),))
         repo.lock_ticket(cursor, actor, destination_id)
-        repo.lock_ticket(cursor, actor, source_id)
+        source = repo.lock_ticket(cursor, actor, source_id)
         cursor.execute("""
             UPDATE ticket_message SET delivery_status=%s,provider_message_id=%s,sent_at=%s
             WHERE ticket_message_id=%s
@@ -162,6 +164,8 @@ def merge_into(token, destination_id, source_id):
                 INSERT INTO ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,created_at,linked_ticket_id)
                 VALUES (%s,%s,%s,'staff','memo',clock_timestamp(),%s)
             """, (destination_id, actor["staff_user_id"], f"#{source['ticket_number']}가 연결되었습니다.", source_id))
+            if source["assignee_id"] and source["assigned_team_id"]:
+                refill_team(cursor, actor["company_id"], source["assigned_team_id"])
 
     if delivery_status != "sent":
         if delivery_status == "failed":
