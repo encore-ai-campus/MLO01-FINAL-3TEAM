@@ -51,9 +51,9 @@ def answer(question, body, locations):
     selected.update(i for i, text in visible.items() if EXCEPTION.search(text))
     for i in sorted(selected):
         if locations[i-1].endswith(" · 1행"):
-            table = locations[i-1].removesuffix("1행")
+            table = locations[i-1].rsplit(" · ", 1)[0]
             labels = lines[i-1].split(" | ")
-            if any(j != i and locations[j-1].startswith(table)
+            if any(j != i and locations[j-1].rsplit(" · ", 1)[0] == table
                    and all(label + " · " in lines[j-1] for label in labels) for j in selected):
                 selected.remove(i)
     quotes = [{"text": lines[i-1], "location": locations[i-1]} for i in sorted(selected)]

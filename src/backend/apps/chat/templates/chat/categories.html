@@ -1,0 +1,21 @@
+{% extends "preferences/base.html" %}
+{% load static %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">{% endblock %}
+{% block title %}규정 카테고리 편집{% endblock %}
+{% block settings_content %}
+  <a class="desk-back" href="{% url 'policy:documents' %}">사내 규정 관리로</a>
+  <div class="desk-heading"><h1>카테고리 편집</h1></div>
+  <form method="post" class="desk-card policy-upload">
+    {% csrf_token %}<label>{{ form.name.label }} {{ form.name }}</label> {{ form.name.errors }}
+    <button class="desk-button" type="submit" name="action" value="add">카테고리 추가</button>
+  </form>
+  <p>삭제한 카테고리는 새 문서의 선택 목록에서 사라집니다. 이미 등록된 문서는 계속 조회하고 개정할 수 있습니다.</p>
+  <ul class="desk-card policy-versions">
+    {% for name in names %}
+    <li><span>{{ name }}</span><form method="post">{% csrf_token %}
+      <input type="hidden" name="name" value="{{ name }}">
+      <button class="desk-button" name="action" value="delete" aria-label="{{ name }} 카테고리 삭제">삭제</button>
+    </form></li>
+    {% empty %}<li>카테고리를 추가하면 규정 등록 화면에서 선택할 수 있습니다.</li>{% endfor %}
+  </ul>
+{% endblock %}

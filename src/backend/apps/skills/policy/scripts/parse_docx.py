@@ -12,7 +12,7 @@ from .numbering import WordNumbering
 
 MAX_FILE = 8 * 1024 * 1024
 MAX_EXPANDED = 32 * 1024 * 1024
-ARTICLE = re.compile(r"^제\s*\d+\s*([편장절조])(?:의\s*\d+)?")
+ARTICLE = re.compile(r"^제\s*\d+\s*([편장절조])(?:의\s*\d+)?(?=$|[\s(（\[.:：·])")
 STYLE = re.compile(r"(?:Heading|제목)\s*(\d+)", re.I)
 HEADER = re.compile(r"(?:구분|유형|분류|구간|종류|항목|내용|대상|조건|사유|여부|기준|방식|기간|기한|금액|수수료|처리|처리 방법|절차|예외|비고)$")
 
@@ -36,41 +36,87 @@ def heading(paragraph, text):
     return None
 
 
-def table_lines(table, numbering):
-    rows = []
-    cell_text = {}
-    header_cells = []
-    for row in table.rows:
-        cells = [""] * row.grid_cols_before
-        for cell in row.cells:
-            if cell.tables:
-                raise DocumentError("중첩 표는 단일 표로 정리한 후 등록해 주세요.")
-            if cell._tc not in cell_text:
-                cell_text[cell._tc] = " ".join(" ".join(numbering.text(p) for p in cell.paragraphs).split())
-            if not rows and cell._tc not in header_cells:
-                header_cells.append(cell._tc)
-            cells.append(cell_text[cell._tc])
-        rows.append(cells)
-    if not rows:
-        return []
-    first = [cell_text[cell] for cell in header_cells if cell_text[cell]]
-    # A two-column key/value table can start with actual rules, without any column titles.
-    marked = table.rows[0]._tr.xpath("./w:trPr/w:tblHeader")
-    is_header = (marked and marked[0].get(qn("w:val"), "1") not in {"0", "false", "off"}) or (
-        first and all(HEADER.search(label) for label in first))
-    headers = rows[0] if is_header else []
-    result = [(1, " | ".join(first))] if first else []
-    for row_no, cells in enumerate(rows[1:], 2):
-        values = []
-        for i, value in enumerate(cells):
-            if value:
-                label = headers[i] if i < len(headers) else ""
-                entry = f"{label} · {value}" if label else value
-                if not values or values[-1] != entry:
-                    values.append(entry)
-        if values:
-            result.append((row_no, " | ".join(values)))
-    return result
+CLAUSE_COLUMNS = {"조항", "조문", "조항명", "조항번호", "조문번호"}
+
+
+def clause_column(label):
+    return "".join(label.split()) in CLAUSE_COLUMNS
+
+
+def table_headers(row, cells):
+    if any(cell.tables for _, cell in cells.values()):
+        return {}
+    labels = [cell.text.strip() for _, cell in cells.values() if cell.text.strip()]
+    marked = row._tr.xpath("./w:trPr/w:tblHeader")
+    explicit = marked and marked[0].get(qn("w:val"), "1") not in {"0", "false", "off"}
+    inferred = labels and all((HEADER.search(s) or clause_column(s)) and not ARTICLE.match(s) for s in labels)
+    if explicit or inferred:
+        return {col: cell.text.strip() for col, cell in enumerate(row.cells, row.grid_cols_before + 1)}
+    return {}
+
+
+def table_lines(table, numbering, location, parents=()):
+    """Yield (clause path, source position, text) in Word reading order."""
+    headers = {}
+    rendered = {}
+    clause = None
+    for row_no, row in enumerate(table.rows, 1):
+        position = f"{location} · {row_no}행"
+        # Horizontal spans repeat one cell in row.cells. Record its physical column only once.
+        cells = {}
+        for col, cell in enumerate(row.cells, row.grid_cols_before + 1):
+            cells.setdefault(cell._tc, (col, cell))
+        if row_no == 1:
+            headers = table_headers(row, cells)
+            # Clause-column titles recur on each data row.
+            if any(clause_column(name) for name in headers.values()) and len(table.rows) > 1:
+                continue
+
+        row_clause = next((cell.text.strip() for col, cell in cells.values()
+                           if row_no > 1 and clause_column(headers.get(col, "")) and cell.text.strip()), None)
+        if row_clause:
+            clause = row_clause
+        parts = []
+        for col, cell in cells.values():
+            label = headers.get(col, "") if row_no > 1 else ""
+            if cell._tc in rendered:
+                # A vertically merged cell supplies its label on continuation rows;
+                # its nested tables and numbering have already been emitted at the anchor.
+                if rendered[cell._tc]:
+                    parts.append(rendered[cell._tc])
+                continue
+            text_parts = []
+            nested_no = 0
+            context = []
+            for block in cell.iter_inner_content():
+                if isinstance(block, Table):
+                    nested_no += 1
+                    if parts:
+                        context = list(parts)
+                        yield parents + ((clause,) if clause else ()), position, " | ".join(parts)
+                        parts.clear()
+                    prefix = " | ".join(dict.fromkeys([*context, *([label] if label else [])]))
+                    child_source = f"{position} · {col}열 › 표 {nested_no}"
+                    child_path = parents + ((clause,) if clause else ())
+                    for path, source, body in table_lines(block, numbering, child_source, child_path):
+                        yield path, source, f"{prefix} | {body}" if prefix else body
+                    continue
+                for line in numbering.text(block).splitlines():
+                    value = line.strip()
+                    if not value:
+                        continue
+                    # Explicit article headings may occur inside any cell, including nested tables.
+                    if heading(block, value) and value != clause:
+                        if parts:
+                            yield parents + ((clause,) if clause else ()), position, " | ".join(parts)
+                            parts.clear()
+                        clause = value
+                    entry = f"{label} · {value}" if label else value
+                    parts.append(entry)
+                    text_parts.append(entry)
+            rendered[cell._tc] = " | ".join(text_parts)
+        if parts:
+            yield parents + ((clause,) if clause else ()), position, " | ".join(parts)
 
 
 def parse_docx(filename, content):
@@ -99,11 +145,13 @@ def sections(document):
     result, levels, lines, locations = [], {}, [], []
     numbering = WordNumbering(document)
     paragraph_no = table_no = 0
+    table_text_size = 0
+    table_path = ()
 
     def flush():
         if lines:
             location = locations[0] if locations[0] == locations[-1] else f"{locations[0]} ~ {locations[-1]}"
-            result.append({"heading": " › ".join(levels.values()) or "본문",
+            result.append({"heading": " › ".join((*levels.values(), *table_path)) or "본문",
                            "body": "\n".join(lines), "locator": location, "positions": locations.copy()})
             lines.clear()
             locations.clear()
@@ -111,9 +159,18 @@ def sections(document):
     for block in document.iter_inner_content():
         if isinstance(block, Table):
             table_no += 1
-            for i, value in table_lines(block, numbering):
+            for path, locator, value in table_lines(block, numbering, f"표 {table_no}"):
+                table_text_size += len(value) + len(locator)
+                if table_text_size > MAX_EXPANDED:
+                    raise DocumentError("추출된 표가 너무 큽니다. 문서를 분할해 등록해 주세요.")
+                if path != table_path:
+                    flush()
+                    table_path = path
                 lines.append(value)
-                locations.append(f"표 {table_no} · {i}행")
+                locations.append(locator)
+            if table_path:
+                flush()
+                table_path = ()
             continue
         paragraph_no += 1
         value = numbering.text(block).strip()
@@ -122,6 +179,7 @@ def sections(document):
         level = heading(block, value)
         if level:
             flush()
+            table_path = ()
             levels = {key: item for key, item in levels.items() if key < level}
             levels[level] = value
             # A numbered provision can contain its entire rule on the heading line.

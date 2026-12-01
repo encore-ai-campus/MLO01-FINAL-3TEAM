@@ -5,7 +5,7 @@ from apps.skills.policy.keywords import keywords
 from config.database import fetch_rows
 
 VERSION = """
-    SELECT d.title, d.category, v.version_id, v.version_no, v.original_name,
+    SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name,
            v.effective_from, v.effective_to, v.published_at
     FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
 """
@@ -15,27 +15,87 @@ ACTIVE = """
 """
 
 
-def save_draft(cursor, actor, title, category, start, filename, content, sections):
-    company = actor["company_id"]
+def categories(cursor, company):
+    cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND active ORDER BY name", (company,))
+    return [row[0] for row in cursor.fetchall()]
+
+
+def add_category(cursor, company, name):
+    cursor.execute("""
+        INSERT INTO knowledge.category(company_id,name) VALUES (%s,%s)
+        ON CONFLICT (company_id,name) DO UPDATE SET active=true
+    """, (company, name))
+
+
+def remove_category(cursor, company, name):
+    cursor.execute("UPDATE knowledge.category SET active=false WHERE company_id=%s AND name=%s AND active",
+                   (company, name))
+    return cursor.rowcount > 0
+
+
+def document_info(cursor, company, document):
+    cursor.execute("""
+        SELECT d.document_id,d.title,d.category, max(v.version_no) AS latest
+        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        WHERE d.company_id=%s AND d.document_id=%s GROUP BY d.document_id
+    """, (company, document))
+    return next(iter(fetch_rows(cursor)), None)
+
+
+def delete_document(cursor, company, document):
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
+                   (company, document))
+    if not cursor.fetchone():
+        return False
+    cursor.execute("DELETE FROM knowledge.document_version WHERE company_id=%s AND document_id=%s", (company, document))
+    cursor.execute("DELETE FROM knowledge.document WHERE company_id=%s AND document_id=%s", (company, document))
+    return True
+
+
+def upload_target(cursor, company, title, category):
+    cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND name=%s AND active FOR SHARE",
+                   (company, category))
+    if not cursor.fetchone():
+        return None
     cursor.execute("""
         INSERT INTO knowledge.document(company_id, title, category) VALUES (%s,%s,%s)
         ON CONFLICT (company_id, category, title) DO NOTHING
     """, (company, title, category))
-    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s "
-                   "FOR UPDATE", (company, title, category))
-    document_id = cursor.fetchone()[0]
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s",
+                   (company, title, category))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+class RevisionConflict(ValueError):
+    pass
+
+
+def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None):
+    company = actor["company_id"]
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
+                   (company, document_id))
+    if not cursor.fetchone():
+        return None
     digest = hashlib.sha256(content).hexdigest()
-    cursor.execute("SELECT version_id FROM knowledge.document_version WHERE document_id=%s "
-                   "AND file_sha256=%s AND effective_from=%s", (document_id, digest, start))
-    same = cursor.fetchone()
-    if same:
-        return same[0]
+    cursor.execute("SELECT coalesce(max(version_no),0)+1 FROM knowledge.document_version WHERE document_id=%s",
+                   (document_id,))
+    next_no = cursor.fetchone()[0]
+    cursor.execute("""
+        SELECT version_id FROM knowledge.document_version
+        WHERE document_id=%s AND file_sha256=%s AND effective_from=%s AND (%s::integer IS NULL OR version_no=%s)
+        ORDER BY version_no DESC LIMIT 1
+    """, (document_id, digest, start, expected, expected))
+    duplicate = cursor.fetchone()
+    if duplicate:
+        return duplicate[0]
+    if expected is not None and expected != next_no:
+        raise RevisionConflict
     cursor.execute("""
         INSERT INTO knowledge.document_version
           (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by)
-        SELECT %s,%s,coalesce(max(version_no),0)+1,%s,%s,%s,%s,%s
-        FROM knowledge.document_version WHERE document_id=%s RETURNING version_id
-    """, (company, document_id, start, filename, content, digest, actor["staff_user_id"], document_id))
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING version_id
+    """, (company, document_id, next_no, start, filename, content, digest, actor["staff_user_id"]))
     version_id = cursor.fetchone()[0]
     cursor.executemany("""
         INSERT INTO knowledge.section(version_id, section_order, heading_path, body_text, source_locator, source_positions)
@@ -46,7 +106,7 @@ def save_draft(cursor, actor, title, category, start, filename, content, section
 
 
 def versions(cursor, company):
-    cursor.execute(VERSION + " WHERE d.company_id=%s ORDER BY v.uploaded_at DESC, v.version_id", (company,))
+    cursor.execute(VERSION + " WHERE d.company_id=%s ORDER BY d.title,d.category,d.document_id,v.version_no DESC", (company,))
     return fetch_rows(cursor)
 
 
@@ -54,9 +114,11 @@ def preview(cursor, company, version):
     cursor.execute(VERSION + " WHERE d.company_id=%s AND v.version_id=%s", (company, version))
     item = next(iter(fetch_rows(cursor)), None)
     if item:
-        cursor.execute("SELECT heading_path,body_text,source_locator FROM knowledge.section "
+        cursor.execute("SELECT heading_path,body_text,source_locator,source_positions FROM knowledge.section "
                        "WHERE version_id=%s ORDER BY section_order", (version,))
         item["sections"] = fetch_rows(cursor)
+        for section in item["sections"]:
+            section["lines"] = list(zip(section["source_positions"], section["body_text"].splitlines(), strict=True))
     return item
 
 

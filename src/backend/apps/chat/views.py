@@ -16,12 +16,23 @@ from config.http import DeskError, validate_form
 from . import repository
 
 
-class UploadForm(forms.Form):
-    title = forms.CharField(max_length=160, label="문서명")
-    category = forms.CharField(max_length=80, label="분류")
+class FileForm(forms.Form):
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
     document = forms.FileField(label="DOCX 파일", widget=forms.FileInput(attrs={"accept": ".docx"}))
+
+
+class UploadForm(FileForm):
+    title = forms.CharField(max_length=160, label="문서명")
+    category = forms.ChoiceField(label="카테고리")
+
+
+class RevisionForm(FileForm):
+    expected = forms.IntegerField(min_value=2, widget=forms.HiddenInput)
+
+
+class CategoryForm(forms.Form):
+    name = forms.CharField(max_length=80, label="카테고리명")
 
 
 class QuestionForm(forms.Form):
@@ -46,9 +57,19 @@ def missing():
 
 
 @require_http_methods(["GET", "POST"])
-def documents(request):
+def documents(request, document=None):
     actor = admin(request)
-    form = UploadForm(request.POST, request.FILES) if request.method == "POST" else UploadForm()
+    data = (request.POST, request.FILES) if request.method == "POST" else ()
+    with connection.cursor() as cursor:
+        company = actor["company_id"]
+        target = repository.document_info(cursor, company, document) if document else None
+        if document and not target:
+            raise missing()
+        if target:
+            form = RevisionForm(*data, initial={"expected": target["latest"] + 1})
+        else:
+            form = UploadForm(*data)
+            form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in repository.categories(cursor, company))]
     if request.method == "POST" and form.is_valid():
         fields = form.cleaned_data
         upload = fields["document"]
@@ -62,13 +83,57 @@ def documents(request):
         else:
             with transaction.atomic(), connection.cursor() as cursor:
                 actor = admin(request, cursor)
-                version = repository.save_draft(cursor, actor, fields["title"], fields["category"],
-                                                fields["effective_from"], upload.name, content, sections)
-            return redirect("policy:preview", version=version)
+                doc_id = document or repository.upload_target(cursor, actor["company_id"], fields["title"], fields["category"])
+                if not doc_id:
+                    form.add_error("category", "사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
+                else:
+                    try:
+                        version = repository.save_draft(cursor, actor, doc_id, fields["effective_from"],
+                                                        upload.name, content, sections, fields.get("expected"))
+                    except repository.RevisionConflict:
+                        raise DeskError(409, "POLICY_REVISION_CHANGED", "다른 개정판이 등록됐습니다. 개정판 등록 화면을 다시 열어 주세요.") from None
+                    if not version:
+                        raise missing()
+                    return redirect("policy:preview", version=version)
     with connection.cursor() as cursor:
         items = repository.versions(cursor, actor["company_id"])
-    return render(request, "chat/documents.html", {"form": form, "items": items, "actor": actor, "active": "settings"},
+    return render(request, "chat/documents.html", {"form": form, "items": items, "target": target, "actor": actor, "active": "settings"},
                   status=422 if request.method == "POST" else 200)
+
+
+@require_http_methods(["GET", "POST"])
+def categories(request):
+    form = CategoryForm(request.POST if request.method == "POST" else None)
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = admin(request, cursor)
+        company = actor["company_id"]
+        if request.method == "POST" and form.is_valid():
+            name = form.cleaned_data["name"]
+            if request.POST.get("action") == "add":
+                repository.add_category(cursor, company, name)
+            elif request.POST.get("action") == "delete":
+                if not repository.remove_category(cursor, company, name):
+                    raise missing()
+            else:
+                raise DeskError(400, "INVALID_ACTION", "카테고리 작업을 선택해 주세요.")
+            return redirect("policy:categories")
+        names = repository.categories(cursor, company)
+    return render(request, "chat/categories.html", {"form": form, "names": names, "actor": actor, "active": "settings"},
+                  status=422 if request.method == "POST" else 200)
+
+
+@require_http_methods(["GET", "POST"])
+def delete_document(request, document):
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = admin(request, cursor)
+        if request.method == "POST":
+            if not repository.delete_document(cursor, actor["company_id"], document):
+                raise missing()
+            return redirect("policy:documents")
+        item = repository.document_info(cursor, actor["company_id"], document)
+        if not item:
+            raise missing()
+    return render(request, "chat/delete.html", {"item": item, "actor": actor, "active": "settings"})
 
 
 @require_GET

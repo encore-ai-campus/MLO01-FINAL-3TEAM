@@ -25,9 +25,10 @@ CREATE TABLE IF NOT EXISTS knowledge.document_version (
     published_at timestamptz,
     FOREIGN KEY (company_id, document_id) REFERENCES knowledge.document(company_id, document_id),
     FOREIGN KEY (company_id, uploaded_by) REFERENCES public.staff_user(company_id, staff_user_id),
-    UNIQUE (document_id, version_no),
-    UNIQUE (document_id, file_sha256, effective_from)
+    UNIQUE (document_id, version_no)
 );
+-- Explicit revisions may intentionally reuse the original on the same effective date.
+ALTER TABLE knowledge.document_version DROP CONSTRAINT IF EXISTS document_version_document_id_file_sha256_effective_from_key;
 CREATE INDEX IF NOT EXISTS knowledge_published_dates ON knowledge.document_version
     (company_id, effective_from, effective_to) WHERE published_at IS NOT NULL;
 
@@ -41,3 +42,13 @@ CREATE TABLE IF NOT EXISTS knowledge.section (
     source_positions text[] NOT NULL CHECK (cardinality(source_positions) = cardinality(string_to_array(body_text, E'\n'))),
     UNIQUE (version_id, section_order)
 );
+
+CREATE TABLE IF NOT EXISTS knowledge.category (
+    company_id uuid NOT NULL REFERENCES public.company(company_id),
+    name text NOT NULL CHECK (btrim(name) <> ''),
+    active boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (company_id, name)
+);
+INSERT INTO knowledge.category(company_id, name)
+SELECT DISTINCT company_id, category FROM knowledge.document
+ON CONFLICT DO NOTHING;

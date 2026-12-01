@@ -26,6 +26,54 @@ def policy_file(text="구매일부터 7일 이내이고 사용 기록이 없으�
 
 
 class CounselorSkillTests(TestCase):
+    def test_nested_tables_preserve_order_clause_location_and_merged_cells(self):
+        doc = Document()
+        doc.add_heading("고객상담", level=1)
+        outer = doc.add_table(rows=3, cols=2)
+        outer.cell(0, 0).text, outer.cell(0, 1).text = "조항", "내용"
+        outer.cell(1, 0).text = "제1조(환불)"
+        outer.cell(2, 0).text = "제2조(교환)"
+        container = outer.cell(1, 1)
+        container.text = "이용권 조건"
+        inner = container.add_table(rows=2, cols=2)
+        inner.cell(0, 0).text, inner.cell(0, 1).text = "대상", "기준"
+        inner.cell(1, 0).text = "사용 회원"
+        deep = inner.cell(1, 1).add_table(rows=1, cols=2)
+        deep.cell(0, 0).merge(deep.cell(0, 1)).text = "담당 부서 심사"
+        sibling = container.add_table(rows=1, cols=1)
+        sibling.cell(0, 0).text = "다만, 미사용 시 즉시 처리"
+        container.add_paragraph("접수 후 통보한다.")
+        outer.cell(2, 1).text = "교환은 영수증 확인"
+        output = BytesIO()
+        doc.save(output)
+        refund, exchange = parse_docx("규정.docx", output.getvalue())
+        self.assertEqual([refund["heading"], exchange["heading"]], ["고객상담 › 제1조(환불)", "고객상담 › 제2조(교환)"])
+        rows = dict(zip(refund["positions"], refund["body"].splitlines(), strict=True))
+        self.assertIn("사용 회원", rows["표 1 · 2행 · 2열 › 표 1 · 2행 · 2열 › 표 1 · 1행"])
+        self.assertEqual(refund["body"].count("담당 부서 심사"), 1)
+        self.assertIn("미사용 시", rows["표 1 · 2행 · 2열 › 표 2 · 1행"])
+        self.assertTrue(refund["body"].endswith("접수 후 통보한다."))
+        self.assertNotIn("교환", refund["body"])
+        self.assertIn("교환은 영수증 확인", exchange["body"])
+
+    def test_multiple_articles_in_one_nested_cell_and_vertical_merge(self):
+        doc = Document()
+        outer = doc.add_table(rows=2, cols=2)
+        cell = outer.cell(0, 0).merge(outer.cell(1, 0))
+        nested = cell.add_table(rows=1, cols=1).cell(0, 0)
+        nested.text = "제1조(대상)"
+        nested.add_paragraph("등록 회원")
+        nested.add_paragraph("제2조(해지)")
+        nested.add_paragraph("제1조에 따른 이용권 만료")
+        outer.cell(1, 1).text = "별도 비고"
+        output = BytesIO()
+        doc.save(output)
+        first, second, note = parse_docx("약관.docx", output.getvalue())
+        self.assertEqual([first["heading"], second["heading"], note["heading"]], ["제1조(대상)", "제2조(해지)", "본문"])
+        self.assertNotIn("해지", first["body"])
+        self.assertEqual(second["body"].count("이용권 만료"), 1)
+        self.assertIn("별도 비고", note["body"])
+
     def test_docx_preserves_clause_table_and_exception(self):
         sections = parse_docx("정책.DOCX", policy_file())
         self.assertEqual([s["heading"] for s in sections], ["환불 기준", "결제 수단"])
