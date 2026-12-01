@@ -1755,12 +1755,17 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual([item["name"] for item in result.json()["items"]], [expected])
 
-    def test_self_assignment_never_replaces_an_existing_owner(self):
+    def test_self_assignment_confirms_and_never_replaces_an_existing_owner(self):
         self.login()
         unassigned, assigned = self.tickets[:2]
+        detail = reverse("tickets:detail", args=[unassigned])
         assign_url = reverse("tickets:self-assign", args=[unassigned])
         self.assertEqual(self.client.post(assign_url).status_code, 403)
         self.grant_conduct()
+        page = self.client.get(detail)
+        self.assertContainsHTML(page, "내게 할당하시겠습니까?")
+        self.assertContainsHTML(page, "로그아웃하시겠습니까?")
+        self.assertNotIn("담당자 검색", page.text)
         self.assertEqual(self.client.get(assign_url).status_code, 405)
         self.cur.execute("SELECT assignee_id,assigned_team_id,updated_at FROM ticket WHERE ticket_id=%s", (unassigned,))
         before = self.cur.fetchone()
@@ -1815,7 +1820,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE ticket_message SET body='새어휘없음' WHERE ticket_id=%s", (current,))
         self.assertContainsHTML(self.client.get(results), 'data-result-count="0"')
 
-    def test_original_gmail_attachment_download_is_ticket_scoped(self):
+    def test_original_gmail_attachment_is_listed_and_ticket_scoped(self):
         self.login()
         ticket, unrelated = self.tickets[:2]
         self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (ticket,))
@@ -1826,6 +1831,7 @@ class TicketTests(unittest.TestCase):
                         (original, source))
         attachment = '{"payload":{"parts":[{"filename":"receipt.pdf","mimeType":"application/pdf","body":{"data":"JVBERi0x","size":6}}]}}'
         self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s", (attachment, source))
+        self.assertContainsHTML(self.client.get(reverse("tickets:detail", args=[ticket])), "receipt.pdf")
         endpoint = reverse("tickets:original-attachment", args=[ticket, source, 0])
         preview = self.client.get(endpoint, {"preview": "1"})
         self.assertEqual(preview.status_code, 200)

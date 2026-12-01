@@ -5,11 +5,18 @@ if (composer) {
   const memoToggle = document.querySelector("#detail-memo-toggle");
   const type = composer.elements.message_type;
   const send = composer.querySelector('[data-send-label]');
+  const drafts = { reply: "", memo: "" };
+  drafts[type.value] = responseBody.value;
+
   function setMemo(enabled) {
+    drafts[type.value] = responseBody.value;
     type.value = enabled ? "memo" : "reply";
+    responseBody.value = drafts[type.value];
     memoToggle.setAttribute("aria-pressed", String(enabled));
     send.textContent = enabled ? '메모 저장' : send.hasAttribute('data-retry') ? '다시 보내기' : '전송';
-    responseBody.setAttribute("aria-label", enabled ? "내부 메모 내용" : "메시지 내용");
+    responseBody.setAttribute("aria-label", enabled ? "내부 메모 내용" : "답변 내용");
+    responseBody.placeholder = enabled ? "내부 메모를 입력해 주세요." : "답변을 입력해 주세요.";
+    updateCount();
   }
   const count = document.querySelector("#detail-character-count");
   function updateCount() {
@@ -19,6 +26,14 @@ if (composer) {
   updateCount();
   const upload = document.querySelector("#detail-message-upload");
   const fileList = document.querySelector("#detail-selected-files");
+  const acceptedFiles = upload.accept;
+  const acceptedImages = acceptedFiles.split(",").filter(mime => mime.startsWith("image/")).join(",");
+  for (const trigger of composer.querySelectorAll("[data-upload]")) {
+    trigger.addEventListener("click", () => {
+      upload.accept = trigger.dataset.upload === "image" ? acceptedImages : acceptedFiles;
+      upload.click();
+    });
+  }
   function showFiles() {
     fileList.replaceChildren();
     Array.from(upload.files).forEach((file, index) => {
@@ -143,21 +158,56 @@ if (grip && responseBody) {
   });
 }
 
-document.querySelectorAll("[data-detail-dialog]").forEach(button => {
-  const dialog = document.getElementById(button.dataset.detailDialog);
-  if (dialog) button.addEventListener("click", () => dialog.showModal());
-});
-document.querySelectorAll("dialog").forEach(dialog => {
-  dialog.querySelector("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
-  if (dialog.classList.contains("detail-ticket-preview")) {
-    dialog.addEventListener("click", event => {
-      if (event.target !== dialog) return;
-      const { left, right, top, bottom } = dialog.getBoundingClientRect();
-      if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) dialog.close();
-    });
+const detail = document.querySelector(".ticket-detail");
+detail?.addEventListener("click", event => {
+  const opener = event.target.closest("[data-detail-dialog]");
+  if (opener) {
+    document.getElementById(opener.dataset.detailDialog)?.showModal();
+  } else if (event.target.closest("[data-close-dialog]")) {
+    event.target.closest("dialog")?.close();
+  } else if (event.target.classList.contains("detail-ticket-preview")) {
+    const dialog = event.target;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) dialog.close();
   }
-  if (dialog.hasAttribute("data-reopen")) dialog.showModal();
 });
+detail?.querySelector("dialog[data-reopen]")?.showModal();
+
+const similar = detail?.querySelector("[data-similar-url]");
+if (similar) {
+  const status = similar.querySelector("[data-similar-status]");
+  const results = similar.querySelector("[data-similar-results]");
+  const count = similar.querySelector("[data-similar-count]");
+  const retry = similar.querySelector("[data-similar-retry]");
+  let loaded = false;
+  let loading = false;
+  async function loadSimilar() {
+    if (loading || loaded) return;
+    loading = true;
+    retry.hidden = true;
+    status.textContent = "유사 티켓을 찾는 중…";
+    try {
+      const response = await fetch(similar.dataset.similarUrl, { credentials: "same-origin" });
+      if (!response.ok || response.redirected) throw new Error("Similar tickets unavailable");
+      const fragment = document.createElement("template");
+      fragment.innerHTML = await response.text();
+      const list = fragment.content.querySelector("[data-result-count]");
+      if (!list) throw new Error("Invalid similar tickets response");
+      count.textContent = list.dataset.resultCount + "건";
+      count.hidden = false;
+      results.replaceChildren(list);
+      status.textContent = list.dataset.resultCount === "0" ? "유사 티켓이 없습니다." : "";
+      loaded = true;
+    } catch {
+      status.textContent = "유사 티켓을 불러오지 못했습니다.";
+      retry.hidden = false;
+    } finally {
+      loading = false;
+    }
+  }
+  similar.addEventListener("toggle", () => { if (similar.open) loadSimilar(); });
+  retry.addEventListener("click", loadSimilar);
+}
 
 document.querySelectorAll("[data-recipient-search]").forEach(search => {
   const recipients = document.getElementById(search.dataset.recipientSearch);

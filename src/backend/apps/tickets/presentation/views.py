@@ -63,12 +63,13 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     retry_message = last_reply if last_reply and last_reply["delivery_status"] == "failed" and not uncertain else None
     retry_draft = retry_message["body"] if retry_message else ""
     conversation = []
-    previous_customer = None
+    no_customer = object()
+    previous_customer = no_customer
     for entry in sorted(result["messages"] + result["memos"] + result.get("transfer_notes", []), key=lambda row: row["created_at"]):
         customer = entry["sender_type"] == "customer"
         author = entry["author_name"] if customer else None
         conversation.append({**entry, "show_avatar": not customer or author != previous_customer})
-        previous_customer = author
+        previous_customer = author if customer else no_customer
     assignees = result.get("assignment_recipients", [])
     default_assignee = result["ticket"]["assignee_id"]
     if not any(row["staff_user_id"] == default_assignee for row in assignees):
@@ -78,6 +79,8 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
+        "can_self_assign": (result["can_conduct"] and not desk.actor["is_super_admin"]
+                            and result["ticket"]["assignee_id"] is None and not uncertain),
         "reply_available": can_act and not uncertain and not result["inquiry_pending"],
         "manual_completion_available": bool(result["ticket"]["csv_import_kind"])
                                        or result["ticket"]["channel"] not in ("gmail", "discord"),
