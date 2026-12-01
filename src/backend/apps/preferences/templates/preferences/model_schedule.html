@@ -59,7 +59,7 @@
         </div>
         {% if notices %}<ul class="ops-help">{% for notice in notices %}<li>{{ notice }}</li>{% endfor %}</ul>{% endif %}
       </fieldset>
-      <div class="settings-actions"><button type="submit" class="desk-button desk-button-solid" {% if conflict %}disabled{% endif %}>예약 설정 저장</button></div>
+      <div class="settings-actions"><button type="submit" class="desk-button desk-button-solid" {% if conflict or actor.is_super_admin %}disabled{% endif %}>예약 설정 저장</button></div>
     </form>
   </section>
 </div>

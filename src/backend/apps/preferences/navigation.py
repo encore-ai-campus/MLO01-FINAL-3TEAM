@@ -5,7 +5,7 @@ SIDEBAR_ITEMS = (
 
 
 def available_sidebar_items(actor):
-    if not actor.get("can_work_voc", True):
+    if not actor.get("can_view_voc", True):
         return []
     return [(key, label) for key, label in SIDEBAR_ITEMS if key != "analytics" or actor["can_read_dashboard"]]
 

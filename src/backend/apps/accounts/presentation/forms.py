@@ -33,15 +33,19 @@ class WorkPermissionsForm(forms.Form):
         self.fields["permissions"].choices = permissions
 
 
+class DepartmentForm(forms.Form):
+    name = forms.CharField(label="부서명", max_length=100)
+
+
 class StaffProfileForm(forms.Form):
     name = forms.CharField(label="이름", max_length=100)
     email = forms.EmailField(label="회사 이메일", max_length=254)
-    team_id = forms.ChoiceField(label="소속 팀", required=False)
+    team_id = forms.ChoiceField(label="소속 부서", required=False)
 
     def __init__(self, *args, domain, teams, **kwargs):
         super().__init__(*args, **kwargs)
         self.domain = domain.lower()
-        self.fields["team_id"].choices = [("", "소속 팀 없음"), *teams]
+        self.fields["team_id"].choices = [("", "소속 부서 없음"), *teams]
 
     def clean_email(self):
         email = self.cleaned_data["email"].lower()

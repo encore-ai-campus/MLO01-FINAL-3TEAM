@@ -1,0 +1,32 @@
+{% extends "preferences/base.html" %}
+{% block title %}인사 관리 · 부서 관리{% endblock %}
+{% block settings_content %}
+<div class="desk-heading">
+  <h2>부서 목록</h2>
+  {% if actor.is_super_admin %}<a class="desk-button" href="{% url 'accounts:department-create' %}">부서 등록</a>{% endif %}
+</div>
+<form class="settings-form settings-directory-search" method="get">
+  <div><label for="department-query">부서 검색</label><input id="department-query" type="search" name="q" value="{{ query }}" placeholder="부서명 검색"></div>
+  <button class="desk-button" type="submit">검색</button>
+</form>
+<div class="settings-table-wrap settings-directory-table">
+  <table class="desk-table">
+    <thead><tr><th scope="col">부서명</th>{% if actor.is_super_admin %}<th scope="col">관리</th>{% endif %}</tr></thead>
+    <tbody>
+      {% for team_id, name in departments %}
+        <tr>
+          <th scope="row">{{ name }}</th>
+          {% if actor.is_super_admin %}
+          <td><div class="settings-directory-actions">
+            <a class="desk-button" href="{% url 'accounts:department-edit' team_id %}" aria-label="{{ name }} 수정">수정</a>
+            <a class="desk-button settings-danger" href="{% url 'accounts:department-delete' team_id %}" aria-label="{{ name }} 삭제">삭제</a>
+          </div></td>
+          {% endif %}
+        </tr>
+      {% empty %}
+        <tr><td colspan="{{ actor.is_super_admin|yesno:'2,1' }}">조회할 부서가 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

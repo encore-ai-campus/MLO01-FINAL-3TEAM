@@ -188,13 +188,13 @@ class AnalyticsPageTests(TestCase):
         self.assertEqual(self.client.get("/analytics/", {"tab": "agents", "agent": self.foreign}).status_code, 404)
         self.assertEqual(self.client.get("/analytics/", {"scope": self.other_team}).status_code, 400)
 
-    def test_super_admin_cannot_open_company_dashboard_with_stale_grant(self):
-        operator = self.staff(self.company, None, "operator@qa.test", "최고관리자", "super_admin")
-        permission = str(uuid4())
-        self.cur.execute("INSERT INTO permission VALUES (%s,'analytics.read')", (permission,))
-        self.cur.execute("INSERT INTO staff_permission VALUES (%s,%s)", (operator, permission))
+    def test_super_admin_can_view_own_company_dashboard_without_employee_grant(self):
+        self.staff(self.company, None, "operator@qa.test", "최고관리자", "super_admin")
+        self.cur.execute("INSERT INTO permission VALUES (%s,'analytics.read')", (str(uuid4()),))
         self.login("operator@qa.test")
-        self.assertEqual(self.client.get("/analytics/", {"scope": "org", "tab": "agents"}).status_code, 403)
+        self.assertEqual(self.client.get("/analytics/", {"scope": "org", "tab": "agents"}).status_code, 200)
+        self.assertEqual(self.client.get("/analytics/", {"scope": self.other_team}).status_code, 400)
+        self.assertEqual(self.client.get("/analytics/", {"tab": "agents", "agent": self.foreign}).status_code, 404)
 
     def test_non_admin_and_missing_role_fail_closed(self):
         self.assertEqual(self.client.get("/analytics/").status_code, 302)

@@ -10,7 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from apps.accounts.presentation.views import session_token
-from apps.accounts.roles import can_engineer
+from apps.accounts.roles import can_engineer, can_view_engineering
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
@@ -36,16 +36,17 @@ class TrainingForm(forms.Form):
         return value
 
 
-def training_actor(request):
+def training_actor(request, *, write=False):
     actor = current_actor(session_token(request))
-    if not can_engineer(actor.get("role")):
+    role = actor.get("role")
+    if not (can_engineer(role) if write else can_view_engineering(role)):
         raise DeskError(403, "TRAINING_FORBIDDEN", "모델 학습 권한이 필요합니다.")
     return actor
 
 
 @require_http_methods(["GET", "POST"])
 def page(request):
-    actor = training_actor(request)
+    actor = training_actor(request, write=request.method == "POST")
     if request.method == "GET" and request.resolver_match.url_name == "legacy-model-training":
         return redirect("preferences:model-training")
     waiting = project({})
@@ -69,7 +70,7 @@ def page(request):
     })
     form.fields["model"].choices = [("", "시작 모델 선택"), *models]
     form.fields["eval_dataset"].choices = [("", "고정 평가셋 선택"), *evaluations]
-    context.update(form=form, can_submit=bool(models and evaluations))
+    context.update(form=form, can_submit=bool(models and evaluations and can_engineer(actor.get("role"))))
 
     if not models:
         context["notice"] = "학습에 사용할 수 있는 모델 버전이 없습니다."
@@ -134,7 +135,7 @@ def status(request, workflow_name):
 @require_POST
 def stop(request, workflow_name):
     try:
-        actor = training_actor(request)
+        actor = training_actor(request, write=True)
         state = training.request_stop(actor, workflow_name)
     except DeskError as exc:
         return JsonResponse({"error": exc.message, "code": exc.code}, status=exc.status)

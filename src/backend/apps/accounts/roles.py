@@ -26,5 +26,9 @@ def can_engineer(role):
     return role in ENGINEERING_ROLES
 
 
+def can_view_engineering(role):
+    return role == SUPER_ADMIN or can_engineer(role)
+
+
 def may_delete_account(actor_role, target_role):
     return actor_role in (SUPER_ADMIN, ENGINEER_ADMIN) and target_role in ACCOUNT_ROLES[actor_role]

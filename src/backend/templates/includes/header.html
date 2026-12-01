@@ -1,7 +1,7 @@
 {% load static %}
 <header class="desk-bar" data-desk-header {% if actor %}data-staff-id="{{ actor.staff_user_id }}"{% endif %}>
   <div class="desk-brand-group">
-    <a class="brand" href="{% if actor.can_work_voc == False %}{% url 'index' %}{% else %}{% url 'workspace:home' %}{% endif %}" aria-label="V.I.P 업무 홈">
+    <a class="brand" href="{% if actor.can_view_voc == False %}{% url 'index' %}{% else %}{% url 'workspace:home' %}{% endif %}" aria-label="V.I.P 업무 홈">
       <img src="{% static 'shared/vip-logo.webp' %}" alt="V.I.P (VOC intelligence Platform)" width="231" height="35">
     </a>
     {% if actor.company_name %}<span class="desk-company" title="{{ actor.company_name }}">{{ actor.company_name }}</span>{% endif %}

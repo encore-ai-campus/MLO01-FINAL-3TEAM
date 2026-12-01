@@ -194,7 +194,8 @@ def request_staff_review(token, ticket_id, recipient, memo, attachment, *, files
 def received_requests(token, kind=None):
     with read_snapshot() as cursor:
         actor = current_actor(token, cursor)
-        require_conduct(actor, cursor)
+        if not actor.get("is_super_admin"):
+            require_conduct(actor, cursor)
         return repo.inbox(cursor, actor, kind)
 
 

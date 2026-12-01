@@ -2,7 +2,7 @@ import json
 from urllib.parse import urlencode
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import rotate_token
 from django.shortcuts import redirect, render
@@ -16,7 +16,9 @@ from config.http import DeskError
 from .. import repository, services
 from ..repository import SESSION_SECONDS
 from ..roles import ENGINEER_ADMIN, ROLE_NAMES, SUPER_ADMIN, VOC_ADMIN, is_voc_role, may_delete_account
-from .forms import PasswordChangeForm, StaffCreationForm, StaffProfileForm, StaffRoleForm, WorkPermissionsForm, credentials
+from .forms import (
+    DepartmentForm, PasswordChangeForm, StaffCreationForm, StaffProfileForm, StaffRoleForm, WorkPermissionsForm, credentials,
+)
 
 # Existing API clients retain their /api cookie. The desk token covers server-rendered pages.
 COOKIE_PATHS = {"voc_desk_session": "/", "voc_session": "/api"}
@@ -94,8 +96,8 @@ def safe_destination(request):
 def entry(request):
     actor = services.current_actor(session_token(request))
     if actor["role"] == SUPER_ADMIN:
-        return redirect("accounts:staff-directory")
-    if actor["can_engineer"]:
+        return redirect("accounts:departments")
+    if actor["can_view_engineering"]:
         return redirect("preferences:lineage")
     return redirect("tickets:list" if actor["can_read"] else "accounts:account")
 
@@ -152,14 +154,82 @@ def account(request):
 
 
 @require_GET
+def departments(request):
+    query = request.GET.get("q", "").strip()
+    with connection.cursor() as cursor:
+        actor = services.current_actor(session_token(request), cursor)
+        services.account_roles(actor)
+        teams = repository.company_teams(cursor, actor["company_id"])
+    query_key = query.casefold()
+    return render(request, "accounts/departments.html", {
+        "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "departments",
+        "departments": [(key, name) for key, name in teams if query_key in name.casefold()],
+        "query": query,
+    })
+
+
+def department_actor(request, cursor, *, lock):
+    actor = services.current_actor(session_token(request), cursor, lock=lock)
+    if not actor["is_super_admin"]:
+        raise DeskError(403, "DEPARTMENT_MANAGEMENT_FORBIDDEN", "슈퍼어드민만 부서를 변경할 수 있습니다.")
+    return actor
+
+
+@require_http_methods(["GET", "POST"])
+def manage_department(request, team_id=None):
+    saving = request.method == "POST"
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = department_actor(request, cursor, lock=saving)
+        company = actor["company_id"]
+        name = None
+        if team_id is not None:
+            name = repository.company_department(cursor, company, team_id, lock=saving)
+            if name is None:
+                raise DeskError(404, "DEPARTMENT_NOT_FOUND", "부서를 찾을 수 없습니다.")
+        form = DepartmentForm(request.POST if saving else None, initial={"name": name})
+        if saving and form.is_valid():
+            if repository.save_department(cursor, company, team_id, form.cleaned_data["name"]):
+                return redirect("accounts:departments")
+            form.add_error("name", "같은 이름의 부서가 이미 등록되어 있습니다.")
+    return render(request, "preferences/form.html", {
+        "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "departments",
+        "title": "부서 수정" if team_id is not None else "부서 등록",
+        "form": form, "back_url": "accounts:departments",
+    }, status=400 if saving else 200)
+
+
+@require_http_methods(["GET", "POST"])
+def delete_department(request, team_id):
+    saving = request.method == "POST"
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            actor = department_actor(request, cursor, lock=saving)
+            company = actor["company_id"]
+            name = repository.company_department(cursor, company, team_id, lock=saving)
+            if name is None:
+                raise DeskError(404, "DEPARTMENT_NOT_FOUND", "부서를 찾을 수 없습니다.")
+            if saving and repository.delete_department(cursor, company, team_id):
+                return redirect("accounts:departments")
+    except IntegrityError as exc:
+        cause = exc.__cause__
+        if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) != "23503":
+            raise
+    return render(request, "accounts/retire_department.html", {
+        "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "departments",
+        "department": name, "in_use": saving,
+    }, status=409 if saving else 200)
+
+
+@require_GET
 def staff_directory(request):
     with connection.cursor() as cursor:
         actor = services.current_actor(session_token(request), cursor)
         roles = services.account_roles(actor)
         staff = services.directory_staff(cursor, actor)
+        teams = list(dict.fromkeys(name for _, name in repository.company_teams(cursor, actor["company_id"])))
     query = request.GET.get("q", "").strip()
     selected_team = request.GET.get("team", "")
-    teams = sorted({employee["team"] for employee in staff if employee["team"]})
+
     query_key = query.casefold()
     matching = [
         {**employee, "role_name": ROLE_NAMES.get(employee["role"], employee["role"]),

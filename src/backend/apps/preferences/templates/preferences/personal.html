@@ -4,7 +4,7 @@
 <h1 class="settings-personal-title">개인 설정</h1>
 <nav class="settings-personal-tabs" aria-label="개인 설정 메뉴">
   <a href="{% url 'accounts:account' %}"{% if personal_tab == "account" %} aria-current="page"{% endif %}>계정 관리</a>
-  {% if actor.can_work_voc %}
+  {% if actor.can_view_voc %}
   <a href="{% url 'preferences:replies' %}"{% if personal_tab == "replies" %} aria-current="page"{% endif %}>신속답변</a>
   <a href="{% url 'preferences:display' %}"{% if personal_tab == "display" %} aria-current="page"{% endif %}>화면 설정</a>
   {% endif %}

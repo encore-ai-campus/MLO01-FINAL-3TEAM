@@ -25,7 +25,7 @@ from .forms import AnalysisChangeForm, AssignmentPolicyForm, CategoryChangeForm,
 def assignment(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_settings_admin(actor)
+        require_settings_admin(actor, write=False)
         staff = company_staff(cursor, actor["company_id"])
     return render(request, "assignment/employees.html", {
         "actor": actor, "active": "settings", "title": "자동 배정 설정", "staff": staff,
@@ -38,7 +38,7 @@ def policy(request, staff_uuid):
     saving = request.method == "POST"
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_settings_admin(actor)
+        require_settings_admin(actor, write=saving)
         staff = settings_employee(cursor, actor, staff_uuid, lock=saving)
         company = actor["company_id"]
         form = AssignmentPolicyForm(request.POST if saving else None, initial=get_policy(cursor, company, staff_uuid))
@@ -48,7 +48,7 @@ def policy(request, staff_uuid):
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "자동 배정 설정", "subject": staff["name"],
         "form": form, "back_url": "assignment:index", "batch_sizes": (1, 5, 10),
-        "management_section": "work", "management_tab": "assignment",
+        "management_section": "work", "management_tab": "assignment", "read_only": actor["is_super_admin"],
     }, status=400 if saving else 200)
 
 
@@ -56,7 +56,7 @@ def policy(request, staff_uuid):
 def category_routes(request):
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_settings_admin(actor)
+        require_settings_admin(actor, write=request.method == "POST")
         company_id = actor["company_id"]
         categories, teams = repo.routing_options(cursor, company_id)
         if request.method == "POST":
