@@ -3,7 +3,7 @@
 {% block title %}데이터 리니지{% endblock %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/lineage.css' %}">
+  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}">
 {% endblock %}
 {% block settings_page_class %} settings-page-wide{% endblock %}
 {% block settings_content %}
@@ -14,28 +14,38 @@
 </header>
 <nav class="settings-toolbar lineage-tabs" aria-label="리니지 조회">
   <a class="desk-button" href="?view=flow&amp;company={{ company|urlencode }}"{% if view == "flow" %} aria-current="page"{% endif %}>데이터 흐름</a>
-  <a class="desk-button" href="?view=event&amp;company={{ company|urlencode }}"{% if view == "event" %} aria-current="page"{% endif %}>이벤트 추적</a>
+  <a class="desk-button" href="?view=event&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "event" %} aria-current="page"{% endif %}>이벤트 추적</a>
+  <a class="desk-button" href="?view=replay&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "replay" %} aria-current="page"{% endif %}>재전송 검증</a>
   <a class="desk-button" href="?view=model&amp;company={{ company|urlencode }}"{% if view == "model" %} aria-current="page"{% endif %}>모델 학습 이력</a>
   {% if quality_url %}<a class="desk-button" href="{{ quality_url }}">Grafana 데이터 품질</a>{% endif %}
 </nav>
 {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
-{% if view == "event" or view == "model" and form.company %}
+{% if view == "replay" %}
+<nav class="settings-toolbar" aria-label="재전송 유형">
+  <a class="desk-button" href="?view=replay&amp;mode=source&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "source" %} aria-current="page"{% endif %}>원천 이벤트 재전송</a>
+  <a class="desk-button" href="?view=replay&amp;mode=flink&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "flink" %} aria-current="page"{% endif %}>Flink 요청 재전송</a>
+</nav>
+{% endif %}
+{% if view == "event" or view == "replay" or view == "model" and form.company %}
 <form method="get" class="settings-form lineage-search">
   <input type="hidden" name="view" value="{{ view }}">
+  {% if view == "replay" %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
   {% if form.company %}<p>{{ form.company.label_tag }}{{ form.company }}</p>{% endif %}
-  {% if view == "event" %}<p>{{ form.q.label_tag }}{{ form.q }}</p>{% endif %}
+  {% if view == "event" or view == "replay" %}<p>{{ form.q.label_tag }}{{ form.q }}</p>{% endif %}
   <button class="desk-button" type="submit">조회</button>
 </form>
 {% endif %}
 {% if notice %}<p class="desk-sub" role="status">{{ notice }}</p>{% endif %}
-{% if view == "flow" or event %}
+{% if view == "replay" and event %}
+  {% include "preferences/lineage_replay.html" %}
+{% elif view == "flow" or event %}
   {% include "preferences/lineage_flow.html" %}
-{% elif view == "event" and not q and not notice %}
+{% elif view == "event" and not q and not notice or view == "replay" and not q and not notice %}
 <section class="settings-link-group">
   <h2>최근 티켓</h2>
   <div class="settings-table-wrap"><table class="desk-table">
     <thead><tr><th scope="col">티켓</th><th scope="col">제목</th><th scope="col">접수 시각</th></tr></thead>
-    <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="?view=event&amp;company={{ company|urlencode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
+    <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="?view={{ view }}&amp;mode={{ mode }}&amp;company={{ company|urlencode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
 {% elif view == "model" and not notice %}
@@ -65,8 +75,8 @@
 {% endif %}
 {% if previous_page or has_next %}
 <nav class="settings-toolbar" aria-label="조회 페이지">
-  {% if previous_page %}<a class="desk-button" href="?view={{ view }}&amp;company={{ company|urlencode }}&amp;page={{ previous_page }}">이전</a>{% endif %}
-  {% if has_next %}<a class="desk-button" href="?view={{ view }}&amp;company={{ company|urlencode }}&amp;page={{ next_page }}">다음</a>{% endif %}
+  {% if previous_page %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;company={{ company|urlencode }}&amp;page={{ previous_page }}">이전</a>{% endif %}
+  {% if has_next %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;company={{ company|urlencode }}&amp;page={{ next_page }}">다음</a>{% endif %}
 </nav>
 {% endif %}
 </div>

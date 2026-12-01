@@ -13,7 +13,9 @@ from .. import lineage, training
 
 
 class LineageSearchForm(forms.Form):
-    view = forms.ChoiceField(choices=(("flow", "데이터 흐름"), ("event", "이벤트 추적"), ("model", "모델 학습 이력")))
+    view = forms.ChoiceField(choices=(("flow", "데이터 흐름"), ("event", "이벤트 추적"),
+                                      ("replay", "재전송 검증"), ("model", "모델 학습 이력")))
+    mode = forms.ChoiceField(choices=(("source", "원천 이벤트 재전송"), ("flink", "Flink 요청 재전송")))
     q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False)
     page = forms.IntegerField(min_value=1, max_value=100000, initial=1)
 
@@ -38,7 +40,7 @@ def page(request):
         require_settings_admin(actor)
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
-                              "company": request.GET.get("company", "")})
+                              "company": request.GET.get("company", ""), "mode": request.GET.get("mode", "source")})
     context = {"actor": actor, "active": "lineage", "form": form}
     if is_operator:
         grafana = training.browser_url(settings.VOC_GRAFANA_URL)
@@ -62,7 +64,7 @@ def page(request):
         try:
             if is_operator and not company and selection["view"] != "flow":
                 context["notice"] = "조회할 고객사를 선택해 주세요."
-            elif selection["view"] == "event":
+            elif selection["view"] in {"event", "replay"}:
                 context.update(lineage.event_trace(company, selection["q"], selection["page"]))
             elif selection["view"] == "model":
                 context.update(lineage.model_history(company, selection["page"]))
@@ -73,6 +75,10 @@ def page(request):
         status = 400
 
     event = context.get("event")
+    if event and context["view"] == "replay":
+        topics = ({"voc.raw.discord", "voc.raw.gmail"} if context["mode"] == "source"
+                  else {"voc.standardize.request.v4", "voc.standardized.v4"})
+        context["replay_records"] = [row for row in context["deliveries"] if row["topic"] in topics]
     records = {}
     if event:
         records = {

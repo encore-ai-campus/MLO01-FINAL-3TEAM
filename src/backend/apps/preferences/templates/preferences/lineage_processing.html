@@ -1,5 +1,8 @@
 <section class="desk-card lineage-stage" aria-labelledby="processing-title">
-  <header><h2 id="processing-title">처리 이력</h2></header>
+  <header>
+    <h2 id="processing-title">처리 이력</h2>
+    <a class="desk-button" href="?view=replay&amp;company={{ company|urlencode }}&amp;q={{ q|urlencode }}">이 이벤트의 재전송 검증</a>
+  </header>
   <dl class="lineage-timeline">
     <div><dt>원본 수신</dt><dd>{{ event.received_at|date:"Y/m/d H:i:s" }}</dd></div>
     <div><dt>정제 요청 등록</dt><dd>{{ event.queued_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
@@ -25,18 +28,5 @@
       <section><h3>Bronze 원본</h3><pre><code>{{ bronze_json }}</code></pre></section>
       <section><h3>Silver v4 저장값</h3>{% if silver_json %}<pre><code>{{ silver_json }}</code></pre>{% else %}<p class="desk-sub">저장된 Silver 기록이 없습니다.</p>{% endif %}</section>
     </div>
-  </details>
-  <details class="lineage-disclosure">
-    <summary>재전송 및 중복 처리 이력</summary>
-    {% if deliveries %}
-    <div class="settings-table-wrap"><table class="desk-table" aria-label="재전송 및 중복 처리 이력">
-      <thead><tr><th scope="col">수신 위치</th><th scope="col">본문 버전</th><th scope="col">수신 기록</th><th scope="col">중복 미반영</th><th scope="col">마지막 수신 기록</th></tr></thead>
-      <tbody>{% for row in deliveries %}<tr><td>{{ row.stage }}</td><td>{{ row.body_version|default_if_none:"—" }}</td><td>{{ row.deliveries }}회</td><td>{{ row.duplicates }}회</td><td>{{ row.last_received|date:"Y/m/d H:i:s" }}</td></tr>{% endfor %}</tbody>
-    </table></div>
-    <p class="desk-sub">Kafka의 서로 다른 오프셋에서 확인한 건수입니다. 티켓 적재 {% if event.ticket_id %}<a class="settings-inline-link" href="{% url 'tickets:detail' event.ticket_id %}">1건 · #{{ event.ticket_number }}</a>{% else %}기록 없음{% endif %}</p>
-    {% else %}
-    <p class="desk-sub">이 이벤트의 수신 이력 기록이 없습니다.</p>
-    {% endif %}
-    {% if event.ticket_id %}<p class="desk-sub">티켓에 기록된 담당자 배정 {{ event.assignments }}건</p>{% endif %}
   </details>
 </section>

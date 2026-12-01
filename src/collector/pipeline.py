@@ -163,6 +163,15 @@ def store_message(cn, msg):
             elif msg.topic() == STANDARD:
                 stored = store_silver(cn, record)
                 body_version = record["body_version"]
+            elif msg.topic() == REQUEST:
+                version = record.get("body_version")
+                if ident and type(version) is int and 0 < version <= 2147483647:
+                    cn.execute("""
+                        INSERT INTO voc.event_delivery(event_id,topic,partition_id,kafka_offset,body_version,duplicate)
+                        SELECT event_id,%s,%s,%s,%s,false FROM voc.standardize_outbox
+                        WHERE event_id=%s AND target_schema_version=4 AND body_version >= %s
+                        ON CONFLICT DO NOTHING
+                    """, (msg.topic(), msg.partition(), msg.offset(), version, ident, version))
             else:
                 raise ValueError("unexpected topic")
             if stored is not None:
@@ -182,7 +191,7 @@ def run_db():
     consumer = Consumer({"bootstrap.servers":BROKERS,"group.id":"encore-bronze-silver-v1",
                          "auto.offset.reset":"earliest","enable.auto.commit":False,
                          "fetch.max.bytes":MAX_BYTES, "max.partition.fetch.bytes":MAX_BYTES})
-    consumer.subscribe([*RAW, STANDARD, REVIEW])
+    consumer.subscribe([*RAW, REQUEST, STANDARD, REVIEW])
     kafka = producer()
     try:
         with db() as cn:

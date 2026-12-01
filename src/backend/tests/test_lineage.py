@@ -25,7 +25,7 @@ class LineageAccessTests(SimpleTestCase):
             for role in (None, "agent"):
                 self.actor["role"] = role
                 self.actor["is_company_admin"] = False
-                for view in ("flow", "event", "model"):
+                for view in ("flow", "event", "replay", "model"):
                     self.assertEqual(self.client.get("/lineage/", {"view": view}).status_code, 403)
             events.assert_not_called()
             models.assert_not_called()
@@ -78,7 +78,9 @@ class LineageAccessTests(SimpleTestCase):
     def test_existing_layout_and_empty_states_render(self):
         flow = self.client.get("/lineage/?step=ticket")
         self.assertContains(flow, '/static/shared/desk.css')
-        self.assertContains(flow, '/static/preferences/lineage.css')
+        self.assertContains(flow, '/static/preferences/lineage-layout.css')
+        self.assertNotContains(flow, '/static/preferences/lineage.css')
+        self.assertContains(flow, '재전송 검증')
         self.assertContains(flow, 'aria-current="step"')
         self.assertContains(flow, 'settings-page-wide')
         self.assertNotContains(flow, "이벤트 추적하기")
@@ -184,8 +186,9 @@ class LineageDatabaseTests(TestCase):
             c.execute("""
                 INSERT INTO voc.event_delivery VALUES
                     (%s,'voc.raw.gmail',NULL,false,now()), (%s,'voc.raw.gmail',NULL,true,now()),
+                    (%s,'voc.standardize.request.v4',2,false,now()), (%s,'voc.standardize.request.v4',2,false,now()),
                     (%s,'voc.standardized.v4',2,false,now())
-            """, (cls.event, cls.event, cls.event))
+            """, (cls.event, cls.event, cls.event, cls.event, cls.event))
             conn.commit()
 
     @classmethod
@@ -234,17 +237,32 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("private@example.test", str(raw))
         self.assertNotIn("event", lineage.event_trace(self.foreign, self.raw_event, 1))
 
-    def test_processing_history_shows_masked_comparison_and_recorded_deliveries(self):
+    def test_processing_history_shows_masked_comparison_and_a_replay_link(self):
         actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             response = Client().get("/lineage/?view=event&q=12&step=silver")
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
-        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "원천 이벤트 수신",
-                      "2회", "1회", "티켓에 기록된 담당자 배정 1건"):
+        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "이 이벤트의 재전송 검증"):
             self.assertIn(label, html)
         self.assertNotIn("표준화 본문", html)
         self.assertNotIn("시연", html)
+
+    def test_replay_tabs_show_only_the_requested_kafka_stages(self):
+        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            source = Client().get("/lineage/?view=replay&mode=source&q=12")
+            flink = Client().get("/lineage/?view=replay&mode=flink&q=12")
+            foreign = Client().get("/lineage/", {"view": "replay", "mode": "flink", "q": self.foreign_event})
+        for response in (source, flink, foreign):
+            self.assertEqual(response.status_code, 200)
+        self.assertIn("원천 이벤트 수신</td>", source.text)
+        self.assertNotIn("Flink 요청 관측</td>", source.text)
+        self.assertIn("Flink 요청 관측</td>", flink.text)
+        self.assertIn("Silver 결과 수신</td>", flink.text)
+        self.assertIn("2회", flink.text)
+        self.assertNotIn("원천 이벤트 수신</td>", flink.text)
+        self.assertNotIn("Flink 요청 관측</td>", foreign.text)
 
     def test_training_runs_are_company_scoped(self):
         self.assertEqual([row["workflow_ref"] for row in lineage.model_history(self.company, 1)["runs"]], ["내 회사"])
