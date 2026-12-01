@@ -23,6 +23,12 @@ jobs:
         run: |
           helm lint --strict "$CHART" -f "$CHART/values-local.yaml"
           helm template voc-live-classification "$CHART" -f "$CHART/values-klue.json" >/dev/null
+          for phase in stable canary; do
+            helm template voc-classification "$CHART" --namespace voc-ml -f "$CHART/values-local.yaml" \
+              --set sentimentRollout.enabled=true --set sentimentRollout.trafficEnabled=true \
+              --set sentimentRollout.model="$phase" \
+              --set-string sentimentRollout.prometheusAddress=http://canary-prometheus:9090 >/dev/null
+          done
           for percent in 0 10 50 100; do
             helm template voc-classification "$CHART" --namespace voc-ml \
               -f "$CHART/values-local.yaml" --set routing.sentiment.canaryPercent="$percent" >/dev/null

@@ -106,6 +106,18 @@ class TicketTests(unittest.TestCase):
     def setUp(self):
         self.client = Client()
 
+    def test_ticket_displays_last_sentiment_during_and_after_failed_reclassification(self):
+        self.login()
+        ticket_id = self.tickets[1]
+        update = "UPDATE ticket SET sentiment_status=%s WHERE ticket_id=%s"
+        self.addCleanup(self.cur.execute, update, ("succeeded", ticket_id))
+        for state in ("running", "failed"):
+            with self.subTest(state=state):
+                self.cur.execute(update, (state, ticket_id))
+                response = self.client.get(f"/tickets/{ticket_id}/")
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('data-emotion="부정">부정</span>', response.text)
+
     def test_super_admin_can_read_customer_work_pages_within_company(self):
         self.login()
         staff_id = self.employees[0]

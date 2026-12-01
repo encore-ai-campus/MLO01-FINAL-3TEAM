@@ -99,6 +99,14 @@ def create_app() -> FastAPI:
         "voc_model_prediction_seconds", "Predictor execution duration in seconds",
         ("analysis_kind",), registry=registry,
     )
+    analysis_latency = Histogram(
+        "voc_model_canary_prediction_seconds", "First sentiment prediction duration in seconds",
+        ("model_version", "replica_set"), registry=registry,
+    )
+    analysis_count = Counter(
+        "voc_model_canary_predictions_total", "First sentiment prediction outcomes",
+        ("model_version", "replica_set", "outcome"), registry=registry,
+    )
 
     async def initialize(app):
         started = perf_counter()
@@ -106,6 +114,12 @@ def create_app() -> FastAPI:
             version = os.environ.get("MODEL_VERSION", "")
             if not version.strip():
                 raise ValueError("MODEL_VERSION must be set")
+            app.state.model_version = version
+            app.state.replica_set = os.getenv("MODEL_REPLICA_SET", "")
+            if app.state.replica_set:
+                analysis_latency.labels(version, app.state.replica_set)
+                for outcome in ("success", "error"):
+                    analysis_count.labels(version, app.state.replica_set, outcome)
             kinds = {part.strip() for part in os.environ.get("MODEL_ANALYSIS_KINDS", "sentiment,category").split(",")}
             if not kinds or not kinds <= KINDS:
                 raise ValueError("MODEL_ANALYSIS_KINDS must contain sentiment and/or category")
@@ -113,7 +127,6 @@ def create_app() -> FastAPI:
         except Exception:
             LOGGER.exception("Unable to load the VoC model")
         else:
-            app.state.model_version = version
             app.state.kinds = kinds
             app.state.predict = predict
             ready.set(1)
@@ -136,6 +149,15 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="VoC Model API", lifespan=lifespan)
     app.state.predict = None
+    app.state.replica_set = ""
+
+    @app.middleware("http")
+    async def model_identity(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/v1/predict" and app.state.replica_set:
+            response.headers["X-Voc-Model-Version"] = app.state.model_version
+            response.headers["X-Voc-Replica-Set"] = app.state.replica_set
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, _exception: RequestValidationError):
@@ -159,6 +181,8 @@ def create_app() -> FastAPI:
     def predict(payload: PredictRequest, request: Request):
         state = request.app.state
         kind = payload.analysis_kind
+        analysis = (kind == "sentiment" and state.replica_set
+                    and request.headers.get("X-Voc-Analysis") == "first-sentiment")
         if state.predict is None:
             count.labels(kind, "not_ready").inc()
             raise HTTPException(status_code=503, detail="Model not ready")
@@ -172,15 +196,25 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail="Customer features are required")
             options = {"title": payload.title, "customer_features": payload.customer_features.model_dump()}
         try:
-            with latency.labels(kind).time():
+            started = perf_counter()
+            try:
                 result = state.predict(kind, payload.domain_id, payload.model_text, **options)
+            finally:
+                elapsed = perf_counter() - started
+                latency.labels(kind).observe(elapsed)
+                if analysis:
+                    analysis_latency.labels(state.model_version, state.replica_set).observe(elapsed)
             prediction = _validated_prediction(kind, result)
         except Exception:
             count.labels(kind, "error").inc()
+            if analysis:
+                analysis_count.labels(state.model_version, state.replica_set, "error").inc()
             # The backend exception may contain customer data.
             LOGGER.error("VoC prediction failed for analysis kind %s", kind)
             raise HTTPException(status_code=500, detail="Prediction failed") from None
         count.labels(kind, "held" if prediction["label"] is None else "success").inc()
+        if analysis:
+            analysis_count.labels(state.model_version, state.replica_set, "success").inc()
         return {
             "request_id": payload.request_id,
             "analysis_kind": kind,

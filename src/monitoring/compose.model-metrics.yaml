@@ -40,10 +40,14 @@ configs:
           listen ${VOC_MONITOR_BRIDGE_IP:?}:9201;
           allow ${VOC_MONITOR_NODE_CIDR:?set the authorized k3d node IP or CIDR};
           deny all;
+          resolver 127.0.0.11 valid=10s ipv6=off;
+          set $$receiver prometheus:9090;
           location = /api/v1/write {
             limit_except POST { deny all; }
-            resolver 127.0.0.11 valid=10s ipv6=off;
-            set $$receiver prometheus:9090;
+            proxy_pass http://$$receiver;
+          }
+          location = /api/v1/query {
+            limit_except GET POST { deny all; }
             proxy_pass http://$$receiver;
           }
           location / { return 404; }

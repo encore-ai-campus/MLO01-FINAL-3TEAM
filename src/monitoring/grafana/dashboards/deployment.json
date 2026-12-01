@@ -382,6 +382,439 @@
           }
         }
       ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "첫 감성 요청의 Stable·Canary 실측 비율",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "description": "Traefik이 분기한 각 서비스의 최근 5분 완료 요청 비율입니다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])) / on(namespace) group_left sum by(namespace) (sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "첫 감성 HTTP 완료 건수",
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "첫 감성 HTTP 오류율",
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\",code=~\"[45]..\"}[5m])) or on(namespace,service) (0 * sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])))) / sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "첫 감성 HTTP p95",
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le,namespace,service) (rate(traefik_service_request_duration_seconds_bucket{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "첫 감성 모델 연산 표본",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,lane,model_version,replica_set) (increase(voc_model_canary_prediction_seconds_count{job=\"voc-sentiment-model\"}[5m]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "첫 감성 모델 연산 p95",
+      "gridPos": {
+        "x": 12,
+        "y": 29,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le,namespace,lane,model_version,replica_set) (rate(voc_model_canary_prediction_seconds_bucket{job=\"voc-sentiment-model\"}[5m])))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "첫 감성 모델 내부 오류율",
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(namespace,lane,model_version,replica_set) (rate(voc_model_canary_predictions_total{job=\"voc-sentiment-model\",outcome=\"error\"}[5m])) / sum by(namespace,lane,model_version,replica_set) (rate(voc_model_canary_predictions_total{job=\"voc-sentiment-model\"}[5m]))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "channel": "채널",
+              "source": "연결",
+              "position": "수집 위치",
+              "phase": "상태",
+              "group": "소비 그룹",
+              "topic": "토픽",
+              "partition": "파티션",
+              "Value": "측정값"
+            }
+          }
+        }
+      ]
     }
   ],
   "links": [

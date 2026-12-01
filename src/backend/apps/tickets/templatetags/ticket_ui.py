@@ -28,6 +28,8 @@ BADGES = {
 @register.filter
 def analysis_label(ticket, field):
     state = ticket.get(field + "_status")
+    if field == "sentiment" and state in ("running", "failed") and ticket.get(field):
+        return ticket[field]
     if state == "succeeded":
         if field == "category":
             reason = ticket.get("category_review_reason")

@@ -6,6 +6,7 @@ data:
   prometheus.yml: |
     global:
       scrape_interval: 15s
+      scrape_timeout: 5s
     scrape_configs:
       - job_name: voc-live-model
         static_configs:
@@ -13,11 +14,24 @@ data:
           - targets: ["{{ $.Values.modelRelease }}-{{ $version }}:8080"]
             labels: {rollout: "{{ $route }}", model_version: "{{ $version }}", namespace: "{{ $.Release.Namespace }}"}
         {{- end }}
+      {{- if .Values.sentimentRollout }}
+      - job_name: voc-sentiment-traefik
+        static_configs:
+          - targets: ["voc-sentiment-traefik.voc-traffic.svc:9100"]
+            labels: {namespace: {{ .Release.Namespace | quote }}}
+      - job_name: voc-sentiment-model
+        # shortcut: each role has one replica, use per-pod discovery before scaling.
+        static_configs:
+        {{- range $lane := list "stable" "canary" }}
+          - targets: ["{{ $.Values.modelRelease | trunc 40 | trimSuffix "-" }}-sentiment-{{ $lane }}:8080"]
+            labels: {namespace: {{ $.Release.Namespace | quote }}, lane: {{ $lane | quote }}}
+        {{- end }}
+      {{- end }}
     remote_write:
       - url: {{ required "Set the private Prometheus remote write URL" .Values.remoteWriteUrl | quote }}
         write_relabel_configs:
           - source_labels: [__name__]
-            regex: 'up|voc_model_.*'
+            regex: 'up|voc_model_.*|traefik_service_requests_total|traefik_service_request_duration_seconds_.*'
             action: keep
 ---
 apiVersion: v1

@@ -417,6 +417,11 @@ ORDER BY ended_at DESC,ticket_number LIMIT 80
 
 LIVE = '{job="voc-live-model"}'
 SENTIMENT = '{job="voc-live-model",analysis_kind="sentiment"}'
+HTTP_FILTER = 'job="voc-sentiment-traefik",method="POST",service=~".*-sentiment-(stable|canary)-8080@kubernetescrd"'
+HTTP_CALLS = f'sum by(namespace,service) (increase(traefik_service_requests_total{{{HTTP_FILTER}}}[5m]))'
+HTTP_ERRORS = f'sum by(namespace,service) (increase(traefik_service_requests_total{{{HTTP_FILTER},code=~"[45].."}}[5m]))'
+MODEL_FILTER = 'job="voc-sentiment-model"'
+MODEL_KEYS = "namespace,lane,model_version,replica_set"
 DEPLOYMENT = [
     omit_prometheus_fields(prom(1, "모델 지표 수집 (1 = 정상)", 0, 0, 12, 5, 'up' + LIVE)),
     omit_prometheus_fields(prom(2, "모델 준비 상태 (1 = 준비)", 12, 0, 12, 5, 'voc_model_ready' + LIVE)),
@@ -433,6 +438,23 @@ DEPLOYMENT = [
         'or on (rollout,model_version) (0 * max by (rollout,model_version) (up{job="voc-live-model"} == 1))')),
     omit_prometheus_fields(prom(6, "모델 프로세스 누적 호출", 12, 11, 12, 6,
         f'sum by (rollout,model_version,analysis_kind) (voc_model_predictions_total{LIVE})')),
+    omit_prometheus_fields(prom(7, "첫 감성 요청의 Stable·Canary 실측 비율", 0, 17, 12, 6,
+        f'{HTTP_CALLS} / on(namespace) group_left sum by(namespace) ({HTTP_CALLS})',
+        unit="percentunit", description="Traefik이 분기한 각 서비스의 최근 5분 완료 요청 비율입니다.")),
+    omit_prometheus_fields(prom(8, "첫 감성 HTTP 완료 건수", 12, 17, 12, 6, HTTP_CALLS)),
+    omit_prometheus_fields(prom(9, "첫 감성 HTTP 오류율", 0, 23, 12, 6,
+        f'({HTTP_ERRORS} or on(namespace,service) (0 * {HTTP_CALLS})) / {HTTP_CALLS}', unit="percentunit")),
+    omit_prometheus_fields(prom(10, "첫 감성 HTTP p95", 12, 23, 12, 6,
+        f'histogram_quantile(0.95, sum by(le,namespace,service) '
+        f'(rate(traefik_service_request_duration_seconds_bucket{{{HTTP_FILTER}}}[5m])))', unit="s")),
+    omit_prometheus_fields(prom(11, "첫 감성 모델 연산 표본", 0, 29, 12, 6,
+        f'sum by({MODEL_KEYS}) (increase(voc_model_canary_prediction_seconds_count{{{MODEL_FILTER}}}[5m]))')),
+    omit_prometheus_fields(prom(12, "첫 감성 모델 연산 p95", 12, 29, 12, 6,
+        f'histogram_quantile(0.95, sum by(le,{MODEL_KEYS}) '
+        f'(rate(voc_model_canary_prediction_seconds_bucket{{{MODEL_FILTER}}}[5m])))', unit="s")),
+    omit_prometheus_fields(prom(13, "첫 감성 모델 내부 오류율", 0, 35, 12, 6,
+        f'sum by({MODEL_KEYS}) (rate(voc_model_canary_predictions_total{{{MODEL_FILTER},outcome="error"}}[5m])) '
+        f'/ sum by({MODEL_KEYS}) (rate(voc_model_canary_predictions_total{{{MODEL_FILTER}}}[5m]))', unit="percentunit")),
 ]
 
 def query_variable(name, label, query):

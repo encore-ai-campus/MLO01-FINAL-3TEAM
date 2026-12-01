@@ -16,6 +16,14 @@ routing:
   category:
     canaryPercent: 0
 
+sentimentRollout:
+  enabled: false
+  trafficEnabled: false
+  model: stable
+  includeReplays: false
+  traefikURL: http://voc-sentiment-traefik.voc-traffic.svc
+  prometheusAddress: ""
+
 worker:
   enabled: false
   companyUUID: ""

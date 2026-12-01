@@ -109,6 +109,31 @@ class ModelServerTests(unittest.TestCase):
             self.assertEqual(response.status_code, 500)
             self.assertEqual(response.json(), {"detail": "Prediction failed"})
 
+    def test_canary_metrics_count_only_marked_sentiment_computations(self):
+        def predictor(kind, domain, text):
+            if text == "실패":
+                raise RuntimeError("backend failure")
+            return {"label": "중립" if kind == "sentiment" else "delivery"}
+
+        with (
+            patch.dict(os.environ, {"MODEL_VERSION": "klue-v2", "MODEL_REPLICA_SET": "6bb999"}),
+            patch("server._load_predictor", return_value=predictor),
+            TestClient(create_app()) as client,
+        ):
+            self.wait_ready(client)
+            marker = {"X-Voc-Analysis": "first-sentiment"}
+            sentiment = {**REQUEST, "analysis_kind": "sentiment"}
+            self.assertEqual(client.post("/v1/predict", json=sentiment).status_code, 200)
+            self.assertEqual(client.post("/v1/predict", json=REQUEST, headers=marker).status_code, 200)
+            self.assertEqual(client.post("/v1/predict", json=sentiment, headers=marker).status_code, 200)
+            failure = client.post("/v1/predict", json={**sentiment, "model_text": "실패"}, headers=marker)
+            self.assertEqual(failure.status_code, 500)
+            self.assertEqual(failure.headers["X-Voc-Model-Version"], "klue-v2")
+            self.assertEqual(failure.headers["X-Voc-Replica-Set"], "6bb999")
+            metrics = client.get("/metrics").text
+            self.assertIn('voc_model_canary_prediction_seconds_count{model_version="klue-v2",replica_set="6bb999"} 2.0', metrics)
+            self.assertIn('voc_model_canary_predictions_total{model_version="klue-v2",outcome="error",replica_set="6bb999"} 1.0', metrics)
+
     def test_domain_map_requires_an_explicit_code_or_hold_for_each_label(self):
         task_labels = {"commerce": {"delivery_delay": 0, "wrong_delivery": 1}}
         with TemporaryDirectory() as temp_dir:

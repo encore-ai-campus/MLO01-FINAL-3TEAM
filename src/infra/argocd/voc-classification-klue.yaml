@@ -15,9 +15,23 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: voc-live-ml
+  ignoreDifferences:
+    - group: ""
+      kind: Service
+      name: voc-live-classification-sentiment-stable
+      jsonPointers: [/spec/selector/rollouts-pod-template-hash]
+    - group: ""
+      kind: Service
+      name: voc-live-classification-sentiment-canary
+      jsonPointers: [/spec/selector/rollouts-pod-template-hash]
+    - group: traefik.io
+      kind: TraefikService
+      name: api-weighted
+      jqPathExpressions: ['.spec.weighted.services[].weight']
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      - RespectIgnoreDifferences=true

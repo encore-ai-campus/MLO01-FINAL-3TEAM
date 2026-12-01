@@ -8,6 +8,7 @@ import signal
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -17,6 +18,8 @@ from uuid import UUID
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
+
+from rollout import DNS_LABEL, SentimentRollout
 
 
 SENTIMENTS = {"긍정", "중립", "부정", "매우 부정"}
@@ -29,7 +32,7 @@ READY = Path("/tmp/worker-ready")
 
 @dataclass(frozen=True)
 class Release:
-    version: str
+    version: str | None
     url: str
     uses_customer_features: bool = False
 
@@ -52,6 +55,7 @@ class Config:
     canary: Release
     category_percent: int = 0
     guard_replays: bool = False
+    rollout: SentimentRollout | None = None
 
     @classmethod
     def load(cls):
@@ -59,8 +63,14 @@ class Config:
         category_percent = int(os.environ.get("CATEGORY_CANARY_PERCENT", "0"))
         if not all(0 <= value <= 100 for value in (percent, category_percent)):
             raise ValueError("Canary percentages must be 0..100")
+        rollout = None
+        if name := os.getenv("VOC_SENTIMENT_ROLLOUT_NAME"):
+            namespace = os.environ["POD_NAMESPACE"]
+            if not DNS_LABEL.fullmatch(name) or not DNS_LABEL.fullmatch(namespace):
+                raise ValueError("Invalid sentiment Rollout name or namespace")
+            rollout = SentimentRollout(namespace, name, os.getenv("VOC_SENTIMENT_TRAEFIK_URL", "").rstrip("/"))
         return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, Release.load("STABLE"), Release.load("CANARY"),
-                   category_percent, os.environ.get("VOC_GUARD_REPLAYS") == "1")
+                   category_percent, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout)
 
 
 def bucket(company, event):
@@ -70,6 +80,11 @@ def bucket(company, event):
 
 def scope_key(kind, domain):
     return "sentiment" if kind == "sentiment" else f"category/{domain}"
+
+
+def is_replay(cn, event):
+    return cn.execute("""SELECT 1 FROM voc.bronze_message
+        WHERE event_id=%s AND (context_json->>'synthetic'='true' OR origin='synthetic-canary')""", (event,)).fetchone()
 
 
 def routing_percent(cn, config, scope, configured):
@@ -87,9 +102,7 @@ def routing_percent(cn, config, scope, configured):
 def observe_canary(cn, job, scope, failed, config):
     if job["route"] != "canary":
         return
-    if not config.guard_replays and cn.execute("""SELECT 1 FROM voc.bronze_message
-            WHERE event_id=%s AND (context_json->>'synthetic'='true' OR origin='synthetic-canary')""",
-            (job["event_id"],)).fetchone():
+    if not config.guard_replays and is_replay(cn, job["event_id"]):
         return
     key = (job["company_id"], scope, job["model_version"])
     state = cn.execute("""SELECT tripped_at,stable_version,to_regclass('voc.model_review_policy') AS policies FROM voc.classification_rollout
@@ -139,7 +152,7 @@ def enforce_saved_limits(cn, key, stable_version, include_replays):
         FROM voc.classification_attempt a JOIN voc.classification_job j USING(request_id)
         JOIN public.ticket t ON t.company_id=j.company_id AND t.source_event_id=j.event_id
         JOIN voc.bronze_message b ON b.event_id=j.event_id
-        WHERE j.company_id=%s AND j.analysis_kind=%s AND (%s::uuid IS NULL OR t.domain_id=%s::uuid)
+        WHERE j.company_id=%s AND j.analysis_kind=%s AND j.route<>'traefik' AND (%s::uuid IS NULL OR t.domain_id=%s::uuid)
           AND a.started_at>clock_timestamp()-interval '30 minutes' AND a.finished_at IS NOT NULL
           AND (%s OR (b.origin IS DISTINCT FROM 'synthetic-canary' AND b.context_json->>'synthetic' IS DISTINCT FROM 'true'))
         GROUP BY a.assigned_route""", (candidate, stable_version, company, kind, domain or None, domain or None, include_replays)).fetchall()
@@ -178,25 +191,31 @@ def dispatch(cn, config):
             return False
         ticket = cn.execute("SELECT domain_id FROM public.ticket WHERE company_id=%s AND source_event_id=%s",
                             (config.company, row["event_id"])).fetchone()
-        configured = config.percent if row["analysis_kind"] == "sentiment" else config.category_percent
-        percent = routing_percent(cn, config, scope_key(row["analysis_kind"], ticket["domain_id"]), configured) if ticket else 0
-        canary = bucket(config.company, row["event_id"]) < percent
-        release = config.canary if canary else config.stable
-        if canary and release.uses_customer_features and not config.stable.uses_customer_features:
-            snapshot = cn.execute("""
-                SELECT 1 FROM voc.feature_snapshot
-                WHERE company_id=%(company_id)s AND silver_event_id=%(event_id)s
-                  AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
-            """, row).fetchone()
-            if snapshot is None:
-                canary, release = False, config.stable
+        sentiment = row["analysis_kind"] == "sentiment"
+        weighted = sentiment and config.rollout and config.rollout.url
+        if weighted and (config.guard_replays or not is_replay(cn, row["event_id"])):
+            route, release = "traefik", Release(None, config.rollout.url)
+        else:
+            configured = config.percent if sentiment else config.category_percent
+            percent = routing_percent(cn, config, scope_key(row["analysis_kind"], ticket["domain_id"]), configured) if ticket else 0
+            canary = bucket(config.company, row["event_id"]) < percent
+            release = config.canary if canary else config.stable
+            if canary and release.uses_customer_features and not config.stable.uses_customer_features:
+                snapshot = cn.execute("""
+                    SELECT 1 FROM voc.feature_snapshot
+                    WHERE company_id=%(company_id)s AND silver_event_id=%(event_id)s
+                      AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
+                """, row).fetchone()
+                if snapshot is None:
+                    canary, release = False, config.stable
+            route = "canary" if canary else "stable"
         cn.execute("""
             INSERT INTO voc.classification_job
                 (company_id,event_id,preprocess_version,body_version,analysis_kind,queued_at,route,model_version,model_url,uses_customer_features)
             VALUES (%(company_id)s,%(event_id)s,%(preprocess_version)s,%(body_version)s,%(analysis_kind)s,
                     %(queued_at)s,%(route)s,%(model_version)s,%(model_url)s,%(uses_customer_features)s)
             ON CONFLICT (company_id,event_id,preprocess_version,body_version,analysis_kind) DO NOTHING
-        """, {**row, "route": "canary" if canary else "stable", "model_version": release.version, "model_url": release.url,
+        """, {**row, "route": route, "model_version": release.version, "model_url": release.url,
             "uses_customer_features": release.uses_customer_features})
         cn.execute("""
             UPDATE voc.ticket_analysis_outbox SET published_at=clock_timestamp()
@@ -230,8 +249,9 @@ def current_ticket(cn, job):
 def project(cn, job, ticket, value, status):
     if ticket is None:
         return False
+    sentiment = job["analysis_kind"] == "sentiment"
     # current_ticket already holds the row lock. Read the manual event after acquiring it.
-    if job["analysis_kind"] == "sentiment" and cn.execute("""
+    if sentiment and cn.execute("""
         SELECT 1 FROM public.ticket_event e JOIN public.event_type t USING(event_type_id)
         WHERE e.ticket_id=%s AND t.code='ticket_sentiment_changed'
     """, (ticket["ticket_id"],)).fetchone():
@@ -244,6 +264,8 @@ def project(cn, job, ticket, value, status):
         return False
     if status != "running" and (not marker or marker["request_id"] != job["request_id"]):
         return False
+    if sentiment and status != "succeeded":
+        value = ticket["current_value"]
     field, state = map(sql.Identifier, FIELDS[job["analysis_kind"]])
     cn.execute(sql.SQL("UPDATE public.ticket SET {}=%s, {}=%s, updated_at=clock_timestamp() WHERE ticket_id=%s")
                .format(field, state), (value, status, ticket["ticket_id"]))
@@ -252,7 +274,8 @@ def project(cn, job, ticket, value, status):
         VALUES (%s,%s,%s,%s,%s) ON CONFLICT(ticket_id,analysis_kind) DO UPDATE
         SET request_id=excluded.request_id,value=excluded.value,status=excluded.status
     """, (ticket["ticket_id"], job["analysis_kind"], job["request_id"], str(value) if value is not None else None, status))
-    return True
+    # A failed sentiment job records its state without applying a new result.
+    return not (sentiment and status == "failed")
 
 
 def terminate(cn, job, state, *, label=None, applied=False):
@@ -282,8 +305,16 @@ def claim(cn, config):
             SELECT j.* FROM voc.classification_job j JOIN voc.silver_message s ON s.event_id=j.event_id AND s.schema_version=4
             WHERE j.company_id=%s AND j.state IN ('pending','running') AND j.ready_at<=clock_timestamp()
               AND (s.message_kind='customer_inquiry' OR s.body_version<>j.body_version)
+              AND (j.route<>'traefik' OR (%s AND NOT EXISTS (
+                  SELECT FROM voc.classification_job legacy
+                  JOIN voc.silver_message old ON old.event_id=legacy.event_id AND old.schema_version=4
+                  WHERE legacy.company_id=j.company_id AND legacy.analysis_kind='sentiment'
+                    AND legacy.route<>'traefik' AND legacy.state IN ('pending','running')
+                    AND legacy.queued_at<=j.queued_at
+                    AND (old.message_kind='customer_inquiry' OR old.body_version<>legacy.body_version)
+              )))
             ORDER BY j.ready_at,j.queued_at,j.request_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
-        """, (config.company,)).fetchone()
+        """, (config.company, config.rollout is not None)).fetchone()
         if job is None:
             return False, None
         ticket = current_ticket(cn, job)
@@ -317,6 +348,12 @@ def claim(cn, config):
                 cn.execute("""UPDATE voc.classification_job SET route=%(route)s,model_version=%(model_version)s,
                     model_url=%(model_url)s,uses_customer_features=%(uses_customer_features)s
                     WHERE request_id=%(request_id)s""", job)
+        if job["route"] == "traefik" and job["attempt_count"]:
+            previous = cn.execute("""
+                SELECT served_version FROM voc.classification_attempt
+                WHERE request_id=%(request_id)s AND attempt_no=%(attempt_count)s AND served_route IS NOT NULL
+            """, job).fetchone()
+            job["retry_version"] = previous["served_version"] if previous else None
         job["attempt_count"] += 1
         cn.execute("""
             UPDATE voc.classification_job SET state='running', attempt_count=%s,
@@ -324,7 +361,8 @@ def claim(cn, config):
         """, (job["attempt_count"], LEASE_SECONDS, job["request_id"]))
         cn.execute("""
             INSERT INTO voc.classification_attempt(request_id,attempt_no,assigned_route,assigned_version) VALUES(%s,%s,%s,%s)
-        """, (job["request_id"], job["attempt_count"],job["route"],job["model_version"]))
+        """, (job["request_id"], job["attempt_count"], None if job["route"] == "traefik" else job["route"],
+              None if job["route"] == "traefik" else job["model_version"]))
         feature = cn.execute("""
             SELECT model_text FROM voc.model_text_history WHERE company_id=%(company_id)s AND event_id=%(event_id)s
               AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
@@ -363,7 +401,23 @@ def billed_cost(headers):
         return None
 
 
-def predict(job):
+def record_identity(job, rollout, headers):
+    if not headers:
+        return
+    version = headers.get("X-Voc-Model-Version", "")
+    replica_hash = headers.get("X-Voc-Replica-Set", "")
+    if DNS_LABEL.fullmatch(version):
+        job["served_version"] = version
+    if DNS_LABEL.fullmatch(replica_hash):
+        job["served_replica_set"] = replica_hash
+    if job.get("served_version") and job.get("served_replica_set"):
+        try:
+            job["served_route"] = rollout.identify(version, replica_hash)
+        except (OSError, HTTPException, ValueError, KeyError):
+            logging.warning("Unable to verify model identity request_id=%s", job["request_id"])
+
+
+def predict(job, rollout=None):
     request_id = str(job["request_id"])
     body = {"request_id": request_id, "analysis_kind": job["analysis_kind"],
             "model_text": job["model_text"], "domain_id": job["domain_id"]}
@@ -377,29 +431,49 @@ def predict(job):
         except Exception:
             raise PredictionError("feature_store_error") from None
         body.update(model_text=online.pop("body"),title=online.pop("title"),customer_features=online)
-    request = Request(job["model_url"] + "/v1/predict", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    url = job["model_url"]
+    target = None
+    if rollout and job["attempt_count"] > 1:
+        try:
+            target = rollout.retry(job.get("retry_version"))
+        except (OSError, HTTPException, ValueError, KeyError) as exc:
+            raise PredictionError("rollout_unavailable") from exc
+        if target is None:
+            raise PredictionError("rollout_unavailable")
+        url = target.url
+        job.update(assigned_route=target.route, assigned_version=target.version)
+    request = Request(url + "/v1/predict", json.dumps(body).encode(), {"Content-Type": "application/json"})
     started = time.perf_counter()
+    headers = None
     try:
         try:
             with urlopen(request, timeout=HTTP_TIMEOUT) as response:
+                headers = getattr(response, "headers", None)
                 raw = response.read(65537)
-                job["cost_krw"] = billed_cost(getattr(response, "headers", None))
         finally:
             job["http_ms"] = (time.perf_counter() - started) * 1000
         if len(raw) > 65536:
             raise PredictionError("response_too_large")
         result = json.loads(raw)
     except HTTPError as exc:
-        job["cost_krw"] = billed_cost(exc.headers)
+        headers = exc.headers
+        exc.close()
         raise PredictionError(f"http_{exc.code}") from None
-    except (OSError, URLError) as exc:
+    except (OSError, URLError, HTTPException) as exc:
         raise PredictionError("transport_error") from exc
     except (UnicodeError, ValueError):
         raise PredictionError("invalid_json") from None
+    finally:
+        job["cost_krw"] = billed_cost(headers)
+        if rollout:
+            record_identity(job, rollout, headers)
     if not isinstance(result, dict) or result.get("request_id") != request_id or result.get("analysis_kind") != job["analysis_kind"]:
         raise PredictionError("response_mismatch")
     version = result.get("model_version")
-    if version != job["model_version"]:
+    if rollout and not job.get("served_route"):
+        raise PredictionError("unverified_model_identity")
+    expected_version = job["served_version"] if rollout else job["model_version"]
+    if version != expected_version or (target and version != target.version):
         raise PredictionError("model_version_mismatch", version if isinstance(version, str) and len(version) <= 100 else None)
     if "label" not in result:
         raise PredictionError("missing_label", version)
@@ -430,13 +504,21 @@ def finish(cn, job, label=None, error=None, *, config=None):
                 error = PredictionError("unmapped_category", job["model_version"])
             else:
                 value = mapping["category_id"]
+        managed = job["route"] == "traefik"
+        served_version = job.get("served_version") if managed else error.served_version if error else job["model_version"]
         cn.execute("""
             UPDATE voc.classification_attempt SET finished_at=clock_timestamp(), outcome=%s, error_code=%s, served_version=%s,
-                http_ms=%s,cost_krw=%s
+                http_ms=%s,cost_krw=%s,served_replica_set=%s,served_route=%s,
+                assigned_route=coalesce(%s,assigned_route),assigned_version=coalesce(%s,assigned_version)
             WHERE request_id=%s AND attempt_no=%s
-        """, ("failed" if error else "succeeded", error.code if error else None,
-              error.served_version if error else job["model_version"], job.get("http_ms"), job.get("cost_krw"),
+        """, ("failed" if error else "succeeded", error.code if error else None, served_version,
+              job.get("http_ms"), job.get("cost_krw"), job.get("served_replica_set"), job.get("served_route"),
+              job.get("assigned_route") or job.get("served_route"),
+              job.get("assigned_version") or (served_version if job.get("served_route") else None),
               job["request_id"], job["attempt_count"]))
+        if managed and job.get("served_route"):
+            cn.execute("UPDATE voc.classification_job SET model_version=%s WHERE request_id=%s",
+                       (served_version, job["request_id"]))
         if config and ticket:
             observe_canary(cn, job, scope_key(job["analysis_kind"], ticket["domain_id"]), error is not None, config)
         if ticket is None and pause_withdrawn(cn, job):
@@ -461,7 +543,7 @@ def process_one(cn, config):
     claimed, job = claim(cn, config)
     if job is not None:
         try:
-            label = predict(job)
+            label = predict(job, config.rollout) if job["route"] == "traefik" else predict(job)
         except PredictionError as exc:
             logging.warning("Inference failed request_id=%s code=%s", job["request_id"], exc.code)
             finish(cn, job, error=exc, config=config)

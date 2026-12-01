@@ -1,0 +1,59 @@
+{{- if .Values.sentimentRollout.enabled }}
+{{- $name := include "voc.sentimentName" . }}
+{{- $address := required "Set sentimentRollout.prometheusAddress to the reachable Prometheus base URL" .Values.sentimentRollout.prometheusAddress }}
+{{- $stable := include "voc.sentimentSignals" (dict "namespace" .Release.Namespace "name" $name "lane" "stable" "hash" "{{args.stable-hash}}") | fromJson }}
+{{- $canary := include "voc.sentimentSignals" (dict "namespace" .Release.Namespace "name" $name "lane" "canary" "hash" "{{args.canary-hash}}") | fromJson }}
+{{- $namespace := .Release.Namespace | quote }}
+{{- $httpReady := list
+  (printf "(%s >= 30)" (index $stable "http-requests"))
+  (printf "(%s >= 30)" (index $canary "http-requests"))
+  (printf "(%s <= 0.05)" (index $stable "http-error-rate"))
+  (printf "(max(up{job=\"voc-sentiment-traefik\",namespace=%s}) == 1)" $namespace)
+  | join " and on() " }}
+{{- $modelReady := list
+  (printf "(%s >= 30)" (index $stable "model-count"))
+  (printf "(%s >= 30)" (index $canary "model-count"))
+  (printf "(max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"stable\"}) == 1)" $namespace)
+  (printf "(max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"canary\"}) == 1)" $namespace)
+  | join " and on() " }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ $name }}
+  annotations: {argocd.argoproj.io/sync-wave: "-2"}
+spec:
+  args:
+    - name: stable-hash
+    - name: canary-hash
+  metrics:
+    - name: live-sentiment
+      count: 3
+      interval: 30s
+      failureLimit: 0
+      inconclusiveLimit: 0
+      consecutiveErrorLimit: 2
+      consecutiveSuccessLimit: 3
+      successCondition: len(result) == 1 && result[0] == 1
+      failureCondition: len(result) == 1 && result[0] == 0
+      provider:
+        prometheus:
+          address: {{ $address | quote }}
+          query: |
+            (
+              vector(0) and on() ({{ $httpReady }})
+              and on() (
+                ({{ index $canary "http-error-rate" }} > 0.05)
+                or on() ({{ index $canary "http-p95" }} > (1.5 * {{ index $stable "http-p95" }}))
+                or on() (
+                  ({{ index $canary "model-p95" }} > (1.5 * {{ index $stable "model-p95" }}))
+                  and on() ({{ $modelReady }})
+                )
+              )
+            )
+            or on() (
+              vector(1) and on() ({{ $httpReady }}) and on() ({{ $modelReady }})
+              and on() ({{ index $canary "http-error-rate" }} <= 0.05)
+              and on() ({{ index $canary "http-p95" }} <= (1.5 * {{ index $stable "http-p95" }}))
+              and on() ({{ index $canary "model-p95" }} <= (1.5 * {{ index $stable "model-p95" }}))
+            )
+{{- end }}
