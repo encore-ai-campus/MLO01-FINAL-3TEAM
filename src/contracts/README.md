@@ -5,3 +5,5 @@ Flink와 PostgreSQL 워커가 사용하는 Silver v4 필드와 Discord·Gmail �
 [통합 테스트](../collector/test_silver_v4_integration.py)는 동일한 합성 메시지를 Kafka와 PostgreSQL에서 읽어 Silver 필드와 값을 비교한다.
 
 [분류 API v1](classification-v1.md)은 모델 입력 판을 선택한 워커와 Stable·Canary 서빙 프로세스 사이의 추론 요청, 결과, 상태 검사 규격을 정의한다.
+
+[KURE-v2 임베딩 계약 v1](kure-embeddings-v1.md)은 유사 티켓과 규정 검색에 쓰는 질문·문서 토큰 행렬, 저장 방식과 모델 교체 절차를 정의한다.

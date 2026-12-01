@@ -5,6 +5,7 @@ from django.conf import settings
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
+from apps.semantic import client as semantic
 from apps.skills.handover.scripts.summarize import summarize as summarize_handover
 from config.database import read_snapshot
 from config.http import DeskError
@@ -59,10 +60,17 @@ class TicketDesk:
                 return source, files[index]
         raise DeskError(404, "ORIGINAL_ATTACHMENT_NOT_FOUND", "원본 첨부파일을 찾을 수 없습니다.")
 
-    def similar_tickets(self, ticket_id):
+    def similarity_query(self, ticket_id):
+        text = repository.similarity_query(self._cursor, self.actor["company_id"], ticket_id)
+        if text is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        return text
+
+    def similar_tickets(self, ticket_id, chunks=()):
         if recontact.visible_reference(self._cursor, self.actor["company_id"], ticket_id) is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        return repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id)
+        return repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id,
+                                         chunks=chunks, revision=semantic.query_revision())
 
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])
@@ -134,6 +142,20 @@ def open_desk(token):
         if not actor["can_read"]:
             raise DeskError(403, "TICKET_READ_FORBIDDEN", "티켓 조회 권한이 없습니다.")
         yield TicketDesk(cursor, actor)
+
+
+def find_similar_tickets(token, ticket_id):
+    with open_desk(token) as desk:
+        if not semantic.enabled():
+            return desk.similar_tickets(ticket_id)
+        company = desk.actor["company_id"]
+        text = desk.similarity_query(ticket_id)
+    try:
+        hits = semantic.search(text, company, "ticket", exclude=ticket_id)
+    except semantic.Unavailable:
+        hits = []
+    with open_desk(token) as desk:
+        return desk.similar_tickets(ticket_id, hits if desk.actor["company_id"] == company else ())
 
 
 def summarize_ticket(token, ticket_id, *, handover=False):

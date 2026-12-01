@@ -45,6 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
+      semantic-index:
+        image: qdrant/qdrant:v1.16.3@sha256:0425e3e03e7fd9b3dc95c4214546afe19de2eb2e28ca621441a56663ac6e1f46
+        ports: ["127.0.0.1:6333:6333"]
+        env: {QDRANT__TELEMETRY_DISABLED: "true"}
       postgres:
         image: pgvector/pgvector:pg16
         env: {POSTGRES_PASSWORD: fixture}
@@ -56,6 +60,7 @@ jobs:
       VOC_RETRAINING_TEST_DB: '1'
       VOC_MODEL_POLICY_TEST_DB: '1'
       VOC_TICKET_TEST_ADMIN_DSN: postgresql://postgres:fixture@localhost/postgres
+      VOC_TEST_INDEX_URL: http://127.0.0.1:6333
       VOC_TEST_DATABASE_URL: postgresql://postgres:fixture@localhost/postgres
       VOC_ANALYTICS_TEST_DSN: postgresql://postgres:fixture@localhost/postgres
       VOC_LINEAGE_TEST_DSN: postgresql://postgres:fixture@localhost/postgres

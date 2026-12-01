@@ -84,14 +84,28 @@ if (widget) {
     results.hidden = false;
     response.replaceChildren();
     try {
-      const data = await request(widget.dataset.search + '?' + new URLSearchParams({question}));
+      const data = await request(widget.dataset.search, {
+        method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value},
+        body: new URLSearchParams({question}),
+      });
       if (id !== requestId) return;
-      status.textContent = data.items.length ? '답변을 받을 조항을 선택하세요.' : '등록된 문서에서 해당 규정을 찾지 못했습니다.';
+      status.textContent = data.items.length
+        ? (data.method === 'semantic' ? '의미 검색으로 찾은 규정' : '키워드로 찾은 규정')
+        : '현재 시행 중인 규정에서 근거를 찾지 못했습니다.';
+      if (data.items.length) {
+        response.append(element('h3', '답변'), element('p', data.answer));
+        for (const quote of data.quotes) {
+          const details = element('details', '');
+          details.append(element('summary', '[' + quote.id + '] ' + quote.title + ' · v' + quote.version_no),
+                         element('small', quote.heading_path + ' · ' + quote.location), element('blockquote', quote.text));
+          response.append(details);
+        }
+      }
       for (const item of data.items) {
         const button = element('button', '');
         button.type = 'button';
         button.className = 'policy-result';
-        button.append(element('strong', item.title + ' · ' + item.heading_path), element('small', item.excerpt));
+        button.append(element('strong', item.title + ' · ' + item.heading_path), element('small', item.excerpt || item.source_locator));
         button.addEventListener('click', () => readSection(item.section_id, question));
         results.append(button);
       }

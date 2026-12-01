@@ -33,6 +33,11 @@ MLFLOW_UI_URL = os.getenv("MLFLOW_UI_URL", "")
 MINIO_CONSOLE_URL = os.getenv("MINIO_CONSOLE_URL", "")
 VOC_GRAFANA_URL = os.getenv("VOC_GRAFANA_URL", "")
 VOC_OLLAMA_URL = os.getenv("VOC_OLLAMA_URL", "http://127.0.0.1:11434")
+KURE_ENDPOINT = os.environ.get("VOC_KURE_ENDPOINT", "")
+KURE_REVISION = os.environ.get("VOC_KURE_REVISION", "")
+KURE_QUERY_REVISION = os.environ.get("VOC_KURE_QUERY_REVISION", "")
+KURE_INDEX_URL = os.environ.get("VOC_KURE_INDEX_URL", "")
+KURE_API_TOKEN = secret("VOC_KURE_API_TOKEN", "kure_api_token")
 VOC_TRAINING_MODEL_NAME = os.getenv("VOC_TRAINING_MODEL_NAME", "voc-bert")
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
 ROOT_URLCONF = "config.urls"
@@ -51,7 +56,7 @@ DATABASE_ROUTERS = ["apps.platform_operators.router.OperatorDatabaseRouter"]
 
 INSTALLED_APPS = ["django.contrib.staticfiles", "apps.accounts", "apps.tickets", "apps.workspace",
                   "apps.collaboration", "apps.analytics", "apps.preferences", "apps.followup", "apps.assignment",
-                  "apps.chat", "apps.platform_operators"]
+                  "apps.chat", "apps.semantic", "apps.platform_operators"]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
