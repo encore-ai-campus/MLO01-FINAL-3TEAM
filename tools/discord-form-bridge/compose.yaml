@@ -1,0 +1,38 @@
+name: ticats-discord-form-bridge
+
+x-bot: &bot
+  image: ticats-discord-form-bridge:local
+  working_dir: /app/src
+  environment: &bot-environment
+    DISCORD_CHANNEL_ID: "1574583810085879871"
+    DISCORD_FORM_INTAKE: "1"
+    DISCORD_FORM_CATEGORIES: '{"배송":"00000000-0000-4000-8000-000000000001","결제":"00000000-0000-4000-8000-000000000002"}'
+  volumes:
+    - bridge-data:/data
+
+services:
+  discord:
+    <<: *bot
+    command: ["python", "-m", "collector", "discord"]
+    secrets: [discord_token]
+  publisher:
+    <<: *bot
+    command: ["python", "/app/tools/publish.py"]
+    environment:
+      <<: *bot-environment
+      PYTHONPATH: /app/src
+      DISCORD_FORM_BRIDGE_URL: ${DISCORD_FORM_BRIDGE_URL:-http://192.168.0.16:8000/api/intake/discord-form}
+      DISCORD_FORM_BRIDGE_KEY: /run/secrets/signing_key
+    volumes:
+      - bridge-data:/data
+      - ./publish.py:/app/tools/publish.py:ro
+    secrets: [signing_key]
+
+volumes:
+  bridge-data:
+
+secrets:
+  discord_token:
+    file: ${DISCORD_FORM_BRIDGE_BOT_TOKEN_FILE:?Provide the dedicated Discord bot token file}
+  signing_key:
+    file: ${DISCORD_FORM_BRIDGE_SIGNING_KEY_FILE:?Provide the Ed25519 private key file}
