@@ -1,0 +1,13 @@
+{% extends "preferences/form.html" %}
+{% block form_fields %}
+<fieldset class="settings-work-permissions" {% if form.permissions.errors %}aria-describedby="{{ form.permissions.auto_id }}_error"{% endif %}>
+  <legend>{{ form.permissions.label }}</legend>
+  {{ form.permissions.errors }}
+  {% for choice in form.permissions %}
+    <label class="settings-sidebar-option">
+      <strong>{{ choice.choice_label }}</strong>
+      {{ choice.tag }}
+    </label>
+  {% endfor %}
+</fieldset>
+{% endblock %}

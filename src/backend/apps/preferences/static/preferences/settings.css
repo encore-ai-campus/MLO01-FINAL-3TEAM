@@ -179,11 +179,11 @@
 .settings-personal-display .desk-arrow:not(:disabled) img:last-child,
 .settings-personal-display .desk-arrow:disabled img:first-child { display: none; }
 .settings-personal-display .desk-arrow:disabled { opacity: 1; cursor: default; }
-.settings-personal-display .settings-sidebar-option .desk-switch {
+:is(.settings-personal-display, .settings-work-permissions) .settings-sidebar-option .desk-switch {
   background: url("switch-off.svg") center no-repeat;
 }
-.settings-personal-display .settings-sidebar-option .desk-switch:checked { background-image: url("switch-on.svg"); }
-.settings-personal-display .settings-sidebar-option .desk-switch::after { content: none; }
+:is(.settings-personal-display, .settings-work-permissions) .settings-sidebar-option .desk-switch:checked { background-image: url("switch-on.svg"); }
+:is(.settings-personal-display, .settings-work-permissions) .settings-sidebar-option .desk-switch::after { content: none; }
 .settings-personal-display .settings-actions .desk-button { min-width: 94px; }
 .settings-personal-display .settings-actions .desk-button-solid { min-width: 107px; }
 
@@ -196,6 +196,14 @@
   .settings-replies-bar .settings-toolbar .desk-button { min-width: 0; }
   .settings-reply-search .settings-favorites-filter { margin-left: 0; }
 }
+
+.settings-page.settings-hr { max-width: none; }
+.settings-hr .desk-table { min-width: 0; }
+.settings-hr .desk-table th { overflow-wrap: anywhere; }
+.settings-work-permissions { min-width: 0; margin: 0; padding: 0; border: 0; }
+.settings-work-permissions legend { margin-bottom: 4px; padding: 0; font-weight: 600; }
+.settings-work-permissions .settings-sidebar-option { padding-inline: 0; }
+.settings-work-permissions .settings-sidebar-option:last-child { border-bottom: 0; }
 
 .settings-management-body { padding-top: 19px; }
 .settings-management-directory { padding-top: 44px; }

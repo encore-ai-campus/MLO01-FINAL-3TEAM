@@ -271,8 +271,11 @@ class SettingsTests(TestCase):
         listing = self.client.get("/settings/permissions/")
         self.assertNotContains(listing, "operator@inside.test")
         self.assertNotContains(listing, path)
-        for staff in (self.admin, self.agent):
-            self.assertContains(listing, f"/settings/permissions/{staff}/")
+        admin_path = f"/settings/permissions/{self.admin}/"
+        self.assertNotContains(listing, admin_path)
+        self.assertContains(listing, f"/settings/permissions/{self.agent}/")
+        self.assertEqual(self.client.get(admin_path).status_code, 404)
+        self.assertEqual(self.client.post(admin_path, {"permissions": ["analytics.read"]}).status_code, 404)
         missing = self.client.get(f"/settings/permissions/{uuid4()}/")
         for response in (self.client.get(path), self.client.post(path, {"permissions": ["chat.handle"]})):
             self.assertEqual(response.status_code, 404)
@@ -293,7 +296,11 @@ class SettingsTests(TestCase):
                 self.assertContains(listing, path)
                 allowed = grants if staff == self.admin else grants[1:]
                 self.assertEqual(owner.post(path, {"permissions": allowed}).status_code, 302)
-                self.assertEqual(owner.get(path).context["form"].initial["permissions"], allowed)
+                detail = owner.get(path)
+                self.assertEqual(detail.context["form"].initial["permissions"], allowed)
+                self.assertEqual(detail.text.count('role="switch"'), len(allowed))
+                self.assertContains(detail, 'class="settings-page settings-hr"')
+                self.assertEqual(detail.text.count(" checked"), len(allowed))
                 self.assertEqual(owner.post(path, {}).status_code, 302)
                 self.assertEqual(owner.get(path).context["form"].initial["permissions"], [])
 
@@ -509,7 +516,8 @@ class SettingsTests(TestCase):
             WHERE staff_user_id=%s ORDER BY code
         """, (self.agent,))
         self.assertEqual(self.cursor.fetchall(), [("quick_reply.team.edit",), ("ticket.read",)])
-        self.assertEqual(self.change_rights(self.admin).status_code, 302)
+        owner = self.session(self.make_staff("Owner", "inside.test", self.company, None, "super_admin"))
+        self.assertEqual(owner.post(f"/settings/permissions/{self.admin}/", {}).status_code, 302)
         self.cursor.execute(self.settings_sql.read_text(encoding="utf-8"))
         self.assertEqual(self.client.get("/analytics/").status_code, 403)
         self.assertEqual(self.client.get("/settings/permissions/").status_code, 200)
