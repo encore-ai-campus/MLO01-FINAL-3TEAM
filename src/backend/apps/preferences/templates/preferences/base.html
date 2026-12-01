@@ -2,10 +2,10 @@
 {% load static %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/settings.css' %}?v=2">
+  <link rel="stylesheet" href="{% static 'preferences/settings.css' %}?v=3">
 {% endblock %}
 {% block content %}
-  <section class="settings-page{% block settings_page_class %}{% endblock %}">
+  <section class="settings-page{% if management_section == 'hr' %} settings-hr{% endif %}{% block settings_page_class %}{% endblock %}">
     {% if management_tab %}
       {% include "preferences/management_tabs.html" %}
       <div class="settings-management-body{% if management_tab == 'staff' %} settings-management-directory{% endif %}">

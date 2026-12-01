@@ -255,7 +255,7 @@ def permissions(request):
 def employee_permissions(request, staff_uuid):
     saving = request.method == "POST"
     with transaction.atomic(), connection.cursor() as cursor:
-        actor = services.current_actor(session_token(request), cursor)
+        actor = services.current_actor(session_token(request), cursor, lock=saving)
         company = actor["company_id"]
         targets = services.work_permission_targets(cursor, actor, staff_uuid=staff_uuid, lock=saving)
         if not targets:
@@ -271,7 +271,7 @@ def employee_permissions(request, staff_uuid):
             if not repository.set_work_permissions(cursor, company, staff_uuid, codes, form.cleaned_data["permissions"]):
                 raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "업무 권한을 저장할 수 없습니다. 설정 스키마 적용 상태를 확인해 주세요.")
             return redirect("accounts:employee-permissions", staff_uuid=staff_uuid)
-    return render(request, "preferences/form.html", {
+    return render(request, "accounts/work_permissions.html", {
         "actor": actor, "active": "settings", "title": "업무 권한 설정", "subject": staff["name"],
         "form": form, "back_url": "accounts:permissions", "management_section": "hr", "management_tab": "permissions",
     }, status=400 if saving else 200)

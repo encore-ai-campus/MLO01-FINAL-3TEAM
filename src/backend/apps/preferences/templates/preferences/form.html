@@ -6,7 +6,7 @@
   {% if subject %}<h2>{{ subject }}</h2>{% endif %}
   <form method="post" class="settings-form">
     {% csrf_token %}
-    {{ form.as_p }}
+    {% block form_fields %}{{ form.as_p }}{% endblock %}
     {% if batch_sizes %}
       <datalist id="assignment-batch-sizes">{% for size in batch_sizes %}<option value="{{ size }}">{% endfor %}</datalist>
     {% endif %}

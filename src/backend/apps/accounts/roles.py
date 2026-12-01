@@ -4,7 +4,8 @@ ENGINEER = "engineer"
 VOC_ADMIN = "admin"
 AGENT = "agent"
 ENGINEERING_ROLES = (ENGINEER_ADMIN, ENGINEER)
-VOC_ROLES = (VOC_ADMIN, AGENT, "leader", "team_lead", "counselor")
+VOC_STAFF_ROLES = (AGENT, "leader", "team_lead", "counselor")
+VOC_ROLES = (VOC_ADMIN, *VOC_STAFF_ROLES)
 ACCOUNT_ROLES = {
     SUPER_ADMIN: (ENGINEER_ADMIN, ENGINEER, VOC_ADMIN, AGENT),
     ENGINEER_ADMIN: (ENGINEER,),

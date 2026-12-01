@@ -9,7 +9,9 @@ from apps.preferences.navigation import visible_sidebar
 from config.http import DeskError
 from . import repository
 from .repository import DASHBOARD_READ
-from .roles import ACCOUNT_ROLES, ENGINEER, ENGINEER_ADMIN, SUPER_ADMIN, VOC_ADMIN, VOC_ROLES, can_engineer, is_voc_role
+from .roles import (
+    ACCOUNT_ROLES, ENGINEER, ENGINEER_ADMIN, SUPER_ADMIN, VOC_ADMIN, VOC_ROLES, VOC_STAFF_ROLES, can_engineer, is_voc_role,
+)
 
 logger = logging.getLogger(__name__)
 hasher = PasswordHasher()
@@ -91,7 +93,7 @@ def work_permission_targets(cursor, actor, *, staff_uuid=None, lock=False):
     if not actor["can_manage_permissions"]:
         raise DeskError(403, "SETTINGS_FORBIDDEN", "업무 권한을 관리할 수 없습니다.")
     return repository.company_staff(
-        cursor, actor["company_id"], roles=VOC_ROLES,
+        cursor, actor["company_id"], roles=VOC_ROLES if actor["role"] == SUPER_ADMIN else VOC_STAFF_ROLES,
         staff_uuid=staff_uuid, lock=lock,
     )
 

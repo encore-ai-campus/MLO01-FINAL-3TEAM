@@ -24,7 +24,8 @@ def credentials(data):
 
 class WorkPermissionsForm(forms.Form):
     permissions = forms.MultipleChoiceField(
-        label="업무 권한", required=False, widget=forms.CheckboxSelectMultiple,
+        label="업무 권한", required=False,
+        widget=forms.CheckboxSelectMultiple(attrs={"class": "desk-switch", "role": "switch"}),
     )
 
     def __init__(self, *args, permissions, **kwargs):
