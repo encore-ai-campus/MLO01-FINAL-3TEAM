@@ -1,0 +1,20 @@
+{% load ticket_ui %}
+<section class="detail-tool-section">
+  <h2>첨부파일</h2>
+  {% if original_files %}
+    <ul class="detail-original-files">
+      {% for file in original_files %}
+        {% url 'tickets:original-attachment' ticket.ticket_id file.event_id file.index as file_url %}
+        <li>
+          <div><strong>{{ file.filename }}</strong><small>첨부 시각 {{ file.received_at|detail_time }}</small></div>
+          {% if file.preview %}
+            <a class="desk-button" href="{{ file_url }}?preview=1" target="_blank" rel="noopener" aria-label="{{ file.filename }} 미리보기 (새 탭)">미리보기</a>
+          {% endif %}
+          <a class="desk-button" href="{{ file_url }}" aria-label="{{ file.filename }} 다운로드">다운로드</a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="detail-caption">조회할 수 있는 원본 첨부파일이 없습니다.</p>
+  {% endif %}
+</section>

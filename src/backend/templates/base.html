@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block title %}업무 홈{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'shared/desk.css' %}">
-  <link rel="stylesheet" href="{% static 'shared/header.css' %}">
+  <link rel="stylesheet" href="{% static 'shared/header.css' %}?v=2">
   {% if actor.can_lookup_policy %}<link rel="stylesheet" href="{% static 'chat/policy.css' %}?v=2">
   <script defer src="{% static 'chat/policy.js' %}"></script>{% endif %}
   {% block styles %}{% endblock %}
   <script defer src="{% static 'shared/legacy.js' %}"></script>
-  {% if actor %}<script defer src="{% static 'shared/header.js' %}"></script>{% endif %}
+  {% if actor %}<script defer src="{% static 'shared/header.js' %}?v=2"></script>{% endif %}
 </head>
 <body>
   {% include "includes/icons.html" %}

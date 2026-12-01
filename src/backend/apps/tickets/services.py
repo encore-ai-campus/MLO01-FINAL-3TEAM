@@ -102,6 +102,8 @@ class TicketDesk:
             self._cursor, self.actor["company_id"], ticket["inquiry_target_id"] or ticket["previous_ticket_id"],
         )
         if with_controls:
+            sources = repository.original_attachment_sources(self._cursor, self.actor["company_id"], ticket_id)
+            result["original_files"] = [file for source in sources for file in original_attachments.files(source)]
             can_link = (result["can_decide_inquiry"] and ticket["status"] != "해결"
                         and ticket["channel"] in ("gmail", "discord") and not ticket["inquiry_late"])
             original = next((message for message in result["messages"] if message["sender_type"] == "customer"), {})
