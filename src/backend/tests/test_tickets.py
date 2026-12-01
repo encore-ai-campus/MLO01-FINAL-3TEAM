@@ -299,7 +299,7 @@ class TicketTests(unittest.TestCase):
         self.login(company=2)
         self.assertEqual(self.client.get(f"{contacts}/{ident}").status_code, 404)
 
-    def test_followup_sidebar_reflects_a_dashboard_grant_in_the_current_session(self):
+    def test_followup_sidebar_requires_admin_role_and_dashboard_grant_in_current_session(self):
         self.login()
         url = reverse("followup:page")
         staff = self.employees[0]
@@ -312,6 +312,12 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(before.status_code, 200)
         self.assertNotIn('href="/analytics/"', before.content.decode())
         self.cur.execute("INSERT INTO staff_permission(staff_user_id,permission_id) VALUES (%s,%s)", (staff, permission))
+        agent = self.client.get(url)
+        self.assertEqual(agent.status_code, 200)
+        self.assertNotIn('href="/analytics/"', agent.text)
+        set_role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.addCleanup(self.cur.execute, set_role, ("agent", staff))
+        self.cur.execute(set_role, ("admin", staff))
         self.assertContainsHTML(self.client.get(url), 'href="/analytics/"')
         self.cur.execute(remove, (staff, permission))
         revoked = self.client.get(url)
