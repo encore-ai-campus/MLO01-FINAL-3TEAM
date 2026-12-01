@@ -3,8 +3,10 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
+import pdfplumber
 import pypdfium2 as pdfium
 
+from apps.skills.policy.scripts import pdf_worker
 from apps.skills.policy.scripts.document import DocumentError
 from apps.skills.policy.scripts.parse_pdf import MAX_PAGES
 from apps.skills.policy.scripts.parse_policy import parse_policy
@@ -53,6 +55,30 @@ class PolicyPdfTests(TestCase):
         self.assertIn("25,000원", section["body"].replace(" ", ""))
         self.assertTrue(section["positions"][2].startswith("1쪽 · 3행 (OCR"))
 
+    def test_readable_upright_lines_do_not_trigger_rotation_retries(self):
+        def line(text, top, confidence):
+            return pdf_worker.Span(text, 0, top, 230, top + 10, confidence)
+
+        upright = [line("고객상담 처리절차", 0, 90), line("정기결제 문의접수", 20, 85),
+                   line("운영시간 안내사항", 40, 82), line("도형" * 40, 60, 10)]
+        self.assertLess(pdf_worker.quality(upright), 72)
+        with pdfplumber.open(BytesIO(sample_page(1))) as document, patch.object(pdf_worker, "read_ocr", return_value=upright) as ocr:
+            words = pdf_worker.page_words(document.pages[0])
+        self.assertEqual(ocr.call_count, 1)
+        self.assertEqual(len(words), 4)
+        self.assertEqual(words[-1].confidence, 10)
+        # Table numbers or several cells on one row cannot establish page orientation.
+        self.assertFalse(pdf_worker.has_readable_lines([line("0123456789", y, 90) for y in (0, 20, 40)]))
+        self.assertFalse(pdf_worker.has_readable_lines([line("고객상담 처리절차", 0, 90) for _ in range(3)]))
+
+    def test_sideways_pixels_without_rotation_metadata(self):
+        with pdfium.PdfDocument(sample_page(1)) as source:
+            image = source[0].render(scale=2).to_pil().convert("RGB").rotate(90, expand=True)
+        stream = BytesIO()
+        image.save(stream, "PDF", resolution=144)
+        sections = parse_policy("스캔.pdf", stream.getvalue())
+        self.assertIn("25,000원", "".join(s["body"] for s in sections).replace(" ", ""))
+
     def test_rejects_locked_damaged_empty_and_too_many_pages(self):
         for raw, message in [((FIXTURES / "locked-policy.pdf").read_bytes(), "암호"),
                              (b"PK-pretend-pdf", "PDF"), (b"%PDF-1.7\ntruncated", "PDF")]:
@@ -73,7 +99,10 @@ class PolicyPdfTests(TestCase):
 
     def test_timeout_and_missing_engine_report_form_errors(self):
         raw = sample_page(1)
-        with patch("apps.skills.policy.scripts.parse_pdf.TIMEOUT", 0), self.assertRaisesRegex(DocumentError, "시간"):
+        with (patch("apps.skills.policy.scripts.parse_pdf.TIMEOUT", 0),
+              self.assertLogs("apps.skills.policy.scripts.parse_pdf", level="WARNING") as logged,
+              self.assertRaisesRegex(DocumentError, "시간")):
             parse_policy("스캔.pdf", raw)
+        self.assertIn(f"input_bytes={len(raw)}", logged.output[0])
         with patch.dict("os.environ", {"PATH": ""}), self.assertRaisesRegex(DocumentError, "OCR"):
             parse_policy("스캔.pdf", raw)
