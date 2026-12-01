@@ -19,7 +19,7 @@
           <p class="detail-caption">접수 <time datetime="{{ ticket.created_at|timestamp }}">{{ ticket.created_at|detail_time }}</time></p>
         </div>
         <div class="detail-summary-area">
-  {% if can_conduct and ticket.status != '문의 종료' %}
+  {% if can_conduct and ticket.status != '해결' %}
     <label class="detail-summary-toggle">
       <input type="checkbox" id="ticket-summary-toggle" autocomplete="off" aria-controls="ticket-summary-panel"
              data-url="{% url 'tickets:summary' ticket.ticket_id %}">
@@ -65,11 +65,11 @@
         </ol>
       </section>
       {% if ticket.inquiry_state == 'linked' %}
-        <footer class="detail-closed"><strong>문의 종료 · 다른 티켓에 연결되었습니다.</strong>
+        <footer class="detail-closed"><strong>해결 · 다른 티켓에 연결되었습니다.</strong>
           {% if inquiry_link %}<button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ inquiry_link.ticket_id }}">#{{ inquiry_link.ticket_number }}</button>{% endif %}
         </footer>
-      {% elif ticket.status == '문의 종료' %}
-        <footer class="detail-closed"><strong>문의 종료</strong>
+      {% elif ticket.status == '해결' %}
+        <footer class="detail-closed"><strong>해결</strong>
           {% if ticket.close_at %}<time datetime="{{ ticket.close_at|timestamp }}">{{ ticket.close_at|detail_time }}에 종료되었습니다.</time>{% endif %}
         </footer>
       {% elif can_conduct %}{% include "tickets/includes/actions.html" %}{% endif %}
@@ -80,7 +80,7 @@
           <span class="detail-panel-open">티켓 관리</span>
           <span class="detail-panel-closed">보조 패널 펼치기</span>
           <span class="detail-state detail-panel-open" data-ticket-status="{{ ticket.status }}"{% if ticket.status == '답변완료' and ticket.close_at %} tabindex="0" aria-describedby="ticket-close-due"{% endif %}>
-            {% if ticket.status == '문의 종료' %}종료{% else %}{{ ticket.status }}{% endif %}
+            {{ ticket.status }}
             {% if ticket.status == '답변완료' and ticket.close_at %}<span id="ticket-close-due" class="ticket-close-due" role="tooltip">자동 종료 예정 {{ ticket.close_at|detail_time }}</span>{% endif %}
           </span>
         </summary>
@@ -96,7 +96,7 @@
                       <button class="desk-button" type="submit">내게 할당</button>
                     </form>
                   {% endif %}
-                {% elif can_conduct and ticket.inquiry_state != 'linked' and ticket.status != '문의 종료' and not delivery_uncertain and assignment_recipients %}
+                {% elif can_conduct and ticket.inquiry_state != 'linked' and ticket.status != '해결' and not delivery_uncertain and assignment_recipients %}
                   {% if is_assignee or actor.is_company_admin %}
                     <form class="detail-assignment" method="post" action="{% url 'tickets:assign' ticket.ticket_id %}{% querystring %}">
                       {% csrf_token %}
@@ -115,11 +115,11 @@
                 {% else %}{{ ticket.assignee_name|default:'—' }}{% endif %}</dd>
             <dt>담당 팀</dt><dd>{{ ticket.team_name|default:'—' }}</dd>
           </dl>
-          {% if can_conduct and is_assignee and not delivery_uncertain and ticket.status != '문의 종료' and ticket.inquiry_state != 'linked' %}
+          {% if can_conduct and is_assignee and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
             <a class="desk-button detail-analysis-button" href="{% url 'assignment:ticket-category' ticket.ticket_id %}{% querystring %}">분석·배정 수정</a>
           {% endif %}
-          {% if can_conduct and ticket.status != '문의 종료' and ticket.inquiry_state != 'linked' %}{% include "tickets/includes/collaboration.html" %}{% endif %}
-          {% if manual_completion_available and can_conduct and is_assignee and ticket.status != '답변완료' and ticket.status != '문의 종료' %}
+          {% if can_conduct and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}{% include "tickets/includes/collaboration.html" %}{% endif %}
+          {% if manual_completion_available and can_conduct and is_assignee and ticket.status != '답변완료' and ticket.status != '해결' %}
             <form class="detail-complete-form" method="post" action="{% url 'tickets:complete' ticket.ticket_id %}{% querystring %}">
               {% csrf_token %}<button class="desk-button detail-complete-button" type="submit">처리 완료</button>
             </form>

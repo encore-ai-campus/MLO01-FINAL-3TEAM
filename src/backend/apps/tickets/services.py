@@ -58,7 +58,7 @@ class TicketDesk:
         source = repository.summary_source(self._cursor, self.actor["company_id"], ticket_id)
         if source is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        if source["status"] == "문의 종료":
+        if source["status"] == "해결":
             raise DeskError(409, "TICKET_CLOSED", "종료된 문의는 요약할 수 없습니다.")
         if not (source["body"] or "").strip():
             raise DeskError(422, "TICKET_BODY_EMPTY", "요약할 고객 문의 본문이 없습니다.")
@@ -88,7 +88,7 @@ class TicketDesk:
             self._cursor, self.actor["company_id"], ticket["inquiry_target_id"] or ticket["previous_ticket_id"],
         )
         if with_controls:
-            can_link = (result["can_decide_inquiry"] and ticket["status"] != "문의 종료"
+            can_link = (result["can_decide_inquiry"] and ticket["status"] != "해결"
                         and ticket["channel"] in ("gmail", "discord") and not ticket["inquiry_late"])
             original = next((message for message in result["messages"] if message["sender_type"] == "customer"), {})
             result["history_items"] = [{
@@ -99,7 +99,7 @@ class TicketDesk:
             }]
             result["history_items"].extend({
                 **item,
-                "can_link": can_link and item["status"] != "문의 종료" and not item["inquiry_late"],
+                "can_link": can_link and item["status"] != "해결" and not item["inquiry_late"],
                 "is_previous": item["ticket_id"] == ticket["previous_ticket_id"],
             } for item in result["customer_tickets"])
             result["has_linkable_ticket"] = any(row.get("can_link") for row in result["history_items"])

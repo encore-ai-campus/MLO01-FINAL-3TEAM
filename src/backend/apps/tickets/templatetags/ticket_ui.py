@@ -5,6 +5,9 @@ from zoneinfo import ZoneInfo
 from django import template
 from django.utils import timezone
 
+from ..presentation.forms import normalize_status_filters
+from ..status import PROCESSING_STATUSES
+
 register = template.Library()
 KST = ZoneInfo("Asia/Seoul")
 SORT_LABELS = {
@@ -15,7 +18,7 @@ SORT_LABELS = {
     "received-asc": "접수일자 오래된순",
 }
 BADGES = {
-    "미처리": "amber", "보류": "blue", "답변완료": "green",
+    "신규": "red", "재문의": "amber", "답변완료": "green", "해결": "neutral",
     "긍정": "green", "중립": "amber", "부정": "red", "매우 부정": "strong-red",
     "미배정": "neutral", "분류 대기": "neutral", "분석 중": "neutral", "분석 실패": "red",
     "분류 보류": "amber", "담당 부서 미등록": "amber",
@@ -39,11 +42,6 @@ def analysis_label(ticket, field):
 @register.filter
 def badge_color(label):
     return BADGES.get(label, "")
-
-
-@register.filter
-def history_badge(status):
-    return {"답변완료": "답변완료", "문의 종료": "종료"}.get(status, "신규")
 
 
 @register.filter
@@ -122,13 +120,14 @@ def list_controls(query, options, page, page_size, total):
     definitions = [
         ("team", "담당 부서", [("unassigned", "미배정"), *option_rows("teams")]),
         ("assignee", "담당자", [("unassigned", "미지정"), *option_rows("assignees")]),
-        ("status", "처리 상태", [(label, label) for label in ("미처리", "보류", "답변완료", "문의 종료")]),
+        ("status", "처리 상태", [(label, label) for label in PROCESSING_STATUSES]),
         ("category", "카테고리", option_rows("categories")),
         ("sentiment", "감성", [(label, label) for label in ("긍정", "중립", "부정", "매우 부정")]),
     ]
     labels, groups = [], []
     for name, caption, choices in definitions:
-        selected = set(query.getlist(name))
+        values = query.getlist(name)
+        selected = set(normalize_status_filters(values) if name == "status" else values)
         groups.append((name, caption, [(key, text, key in selected) for key, text in choices]))
         labels.extend(text for key, text in choices if key in selected)
     if query.get("start") and query.get("end"):

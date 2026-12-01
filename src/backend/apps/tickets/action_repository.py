@@ -6,7 +6,7 @@ from apps.collaboration import repository as inbox_repository
 
 from config.database import fetch_rows
 
-from .status import STATUS_SQL
+from .status import PROCESSING_STATUS_SQL, STATUS_SQL
 
 
 CONDUCT = f"""
@@ -28,7 +28,8 @@ def can_conduct(cursor, actor):
 
 def lock_ticket(cursor, actor, ticket_id):
     cursor.execute(f"""
-        SELECT t.ticket_id,t.ticket_number,t.customer_id,t.channel_id, {STATUS_SQL} AS status, t.assignee_id, t.csv_import_kind, t.assigned_team_id, t.inquiry_state, t.inquiry_target_id, t.inquiry_late, c.type AS channel
+        SELECT t.ticket_id,t.ticket_number,t.customer_id,t.channel_id, {STATUS_SQL} AS status,
+               {PROCESSING_STATUS_SQL} AS processing_status, t.assignee_id, t.csv_import_kind, t.assigned_team_id, t.inquiry_state, t.inquiry_target_id, t.inquiry_late, c.type AS channel
         FROM ticket t JOIN channel c ON c.channel_id=t.channel_id AND c.company_id=t.company_id
         WHERE t.ticket_id=%s AND t.company_id=%s
           AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)

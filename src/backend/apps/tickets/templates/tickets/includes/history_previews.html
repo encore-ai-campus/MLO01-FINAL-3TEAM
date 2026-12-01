@@ -21,12 +21,12 @@
     {% endif %}
     <div class="detail-history-connect">
       <button type="button" class="desk-button desk-button-solid"
-        {% if item.status != '문의 종료' %}aria-haspopup="dialog" data-detail-dialog="history-confirm-{{ item.ticket_id }}"{% else %}disabled{% endif %}>티켓 연결</button>
+        {% if item.status != '해결' %}aria-haspopup="dialog" data-detail-dialog="history-confirm-{{ item.ticket_id }}"{% else %}disabled{% endif %}>티켓 연결</button>
       <a href="{% url 'tickets:detail' item.ticket_id %}{% querystring memos=None %}" class="desk-button">티켓으로 이동</a>
     </div>
   </div>
 </dialog>
-{% if item.status != '문의 종료' %}
+{% if item.status != '해결' %}
   <dialog class="detail-history-confirm" id="history-confirm-{{ item.ticket_id }}" aria-labelledby="history-confirm-title-{{ item.ticket_id }}">
     <h2 id="history-confirm-title-{{ item.ticket_id }}">연결하시겠습니까?</h2>
     {% if item.can_link %}
@@ -37,7 +37,7 @@
         <button type="button" class="desk-button" data-close-dialog autofocus>취소</button>
       </form>
     {% else %}
-      <p>{% if ticket.status == '문의 종료' %}현재 티켓이 종료되었습니다.{% elif item.current %}현재 티켓은 자기 자신과 연결할 수 없습니다.{% elif not can_decide_inquiry %}현재 티켓 담당 상담사 또는 해당 팀장이 연결할 수 있습니다.{% else %}선택한 티켓의 채널과 연결 조건을 확인해 주세요.{% endif %}</p>
+      <p>{% if ticket.status == '해결' %}현재 티켓이 종료되었습니다.{% elif item.current %}현재 티켓은 자기 자신과 연결할 수 없습니다.{% elif not can_decide_inquiry %}현재 티켓 담당 상담사 또는 해당 팀장이 연결할 수 있습니다.{% else %}선택한 티켓의 채널과 연결 조건을 확인해 주세요.{% endif %}</p>
       <form method="dialog"><button type="submit" class="desk-button" autofocus>닫기</button></form>
     {% endif %}
   </dialog>

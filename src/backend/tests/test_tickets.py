@@ -1100,7 +1100,7 @@ class TicketTests(unittest.TestCase):
         again = self.client.post(endpoint, payload, content_type="application/json")
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(first.json(), again.json())
-        self.assertEqual(first.json()["ticket_status"], "미처리")
+        self.assertEqual(first.json()["ticket_status"], "신규")
         self.assertContainsHTML(self.client.get(path), "내부 확인 🙂")
         data = self.client.get(f"/api/tickets/{ticket}").json()
         self.assertEqual([memo["body"] for memo in data["memos"]], ["내부 확인 🙂"])
@@ -1127,7 +1127,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(send.call_args.args[0]["source_channel_id"], "101")
         self.assertEqual(send.call_args.args[0]["source_message_id"], "1")
         untouched = self.client.get(f"/api/tickets/{first}").json()
-        self.assertEqual(untouched["ticket"]["status"], "미처리")
+        self.assertEqual(untouched["ticket"]["status"], "신규")
         self.cur.execute("""
             UPDATE ticket_message SET sent_at=now() - interval '71 hours'
             WHERE ticket_id=%s AND message_type='reply'
@@ -1142,7 +1142,7 @@ class TicketTests(unittest.TestCase):
         self.assertNotIn('id="ticket-reply-body"', closed.text)
         self.assertNotIn('id="ticket-summary-toggle"', closed.text)
         self.assertEqual(self.client.post(reverse("tickets:summary", args=[discord])).status_code, 409)
-        self.assertEqual(self.client.get(f"/api/tickets/{discord}").json()["ticket"]["status"], "문의 종료")
+        self.assertEqual(self.client.get(f"/api/tickets/{discord}").json()["ticket"]["status"], "해결")
         rejected = self.client.post(endpoint, {**payload, "request_key": str(uuid4())}, content_type="application/json")
         self.assertEqual(rejected.status_code, 409, rejected.text)
         self.cur.execute("DELETE FROM ticket_message WHERE ticket_id=%s AND message_type='reply'", (discord,))
@@ -1231,8 +1231,25 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(str(self.cur.fetchone()[0]), original)
         self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, incoming))
         self.assertFalse(self.cur.fetchone()[0])
+        # Re-applying the schema recovers older links that predate the pending marker.
+        self.cur.execute("UPDATE ticket SET recontact_pending_at=NULL WHERE ticket_id=%s", (original,))
+        self.cur.execute((SRC / "collector" / "ticket_recontact_schema.sql").read_text(encoding="utf-8"))
         detail = self.client.get(detail_url)
         self.assertContainsHTML(detail, "추가 문의")
+        self.assertIn('data-ticket-status="재문의"', detail.text)
+        number = self.client.get(f"/api/tickets/{original}").json()["ticket"]["ticket_number"]
+        for status, included in (("재문의", True), ("미처리", True), ("신규", False)):
+            response = self.client.get("/api/tickets", {"status": status, "search_by": "id", "q": f"#{number}"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(original in {row["ticket_uuid"] for row in response.json()["items"]}, included)
+
+        from apps.tickets.delivery import DeliveryError
+
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")):
+            failed = self.client.post(f"/api/tickets/{original}/messages",
+                {"message_type": "reply", "body": "실패한 답변", "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertEqual(failed.json()["ticket_status"], "재문의")
         self.assertNotIn("자동 종료 예정", detail.text)
 
         review, manual_source = receive("recontact-b", now - timedelta(minutes=5))
@@ -1272,18 +1289,21 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("SELECT inquiry_state,previous_ticket_id FROM ticket WHERE ticket_id=%s", (new,))
         state, previous = self.cur.fetchone()
         self.assertEqual((state, str(previous)), ("standalone", original))
-        self.assertEqual(self.client.get(f"/api/tickets/{original}").json()["ticket"]["status"], "문의 종료")
+        self.assertEqual(self.client.get(f"/api/tickets/{original}").json()["ticket"]["status"], "해결")
         closed_history = self.client.get(reverse("tickets:detail", args=[new]))
         self.assertIn(f'data-detail-dialog="history-preview-{original}"', closed_history.text)
-        self.assertIn('data-status="종료"', closed_history.text)
+        self.assertIn('data-status="해결"', closed_history.text)
         self.assertNotIn(f'data-detail-dialog="history-confirm-{original}"', closed_history.text)
 
         # The selected historical ticket closes only after the provider acknowledges its notice.
-        from apps.tickets.delivery import DeliveryError
-
         destination, _ = receive("merge-destination", now, sender_id=sender + "-merge")
         other, other_original = receive("merge-source", now, sender_id=sender + "-merge")
         self.assign_unassigned_ticket(destination)
+        with patch("apps.tickets.delivery.send_reply", return_value="merge-destination-answered"):
+            answered = self.client.post(f"/api/tickets/{destination}/messages",
+                {"message_type": "reply", "body": "현재 티켓의 이전 답변", "request_key": str(uuid4())},
+                content_type="application/json")
+        self.assertEqual(answered.json()["ticket_status"], "답변완료")
         merge_endpoint = f"/api/tickets/{destination}/inquiry-decision"
         merge_payload = {"decision": "merge", "target_id": other}
         self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (destination,))
@@ -1294,7 +1314,7 @@ class TicketTests(unittest.TestCase):
         with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")):
             failure = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
         self.assertEqual(failure.status_code, 502)
-        self.assertNotEqual(self.client.get(f"/api/tickets/{other}").json()["ticket"]["status"], "문의 종료")
+        self.assertNotEqual(self.client.get(f"/api/tickets/{other}").json()["ticket"]["status"], "해결")
         with patch("apps.tickets.delivery.send_reply", return_value="merge-proof") as provider:
             for _ in range(2):
                 response = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
@@ -1304,10 +1324,11 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(str(route["source_event_id"]), other_original)
         self.assertEqual(body, expected_notice)
         other_detail = self.client.get(f"/api/tickets/{other}").json()
-        self.assertEqual(other_detail["ticket"]["status"], "문의 종료")
+        self.assertEqual(other_detail["ticket"]["status"], "해결")
         self.assertIn(expected_notice, [row["body"] for row in other_detail["messages"]])
         logged = f"#{other_number}가 연결되었습니다."
         dest_detail = self.client.get(f"/api/tickets/{destination}").json()
+        self.assertEqual(dest_detail["ticket"]["status"], "재문의")
         self.assertIn(logged, [row["body"] for row in dest_detail["memos"]])
         self.assertNotIn(logged, [row["body"] for row in dest_detail["messages"]])
         dest_page = self.client.get(reverse("tickets:detail", args=[destination]))
@@ -1334,7 +1355,7 @@ class TicketTests(unittest.TestCase):
                 self.assertEqual(outcome.status_code, 409)
                 self.assertEqual(outcome.json()["detail"]["code"], "DELIVERY_UNCERTAIN")
             provider.assert_called_once()
-        self.assertNotEqual(self.client.get(f"/api/tickets/{unsure}").json()["ticket"]["status"], "문의 종료")
+        self.assertNotEqual(self.client.get(f"/api/tickets/{unsure}").json()["ticket"]["status"], "해결")
 
 
     def test_gmail_failure_preserves_status_and_uses_original_headers(self):
@@ -1360,7 +1381,7 @@ class TicketTests(unittest.TestCase):
                                       content_type="application/json")
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["message"]["delivery_status"], "failed")
-        self.assertEqual(result.json()["ticket_status"], "미처리")
+        self.assertEqual(result.json()["ticket_status"], "신규")
         route = send.call_args.args[0]
         self.assertEqual((route["source_conversation_id"], route["rfc_message_id"], route["original_subject"]),
                          ("thread", "<original@example.com>", "원래 제목"))
@@ -1442,7 +1463,7 @@ class TicketTests(unittest.TestCase):
                                       content_type="application/json")
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["message"]["delivery_status"], "internal_only")
-        self.assertEqual(result.json()["ticket_status"], "미처리")
+        self.assertEqual(result.json()["ticket_status"], "신규")
         send.assert_not_called()
 
     def test_transfer_and_review_reach_only_the_recipient(self):

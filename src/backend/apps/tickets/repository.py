@@ -1,6 +1,6 @@
 from config.database import fetch_rows
 
-from .status import CLOSE_AT_SQL, STATUS_SQL
+from .status import CLOSE_AT_SQL, PROCESSING_STATUS_SQL
 
 SORTS = {
     "default": "t.created_at ASC",
@@ -11,7 +11,7 @@ SORTS = {
 }
 TICKET_COLUMNS = f"""
     t.ticket_id, t.ticket_number, c.external_customer_id AS customer_id, t.title,
-    tm.name AS team_name, COALESCE(st.name, st.email) AS assignee_name, {STATUS_SQL} AS status,
+    tm.name AS team_name, COALESCE(st.name, st.email) AS assignee_name, {PROCESSING_STATUS_SQL} AS status,
     cat.name AS category, t.category_status, t.category_review_reason, t.sentiment, t.sentiment_status,
     t.created_at, t.updated_at, ch.type AS channel,t.inquiry_state
 """
@@ -133,7 +133,7 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
 
 def summary_source(cursor, company_id, ticket_id):
     cursor.execute(f"""
-        SELECT {STATUS_SQL} AS status, ch.type AS channel, COALESCE(
+        SELECT {PROCESSING_STATUS_SQL} AS status, ch.type AS channel, COALESCE(
             (SELECT h.model_text FROM voc.model_text_history h
              WHERE h.company_id=t.company_id AND h.event_id=t.source_event_id
              ORDER BY h.body_version DESC, h.preprocess_version DESC LIMIT 1),
@@ -197,7 +197,7 @@ def list_tickets(cursor, company_id, assignee_id, query):
         _id_filter(conditions, params, column, query.filters[key])
     for key in ("status", "sentiment"):
         if query.filters[key]:
-            column = f"({STATUS_SQL})" if key == "status" else "t.sentiment"
+            column = f"({PROCESSING_STATUS_SQL})" if key == "status" else "t.sentiment"
             conditions.append(column + " = ANY(%s)")
             params.append(query.filters[key])
     if query.days is not None:

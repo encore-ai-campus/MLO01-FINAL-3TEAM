@@ -9,6 +9,7 @@ from apps.assignment.services import refill_after_completion
 from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
 
+from .status import PROCESSING_STATUS_SQL
 from . import action_repository as repo, delivery
 
 
@@ -218,7 +219,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                 actor["staff_user_id"], message_type, body
             ):
                 raise DeskError(409, "REQUEST_KEY_REUSED", "요청 키가 이미 다른 메시지에 사용됐습니다.")
-            return {"message": existing, "ticket_status": ticket["status"]}
+            return {"message": existing, "ticket_status": ticket["processing_status"]}
 
         files = [dict(file, content=base64.b64decode(file["content"])) for file in files]
         pinned_source = None
@@ -261,7 +262,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
         cursor.execute("UPDATE ticket SET updated_at=now() WHERE ticket_id=%s", (ticket_id,))
 
     if status != "sending":
-        return {"message": message, "ticket_status": ticket["status"]}
+        return {"message": message, "ticket_status": ticket["processing_status"]}
 
     provider_id = None
     try:
@@ -304,4 +305,6 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                 recontact_pending_at=CASE WHEN %s THEN NULL ELSE recontact_pending_at END
             WHERE ticket_id=%s
         """, (ticket_status, status == "sent" and not has_newer_inquiry, ticket_id))
-    return {"message": message, "ticket_status": ticket_status}
+        cursor.execute(f"SELECT {PROCESSING_STATUS_SQL} FROM ticket t WHERE t.ticket_id=%s", (ticket_id,))
+        processing_status = cursor.fetchone()[0]
+    return {"message": message, "ticket_status": processing_status}

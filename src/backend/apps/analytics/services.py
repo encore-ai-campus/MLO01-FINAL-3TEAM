@@ -141,7 +141,6 @@ def summary_context(cursor, filters, history, first_answer):
     pending = backlog([
         ("미할당", received["unassigned"], "#9baec1"),
         ("담당자 배정", received["assigned"], "#326caa"),
-        ("보류", received["held"], "#c28935"),
     ])
     sentiment_metric, sentiment_rows = sentiment_context(cursor, filters)
     daily = [received["daily"].get(day, 0) for day in filters["dates"]]
@@ -154,22 +153,23 @@ def summary_context(cursor, filters, history, first_answer):
         completed = sum(done)
         comparison = "비교 기간 대비 " + difference(completed - previous)
         resolution = history["resolution"]
-        series.append(("처리 완료", done, "#287e70"))
+        series.append(("답변완료", done, "#287e70"))
     return {
         "metrics": [
             ("신규 접수", received["received"], "건", "비교 기간 대비 " + difference(received["received"] - received["previous"])),
-            ("처리 완료", shown(completed), units(completed), comparison),
+            ("답변완료", shown(completed), units(completed), comparison),
+            ("해결", received["resolved"], "건", "자동 해결 또는 티켓 연결"),
             ("24시간 이상 미처리", received["aged"], "건", f'전체 미처리 {pending["total"]}건 중 {pct(received["aged"], pending["total"]) or 0}%'),
             sentiment_metric,
         ],
         **category_context(cursor, filters, received["received"]),
         "sentiments": sentiment_rows, "pending": pending,
         "chart": trend(label_dates(filters["dates"]), series),
-        "chart_title": "신규 접수·처리 완료 추이" if completed is not None else "신규 접수 추이",
+        "chart_title": "신규 접수·답변완료 추이" if completed is not None else "신규 접수 추이",
         "hourly": hourly_chart(cursor, filters),
         "latency": [
             ("첫 답변 시간", "접수부터 첫 고객 답변 발송까지", time_label(first_answer)),
-            ("처리 완료 시간", "접수부터 답변 완료까지", time_label(resolution)),
+            ("답변완료 시간", "접수부터 답변 완료까지", time_label(resolution)),
         ],
     }
 
@@ -208,7 +208,7 @@ def counselor_context(cursor, filters, history, first_answers, review_counts, se
         if staff_id == selected_id and history is not None:
             agents[-1]["today"] = work.get("today", 0)
             agents[-1]["chart"] = trend(label_dates(filters["dates"]), [
-                ("배정", assigned_daily, "#326caa"), ("처리 완료", done_daily, "#287e70"),
+                ("배정", assigned_daily, "#326caa"), ("답변완료", done_daily, "#287e70"),
             ])
 
     if not selected_id:
@@ -231,7 +231,7 @@ def counselor_context(cursor, filters, history, first_answers, review_counts, se
         "metrics": [
             ("기간 내 배정", shown(agent["assigned"]), units(agent["assigned"]),
              f'오늘 할당 {agent["today"]}건' if "today" in agent else ""),
-            ("기간 내 처리 완료", shown(agent["done"]), units(agent["done"]), comparison),
+            ("기간 내 답변완료", shown(agent["done"]), units(agent["done"]), comparison),
             ("현재 미처리 티켓", agent["pending_count"], "건", "조회 시점 기준"),
             ("첫 답변 중앙값", agent["first_answer"], "", "선택 기간 기준"),
             ("미회신 검토 요청", shown(agent["review_pending"]), units(agent["review_pending"]), "조회 시점 기준"),

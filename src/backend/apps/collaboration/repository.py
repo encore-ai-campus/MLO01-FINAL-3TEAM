@@ -1,3 +1,4 @@
+from apps.tickets.status import PROCESSING_STATUS_SQL
 from config.database import fetch_rows
 
 
@@ -19,8 +20,8 @@ LEGACY_FROM = """
       AND e.collab_request_id IS NULL AND e.transfer_reason IS NOT NULL
       AND (e.actor_id IS NULL OR requester.staff_user_id IS NOT NULL)
 """
-TICKET_COLUMNS = """
-    t.ticket_id, t.ticket_number, t.title, t.status AS ticket_status, t.created_at AS ticket_received_at,
+TICKET_COLUMNS = f"""
+    t.ticket_id, t.ticket_number, t.title, {PROCESSING_STATUS_SQL} AS ticket_status, t.created_at AS ticket_received_at,
     t.sentiment, t.sentiment_status, t.category_status,
     (SELECT name FROM category WHERE category_id=t.category_id AND domain_id=t.domain_id) AS category
 """

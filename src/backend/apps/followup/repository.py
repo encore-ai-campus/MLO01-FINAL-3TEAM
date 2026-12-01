@@ -1,3 +1,4 @@
+from apps.tickets.status import PROCESSING_STATUS_SQL
 from config.database import fetch_rows
 
 
@@ -43,8 +44,8 @@ def remove_track(cursor, company, staff, ticket):
 
 
 def tracks(cursor, company, staff):
-    cursor.execute("""
-        SELECT t.ticket_id, t.ticket_number, t.title, t.status, t.assignee_id, f.tracked_at,
+    cursor.execute(f"""
+        SELECT t.ticket_id, t.ticket_number, t.title, {PROCESSING_STATUS_SQL} AS status, t.assignee_id, f.tracked_at,
                coalesce(s.name,s.email) AS assignee
         FROM followup_track f JOIN visible_ticket t USING(company_id,ticket_id)
         LEFT JOIN staff_user s ON s.staff_user_id=t.assignee_id
