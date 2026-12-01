@@ -1,5 +1,6 @@
 modelRelease: voc-live-classification
 remoteWriteUrl: ""
+sentimentRollout: false
 models:
   stable: klue-v1
   canary: klue-v2

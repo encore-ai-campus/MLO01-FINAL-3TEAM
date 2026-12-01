@@ -39,44 +39,7 @@ spec:
         prometheus.io/path: "/metrics"
         prometheus.io/port: "8080"
     spec:
-      automountServiceAccountToken: false
-      securityContext:
-        {{- include "voc.podSecurity" $ | nindent 8 }}
-      {{- with $.Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      containers:
-        - name: model
-          image: {{ include "voc.image" $model.image | quote }}
-          imagePullPolicy: {{ $.Values.imagePullPolicy }}
-          securityContext:
-            {{- include "voc.security" $ | nindent 12 }}
-          ports:
-            - {name: http, containerPort: 8080}
-          env:
-            - name: MODEL_VERSION
-              value: {{ $model.version | quote }}
-            {{- with $model.backend }}
-            - name: MODEL_BACKEND
-              value: {{ . | quote }}
-            {{- end }}
-          startupProbe:
-            httpGet: {path: /readyz, port: http}
-            periodSeconds: 2
-            failureThreshold: 60
-          readinessProbe:
-            httpGet: {path: /readyz, port: http}
-            periodSeconds: 5
-          livenessProbe:
-            httpGet: {path: /livez, port: http}
-            periodSeconds: 15
-          resources:
-            {{- toYaml $.Values.resources.model | nindent 12 }}
-          volumeMounts:
-            - {name: tmp, mountPath: /tmp}
-      volumes:
-        - {name: tmp, emptyDir: {}}
+      {{- include "voc.modelPodSpec" (dict "root" $ "model" $model) | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service

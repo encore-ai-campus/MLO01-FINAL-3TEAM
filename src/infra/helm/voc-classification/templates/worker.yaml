@@ -1,4 +1,5 @@
 {{- if .Values.worker.enabled }}
+{{- $rollout := .Values.sentimentRollout }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,8 +10,12 @@ metadata:
 spec:
   replicas: 1
   strategy:
+    {{- if $rollout.enabled }}
+    type: Recreate
+    {{- else }}
     type: RollingUpdate
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+    {{- end }}
   selector:
     matchLabels:
       {{- include "voc.labels" . | nindent 6 }}
@@ -21,7 +26,11 @@ spec:
         {{- include "voc.labels" . | nindent 8 }}
         app.kubernetes.io/component: worker
     spec:
+      {{- if $rollout.enabled }}
+      serviceAccountName: {{ include "voc.workerName" . }}
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         {{- include "voc.podSecurity" . | nindent 8 }}
       {{- with .Values.imagePullSecrets }}
@@ -71,9 +80,24 @@ spec:
                 secretKeyRef: {name: {{ .Values.worker.feastSecret | quote }}, key: FEAST_REDIS_CONNECTION}
             {{- end }}
             - name: SENTIMENT_CANARY_PERCENT
-              value: {{ .Values.routing.sentiment.canaryPercent | quote }}
+              value: {{ ternary 0 .Values.routing.sentiment.canaryPercent $rollout.trafficEnabled | quote }}
             - name: CATEGORY_CANARY_PERCENT
-              value: {{ .Values.routing.category.canaryPercent | quote }}
+              value: {{ ternary 0 .Values.routing.category.canaryPercent $rollout.enabled | quote }}
+            {{- if $rollout.enabled }}
+            - name: VOC_SENTIMENT_ROLLOUT_NAME
+              value: {{ include "voc.sentimentName" . | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            {{- if $rollout.trafficEnabled }}
+            - name: VOC_SENTIMENT_TRAEFIK_URL
+              value: {{ $rollout.traefikURL | quote }}
+            {{- if $rollout.includeReplays }}
+            - name: VOC_GUARD_REPLAYS
+              value: "1"
+            {{- end }}
+            {{- end }}
+            {{- end }}
           readinessProbe:
             exec: {command: ["test", "-f", "/tmp/worker-ready"]}
             periodSeconds: 3

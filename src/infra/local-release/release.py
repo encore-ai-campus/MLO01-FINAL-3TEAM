@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from urllib.request import ProxyHandler, build_opener
+from uuid import UUID
 
 import lan
 
@@ -20,6 +21,9 @@ NODE = "k3d-voc-canary-demo-server-0"
 KUBE = ["docker", "exec", "-i", NODE, "kubectl"]
 TRAIN = "voc-training"
 APP = "voc-live-classification"
+CLASSIFY = "voc-live-ml"
+SENTIMENT = APP + "-sentiment"
+TRAFFIC = "voc-sentiment-traefik"
 GIT_URL = "https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git"
 WEB = "voc-live-ticket-web"
 CHART = "src/infra/helm/voc-classification"
@@ -78,20 +82,109 @@ def migrate(files):
 
 
 def app_source(source):
+    app = kube("argocd", "application", APP)["spec"]
+    ignored_fields = {
+        ("", "Service", f"{SENTIMENT}-{lane}"): dict(jsonPointers=["/spec/selector/rollouts-pod-template-hash"])
+        for lane in ("stable", "canary")
+    }
+    ignored_fields[("traefik.io", "TraefikService", "api-weighted")] = dict(
+        jqPathExpressions=[".spec.weighted.services[].weight"])
+    ignore = [rule for rule in app.get("ignoreDifferences", [])
+              if (rule.get("group", ""), rule.get("kind"), rule.get("name")) not in ignored_fields]
+    ignore.extend(dict(group=group, kind=kind, name=name, **fields)
+                  for (group, kind, name), fields in ignored_fields.items())
+    sync = app.get("syncPolicy", {})
+    sync["syncOptions"] = [option for option in sync.get("syncOptions", [])
+                           if not option.startswith("RespectIgnoreDifferences=")] + ["RespectIgnoreDifferences=true"]
     run(*KUBE, "-n", "argocd", "patch", "application", APP, "--type=json", "-p",
-        json.dumps([dict(op="replace", path="/spec/source", value=source)]))
+        json.dumps([dict(op="replace", path="/spec/source", value=source),
+                    dict(op="add", path="/spec/ignoreDifferences", value=ignore),
+                    dict(op="add", path="/spec/syncPolicy", value=sync)]))
     run(*KUBE, "-n", "argocd", "annotate", "application", APP, "argocd.argoproj.io/refresh=hard", "--overwrite")
 
 
-def wait_app(sha):
+def service_ready(namespace, name):
+    slices = kube(namespace, "endpointslices", "-l", f"kubernetes.io/service-name={name}")
+    return any(endpoint.get("conditions", {}).get("ready")
+               for group in slices["items"] for endpoint in group["endpoints"])
+
+
+def wait_app(sha, services):
     limit = time.monotonic() + 360
     while time.monotonic() < limit:
-        s = kube("argocd", "application", APP).get("status", {})
-        sync = s.get("sync", {})
-        if sync.get("revision") == sha and sync.get("status") == "Synced" and s.get("health", {}).get("status") == "Healthy":
-            return
+        sync = kube("argocd", "application", APP).get("status", {}).get("sync", {})
+        if sync.get("revision") == sha and sync.get("status") == "Synced":
+            worker = kube(CLASSIFY, "deployment", APP + "-worker")
+            status = worker.get("status", {})
+            if (status.get("observedGeneration") == worker["metadata"]["generation"]
+                    and status.get("updatedReplicas") == status.get("availableReplicas") == 1
+                    and status.get("replicas") == 1
+                    and all(service_ready(namespace, name) for namespace, name in services)):
+                return
         time.sleep(4)
-    raise RuntimeError(f"Argo CD did not synchronize {sha}")
+    raise RuntimeError(f"Classification did not synchronize {sha} with a ready worker and model services")
+
+
+def install_sentiment_controllers():
+    run(*KUBE, "apply", "-f", "-", data=(ROOT / "src/infra/argocd/voc-sentiment-controllers.yaml").read_text())
+    crds = ["rollouts.argoproj.io", "analysisruns.argoproj.io", "analysistemplates.argoproj.io",
+            "ingressroutes.traefik.io", "traefikservices.traefik.io", "middlewares.traefik.io"]
+    resources = ["crd/" + name for name in crds]
+    run(*KUBE, "wait", "--for=create", "--timeout=180s", *resources)
+    run(*KUBE, "wait", "--for=condition=Established", "--timeout=90s", *resources)
+    for namespace, deployment in (("argo-rollouts", "voc-argo-rollouts"), ("voc-traffic", TRAFFIC)):
+        args = (*KUBE, "-n", namespace)
+        run(*args, "wait", "--for=create", "--timeout=180s", "deployment/" + deployment)
+        run(*args, "rollout", "status", "--timeout=180s", "deployment/" + deployment)
+
+
+def configure_sentiment_metrics(options):
+    if not options.get("prometheusAddress"):
+        networks = json.loads(read("docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}",
+                                   "encore-voc-collector-model-metrics-receiver-1"))
+        network = NODE.rsplit("-server-", 1)[0]
+        options["prometheusAddress"] = f"http://{networks[network]['IPAddress']}:9201"
+    address = options["prometheusAddress"].rstrip("/")
+    result = json.loads(read("docker", "exec", NODE, "wget", "-T", "5", "-qO-",
+                             address + "/api/v1/query?query=vector%281%29"))
+    if result.get("status") != "success":
+        raise RuntimeError("The internal model metrics receiver did not return a Prometheus query result")
+    manifest = read("helm", "template", "voc-model-agent", "src/infra/canary-demo/klue/monitoring/chart",
+                    "--namespace", CLASSIFY, "--set", "sentimentRollout=true", "--set-string",
+                    f"remoteWriteUrl={address}/api/v1/write")
+    run(*KUBE, "-n", CLASSIFY, "apply", "-f", "-", data=manifest)
+    run(*KUBE, "-n", CLASSIFY, "rollout", "status", "deployment/voc-model-agent", "--timeout=120s")
+
+
+def check_sentiment_transition(previous, options, company):
+    enabling = options.get("trafficEnabled") and not previous.get("trafficEnabled")
+    candidate = options.get("model") == "canary" and previous.get("model") != "canary"
+    if not enabling and not candidate:
+        return
+    if not previous.get("enabled") or (candidate and not previous.get("trafficEnabled")):
+        raise RuntimeError("Apply Stable v1 first, then enable worker traffic in a separate release")
+    current = kube(CLASSIFY, "rollout", SENTIMENT).get("status", {})
+    weights = kube(CLASSIFY, "traefikservice", "api-weighted")["spec"]["weighted"]["services"]
+    if (not current.get("stableRS") or current.get("stableRS") != current.get("currentPodHash")
+            or {item["name"]: item["weight"] for item in weights} != {SENTIMENT + "-stable": 100, SENTIMENT + "-canary": 0}
+            or not service_ready(CLASSIFY, SENTIMENT + "-stable")):
+        raise RuntimeError("Stable v1 must serve 100% before switching the worker or deploying v2")
+    if candidate:
+        remaining = read("docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt",
+                         "-U", "voc", "-d", "voc", "-c", f"""
+            SELECT EXISTS (
+                SELECT FROM voc.classification_job j
+                JOIN voc.silver_message s ON s.event_id=j.event_id AND s.schema_version=4
+                JOIN voc.bronze_message b ON b.event_id=j.event_id
+                WHERE j.company_id='{UUID(company)}' AND j.analysis_kind='sentiment' AND j.route<>'traefik'
+                  AND j.state IN ('pending','running')
+                  AND (s.message_kind='customer_inquiry' OR s.body_version<>j.body_version)
+                  AND b.origin IS DISTINCT FROM 'synthetic-canary'
+                  AND b.context_json->>'synthetic' IS DISTINCT FROM 'true'
+            )
+        """)
+        if remaining != "f":
+            raise RuntimeError("Existing sentiment jobs are still using their previous addresses; retry next poll")
 
 
 def release_models(previous, sha, changed, undo):
@@ -103,7 +196,8 @@ def release_models(previous, sha, changed, undo):
     previous_values = json.loads(read("git", "show", f"{previous}:{CHART}/values-klue.json"))
     # Docker-only image tags, tenant and DB secret belong to this installation.
     # Values explicitly changed in Git take precedence over its previous runtime overrides.
-    for key in ("routing", "resources", "imagePullPolicy"):
+    previous_rollout = {**previous_values.get("sentimentRollout", {}), **cfg.get("sentimentRollout", {})}
+    for key in ("routing", "resources", "imagePullPolicy", "sentimentRollout"):
         if previous_values.get(key) != values.get(key):
             cfg.pop(key, None)
     for lane in ("stable", "canary"):
@@ -128,11 +222,23 @@ def release_models(previous, sha, changed, undo):
                   "--build-arg", f"ANALYSIS_KINDS={kinds}")
             import_image(tag)
             cfg["models"][lane]["image"] = {"repository": tag.split(":")[0], "tag": tag.split(":")[1]}
+    options = {**values.get("sentimentRollout", {}), **cfg.get("sentimentRollout", {})}
+    services = [(CLASSIFY, APP + "-" + cfg["models"][lane].get("version", model["version"]))
+                for lane, model in values["models"].items()]
+    if options.get("enabled"):
+        check_sentiment_transition(previous_rollout, options, cfg["worker"]["companyUUID"])
+        if not previous_rollout.get("enabled") or changed("src/infra/argocd/voc-sentiment-controllers.yaml"):
+            install_sentiment_controllers()
+        if (not options.get("prometheusAddress") or not previous_rollout.get("enabled")
+                or changed("src/infra/canary-demo/klue/monitoring/chart")):
+            configure_sentiment_metrics(options)
+        cfg["sentimentRollout"] = options
+        services.extend(((CLASSIFY, SENTIMENT + "-stable"), ("voc-traffic", TRAFFIC)))
     source.update(repoURL=GIT_URL, targetRevision=sha, path=CHART)
     source["helm"]["valueFiles"] = ["values-klue.json"]
     undo.callback(app_source, old)
     app_source(source)
-    wait_app(sha)
+    wait_app(sha, services)
 
 
 def release_training(sha, changed, undo):
@@ -171,13 +277,19 @@ def release_training(sha, changed, undo):
 
 def pipeline(sha, changed, directory, undo):
     collector = changed("src/collector", "src/infra/channel_probe", "compose.yaml")
-    monitoring = changed("src/monitoring", "compose.yaml")
+    values_path = ROOT / CHART / "values-klue.json"
+    sentiment_enabled = json.loads(values_path.read_text()).get("sentimentRollout", {}).get("enabled", False)
+    monitoring = changed("src/monitoring", "compose.yaml") or (
+        sentiment_enabled and changed(str(values_path.relative_to(ROOT)))
+    )
     grafana = monitoring or changed("src/infra/local-release/lan.py")
     if not (collector or grafana):
         return
     files = ["-f", ROOT / "compose.yaml"]
     if grafana:
         files += ["-f", ROOT / "src/monitoring/compose.monitoring.yaml", "-f", COLLECTOR / ".local/monitoring/compose.lan.json"]
+    if monitoring and sentiment_enabled:
+        files += ["-f", ROOT / "src/monitoring/compose.model-metrics.yaml"]
     profile = json.loads(read("docker", "compose", "--project-directory", COLLECTOR,
                               "--env-file", COLLECTOR / ".env", *files, "config", "--format", "json"))
     services = profile["services"]
@@ -428,7 +540,9 @@ def main(previous, sha):
         put(recovery, profile)
         saved_app = LIVE / "klue/application.json"
         local_app = json.loads(saved_app.read_bytes())
-        local_app["spec"]["source"] = kube("argocd", "application", APP)["spec"]["source"]
+    active_app = kube("argocd", "application", APP)["spec"]
+    for field in ("source", "ignoreDifferences", "syncPolicy"):
+        local_app["spec"][field] = active_app[field]
         put(saved_app, local_app)
         undo.pop_all()
 

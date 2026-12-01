@@ -185,7 +185,7 @@ def lane_stats(cur, company, ctx, values):
         CROSS JOIN LATERAL (SELECT coalesce(to_jsonb(a)->>'assigned_route',j.route) AS route,
             coalesce(to_jsonb(a)->>'assigned_version',j.model_version) AS model_version) target
         WHERE j.company_id=%(company)s AND (%(domain)s::uuid IS NULL OR t.domain_id=%(domain)s::uuid)
-          AND j.analysis_kind=%(task)s
+          AND j.analysis_kind=%(task)s AND target.route IN ('stable','canary')
           AND a.started_at>%(at)s::timestamptz-interval '7 days' AND a.started_at<=%(at)s
           AND b.context_json->>'synthetic' IS DISTINCT FROM 'true' AND b.origin IS DISTINCT FROM 'synthetic-canary'
     ), completed AS (
@@ -218,16 +218,19 @@ def lane_stats(cur, company, ctx, values):
     mismatch = ("(CASE WHEN j.label='매우 부정' THEN '부정' ELSE j.label END) IS DISTINCT FROM g.sentiment_value"
                 if ctx["scope"]=="sentiment" else "m.category_id IS DISTINCT FROM g.category_id")
     cur.execute(f"""WITH reviews AS (
-        SELECT DISTINCT ON (j.request_id) j.route,{mismatch} AS corrected
+        SELECT DISTINCT ON (j.request_id) target.route,{mismatch} AS corrected
         FROM voc.feature_snapshot_label g JOIN voc.feature_snapshot f USING(feature_snapshot_id)
         JOIN voc.classification_job j ON j.company_id=f.company_id AND j.event_id=f.silver_event_id
             AND j.body_version=f.body_version AND j.preprocess_version=f.preprocess_version AND j.analysis_kind=g.label_kind
+        LEFT JOIN voc.classification_attempt a ON a.request_id=j.request_id AND a.attempt_no=j.attempt_count
         JOIN voc.bronze_message b ON b.event_id=j.event_id {category_join}
+        CROSS JOIN LATERAL (SELECT coalesce(to_jsonb(a)->>'served_route',j.route) AS route) target
         WHERE f.company_id=%(company)s AND (%(domain)s::uuid IS NULL OR f.domain_id=%(domain)s::uuid)
           AND g.label_kind=%(task)s AND g.label_origin='counselor'
           AND g.confirmed_at>%(at)s::timestamptz-interval '7 days' AND g.confirmed_at<=%(at)s
           AND j.state='succeeded' AND j.applied AND j.finished_at<=g.as_of_at AND g.reviewer_id IS NOT NULL
-          AND j.model_version=CASE j.route WHEN 'stable' THEN %(stable)s ELSE %(canary)s END
+          AND target.route IN ('stable','canary')
+          AND j.model_version=CASE target.route WHEN 'stable' THEN %(stable)s ELSE %(canary)s END
           AND b.context_json->>'synthetic' IS DISTINCT FROM 'true' AND b.origin IS DISTINCT FROM 'synthetic-canary'
         ORDER BY j.request_id,g.confirmed_at,g.feature_snapshot_label_id)
         SELECT route,count(*),100.0*count(*) FILTER(WHERE corrected)/count(*) FROM reviews GROUP BY route""",args)

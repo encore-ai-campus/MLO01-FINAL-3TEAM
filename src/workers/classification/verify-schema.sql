@@ -1,6 +1,7 @@
 -- Schema DDL is installed by an operator. The runtime login only checks the contract.
 SELECT request_id, event_id, model_version, assignment_checked_at, uses_customer_features, feature_snapshot_id FROM voc.classification_job LIMIT 0;
-SELECT assigned_route, assigned_version, served_version, outcome, http_ms, cost_krw FROM voc.classification_attempt LIMIT 0;
+SELECT assigned_route, assigned_version, served_version, served_replica_set, served_route, outcome, http_ms, cost_krw
+FROM voc.classification_attempt LIMIT 0;
 SELECT company_id, scope_key, stable_version, candidate_version, configured_percent, failures, first_failure_at, tripped_at, reason FROM voc.classification_rollout LIMIT 0;
 DO $$
 BEGIN

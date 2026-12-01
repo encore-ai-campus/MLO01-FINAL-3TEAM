@@ -17,8 +17,8 @@ CREATE TABLE IF NOT EXISTS voc.classification_job (
     preprocess_version integer NOT NULL,
     body_version integer NOT NULL,
     analysis_kind text NOT NULL CHECK (analysis_kind IN ('sentiment','category')),
-    route text NOT NULL CHECK (route IN ('stable','canary')),
-    model_version text NOT NULL,
+    route text NOT NULL,
+    model_version text,
     model_url text NOT NULL,
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','running','succeeded','failed','skipped')),
     attempt_count integer NOT NULL DEFAULT 0,
@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS voc.classification_job (
     finished_at timestamptz,
     label text,
     applied boolean NOT NULL DEFAULT false,
+    CONSTRAINT classification_job_route_v2 CHECK (
+        route IN ('stable','canary','traefik') AND (model_version IS NOT NULL OR route='traefik')
+    ),
     UNIQUE (company_id,event_id,preprocess_version,body_version,analysis_kind),
     FOREIGN KEY (company_id,event_id,preprocess_version,body_version)
         REFERENCES voc.model_text_history(company_id,event_id,preprocess_version,body_version)
@@ -62,6 +65,17 @@ CREATE INDEX IF NOT EXISTS classification_assignment_queue
 
 ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS uses_customer_features boolean NOT NULL DEFAULT false;
 ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_snapshot_id uuid;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='voc.classification_job'::regclass
+                   AND conname='classification_job_route_v2') THEN
+        ALTER TABLE voc.classification_job DROP CONSTRAINT classification_job_route_check,
+            ALTER COLUMN model_version DROP NOT NULL,
+            ADD CONSTRAINT classification_job_route_v2 CHECK (
+                route IN ('stable','canary','traefik') AND (model_version IS NOT NULL OR route='traefik')
+            ) NOT VALID;
+    END IF;
+END $$;
 ALTER TABLE voc.classification_attempt ADD COLUMN IF NOT EXISTS http_ms double precision
     CHECK (http_ms>=0 AND http_ms<'Infinity'::double precision);
 -- Billing integrations can attach measured per-attempt cost in KRW.
@@ -72,8 +86,10 @@ CREATE INDEX IF NOT EXISTS classification_attempt_window ON voc.classification_a
 -- Jobs may retry on stable after a rollback. Keep the actual target of each attempt.
 ALTER TABLE voc.classification_attempt ADD COLUMN IF NOT EXISTS assigned_route text;
 ALTER TABLE voc.classification_attempt ADD COLUMN IF NOT EXISTS assigned_version text;
+ALTER TABLE voc.classification_attempt ADD COLUMN IF NOT EXISTS served_replica_set text;
+ALTER TABLE voc.classification_attempt ADD COLUMN IF NOT EXISTS served_route text;
 UPDATE voc.classification_attempt a SET assigned_route=j.route, assigned_version=j.model_version
-FROM voc.classification_job j WHERE j.request_id=a.request_id AND a.assigned_route IS NULL;
+FROM voc.classification_job j WHERE j.request_id=a.request_id AND j.route<>'traefik' AND a.assigned_route IS NULL;
 
 -- A trip stays latched across worker restarts and rolling deploys of the same candidate.
 CREATE TABLE IF NOT EXISTS voc.classification_rollout (

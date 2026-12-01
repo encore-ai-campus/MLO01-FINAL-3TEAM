@@ -21,6 +21,17 @@
         }
       }
     },
+    "sentimentRollout": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "trafficEnabled": {"type": "boolean"},
+        "model": {"enum": ["stable", "canary"]},
+        "includeReplays": {"type": "boolean"},
+        "traefikURL": {"type": "string", "pattern": "^https?://[a-zA-Z0-9.:-]+$"},
+        "prometheusAddress": {"type": "string", "pattern": "^(|https?://[a-zA-Z0-9.:-]+)$"}
+      }
+    },
     "worker": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "companyUUID", "databaseSecret", "image"],

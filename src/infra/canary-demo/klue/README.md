@@ -28,3 +28,26 @@ v1은 감성과 카테고리, v2는 감성만 서빙한다. 모델 파일의 SHA
 [KLUE Application](../../argocd/voc-classification-klue.yaml)은 공용 `develop`의 [KLUE values](../../helm/voc-classification/values-klue.json)를 추적한다. 감성은 Stable 90%·Canary 10%, 카테고리는 Stable이 처리한다. 같은 이름으로 실행 중인 로컬 미러 Application이 있다면 기존 모델 이미지 태그, 업무 도메인 매핑, 회사 UUID 및 Secret 참조를 먼저 대조한다.
 
 팀의 모델 이미지를 노드에 준비하고 Stable 이미지에 해당 회사 도메인의 분류 코드 매핑을 넣는다. 운영자가 분류 스키마와 카테고리 매핑을 먼저 적용하고 `voc-live-ml`의 `live-classifier-db` Secret에 런타임 계정의 `DATABASE_URL`을 설정한다. 이 프로필은 초기에는 모델만 실행한다. values에서 `worker.companyUUID`와 이미지 태그를 지정하고 `worker.enabled`를 켜면 워커는 `verify-schema`로 DB를 확인한 후 처리한다. 배분율은 같은 파일의 `routing.sentiment.canaryPercent` 변경을 병합해 조정한다.
+
+## 격리 k3d에서 감성 Rollout 실행
+
+위 절차로 모델 이미지와 PostgreSQL을 준비한다. 저장소 루트에서 격리 kubeconfig를 사용한다.
+
+```sh
+vk() { kubectl --kubeconfig .local/canary/kubeconfig --context k3d-voc-canary-demo "$@"; }
+vk apply -f src/infra/argocd/voc-sentiment-controllers.yaml
+vk wait --for=create --timeout=180s crd/{rollouts,analysisruns,analysistemplates}.argoproj.io crd/{traefikservices,ingressroutes,middlewares}.traefik.io
+vk wait --for=condition=Established --timeout=90s crd/{rollouts,analysisruns,analysistemplates}.argoproj.io crd/{traefikservices,ingressroutes,middlewares}.traefik.io
+vk -n argo-rollouts wait --for=create --timeout=180s deployment/voc-argo-rollouts
+vk -n voc-traffic wait --for=create --timeout=180s deployment/voc-sentiment-traefik
+vk -n argo-rollouts rollout status deployment/voc-argo-rollouts --timeout=180s
+vk -n voc-traffic rollout status deployment/voc-sentiment-traefik --timeout=180s
+python3 src/infra/canary-demo/klue/route.py --sentiment-rollout prepare
+vk -n voc-ml wait --for=jsonpath='{.status.phase}'=Healthy rollout/voc-classification-sentiment --timeout=180s
+python3 src/infra/canary-demo/klue/route.py --sentiment-rollout enable
+```
+
+기존 감성 작업이 저장된 주소에서 처리를 마친 후 `route.py --sentiment-rollout candidate`를 실행한다.
+격리 환경에서는 합성 문의도 분석에 들어간다. 두 서비스의 각 5분 측정 창에서 HTTP와 연산 표본을 각각 30건 이상 확보한다.
+`voc-ml`에서 `rollout`, `analysisrun`, `traefikservice/api-weighted`를 관찰한다.
+기존 `demo.py`의 `enqueue()`로 합성 문의를 생성하고 `request_id`로 작업·시도 기록을 조회한다.

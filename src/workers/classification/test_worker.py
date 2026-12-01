@@ -1,6 +1,7 @@
 import os
 import unittest
 from dataclasses import replace
+from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 import worker
+from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
@@ -32,6 +34,41 @@ class ProtocolTests(unittest.TestCase):
                 with self.assertRaises(worker.PredictionError) as raised:
                     worker.predict(job)
                 self.assertEqual(raised.exception.code, code)
+
+    def test_first_response_identity_survives_a_body_failure(self):
+        job = {"model_url": "http://traefik", "request_id": uuid4(), "domain_id": str(uuid4()),
+               "analysis_kind": "sentiment", "model_version": None, "model_text": "샘플", "attempt_count": 1}
+        response = BytesIO()
+        response.headers = {"X-Voc-Model-Version": "klue-v2", "X-Voc-Replica-Set": "6bb999"}
+        rollout = SentimentRollout("voc", "sentiment", job["model_url"])
+        with (patch.object(response, "read", side_effect=IncompleteRead(b"")),
+              patch.object(worker, "urlopen", return_value=response) as open_model,
+              patch.object(SentimentRollout, "identify", return_value="canary") as verify):
+            with self.assertRaisesRegex(worker.PredictionError, "transport_error"):
+                worker.predict(job, rollout)
+        self.assertEqual(open_model.call_args.args[0].full_url, "http://traefik/v1/predict")
+        self.assertEqual(worker.json.loads(open_model.call_args.args[0].data)["request_id"], str(job["request_id"]))
+        verify.assert_called_once_with("klue-v2", "6bb999")
+        self.assertEqual((job["served_version"], job["served_replica_set"], job["served_route"]),
+                         ("klue-v2", "6bb999", "canary"))
+
+    def test_retry_targets_verified_version_or_current_stable(self):
+        rollout = SentimentRollout("voc", "sentiment", "http://traefik")
+        stable = Target("stable", "klue-v1", "stable-hash", "http://stable")
+        canary = Target("canary", "klue-v2", "canary-hash", "http://canary")
+        base = {"stableRS": stable.replica_set, "currentPodHash": canary.replica_set}
+        for known, status, targets, expected in (
+            ("klue-v2", base, [stable, canary], canary),
+            (None, base, [stable], stable),
+            ("klue-v2", {**base, "abort": True}, [stable], stable),
+            ("old-model", base, [stable, canary], stable),
+            ("klue-v2", {**base, "stableRS": canary.replica_set}, [replace(canary, route="stable")],
+             replace(canary, route="stable")),
+        ):
+            with (self.subTest(known=known, status=status),
+                  patch.object(SentimentRollout, "state", return_value={"status": status}),
+                  patch.object(SentimentRollout, "target", side_effect=targets)):
+                self.assertEqual(rollout.retry(known), expected)
 
 
 @unittest.skipUnless(os.getenv("VOC_CLASSIFICATION_TEST_ADMIN_DSN"), "Requires an isolated pgvector test server")
@@ -62,6 +99,66 @@ class WorkerTests(unittest.TestCase):
                 self.cn.execute((path/"verify-schema.sql").read_text(encoding="utf-8"))
             self.cn.execute((path/"schema.sql").read_text(encoding="utf-8"))
             self.cn.execute((path/"verify-schema.sql").read_text(encoding="utf-8"))
+
+    def test_traefik_job_starts_without_model_and_records_confirmed_retry(self):
+        config = replace(self.config, rollout=SentimentRollout("voc", "sentiment", "http://traefik"))
+        self.assertTrue(worker.dispatch(self.cn, config))
+        self.assertTrue(worker.dispatch(self.cn, config))
+        claimed = [worker.claim(self.cn, config)[1], worker.claim(self.cn, config)[1]]
+        category, job = sorted(claimed, key=lambda item: item["analysis_kind"])
+        self.assertEqual((category["route"], category["model_version"]), ("stable", "v1"))
+        self.assertEqual((job["route"], job["model_version"], job["model_url"]), ("traefik", None, "http://traefik"))
+        first = self.cn.execute("SELECT assigned_route,assigned_version FROM voc.classification_attempt WHERE request_id=%s",
+                                (job["request_id"],)).fetchone()
+        self.assertIsNone(first["assigned_route"])
+        self.assertIsNone(first["assigned_version"])
+        job.update(served_route="canary", served_version="v2", served_replica_set="candidate-rs", http_ms=32)
+        worker.finish(self.cn, job, error=worker.PredictionError("transport_error"), config=config)
+        self.cn.execute("UPDATE voc.classification_job SET ready_at=now() WHERE request_id=%s", (job["request_id"],))
+        retry = worker.claim(self.cn, config)[1]
+        self.assertEqual((retry["request_id"], retry["retry_version"]), (job["request_id"], "v2"))
+        retry.update(served_route="stable", served_version="v1", served_replica_set="stable-rs", http_ms=25)
+        worker.finish(self.cn, retry, label="긍정", config=config)
+        history = self.cn.execute("""SELECT attempt_no,served_version,served_replica_set,outcome,error_code,http_ms
+            FROM voc.classification_attempt WHERE request_id=%s ORDER BY attempt_no""", (job["request_id"],)).fetchall()
+        self.assertEqual([tuple(row.values()) for row in history],
+                         [(1, "v2", "candidate-rs", "failed", "transport_error", 32),
+                          (2, "v1", "stable-rs", "succeeded", None, 25)])
+        final = next(item for item in self.jobs() if item["request_id"] == job["request_id"])
+        self.assertEqual((final["model_version"], final["state"], final["applied"]), ("v1", "succeeded", True))
+        self.assertEqual(self.ticket()["sentiment"], "긍정")
+
+    def test_new_weighted_job_waits_for_legacy_sentiment_at_its_stored_address(self):
+        while worker.dispatch(self.cn, self.config):
+            pass
+        old = next(item for item in self.jobs() if item["analysis_kind"] == "sentiment")
+        self.cn.execute("UPDATE voc.classification_job SET ready_at=now()+interval '10 minutes' WHERE request_id=%s",
+                        (old["request_id"],))
+        fresh = uuid4()
+        self.cn.execute("""INSERT INTO voc.bronze_message
+            SELECT %s,source_company_id,source_channel_type,source_connection_id,'m2',origin,now(),context_json,raw_payload_json
+            FROM voc.bronze_message WHERE event_id=%s""", (fresh, self.event))
+        self.cn.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,
+                source_connection_id,source_message_id,source_conversation_id,message_kind,sender_ref,body_text,
+                body_version,received_at,source_metadata_json)
+            SELECT 4,%s,source_company_id,source_channel_type,source_connection_id,'m2','thread-2',message_kind,
+                sender_ref,body_text,body_version,now(),source_metadata_json
+            FROM voc.silver_message WHERE event_id=%s AND schema_version=4""", (fresh, self.event))
+        config = replace(self.config, percent=0, rollout=SentimentRollout("voc", "sentiment", "http://traefik"))
+        while worker.dispatch(self.cn, config):
+            pass
+        for _ in range(2):
+            category = worker.claim(self.cn, config)[1]
+            self.assertEqual(category["analysis_kind"], "category")
+            worker.finish(self.cn, category, "delivery")
+        self.assertEqual(worker.claim(self.cn, config), (False, None))
+        self.cn.execute("UPDATE voc.classification_job SET ready_at=now() WHERE request_id=%s", (old["request_id"],))
+        legacy = worker.claim(self.cn, config)[1]
+        self.assertEqual((legacy["request_id"], legacy["model_url"]), (old["request_id"], "http://v2"))
+        worker.finish(self.cn, legacy, "중립", config=config)
+        weighted = worker.claim(self.cn, config)[1]
+        self.assertEqual((weighted["event_id"], weighted["model_url"], weighted["model_version"]),
+                         (fresh, "http://traefik", None))
 
     def setUp(self):
         self.company, self.domain, channel, self.category = (uuid4() for _ in range(4))
@@ -202,6 +299,36 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(predict.call_args.args[0]["model_text"], "정정 본문")
         self.assertEqual(self.ticket()["sentiment"], "중립")
         self.assertEqual(self.ticket()["category_id"], self.category)
+
+    def test_sentiment_reclassification_keeps_the_last_successful_value(self):
+        initial = self.two_claims()
+        worker.finish(self.cn, initial["category"], "delivery")
+        worker.finish(self.cn, initial["sentiment"], "중립")
+
+        for version, outcome in enumerate(("http_503", "lease_expired", "succeeded"), start=2):
+            with self.subTest(outcome=outcome), patch.object(worker, "MAX_ATTEMPTS", 1):
+                self.cn.execute("UPDATE voc.silver_message SET body_version=%s,body_text=%s WHERE event_id=%s",
+                                (version, f"정정 본문 {version}", self.event))
+                claimed = self.two_claims()
+                worker.finish(self.cn, claimed["category"], "delivery")
+                job = claimed["sentiment"]
+                ticket = self.ticket()
+                self.assertEqual((ticket["sentiment"], ticket["sentiment_status"]), ("중립", "running"))
+
+                if outcome == "http_503":
+                    worker.finish(self.cn, job, error=worker.PredictionError(outcome))
+                elif outcome == "lease_expired":
+                    self.cn.execute("UPDATE voc.classification_job SET ready_at=now() WHERE request_id=%s",
+                                    (job["request_id"],))
+                    self.assertEqual(worker.claim(self.cn, self.config), (True, None))
+                else:
+                    worker.finish(self.cn, job, "부정")
+
+                ticket = self.ticket()
+                stored = next(row for row in self.jobs() if row["request_id"] == job["request_id"])
+                expected = ("부정", "succeeded", True) if outcome == "succeeded" else ("중립", "failed", False)
+                self.assertEqual((ticket["sentiment"], ticket["sentiment_status"], stored["applied"]), expected)
+                self.assertEqual(stored["state"], expected[1])
 
     def test_withdrawn_input_rechecks_role_before_write_and_resumes_on_confirmation(self):
         job = self.two_claims()["sentiment"]

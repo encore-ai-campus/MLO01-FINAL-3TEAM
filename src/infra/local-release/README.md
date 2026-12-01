@@ -31,6 +31,29 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 - 수집·Flink·모니터링 소스 변경 시 해당 Compose 서비스를 갱신한다. 기존 데이터 볼륨과 자격 증명을 쓴다. 호환되는 버전의 DB 변경은 트랜잭션으로 반영한다. 데이터 삭제나 비호환 마이그레이션은 별도 전환 절차가 필요하다.
 - Django 설정, LAN 로그인 응답, 티켓 DB, 시작 모델·고정 평가셋 조회, 인증된 Argo 목록, 수집기, 실행 중인 Flink 잡, Prometheus, Grafana, Argo CD 동기화 및 학습 서비스 준비 상태를 검사한다. 실패한 배포는 성공 SHA로 기록하지 않는다. 앱과 웹은 직전 설정으로 복구하고 다음 주기에 다시 확인한다.
 
+## 감성 Canary 적용 순서
+
+격리 검증 후 팀 k3s 접근, KLUE v1·v2 이미지, Agent와 내부 Prometheus 수신기를 확인한다.
+기존 모니터링 Compose의 `VOC_MONITOR_BRIDGE_IP`와 `VOC_MONITOR_NODE_CIDR`을 수집기 환경 파일에 넣는다.
+배포기에서 Helm을 사용할 수 있어야 한다.
+
+`src/infra/helm/voc-classification/values-klue.json`의 `sentimentRollout` 설정을 순서대로 배포한다.
+
+1. `enabled: true`를 적용한다. 배포기가 컨트롤러와 CRD, Agent와 조회 경로를 준비한다. 감성 Rollout의 KLUE v1 Stable이 100%인지 확인한다.
+2. `trafficEnabled: true`를 적용한다. 호환 워커가 새 감성 요청을 Traefik으로 보낸다. 기존 감성 작업은 저장된 주소에서 처리를 마친다.
+3. `model: canary`를 적용한다. 배포기가 기존 실문의 감성 작업의 완료를 확인한 뒤 KLUE v2 템플릿을 동기화한다.
+
+배포기는 대상 Git SHA, 준비된 워커, 필수 서비스의 준비를 확인한다.
+`voc-live-classification-sentiment` Rollout과 `AnalysisRun`에서 모델 판정을 확인한다.
+측정값 `[1]`은 통과, `[0]`은 복귀, 빈 결과는 보류를 뜻한다.
+Grafana의 카나리 배포 화면에서 각 측정 시각의 HTTP·연산 지표와 실측 비율을 확인한다.
+
+Stable HTTP 오류율이 5%를 넘으면 보류한다. Stable이 정상일 때 확인된 Canary HTTP 위반은 모델 표본이 부족해도 복귀한다.
+조회 성공 후 측정 간격은 30초다. Rollouts v1.10.2는 조회 오류를 10초 간격으로 재시도한다.
+조회 오류 세 번이 연속되면 복귀한다. [Rollouts 분석 루프](https://github.com/argoproj/argo-rollouts/blob/v1.10.2/analysis/analysis.go)
+
+재검사는 `kubectl argo rollouts abort`로 기존 Stable 100%를 확인한 뒤 `kubectl argo rollouts retry rollout`으로 시작한다.
+
 ## 상태 확인
 
 ```sh
