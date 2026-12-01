@@ -41,9 +41,17 @@ DATABASES = {"default": database_config(os.getenv("DATABASE_URL", "dbname=voc"))
 if not DATABASES["default"]["PASSWORD"]:
     DATABASES["default"]["PASSWORD"] = secret("PGPASSWORD", "postgres_password")
 
+OPERATOR_CONSOLE_ENABLED = os.getenv("TICATS_OPERATOR_CONSOLE_ENABLED") == "1"
+operator_dsn = os.getenv("TICATS_OPERATOR_DATABASE_URL")
+if OPERATOR_CONSOLE_ENABLED and not operator_dsn:
+    raise ImproperlyConfigured("Set TICATS_OPERATOR_DATABASE_URL to enable the operator console")
+if operator_dsn:
+    DATABASES["operators"] = database_config(operator_dsn)
+DATABASE_ROUTERS = ["apps.platform_operators.router.OperatorDatabaseRouter"]
+
 INSTALLED_APPS = ["django.contrib.staticfiles", "apps.accounts", "apps.tickets", "apps.workspace",
                   "apps.collaboration", "apps.analytics", "apps.preferences", "apps.followup", "apps.assignment",
-                  "apps.chat"]
+                  "apps.chat", "apps.platform_operators"]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",

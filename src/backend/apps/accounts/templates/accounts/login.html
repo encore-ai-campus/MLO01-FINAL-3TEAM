@@ -1,4 +1,4 @@
-{% load static %}
+{% load static operator_entry %}
 <!doctype html>
 <html lang="ko">
 <head>
@@ -38,6 +38,10 @@
         <button id="submit" class="primary-button" type="submit">로그인</button>
       </form>
       <button type="button" id="open-help" class="text-button help-button" aria-haspopup="dialog">비밀번호를 잊으셨나요?</button>
+      {% operator_login_url as operator_url %}
+      {% if operator_url %}
+      <p class="operator-entry"><a class="text-button" href="{{ operator_url }}">운영자 백오피스</a></p>
+      {% endif %}
     </section>
   </main>
   <dialog id="password-help" class="help-dialog" aria-labelledby="help-title" aria-describedby="help-description">

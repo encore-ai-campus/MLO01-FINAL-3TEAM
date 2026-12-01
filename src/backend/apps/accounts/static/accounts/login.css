@@ -123,6 +123,9 @@
     .primary-button:disabled { opacity: .65; }
     .help-button { width: 100%; min-height: 38px; margin-top: 12px; font-size: 14px; }
 
+    .operator-entry { margin-top: 7px; text-align: center; font-size: 14px; }
+    .operator-entry a { text-underline-offset: 3px; }
+
     .help-dialog {
       width: min(calc(100% - 32px), 440px);
       min-height: 314px;
