@@ -52,19 +52,43 @@ def reply_source(cursor, ticket_id, source_event=None):
     cursor.execute("""
         SELECT t.company_id, s.source_channel_type AS source_kind, s.source_connection_id AS connection_id, s.source_message_id,
                s.source_conversation_id, s.source_channel_id, s.sender_ref AS reply_address,
+               s.source_company_id, route.source_channel_id AS intake_channel_id,
+               s.source_channel_type='discord' AND voc.is_team_discord_room(s.source_connection_id,route.source_channel_id)
+                   AS team_discord_route,
+               root.team_discord_ticket,
+               (root.source_company_id,root.source_connection_id)=(s.source_company_id,s.source_connection_id)
+                   AND voc.source_intake_room(root.context_json->>'channel_id',root.context_json)=route.source_channel_id
+                   AND root.context_json->>'form_root'=root.source_message_id
+                   AND b.context_json->>'form_root'=root.source_message_id
+                   AND root.context_json->>'channel_id'=s.source_channel_id
+                   AND root.context_json->>'form_requester'=s.sender_ref AND b.context_json->>'form_requester'=s.sender_ref
+                   AND s.source_channel_id=s.source_conversation_id AND s.source_channel_id<>route.source_channel_id
+                   AS matches_form_thread,
                s.event_id AS source_event_id, s.title AS original_subject, (b.raw_payload_json #> '{payload,headers}')::text AS headers
         FROM ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
         JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
         JOIN voc.bronze_message b ON b.event_id=s.event_id
-        JOIN voc.ticket_source_connection route ON
+        LEFT JOIN LATERAL (
+            SELECT origin.source_company_id,origin.source_connection_id,origin.source_message_id,origin.context_json,
+                   origin.source_channel_type='discord' AND voc.is_team_discord_room(origin.source_connection_id,
+                       coalesce(origin.context_json->>'form_parent',origin.context_json->>'channel_id')) AS team_discord_ticket
+            FROM voc.bronze_message origin WHERE origin.event_id=t.source_event_id
+        ) root ON true
+        LEFT JOIN voc.ticket_source_connection route ON
             (route.source_company_id, route.source_channel_type, route.source_connection_id, route.source_channel_id,
              route.company_id, route.channel_id) =
             (s.source_company_id, s.source_channel_type, s.source_connection_id, voc.source_intake_room(s.source_channel_id,b.context_json), t.company_id, t.channel_id)
         WHERE t.ticket_id=%s AND s.message_kind='customer_inquiry'
+          AND (route.company_id IS NOT NULL OR root.team_discord_ticket)
           AND (%s::uuid IS NULL OR s.event_id=%s)
         ORDER BY coalesce(s.occurred_at,s.received_at) DESC, s.received_at DESC, s.event_id DESC LIMIT 1
     """, (ticket_id, source_event, source_event))
     source = next(iter(fetch_rows(cursor)), None)
+    # Validate the selected message after ordering. A bad latest destination must not
+    # turn a reply into a send to an older eligible conversation.
+    if source and (source["team_discord_ticket"] or source["team_discord_route"]):
+        if not (source["team_discord_ticket"] and source["team_discord_route"] and source["matches_form_thread"]):
+            return None
     if source and source["source_kind"] == "gmail":
         headers = json.loads(source.pop("headers") or "[]")
         values = {

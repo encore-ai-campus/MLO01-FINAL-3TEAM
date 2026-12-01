@@ -252,7 +252,9 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
             else:
                 source = repo.reply_source(cursor, ticket_id, pinned_source)
                 if source is None:
-                    raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "고객 회신 경로를 확인해 주세요.")
+                    message = ("Discord 회신 경로를 확인할 수 없습니다. 팀 문의는 접수된 스레드에서만 답변할 수 있습니다."
+                               if ticket["channel"] == "discord" else "고객 회신 경로를 확인해 주세요.")
+                    raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", message)
                 if repo.has_unsettled_reply(cursor, ticket_id):
                     raise DeskError(409, "DELIVERY_UNCERTAIN", "기존 답변의 발송 결과를 확인해 주세요.")
                 status = "sending"
