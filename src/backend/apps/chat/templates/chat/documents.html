@@ -1,6 +1,7 @@
 {% extends "chat/management_base.html" %}
 {% load static %}
 {% block title %}사내 규정 관리{% endblock %}
+{% block settings_page_class %} policy-documents-page{% endblock %}
 {% block policy_content %}
   <form method="post" enctype="multipart/form-data" class="desk-card settings-account-card settings-form policy-upload">
     {% csrf_token %}
@@ -13,7 +14,7 @@
       <p>기존 문서의 다음 버전은 아래 목록에서 ‘개정판 등록’을 선택하세요.</p>
     {% endif %}
     {{ form.non_field_errors }}
-    <div class="policy-fields">
+    <div class="policy-fields{% if target %} policy-revision-fields{% endif %}">
       {% if not target %}
       <div><label for="{{ form.category.id_for_label }}">{{ form.category.label }}</label>{{ form.category }}{{ form.category.errors }}</div>
       <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}{{ form.title.errors }}</div>
@@ -33,15 +34,6 @@
       <span id="policy-file-status" role="status" aria-live="polite"></span>
     </div>
     {{ form.document.errors }}
-    <details class="policy-samples">
-      <summary>드래그 앤 드롭용 테스트 문서 다운로드</summary>
-      <div>
-        <a href="{% url 'policy:sample' 'all' %}" download>전체 받기 (ZIP)</a>
-        {% for key, sample in samples.items %}
-          <a href="{% url 'policy:sample' key %}" download>{{ sample.0 }}</a>
-        {% endfor %}
-      </div>
-    </details>
     <div class="settings-actions">
       {% if target %}<a class="desk-button settings-dialog-cancel" href="{{ back_url }}">취소</a>{% endif %}
       <button class="desk-button desk-button-solid" type="submit">{% if target %}개정판 등록하고 미리보기{% else %}등록하고 미리보기{% endif %}</button>

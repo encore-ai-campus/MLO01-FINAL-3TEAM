@@ -28,6 +28,7 @@
     <div id="ticket-summary-panel" class="detail-summary-panel" hidden>
       {% csrf_token %}
       <p role="status" aria-live="polite" aria-atomic="true"></p>
+      <small data-partial hidden>문의 일부를 바탕으로 요약했습니다.</small>
       <button type="button" class="desk-button" hidden>다시 시도</button>
     </div>
   {% endif %}
@@ -146,5 +147,5 @@
     {% include "tickets/includes/history_previews.html" %}
   </div>
 </section>
-{% if can_conduct or history_items %}<script src="{% static 'tickets/detail-actions.js' %}?v=9" defer></script>{% endif %}
+{% if can_conduct or history_items %}<script src="{% static 'tickets/detail-actions.js' %}?v=10" defer></script>{% endif %}
 {% endblock %}

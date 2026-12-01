@@ -16,7 +16,7 @@ from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, navigation, repository, samples
+from . import access, navigation, repository
 
 
 class FileForm(forms.Form):
@@ -121,7 +121,7 @@ def documents(request, actor, document=None):
     with connection.cursor() as cursor:
         items = repository.versions(cursor, actor["company_id"])
     back = navigation.previous(request) if target else request.policy_origin
-    return render(request, "chat/documents.html", {"back_url": back, "form": form, "items": items, "target": target, "samples": samples.FILES, "actor": actor, "active": "settings", "management_section": "work"},
+    return render(request, "chat/documents.html", {"back_url": back, "form": form, "items": items, "target": target, "actor": actor, "active": "settings", "management_section": "work"},
                   status=422 if request.method == "POST" else 200)
 
 
