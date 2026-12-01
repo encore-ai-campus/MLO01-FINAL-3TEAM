@@ -130,8 +130,23 @@ def install_sentiment_controllers():
     crds = ["rollouts.argoproj.io", "analysisruns.argoproj.io", "analysistemplates.argoproj.io",
             "ingressroutes.traefik.io", "traefikservices.traefik.io", "middlewares.traefik.io"]
     resources = ["crd/" + name for name in crds]
-    run(*KUBE, "wait", "--for=create", "--timeout=180s", *resources)
-    run(*KUBE, "wait", "--for=condition=Established", "--timeout=90s", *resources)
+    deadline = time.monotonic() + 270
+    while True:
+        result = read(*KUBE, "get", *resources, "--ignore-not-found", "-o", "json", "--request-timeout=5s")
+        items = json.loads(result)["items"] if result else []
+        established = {
+            crd["metadata"]["name"] for crd in items
+            if any(
+                condition["type"] == "Established" and condition["status"] == "True"
+                for condition in crd.get("status", {}).get("conditions") or []
+            )
+        }
+        pending = set(crds) - established
+        if not pending:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Timed out waiting for Canary CRDs to be Established: " + ", ".join(sorted(pending)))
+        time.sleep(2)
     for namespace, deployment in (("argo-rollouts", "voc-argo-rollouts"), ("voc-traffic", TRAFFIC)):
         args = (*KUBE, "-n", namespace)
         run(*args, "wait", "--for=create", "--timeout=180s", "deployment/" + deployment)
