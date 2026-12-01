@@ -4,10 +4,13 @@ from apps.tickets.action_repository import CONDUCT
 from config.database import fetch_rows
 
 
+# A review needs an owner to decide whether to link it or handle it separately.
+ASSIGNABLE_INQUIRY = "coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
+
 TICKET_FIELDS = """
     t.ticket_id, t.company_id, t.domain_id, t.ticket_number, t.status,
     t.category_id, t.assigned_team_id, t.assignee_id, t.category_status, t.sentiment, t.sentiment_status,
-    t.is_category_manual, t.category_review_reason,
+    t.is_category_manual, t.category_review_reason, t.inquiry_state,
     t.category_applied_body_version, t.category_applied_preprocess_version
 """
 
@@ -134,13 +137,13 @@ def team_policies(cursor, company_id, team_id):
 
 
 def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
-    cursor.execute("""
+    cursor.execute(f"""
         WITH waiting AS (
             SELECT t.ticket_id FROM ticket t
             WHERE t.company_id=%s AND t.assigned_team_id=%s AND t.assignee_id IS NULL
               AND t.status='미처리' AND t.category_status='succeeded' AND t.category_id IS NOT NULL
               AND t.category_review_reason IS NULL
-              AND coalesce(t.inquiry_state,'standalone')='standalone'
+              AND {ASSIGNABLE_INQUIRY}
               AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
             ORDER BY t.created_at,t.ticket_number LIMIT %s FOR UPDATE OF t SKIP LOCKED
         ), assigned AS (
