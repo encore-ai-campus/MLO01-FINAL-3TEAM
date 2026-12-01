@@ -648,6 +648,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
         content = policy_file()
+        self.assertEqual(self.client.post(reverse("policy:categories"), {"action": "add", "name": "환불"}).status_code, 302)
         draft = send(content, "2024-01-01")
         self.assertEqual(draft.status_code, 302, draft.text)
         self.assertEqual(send(content, "2024-01-01").url, draft.url)
@@ -684,6 +685,56 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(reverse("policy:ask", args=[active["section_id"]]),
                                           {"question": "환불"}).status_code, 404)
         model.assert_called_once()
+
+    def test_policy_category_revision_and_document_deletion(self):
+        self.login()
+        catalog = reverse("policy:categories")
+        documents = reverse("policy:documents")
+        category = {"name": "상담 기준", "action": "add"}
+        self.assertEqual(self.client.post(catalog, category).status_code, 403)
+        for employee in self.employees:
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (employee,))
+            self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (employee,))
+        self.assertEqual(self.client.post(catalog, category).status_code, 302)
+        self.assertContainsHTML(self.client.get(documents), '<option value="상담 기준">')
+        data = policy_file()
+        def submit(url, raw=data, **fields):
+            return self.client.post(url, {"effective_from": "2024-01-01", "document": SimpleUploadedFile("운영.docx", raw), **fields})
+
+        v1 = submit(documents, title="관리 검증", category="상담 기준")
+        self.assertEqual(v1.status_code, 302)
+        self.cur.execute("SELECT document_id FROM knowledge.document_version WHERE version_id=%s",
+                         (v1.url.rstrip("/").split("/")[-1],))
+        identifier = self.cur.fetchone()[0]
+        revise = reverse("policy:revise", args=[identifier])
+        delete = reverse("policy:delete", args=[identifier])
+        self.assertContainsHTML(self.client.get(revise), "v2 개정판 등록")
+        self.assertEqual(self.client.post(catalog, {**category, "action": "delete"}).status_code, 302)
+        self.assertNotIn('value="상담 기준"', self.client.get(documents).text)
+        self.assertEqual(submit(documents, title="차단", category="상담 기준").status_code, 422)
+        v2 = submit(revise, expected=2)
+        self.assertEqual(v2.status_code, 302)
+        self.assertNotEqual(v1.url, v2.url)
+        self.assertEqual(submit(revise, expected=2).url, v2.url)
+        self.assertEqual(submit(revise, raw=policy_file("개정된 내용"), expected=2).status_code, 409)
+        self.assertContainsHTML(self.client.get(v2.url), "v2")
+        self.assertContainsHTML(self.client.get(delete), "모든 버전 삭제")
+        self.assertEqual(self.client.post(v2.url + "publish/").status_code, 302)
+        self.login(company=2)
+        self.assertEqual(self.client.post(catalog, {**category, "action": "delete"}).status_code, 404)
+        self.assertEqual(self.client.get(revise).status_code, 404)
+        self.assertEqual(self.client.post(delete).status_code, 404)
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.post(delete).status_code, 403)
+        self.assertEqual(submit(revise, expected=3).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='super_admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.post(delete).status_code, 302)
+        self.assertEqual(self.client.get(v1.url).status_code, 404)
+        self.assertEqual(self.client.get(v2.url).status_code, 404)
+        self.assertEqual(self.client.get(delete).status_code, 404)
+        self.assertEqual(self.client.post(catalog, category).status_code, 302)
+        self.assertContainsHTML(self.client.get(documents), '<option value="상담 기준">')
 
     def test_list_link_opens_detail_and_memo_requires_conduct_permission(self):
         self.login()

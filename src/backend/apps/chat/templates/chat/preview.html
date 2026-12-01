@@ -13,6 +13,7 @@
   </form>{% endif %}
   {% for section in item.sections %}
     <article class="desk-card policy-preview"><h2>{{ section.heading_path }}</h2>
-      <small>{{ section.source_locator }}</small><p>{{ section.body_text }}</p></article>
+      <small>{{ section.source_locator }}</small>
+      {% for position, text in section.lines %}<p><small>{{ position }}</small><br>{{ text }}</p>{% endfor %}</article>
   {% endfor %}
 {% endblock %}

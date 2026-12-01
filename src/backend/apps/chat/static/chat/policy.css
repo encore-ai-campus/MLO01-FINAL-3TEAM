@@ -24,6 +24,8 @@
 .policy-upload, .policy-preview, .policy-versions { padding: 18px; margin: 12px 0; }
 .policy-fields { display: flex; gap: 12px; flex-wrap: wrap; }
 .policy-fields label, .policy-drop { display: grid; gap: 5px; }
+.policy-fields select { max-width: 24ch; padding: 8px; border: 1px solid var(--desk-line); border-radius: 6px; font: inherit; }
+.policy-edit { align-self: end; }
 .policy-drop { border: 2px dashed var(--desk-line); border-radius: 8px; padding: 18px; margin: 12px 0; cursor: pointer; }
 .policy-drop.is-dragging { border-color: var(--primary); background: var(--desk-soft); }
 .policy-versions { list-style: none; }

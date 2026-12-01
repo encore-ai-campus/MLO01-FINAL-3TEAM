@@ -5,6 +5,9 @@ from . import views
 app_name = "policy"
 urlpatterns = [
     path("settings/policies/", views.documents, name="documents"),
+    path("settings/policies/categories/", views.categories, name="categories"),
+    path("settings/policies/documents/<uuid:document>/revise/", views.documents, name="revise"),
+    path("settings/policies/documents/<uuid:document>/delete/", views.delete_document, name="delete"),
     path("settings/policies/<uuid:version>/", views.preview, name="preview"),
     path("settings/policies/<uuid:version>/publish/", views.publish, name="publish"),
     path("api/policies/search", views.search, name="search"),
