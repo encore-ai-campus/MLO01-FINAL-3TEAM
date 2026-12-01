@@ -15,6 +15,21 @@ from tests.database import use_database
 
 
 class LineageAccessTests(SimpleTestCase):
+    def test_steps_render_connected_panels_without_scroll_fragments(self):
+        response = self.client.get("/lineage/?step=silver")
+        self.assertContains(response, 'data-lineage-step="bronze"')
+        self.assertContains(response, 'id="lineage-stage-bronze"')
+        self.assertContains(response, 'data-lineage-panel="silver"')
+        self.assertNotContains(response, '#lineage-stage')
+
+    def test_grafana_link_uses_a_stable_secondary_tab(self):
+        self.actor["role"] = "super_admin"
+        with self.settings(VOC_GRAFANA_URL="https://grafana.example.test"):
+            response = self.client.get("/lineage/")
+        self.assertContains(response, 'target="ticats-lineage-quality"')
+        self.assertContains(response, 'data-lineage-quality')
+        self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin-allow-popups")
+
     def setUp(self):
         self.actor = {"role": "admin", "is_company_admin": True, "company_id": str(uuid4()), "visible_sidebar": ["analytics"], "name": "관리자"}
         self.enterContext(patch("apps.preferences.presentation.lineage.current_actor", return_value=self.actor))
@@ -30,34 +45,26 @@ class LineageAccessTests(SimpleTestCase):
             events.assert_not_called()
             models.assert_not_called()
 
-    def test_super_admin_can_select_a_customer_and_selection_survives_navigation(self):
-        self.actor["role"] = "super_admin"
-        customer = str(uuid4())
-        with patch.object(lineage, "companies", return_value=[{"id": customer, "name": "고객사"}]), \
-                patch.object(lineage, "event_trace", return_value={"tickets": [], "has_next": True}) as query:
-            response = self.client.get("/settings/lineage/", {"view": "event", "company": customer})
-        self.assertEqual(response.status_code, 200)
-        query.assert_called_once_with(customer, "", 1)
-        self.assertContains(response, 'name="company"')
-        self.assertContains(response, f'?view=model&amp;company={customer}')
-        self.assertContains(response, f'company={customer}&amp;page=2')
-
-    def test_super_admin_must_select_a_known_customer(self):
-        self.actor["role"] = "super_admin"
-        with patch.object(lineage, "companies", return_value=[]), patch.object(lineage, "event_trace") as query:
-            response = self.client.get("/settings/lineage/?view=event")
-            self.assertContains(response, "조회할 고객사를 선택해 주세요.")
-            for customer in (str(uuid4()), "invalid"):
-                self.assertEqual(self.client.get("/settings/lineage/", {
-                    "view": "event", "company": customer,
-                }).status_code, 400)
-            query.assert_not_called()
-
-    def test_company_parameter_cannot_override_session_company(self):
-        with patch.object(lineage, "event_trace", return_value={}) as query:
-            response = self.client.get("/settings/lineage/", {"view": "event", "q": "#12", "company": str(uuid4())})
-        self.assertEqual(response.status_code, 200)
-        query.assert_called_once_with(self.actor["company_id"], "00000012", 1)
+    def test_every_lookup_uses_session_company_for_both_admin_roles(self):
+        foreign_company = str(uuid4())
+        for role in ("admin", "super_admin"):
+            self.actor["role"] = role
+            with patch.object(lineage, "event_trace", return_value={"has_next": True}) as events:
+                for view, mode in (("event", "source"), ("replay", "flink")):
+                    with self.subTest(role=role, view=view):
+                        response = self.client.get("/lineage/", {
+                            "view": view, "mode": mode, "q": "#12", "company": foreign_company,
+                        })
+                        self.assertContains(response, f"?view={view}&amp;mode={mode}&amp;page=2")
+                        self.assertNotContains(response, 'name="company"')
+                        self.assertNotContains(response, "company=")
+                        events.assert_called_once_with(self.actor["company_id"], "00000012", 1)
+                        events.reset_mock()
+            with patch.object(lineage, "model_history", return_value={"runs": []}) as models:
+                response = self.client.get("/lineage/", {"view": "model", "company": foreign_company})
+                self.assertNotContains(response, 'name="company"')
+                self.assertNotContains(response, "company=")
+                models.assert_called_once_with(self.actor["company_id"], 1)
 
     def test_settings_page_sidebar_links_to_lineage_for_both_admin_roles(self):
         actor_path = "apps.accounts.presentation.views.services.current_actor"
@@ -275,13 +282,10 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("내 회사", response.content.decode())
         self.assertNotIn("다른 회사", response.content.decode())
 
-    def test_super_admin_can_view_each_customer_without_mixing_results(self):
-        self.assertEqual({row["id"] for row in lineage.companies()}, {self.company, self.foreign})
+    def test_super_admin_cannot_override_the_session_company(self):
         actor = {"role": "super_admin", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
-            for company, own, other in ((self.company, "내 회사", "다른 회사"), (self.foreign, "다른 회사", "내 회사")):
-                response = Client().get("/settings/lineage/", {"view": "model", "company": company})
-                self.assertEqual(response.status_code, 200)
-                # Both company names belong in the selector, but only the selected company's run is rendered.
-                self.assertIn(f'<summary>{own}', response.content.decode())
-                self.assertNotIn(f'<summary>{other}', response.content.decode())
+            response = Client().get("/lineage/", {"view": "model", "company": self.foreign})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("내 회사", response.text)
+        self.assertNotIn("다른 회사", response.text)
