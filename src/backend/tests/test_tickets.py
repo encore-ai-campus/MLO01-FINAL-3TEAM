@@ -20,6 +20,7 @@ from django.utils import timezone
 from tests.database import use_database
 from tests.test_counselor_skills import policy_file
 from tests.test_policy_formats import excel_file, hwpx_file, pptx_file, xlsm_file
+from tests.test_policy_pdf import SAMPLE as PDF_SAMPLE
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -788,7 +789,7 @@ class TicketTests(unittest.TestCase):
         self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "형식 검증"})
         url = reverse("policy:documents")
         fields = {"title": "형식 검증용", "category": "형식 검증", "effective_from": "2024-01-01"}
-        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("미지원.pdf", b"sample")})
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("미지원.hwp", b"sample")})
         self.assertEqual(bad.status_code, 422)
         self.assertEqual(bad.context["form"].errors["document"], ["지원하지 않는 파일 형식입니다."])
         formats = [("hwpx", hwpx_file, "구역 1 · 문단 2"), ("xlsm", xlsm_file, "'상담 규정'!A2"),
@@ -816,13 +817,46 @@ class TicketTests(unittest.TestCase):
             url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": version + 1}
         self.assertEqual(model.call_count, len(formats))
 
+    @patch("apps.skills.policy.scripts.answer.run_skill", return_value={"evidence": [3]})
+    def test_pdf_draft_publish_and_scanned_amount_citation(self, model):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "PDF 검증"})
+        self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "PDF 검증"})
+        url = reverse("policy:documents")
+        fields = {"title": "상담용 PDF", "category": "PDF 검증", "effective_from": "2024-01-01"}
+        response = self.client.get(url)
+        self.assertContainsHTML(response, ".pptx, .pdf")
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("손상.pdf", b"%PDF-1.7 invalid")})
+        self.assertEqual(bad.status_code, 422)
+        content = PDF_SAMPLE.read_bytes()
+        draft = self.client.post(url, {**fields, "document": SimpleUploadedFile("규정.PDF", content)})
+        self.assertEqual(draft.status_code, 302, draft.text)
+        self.cur.execute("SELECT document_id,source_format,original_docx FROM knowledge.document_version WHERE version_id=%s",
+                         (draft.url.split("/")[-2],))
+        document, fmt, original = self.cur.fetchone()
+        self.addCleanup(self.client.post, reverse("policy:delete", args=[document]))
+        self.assertEqual((fmt, bytes(original)), ("pdf", content))
+        self.assertIn("금액·기한", self.client.get(draft.url).text)
+        search = reverse("policy:search")
+        self.assertEqual(self.client.get(search, {"question": "25,000원"}).json()["items"], [])
+        self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+        found = self.client.get(search, {"question": "25,000원"}).json()["items"]
+        section = next(item for item in found if item["title"] == fields["title"])
+        result = self.client.post(reverse("policy:ask", args=[section["section_id"]]), {"question": "일반 결제 취소"}).json()
+        self.assertIn("25,000원", result["quotes"][0]["text"])
+        self.assertTrue(result["quotes"][0]["location"].startswith("2쪽 · 3행 (OCR"))
+        model.assert_called_once()
+
     def test_policy_format_check_upgrades_an_existing_database(self):
         schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
         with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
             # Recreate the CHECK installed by the DOCX/HWPX/XLSM release in this transaction.
             cursor.execute("""
                 ALTER TABLE knowledge.document_version
-                    DROP CONSTRAINT document_version_supported_format,
+                    DROP CONSTRAINT document_version_format_pdf_check,
                     ADD CONSTRAINT document_version_source_format_check CHECK (source_format IN ('docx','hwpx','xlsm'))
             """)
             cursor.execute("INSERT INTO knowledge.document(company_id,title,category) "
@@ -839,13 +873,27 @@ class TicketTests(unittest.TestCase):
             cursor.execute(schema)
             add(2, "xlsx")
             add(3, "pptx")
+            # Also upgrade the five-format CHECK shipped with XLSX/PPTX.
+            cursor.execute("""
+                ALTER TABLE knowledge.document_version DROP CONSTRAINT document_version_format_pdf_check,
+                    ADD CONSTRAINT document_version_supported_format CHECK (source_format IN ('docx','hwpx','xlsm','xlsx','pptx'))
+            """)
+            cursor.execute(schema)
+            add(4, "pdf")
+            constraint = ("SELECT oid FROM pg_constraint WHERE conrelid='knowledge.document_version'::regclass "
+                          "AND conname='document_version_format_pdf_check'")
+            cursor.execute(constraint)
+            oid = cursor.fetchone()
+            cursor.execute(schema)
+            cursor.execute(constraint)
+            self.assertEqual(cursor.fetchone(), oid)
             cursor.execute("SELECT source_format,original_docx FROM knowledge.document_version "
                            "WHERE document_id=%s ORDER BY version_no", (document,))
             rows = cursor.fetchall()
-            self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx"])
+            self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx", "pdf"])
             self.assertEqual(bytes(rows[0][1]), b"previous original")
             with self.assertRaises(psycopg2.errors.CheckViolation):
-                add(4, "pdf")
+                add(5, "hwp")
 
     def test_policy_category_revision_and_document_deletion(self):
         self.login()

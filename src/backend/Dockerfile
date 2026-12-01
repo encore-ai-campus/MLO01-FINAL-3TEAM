@@ -3,6 +3,9 @@ WORKDIR /app/backend
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
 COPY backend/ .
 COPY operator-console/ /app/operator-console/
 COPY contracts/training-snapshot.json /app/contracts/

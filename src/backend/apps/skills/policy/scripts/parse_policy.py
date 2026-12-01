@@ -14,9 +14,10 @@ from .document import MAX_FILE, DocumentError, checked_members
 from .parse_docx import parse_docx
 from .parse_excel import parse_excel
 from .parse_hwpx import parse_hwpx
+from .parse_pdf import parse_pdf
 from .parse_pptx import parse_pptx
 
-FORMATS = ("docx", "hwpx", "xlsx", "xlsm", "pptx")
+FORMATS = ("docx", "hwpx", "xlsx", "xlsm", "pptx", "pdf")
 UNSUPPORTED_FORMAT = "지원하지 않는 파일 형식입니다."
 
 
@@ -27,6 +28,8 @@ def parse_policy(filename, content):
     if not content or len(content) > MAX_FILE:
         raise DocumentError("내용이 있는 8 MiB 이하의 규정 파일을 선택해 주세요.")
     try:
+        if fmt == "pdf":
+            return parse_pdf(content)
         if fmt == "docx":
             return parse_docx(filename, content)
         with ZipFile(BytesIO(content)) as archive:

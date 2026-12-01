@@ -27,17 +27,18 @@ CREATE TABLE IF NOT EXISTS knowledge.document_version (
     FOREIGN KEY (company_id, uploaded_by) REFERENCES public.staff_user(company_id, staff_user_id),
     UNIQUE (document_id, version_no)
 );
--- The previous inline CHECK was named document_version_source_format_check by PostgreSQL.
--- Keep its replacement and the legacy column upgrade atomic, including concurrent schema setup.
+-- Older releases used an inline CHECK or document_version_supported_format.
+-- Replace either atomically under the table lock acquired by ALTER TABLE.
 DO $$
 BEGIN
     ALTER TABLE knowledge.document_version ADD COLUMN IF NOT EXISTS source_format text NOT NULL DEFAULT 'docx';
     IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'knowledge.document_version'::regclass
-                   AND conname = 'document_version_supported_format') THEN
+                   AND conname = 'document_version_format_pdf_check') THEN
         ALTER TABLE knowledge.document_version
             DROP CONSTRAINT IF EXISTS document_version_source_format_check,
-            ADD CONSTRAINT document_version_supported_format
-                CHECK (source_format IN ('docx', 'hwpx', 'xlsx', 'xlsm', 'pptx'));
+            DROP CONSTRAINT IF EXISTS document_version_supported_format,
+            ADD CONSTRAINT document_version_format_pdf_check
+                CHECK (source_format IN ('docx', 'hwpx', 'xlsx', 'xlsm', 'pptx', 'pdf'));
     END IF;
 END $$;
 -- Explicit revisions may intentionally reuse the original on the same effective date.
