@@ -177,7 +177,8 @@ def check_automatic_intake(cn, submit, outputs, wait_worker_offsets):
 
 def check_pipeline(migrated):
     from confluent_kafka import Consumer, TopicPartition
-    from collector.pipeline import BROKERS, REVIEW, STANDARD, db, init, producer, send
+    from collector.pipeline import BROKERS, REQUEST, REVIEW, STANDARD, db, init, producer, send
+    from collector.silver import REQUEST_ROWS, known_root
 
     assert (STANDARD, REVIEW) == ("voc.standardized.v4", "voc.standardize.review.v4")
     consumer = Consumer({"bootstrap.servers": BROKERS, "group.id": "silver-v4-qa",
@@ -367,6 +368,14 @@ def check_pipeline(migrated):
             wait_worker_offsets(STANDARD)
             assert silver(first)["message_kind"] == "unknown" and silver(second)["message_kind"] == "customer_inquiry"
             assert cn.execute("SELECT count(*) AS n FROM voc.silver_message WHERE schema_version=4").fetchone()["n"] == initial_count
+            request = cn.execute(REQUEST_ROWS + " AND o.event_id=%s", (first["event_id"],)).fetchone()
+            request["known_conversation_root"] = known_root(cn, request)
+            request["received_at"] = request["received_at"].isoformat()
+            wait_worker_offsets(REQUEST)
+            previous_requests = delivery_counts(first, REQUEST)["total"]
+            send(kafka, REQUEST, first["event_id"], request)
+            wait_worker_offsets(REQUEST)
+            assert delivery_counts(first, REQUEST) == {"total": previous_requests + 1, "duplicates": 0}
             check_automatic_intake(cn, submit, outputs, wait_worker_offsets)
         print("PASS: 19-field Kafka/SQL parity, distinct Gmail messages, role confirmation and withdrawal, "
               "late Discord parent, raw envelope and body replay, and Silver conflict review.", flush=True)

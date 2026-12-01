@@ -173,12 +173,13 @@ def event_trace(company, query, page):
         deliveries = []
         if cursor.fetchone()[0]:
             cursor.execute("""
-                SELECT CASE WHEN topic='voc.standardized.v4' THEN 'Flink 정제 결과 수신'
-                            ELSE '원천 이벤트 수신' END AS stage,
+                SELECT topic, CASE topic WHEN 'voc.standardized.v4' THEN 'Silver 결과 수신'
+                                         WHEN 'voc.standardize.request.v4' THEN 'Flink 요청 관측'
+                                         ELSE '원천 이벤트 수신' END AS stage,
                        body_version, count(*) AS deliveries, count(*) FILTER (WHERE duplicate) AS duplicates,
                        max(recorded_at) AS last_received
                 FROM voc.event_delivery WHERE event_id=%s
-                GROUP BY 1, body_version ORDER BY body_version NULLS FIRST
+                GROUP BY topic, body_version ORDER BY body_version NULLS FIRST, topic
             """, (event["event_id"],))
             deliveries = fetch_rows(cursor)
 

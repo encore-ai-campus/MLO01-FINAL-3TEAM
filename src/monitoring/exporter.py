@@ -15,7 +15,8 @@ BROKERS = "kafka:9092"
 FLINK = "http://jobmanager:8081"
 GROUP_TOPICS = {
     "encore-flink-standardize-v4": ("voc.standardize.request.v4",),
-    "encore-bronze-silver-v1": ("voc.raw.discord", "voc.raw.gmail", "voc.standardized.v4", "voc.standardize.review.v4"),
+    "encore-bronze-silver-v1": ("voc.raw.discord", "voc.raw.gmail", "voc.standardize.request.v4",
+                              "voc.standardized.v4", "voc.standardize.review.v4"),
 }
 SOURCES = ("gmail", "discord")
 
