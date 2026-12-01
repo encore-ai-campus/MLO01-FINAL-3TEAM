@@ -245,6 +245,21 @@ def pipeline(sha, changed, directory, undo):
     compose(file, *deploy)
 
 
+def configure_discord_replies(profile):
+    # Compose resolves the same source tenant and secret file used by the form collector.
+    collector = json.loads(read("docker", "compose", "--project-directory", COLLECTOR,
+                                "--env-file", COLLECTOR / ".env", "-f", ROOT / "compose.yaml",
+                                "config", "--format", "json", "discord"))
+    capture = collector["services"]["discord"]["environment"]
+    web = profile["services"]["web"]
+    web["environment"].update(VOC_DISCORD_REPLY_SOURCE_COMPANY=capture["VOC_COMPANY"],
+                              VOC_DISCORD_REPLY_PARENT_ID=capture["DISCORD_CHANNEL_ID"])
+    profile.setdefault("secrets", {})["discord_token"] = collector["secrets"]["discord_token"]
+    secrets = web.setdefault("secrets", [])
+    if not any((entry if isinstance(entry, str) else entry["source"]) == "discord_token" for entry in secrets):
+        secrets.append("discord_token")
+
+
 def configure_training_services(profile, tag, directory):
     services = profile["services"]
     web = services["web"]
@@ -272,6 +287,13 @@ def configure_training_services(profile, tag, directory):
     for key in ("environment", "env_file", "secrets", "volumes", "networks", "extra_hosts", "working_dir", "user"):
         if key in web:
             scheduler[key] = copy.deepcopy(web[key])
+    # The scheduler copies training inputs from the web profile on every release.
+    # It never sends Discord messages, including when upgrading an already configured web.
+    if "secrets" in scheduler:
+        scheduler["secrets"] = [entry for entry in scheduler["secrets"]
+                                if (entry if isinstance(entry, str) else entry["source"]) != "discord_token"]
+    for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID"):
+        scheduler["environment"].pop(name, None)
     scheduler.update(command=["python", "manage.py", "run_retraining_scheduler"], restart="unless-stopped", init=True)
     for name in ("web", "assign", "retraining-scheduler"):
         services[name]["image"] = tag
@@ -390,6 +412,7 @@ def main(previous, sha):
         # override made its running container LAN-only. Keep LAN on rollback too.
         previous_profile = copy.deepcopy(profile)
         configure_training_services(profile, tag, directory)
+        configure_discord_replies(profile)
         profile["services"]["web"]["environment"].setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
         undo.callback(compose, PROFILE, *existing)
         undo.callback(put, PROFILE, previous_profile)

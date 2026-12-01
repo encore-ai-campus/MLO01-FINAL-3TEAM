@@ -157,6 +157,8 @@ Task 10은 배정 트랜잭션에서 `apps.assignment.services.get_policy(cursor
 
 발송 자격 증명은 배포 환경에서 `TASK3_REPLY_CONNECTIONS` JSON으로 주입한다. 키는 회사 UUID → `gmail` 또는 `discord` → 기존 Silver `connection_id`다. Gmail 사서함에는 `client_id`, `client_secret`, 발송 범위가 있는 `refresh_token`을 설정한다. Discord 연결에는 답글 권한이 있는 `bot_token`을 설정한다. 수집용 Gmail 읽기 토큰은 계속 수집에 사용한다. 회신 경로는 티켓에 연결된 Bronze·Silver에서 가져온다. 원본 첨부파일의 이름은 Bronze에서 읽는다. 파일을 열 때 Discord는 회신 봇의 채널·스레드 접근과 메시지 기록 보기 권한을 사용한다. Gmail에서 별도 첨부 ID로 수집된 파일을 열려면 웹에 등록한 사서함 OAuth 토큰에 메일 읽기 권한도 있어야 한다.
 
+팀 Discord에서 `/문의하기`로 등록한 티켓은 담당 상담사가 상세 화면의 **전송**을 누르면 같은 비공개 스레드에 봇 답글이 올라간다. 최근 문의 메시지의 스레드·접수 원글·문의자가 원 티켓과 일치하고 Discord에서 같은 서버·접수 채널의 비공개 스레드로 확인되면 전송한다. 팀 채널의 과거 일반 채팅 티켓은 내부 메모를 사용할 수 있다. 회사·서버별 명시적 발송 설정이 없으면 웹은 수집 봇의 `discord_token` Secret을 사용한다. 이 Secret은 Compose 및 로컬 배포에서 같은 원천 회사와 접수 채널의 폼 답변에만 사용한다. 답변하려면 봇이 해당 스레드에 접근할 수 있고 스레드 메시지 전송 및 기록 보기 권한이 있어야 한다.
+
 JSON 메시지 요청에는 `message_type` (`reply` 또는 `memo`), `body`, 동작마다 생성한 UUID인 `request_key`를 보낸다. 재호출에는 같은 키를 쓴다. 응답의 `message.delivery_status`가 `sent`면 답변완료, `failed`면 기존 상태 유지, `unknown` 또는 `sending`이면 중복 발송 방지를 위해 채널에서 전송 여부를 확인할 때까지 추가 발송을 막는다. CSV 이관을 적재할 때는 `ticket.csv_import_kind='migration'`과 원문 메시지를 연결하면 답변 처리 결과가 `internal_only`로 저장된다. 홈페이지 CSV 샘플은 별도 값인 `homepage_sample`로 구분한다. 두 CSV 유형의 티켓 번호는 기존 수집 티켓과 같은 회사별 카운터에서 할당된다.
 
 ### Task 8 팔로업

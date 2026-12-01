@@ -30,7 +30,7 @@ class ChannelReplyTests(unittest.TestCase):
                   'connection_id': 'mailbox@example.com', 'source_conversation_id': 'thread-1',
                   'rfc_message_id': '<original@example.com>', 'original_subject': '배송 문의',
                   'reply_address': 'customer@example.com'}
-        with patch.object(delivery, 'post', side_effect=[
+        with patch.object(delivery, 'request_json', side_effect=[
             {'access_token': 'token-placeholder'}, {'id': 'reply-1', 'threadId': 'thread-1'},
         ]) as post:
             self.assertEqual(delivery.send_reply(source, '답변입니다 🙂'), 'reply-1')
@@ -50,7 +50,7 @@ class ChannelReplyTests(unittest.TestCase):
     def test_discord_reply_references_original_message_without_mentions(self):
         source = {'company_id': 'company-a', 'source_kind': 'discord', 'connection_id': 'guild-a',
                   'source_channel_id': '123456789', 'source_message_id': '987654321'}
-        with patch.object(delivery, 'post', return_value={'id': 'reply-2'}) as post:
+        with patch.object(delivery, 'request_json', return_value={'id': 'reply-2'}) as post:
             self.assertEqual(delivery.send_reply(source, '상담 답변 @everyone'), 'reply-2')
         url, raw, _, auth = post.call_args.args
         self.assertEqual(url, 'https://discord.com/api/v10/channels/123456789/messages')
@@ -60,6 +60,44 @@ class ChannelReplyTests(unittest.TestCase):
             'allowed_mentions': {'parse': [], 'replied_user': False},
             'message_reference': {'message_id': '987654321', 'fail_if_not_exists': True},
         })
+
+    def test_team_secret_is_scoped_to_collector_tenant_and_form_parent(self):
+        source = {"company_id": "company-b", "source_kind": "discord", "connection_id": "guild-b",
+                  "source_company_id": "collector-b", "source_channel_id": "123", "source_message_id": "456",
+                  "team_discord_route": True, "matches_form_thread": True, "intake_channel_id": "10"}
+        with (patch.dict("os.environ", {"VOC_DISCORD_REPLY_SOURCE_COMPANY": "collector-b", "VOC_DISCORD_REPLY_PARENT_ID": "10"}),
+              patch.object(delivery, "TEAM_DISCORD_TOKEN") as secret, patch.object(delivery, "request_json") as post):
+            for overrides in ({"source_company_id": "another"}, {"intake_channel_id": "11"},
+                              {"team_discord_route": False}, {"matches_form_thread": False}):
+                with self.subTest(overrides=overrides), self.assertRaises(delivery.DeliveryError):
+                    delivery.send_reply({**source, **overrides}, "답변")
+            secret.read_text.assert_not_called()
+            post.assert_not_called()
+            secret.read_text.side_effect = FileNotFoundError()
+            with self.assertRaises(delivery.DeliveryError) as absent:
+                delivery.send_reply(source, "답변")
+            self.assertEqual(absent.exception.status, "failed")
+            post.assert_not_called()
+            secret.read_text.side_effect = None
+            secret.read_text.return_value = "test"
+            thread = {"type": 12, "id": "123", "guild_id": "guild-b", "parent_id": "10"}
+            for wrong in ({"type": 0}, {"type": 11}, {"id": "98"}, {"parent_id": "98"}, {"guild_id": "wrong"}):
+                post.reset_mock()
+                post.return_value = {**thread, **wrong}
+                with self.subTest(wrong=wrong), self.assertRaises(delivery.DeliveryError) as blocked:
+                    delivery.send_reply(source, "답변")
+                self.assertEqual(blocked.exception.status, "failed")
+                post.assert_called_once_with("https://discord.com/api/v10/channels/123", authorization="Bot test")
+            post.reset_mock()
+            post.side_effect = delivery.DeliveryError("unknown")
+            with self.assertRaises(delivery.DeliveryError) as lookup_timeout:
+                delivery.send_reply(source, "답변")
+            self.assertEqual(lookup_timeout.exception.status, "failed")
+            self.assertEqual(post.call_count, 1)
+            post.side_effect = [thread, {"id": "789", "channel_id": "999"}]
+            with self.assertRaises(delivery.DeliveryError) as mismatched:
+                delivery.send_reply(source, "답변")
+            self.assertEqual(mismatched.exception.status, "unknown")
 
     def test_discord_original_file_uses_fresh_cdn_url_on_the_original_thread(self):
         source = {
@@ -90,5 +128,5 @@ class ChannelReplyTests(unittest.TestCase):
         opener.open.side_effect = IncompleteRead(b'{"id":')
         with patch.object(delivery, 'build_opener', return_value=opener):
             with self.assertRaises(delivery.DeliveryError) as failure:
-                delivery.post('https://discord.com/api/v10/channels/123/messages', b'{}', 'application/json')
+                delivery.request_json('https://discord.com/api/v10/channels/123/messages', b'{}', 'application/json')
         self.assertEqual(failure.exception.status, 'unknown')

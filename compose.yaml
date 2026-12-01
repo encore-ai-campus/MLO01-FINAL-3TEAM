@@ -168,8 +168,10 @@ services:
       VOC_OLLAMA_URL: ${VOC_OLLAMA_URL:-http://host.docker.internal:11434}
       DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1],ticket-desk}
       TASK3_REPLY_CONNECTIONS:
+      VOC_DISCORD_REPLY_SOURCE_COMPANY: ${VOC_COMPANY:-encore}
+      VOC_DISCORD_REPLY_PARENT_ID: ${DISCORD_CHANNEL_ID}
       VOC_ASSIGNMENT_WORKER_TOKEN:
-    secrets: [postgres_password, django_secret_key]
+    secrets: [postgres_password, django_secret_key, discord_token]
     ports: ["127.0.0.1:18082:8000"]
     depends_on: *initialized
     healthcheck:

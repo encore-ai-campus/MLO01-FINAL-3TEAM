@@ -44,3 +44,22 @@ class TrainingServicesTest(TestCase):
         scheduler = profile["services"]["retraining-scheduler"]
         self.assertEqual(scheduler["volumes"], web["volumes"])
         self.assertEqual(scheduler["cpus"], 1)
+
+
+    def test_discord_secret_stays_on_web_across_releases(self):
+        profile = {"services": {"web": {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing"},
+                                        "secrets": ["postgres_password"]}, "assign": {}}}
+        collector = {"services": {"discord": {"environment": {"VOC_COMPANY": "encore", "DISCORD_CHANNEL_ID": "10"}}},
+                     "secrets": {"discord_token": {"file": "/collector/discord-token"}}}
+        with patch.object(release, "read", return_value=json.dumps(collector)):
+            for _ in range(2):
+                release.configure_training_services(profile, "test", Path("/unused"))
+                release.configure_discord_replies(profile)
+        web = profile["services"]["web"]
+        self.assertEqual(web["secrets"], ["postgres_password", "discord_token"])
+        self.assertEqual(profile["secrets"]["discord_token"], collector["secrets"]["discord_token"])
+        self.assertEqual(web["environment"]["VOC_DISCORD_REPLY_SOURCE_COMPANY"], "encore")
+        self.assertEqual(web["environment"]["VOC_DISCORD_REPLY_PARENT_ID"], "10")
+        scheduler = profile["services"]["retraining-scheduler"]
+        self.assertEqual(scheduler["secrets"], ["postgres_password"])
+        self.assertNotIn("VOC_DISCORD_REPLY_SOURCE_COMPANY", scheduler["environment"])
