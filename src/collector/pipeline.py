@@ -10,7 +10,10 @@ from psycopg.types.json import Jsonb
 from confluent_kafka import Consumer, KafkaError, KafkaException, Producer
 from confluent_kafka.admin import AdminClient, AlterConfigOpType, ConfigEntry, ConfigResource, NewTopic, ResourceType
 
-from .events import ROOT, archive_path, atomic_json, event_id, source_body_changed
+from .events import (
+    ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, TEAM_FORM_CATEGORIES,
+    archive_path, atomic_json, event_id, source_body_changed,
+)
 from .spool import CaptureStore
 from .silver import REQUEST_ROWS, VERSION, SilverError, known_root, store_silver
 
@@ -97,6 +100,28 @@ def publish_spool():
             time.sleep(.5)
 
 
+def resolve_team_form_category(cn, event):
+    context = event["context"]
+    label = context.get("form_category_id")
+    if ((event["channel"], event["connection_id"], context.get("form_parent"))
+            != ("discord", TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL)
+            or label not in TEAM_FORM_CATEGORIES):
+        return context
+    rows = cn.execute("""
+        SELECT category.category_id::text AS identifier
+        FROM voc.ticket_source_connection route
+        JOIN public.company company USING (company_id)
+        JOIN public.category category USING (domain_id)
+        WHERE (route.source_company_id,route.source_channel_type,route.source_connection_id,route.source_channel_id)
+              =(%s,'discord',%s,%s)
+          AND category.name=%s
+        LIMIT 2
+        """, (event["company_id"], TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL, label)).fetchall()
+    if len(rows) != 1:
+        return context  # Existing projection records the missing or ambiguous form category.
+    return {**context, "form_category_id": rows[0]["identifier"]}
+
+
 def store_bronze(cn, topic, event):
     channel = event["channel"]
     fields = [event[k] for k in ("company_id","channel","connection_id","source_message_id")]
@@ -107,7 +132,7 @@ def store_bronze(cn, topic, event):
             or not isinstance(event["origin"], str) or not isinstance(event["received_at"], str)):
         raise ValueError("invalid envelope")
     values = (event["event_id"], *fields, event["origin"], event["received_at"],
-              Jsonb(event["context"]), Jsonb(event["raw"]))
+              Jsonb(resolve_team_form_category(cn, event)), Jsonb(event["raw"]))
     saved = cn.execute("""WITH saved AS (
         INSERT INTO voc.bronze_message
           (event_id,source_company_id,source_channel_type,source_connection_id,source_message_id,origin,received_at,context_json,raw_payload_json)

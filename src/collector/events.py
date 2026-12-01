@@ -12,6 +12,9 @@ ROOT = Path(os.environ.get("COLLECTOR_DATA", "/data"))
 COMPANY = os.environ.get("VOC_COMPANY", "encore")
 DISCORD_CHANNEL = os.environ.get("DISCORD_CHANNEL_ID", "")
 GMAIL_LABEL = os.environ.get("GMAIL_LABEL", "VOC")
+TEAM_DISCORD_GUILD = "1567812692176019546"
+TEAM_DISCORD_CHANNEL = "1574583810085879871"
+TEAM_FORM_CATEGORIES = ("배송", "결제")
 
 
 def now():
