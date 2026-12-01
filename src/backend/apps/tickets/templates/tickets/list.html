@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 목록{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=2">{% endblock %}
 {% block content %}
 {% list_controls request.GET options page page_size total as ui %}
 <section class="ticket-list" aria-labelledby="ticket-list-title">
@@ -40,7 +40,7 @@
     </div>
   </div>
   {% include 'tickets/includes/filters.html' %}
-  <div class="ticket-table-wrap">
+  <div class="ticket-table-wrap" role="region" aria-label="티켓 목록 표" tabindex="0">
     <table class="ticket-table">
       <colgroup><col style="width:5%"><col style="width:10%"><col style="width:23%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:10%"><col style="width:9%"><col style="width:14%"></colgroup>
       <thead><tr>
