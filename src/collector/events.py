@@ -17,6 +17,11 @@ TEAM_DISCORD_CHANNEL = "1574583810085879871"
 TEAM_FORM_CATEGORIES = ("배송", "결제")
 
 
+def team_category_file(root, company):
+    tenant = hashlib.sha256(company.encode()).hexdigest()
+    return root / "form-categories" / f"{TEAM_DISCORD_CHANNEL}-{tenant}.json"
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 

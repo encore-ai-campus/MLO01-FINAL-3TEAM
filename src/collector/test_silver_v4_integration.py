@@ -50,6 +50,7 @@ def run_isolated(legacy_schema=None):
                 service["image"] = project + "-flink"
             if name in ("init-db-topics", "taskmanager"):
                 service.pop("build")
+        config["services"]["db-worker"].pop("volumes", None)
         config["services"]["db-worker"].setdefault("environment", {})["SILVER_QA_PROJECT"] = project
         manifest = Path(folder) / "compose.json"
         manifest.write_text(json.dumps(config))

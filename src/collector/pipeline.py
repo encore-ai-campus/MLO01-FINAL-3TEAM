@@ -11,8 +11,8 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Producer
 from confluent_kafka.admin import AdminClient, AlterConfigOpType, ConfigEntry, ConfigResource, NewTopic, ResourceType
 
 from .events import (
-    ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, TEAM_FORM_CATEGORIES,
-    archive_path, atomic_json, event_id, source_body_changed,
+    COMPANY, DISCORD_CHANNEL, ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, TEAM_FORM_CATEGORIES,
+    archive_path, atomic_json, event_id, source_body_changed, team_category_file,
 )
 from .spool import CaptureStore
 from .silver import REQUEST_ROWS, VERSION, SilverError, known_root, store_silver
@@ -98,6 +98,23 @@ def publish_spool():
     while True:
         if not publish_next(store, ROOT, kafka):
             time.sleep(.5)
+
+
+def publish_team_categories(cn):
+    rows = cn.execute("""
+        SELECT c.name, min(c.category_id::text) AS identifier
+        FROM voc.ticket_source_connection src
+        JOIN public.company org USING (company_id)
+        JOIN public.category c ON c.domain_id=org.domain_id
+        LEFT JOIN public.ticket_category_team_route r
+          ON (r.company_id,r.domain_id,r.category_id)=(org.company_id,c.domain_id,c.category_id)
+        WHERE (src.source_company_id,src.source_channel_type,src.source_connection_id,src.source_channel_id)
+              =(%s,'discord',%s,%s) AND c.name=ANY(%s)
+        GROUP BY c.name HAVING count(*)=1 AND count(r.team_id)=1
+    """, (COMPANY, TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL, list(TEAM_FORM_CATEGORIES))).fetchall()
+    choices = {row["name"]: row["identifier"] for row in rows}
+    categories = {name: choices[name] for name in TEAM_FORM_CATEGORIES if name in choices}
+    atomic_json(team_category_file(ROOT, COMPANY), {"updated": time.time(), "categories": categories}, replace=True)
 
 
 def resolve_team_form_category(cn, event):
@@ -220,7 +237,15 @@ def run_db():
     kafka = producer()
     try:
         with db() as cn:
+            next_refresh = 0
             while True:
+                if DISCORD_CHANNEL == TEAM_DISCORD_CHANNEL and time.monotonic() >= next_refresh:
+                    try:
+                        publish_team_categories(cn)
+                    except OSError as exc:
+                        # Losing the form catalog must not stop Bronze or Silver deliveries.
+                        print(f"Discord form catalog write failed: {type(exc).__name__}", flush=True)
+                    next_refresh = time.monotonic() + 15
                 msg = consumer.poll(.25)
                 if msg:
                     if msg.error():

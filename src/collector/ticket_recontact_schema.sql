@@ -6,7 +6,6 @@ ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS previous_ticket_id uuid REFER
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_by uuid REFERENCES public.staff_user;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_at timestamptz;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_late boolean NOT NULL DEFAULT false;
-ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS recontact_pending_at timestamptz;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS reply_source_event_id uuid REFERENCES voc.bronze_message;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS linked_ticket_id uuid REFERENCES public.ticket;
 CREATE INDEX IF NOT EXISTS ticket_link_reference ON public.ticket_message(linked_ticket_id)
@@ -53,6 +52,15 @@ FROM pending p WHERE t.ticket_id=p.ticket_id AND t.status='미처리' AND t.reco
 
 CREATE OR REPLACE FUNCTION voc.mark_inquiry_intake() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    -- Each team form submission explicitly opens a separate inquiry, even for a returning sender.
+    IF NEW.is_category_manual AND EXISTS (
+        SELECT FROM voc.bronze_message b WHERE b.event_id=NEW.source_event_id AND b.source_channel_type='discord'
+          AND voc.is_team_discord_room(b.source_connection_id,voc.source_intake_room(b.context_json->>'channel_id',b.context_json))
+          AND b.context_json->>'form_root'=b.source_message_id
+    ) THEN
+        NEW.inquiry_state := 'standalone';
+        RETURN NEW;
+    END IF;
     IF NEW.inquiry_state IS NULL AND NEW.csv_import_kind IS NULL AND EXISTS (
         SELECT FROM voc.silver_message s WHERE s.event_id=NEW.source_event_id AND s.schema_version=4
           AND s.source_channel_type IN ('gmail','discord') AND s.message_kind='customer_inquiry'

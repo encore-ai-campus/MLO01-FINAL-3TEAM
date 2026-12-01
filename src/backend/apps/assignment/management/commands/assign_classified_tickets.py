@@ -5,8 +5,9 @@ from uuid import UUID
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection, transaction
 
+from apps.assignment import repository as repo
 from apps.assignment.repository import ASSIGNABLE_INQUIRY
-from apps.assignment.services import apply_category_result
+from apps.assignment.services import apply_category_result, refill_team
 
 
 def assign_next(company, version):
@@ -33,6 +34,28 @@ def assign_next(company, version):
         return True
 
 
+def assign_form_tickets(company):
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute(f"""
+            SELECT 1 FROM ticket t WHERE {repo.FORM_WAITING} AND (
+                (t.assigned_team_id IS NOT NULL AND t.assignee_id IS NULL) OR
+                (t.assigned_team_id IS NULL AND EXISTS (
+                    SELECT FROM ticket_category_team_route r
+                    WHERE (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id))))
+            LIMIT 1
+        """, (company,))
+        if not cursor.fetchone():
+            return False
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || %s,0))", (str(company),))
+        routed = repo.route_waiting_forms(cursor, company)
+        for ticket_id, team_id, category in routed:
+            repo.record_event(cursor, ticket_id, "ticket_category_changed", details={
+                "category_after": category, "team_after": team_id, "source": "discord_form",
+            })
+        assigned = refill_team(cursor, company, None)
+        return bool(routed or assigned)
+
+
 class Command(BaseCommand):
     help = __doc__
 
@@ -44,7 +67,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         while True:
             close_old_connections()
-            if not assign_next(options["company"], options["model_version"]):
+            forms = assign_form_tickets(options["company"])
+            classified = assign_next(options["company"], options["model_version"])
+            if not forms and not classified:
                 if options["once"]:
                     return
                 time.sleep(0.5)
