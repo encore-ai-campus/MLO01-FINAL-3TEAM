@@ -133,6 +133,11 @@ services:
   db-worker:
     <<: *worker
     command: ["db"]
+    environment:
+      VOC_COMPANY: ${VOC_COMPANY:-encore}
+      DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID}
+    volumes:
+      - ./.local/collector/data/form-categories:/data/form-categories
     secrets: [postgres_password]
     depends_on: *initialized
   ticket-desk:

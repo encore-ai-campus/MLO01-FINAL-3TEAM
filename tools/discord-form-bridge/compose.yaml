@@ -5,6 +5,7 @@ x-bot: &bot
   working_dir: /app/src
   environment: &bot-environment
     DISCORD_CHANNEL_ID: "1574583810085879871"
+    DISCORD_FORM_BRIDGE: "1"
     DISCORD_FORM_INTAKE: "1"
     DISCORD_FORM_CATEGORIES: '{"배송":"00000000-0000-4000-8000-000000000001","결제":"00000000-0000-4000-8000-000000000002"}'
   volumes:

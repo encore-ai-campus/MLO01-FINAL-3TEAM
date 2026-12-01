@@ -83,6 +83,7 @@ CREATE INDEX IF NOT EXISTS ticket_assignee_order ON public.ticket(company_id,ass
 CREATE INDEX IF NOT EXISTS ticket_customer_history ON public.ticket(company_id,customer_id,created_at);
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS csv_import_kind text;
 ALTER TABLE public.ticket ALTER COLUMN source_event_id DROP NOT NULL;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS recontact_pending_at timestamptz;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS is_category_manual boolean NOT NULL DEFAULT false;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_review_reason text
     CHECK (category_review_reason IN ('classification_abstained','no_team_mapping'));
@@ -281,6 +282,11 @@ LANGUAGE sql IMMUTABLE AS $$
         CASE WHEN nullif(btrim(subject),'') IS NULL THEN 40 ELSE 50 END)), ''), '문의')
 $$;
 
+CREATE OR REPLACE FUNCTION voc.is_team_discord_room(guild text, room text) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT guild='1567812692176019546' AND room='1574583810085879871'
+$$;
+
 CREATE OR REPLACE FUNCTION voc.source_intake_room(room text, capture jsonb) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN capture->'is_thread' = 'true'::jsonb
@@ -303,6 +309,7 @@ DECLARE
     capture jsonb;
     intake_room text;
     form_category uuid;
+    pending_reply uuid;
 BEGIN
     SELECT * INTO STRICT s FROM voc.silver_message WHERE event_id=source_id AND schema_version=4;
     -- A route can be registered concurrently with the arrival of its first message.
@@ -319,6 +326,10 @@ BEGIN
     intake_room := voc.source_intake_room(s.source_channel_id,capture);
     SELECT ticket_id,company_id INTO projected_ticket_id,owner_id FROM public.ticket WHERE source_event_id=source_id;
     IF projected_ticket_id IS NULL THEN
+        -- Ignore parent chat already in flight when the collector switches to forms.
+        IF s.source_channel_type='discord' AND voc.is_team_discord_room(s.source_connection_id,s.source_channel_id) THEN
+            RETURN;
+        END IF;
         SELECT c.company_id, c.domain_id, r.channel_id INTO destination
         FROM voc.ticket_source_connection r JOIN public.company c USING(company_id)
         WHERE (r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id) =
@@ -333,6 +344,34 @@ BEGIN
             IF NOT FOUND THEN
                 issue := 'invalid_discord_form_category';
             END IF;
+        END IF;
+        IF issue IS NULL AND form_category IS NOT NULL
+           AND voc.is_team_discord_room(s.source_connection_id,intake_room)
+           AND capture->>'form_root'<>s.source_message_id THEN
+            SELECT t.ticket_id INTO projected_ticket_id
+            FROM voc.bronze_message root
+            JOIN public.ticket t ON t.source_event_id=root.event_id
+            WHERE (root.source_company_id,root.source_channel_type,root.source_connection_id,root.source_message_id)
+                  =(s.source_company_id,'discord',s.source_connection_id,capture->>'form_root')
+              AND (root.context_json->>'form_root',root.context_json->>'channel_id',root.context_json->>'form_requester',
+                   voc.source_intake_room(root.context_json->>'channel_id',root.context_json))
+                  =(root.source_message_id,s.source_channel_id,s.sender_ref,intake_room)
+              AND (t.company_id,t.channel_id)=(destination.company_id,destination.channel_id);
+            IF FOUND THEN
+                INSERT INTO public.ticket_message(ticket_id,source_event_id,body,body_version,sender_type,message_type,created_at)
+                VALUES (projected_ticket_id,source_id,s.body_text,s.body_version,'customer','inquiry',coalesce(s.occurred_at,s.received_at))
+                ON CONFLICT(source_event_id) DO NOTHING;
+                IF FOUND THEN
+                    UPDATE public.ticket SET status='미처리',recontact_pending_at=clock_timestamp(),updated_at=clock_timestamp()
+                    WHERE ticket_id=projected_ticket_id;
+                ELSE
+                    UPDATE public.ticket_message SET body=s.body_text,body_version=s.body_version
+                    WHERE source_event_id=source_id AND body_version<s.body_version;
+                END IF;
+                DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
+                RETURN;
+            END IF;
+            issue := 'discord_form_root_pending';
         END IF;
         IF issue IS NOT NULL THEN
             INSERT INTO voc.ticket_projection_issue(event_id,reason) VALUES (source_id,issue)
@@ -356,6 +395,18 @@ BEGIN
                 s.received_at,s.received_at,form_category,
                 CASE WHEN form_category IS NULL THEN 'pending' ELSE 'succeeded' END,form_category IS NOT NULL)
         RETURNING ticket_id INTO projected_ticket_id;
+        IF form_category IS NOT NULL AND voc.is_team_discord_room(s.source_connection_id,intake_room) THEN
+            FOR pending_reply IN
+                SELECT b.event_id FROM voc.ticket_projection_issue i JOIN voc.bronze_message b USING(event_id)
+                WHERE i.reason='discord_form_root_pending'
+                  AND (b.source_company_id,b.source_channel_type,b.source_connection_id) =
+                      (s.source_company_id,'discord',s.source_connection_id)
+                  AND (b.context_json->>'form_root',b.context_json->>'channel_id')=(s.source_message_id,s.source_channel_id)
+                ORDER BY b.received_at,b.event_id
+            LOOP
+                PERFORM voc.project_ticket(pending_reply);
+            END LOOP;
+        END IF;
     END IF;
     DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
     INSERT INTO public.ticket_message(ticket_id,source_event_id,body,body_version,sender_type,message_type,created_at)
@@ -409,4 +460,5 @@ SELECT voc.project_ticket(s.event_id)
 FROM voc.silver_message s
 WHERE s.message_kind='customer_inquiry' AND s.schema_version=4
 AND NOT EXISTS (SELECT FROM public.ticket t WHERE t.source_event_id=s.event_id)
+AND NOT EXISTS (SELECT FROM public.ticket_message m WHERE m.source_event_id=s.event_id)
 ORDER BY s.received_at,s.event_id;

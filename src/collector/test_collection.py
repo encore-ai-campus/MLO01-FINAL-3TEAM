@@ -9,12 +9,12 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from collector import pipeline, sources
 from collector.discord_forms import Inquiry
 from collector.events import (
-    COMPANY, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, archive_path, atomic_json, make_event,
+    COMPANY, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, archive_path, atomic_json, make_event, team_category_file,
 )
 from collector.spool import CaptureStore, Checkpoint, Scope
 
@@ -48,10 +48,10 @@ class CollectionTests(unittest.TestCase):
         self.store.stage_discord_form(form, "10", "11", "2002", shipping)
         self.assertEqual(self.store.discord_form_threads(COMPANY, "3003", "10"), [("11", "1001", "2002", shipping)])
         self.assertEqual(self.store.discord_form_threads(COMPANY, "3004", "10"), [])
-        service = sources.DiscordForms(None, self.store, 10, options)
+        service = sources.DiscordForms(None, self.store, 10, lambda: options)
 
         async def inspect_modal():
-            modal = Inquiry(service)
+            modal = Inquiry(service, service.load_categories())
             self.assertEqual([item.text for item in modal.children], ["문의 유형", "제목", "문의 내용"])
             self.assertEqual([(item.label, item.value) for item in modal.category.options], options)
             self.assertTrue(all(item.required for item in (modal.category, modal.subject, modal.details)))
@@ -71,7 +71,7 @@ class CollectionTests(unittest.TestCase):
     def test_team_form_scope_and_category_resolution(self):
         parent = int(TEAM_DISCORD_CHANNEL)
         guild = int(TEAM_DISCORD_GUILD)
-        form = sources.DiscordForms(None, self.store, parent, [("배송", "배송"), ("결제", "결제")],
+        form = sources.DiscordForms(None, self.store, parent, lambda: [],
                                     command_name="문의하기")
         form.parent = Mock()
         form.parent.guild.id = guild
@@ -92,6 +92,76 @@ class CollectionTests(unittest.TestCase):
         normal_event = self.discord_event(101)
         self.assertEqual(pipeline.resolve_team_form_category(cn, normal_event), normal_event["context"])
         cn.execute.assert_not_called()
+
+    def test_catalog_expiry_and_removed_option(self):
+        ident = "11111111-1111-4111-8111-111111111111"
+        form = sources.DiscordForms(None, self.store, 10, lambda: sources.team_categories(self.root))
+        cn = Mock()
+        cn.execute.return_value.fetchall.return_value = [{"name": "배송", "identifier": ident}]
+        self.assertEqual(form.load_categories(), [])
+        with patch.object(pipeline, "ROOT", self.root):
+            pipeline.publish_team_categories(cn)
+            self.assertEqual(form.load_categories(), [("배송", ident)])
+            cn.execute.return_value.fetchall.return_value = []
+            pipeline.publish_team_categories(cn)
+        interaction = Mock(guild_id=1, channel_id=10, response=AsyncMock())
+        form.parent = Mock()
+        form.parent.guild.id = 1
+        asyncio.run(form.submit(interaction, [ident], "제목", "본문"))
+        interaction.response.send_message.assert_awaited_once()
+        form.parent.create_thread.assert_not_called()
+        atomic_json(team_category_file(self.root, COMPANY), {"updated": 0, "categories": {"배송": ident}}, replace=True)
+        self.assertEqual(form.load_categories(), [])
+
+    def test_team_gateway_and_restart_ignore_parent_history(self):
+        parent = int(TEAM_DISCORD_CHANNEL)
+        guild = int(TEAM_DISCORD_GUILD)
+        root = make_event("discord", TEAM_DISCORD_GUILD, "1000", "discord_history", {})
+        self.store.stage_discord_form(root, TEAM_DISCORD_CHANNEL, "11", "2002", "배송")
+        self.store.published(root["event_id"])
+        client = MagicMock()
+        client.close = AsyncMock()
+        client.event.side_effect = lambda handler: setattr(client, handler.__name__, handler) or handler
+        channel = MagicMock(spec=sources.discord.TextChannel)
+        channel.guild.id = guild
+        channel.name = "문의"
+        client.get_channel.return_value = channel
+        client.http.logs_from = AsyncMock(return_value=[])
+        client.http.upsert_guild_command = AsyncMock()
+        tree = MagicMock()
+        tree.command.return_value = lambda fn: Mock()
+
+        async def start(token):
+            def frame(room, ident, author="2002"):
+                return {"op": 0, "t": "MESSAGE_CREATE", "d": dict(self.message(ident), guild_id=str(guild),
+                        channel_id=room, author={"id": author})}
+            await client.on_socket_raw_receive(frame(str(parent), 1))
+            await client.on_ready()
+            # Let form registration restore the durable thread bindings and start thread history.
+            for _ in range(100):
+                if client.http.logs_from.await_count:
+                    break
+                await asyncio.sleep(0.002)
+            await client.on_socket_raw_receive(frame(str(parent), 2))
+            await client.on_socket_raw_receive(frame("12", 3))
+            await client.on_socket_raw_receive(frame("11", 4, "other"))
+            await client.on_socket_raw_receive(frame("11", 1001))
+
+        client.start = start
+        with (patch.object(sources, "DISCORD_CHANNEL", str(parent)), patch.object(sources, "ROOT", self.root),
+              patch.object(sources.Path, "read_text", return_value="test-token"),
+              patch.object(sources.discord, "Client", return_value=client),
+              patch("collector.discord_forms.app_commands.CommandTree", return_value=tree),
+              patch.object(sources, "status"), patch("collector.discord_forms.status"),
+              patch.dict(os.environ, {"DISCORD_FORM_INTAKE": "0", "DISCORD_FORM_BRIDGE": "0"})):
+            asyncio.run(sources.run_discord())
+        tree.command.assert_called_once()
+        self.assertEqual(tree.command.call_args.kwargs["name"], "문의하기")
+        self.assertEqual([call.args[0] for call in client.http.logs_from.await_args_list], [11])
+        pending = self.store.pending()
+        self.assertEqual(pending["source_message_id"], "1001")
+        self.store.published(pending["event_id"])
+        self.assertIsNone(self.store.pending())
 
     def test_concurrent_receipt_and_publish_ack_crash(self):
         event = self.discord_event(1001)

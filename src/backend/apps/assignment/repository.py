@@ -7,6 +7,19 @@ from config.database import fetch_rows
 # A review needs an owner to decide whether to link it or handle it separately.
 ASSIGNABLE_INQUIRY = "coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
 
+# The submitted category is a counselor-editable decision. Only route an unchanged form root.
+TEAM_FORM_ROOT = """
+    EXISTS (SELECT FROM voc.bronze_message b WHERE b.event_id=t.source_event_id
+            AND b.source_channel_type='discord' AND b.context_json->>'form_root'=b.source_message_id
+            AND voc.is_team_discord_room(b.source_connection_id,b.context_json->>'form_parent')
+            AND b.context_json->>'form_category_id'=t.category_id::text)
+"""
+FORM_WAITING = f"""
+    t.company_id=%s AND t.status='미처리' AND t.is_category_manual
+    AND t.category_status='succeeded' AND t.category_review_reason IS NULL AND {ASSIGNABLE_INQUIRY}
+    AND {TEAM_FORM_ROOT} AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
+"""
+
 TICKET_FIELDS = """
     t.ticket_id, t.company_id, t.domain_id, t.ticket_number, t.status,
     t.category_id, t.assigned_team_id, t.assignee_id, t.category_status, t.sentiment, t.sentiment_status,
@@ -114,11 +127,29 @@ def record_training_review(cursor, feature_snapshot_id, reviewer_id, *, sentimen
     """, (feature_snapshot_id, reviewer_id, sentiment, category_id, urgent, str(evidence)))
 
 
+def route_waiting_forms(cursor, company_id):
+    cursor.execute(f"""
+        WITH waiting AS (
+            SELECT t.ticket_id,r.team_id FROM ticket t JOIN ticket_category_team_route r
+              ON (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id)
+            WHERE {FORM_WAITING} AND t.assigned_team_id IS NULL
+            ORDER BY t.created_at,t.ticket_number LIMIT 50 FOR UPDATE OF t SKIP LOCKED
+        )
+        UPDATE ticket t SET assigned_team_id=w.team_id,updated_at=clock_timestamp()
+        FROM waiting w WHERE t.ticket_id=w.ticket_id
+        RETURNING t.ticket_id,t.assigned_team_id,t.category_id
+    """, (company_id,))
+    return cursor.fetchall()
+
+
 def team_policies(cursor, company_id, team_id):
-    cursor.execute("""
-        SELECT FROM team WHERE company_id=%s AND team_id=%s FOR NO KEY UPDATE
-    """, (company_id, team_id))
-    if cursor.fetchone() is None:
+    # A form can go to any eligible counselor in this company. Lock teams in a stable order
+    # so a simultaneous ordinary team refill sees the updated workloads.
+    team_filter = " AND team_id=%s" if team_id is not None else ""
+    params = (company_id, team_id) if team_id is not None else (company_id,)
+    cursor.execute("SELECT team_id FROM team WHERE company_id=%s" + team_filter
+                   + " ORDER BY team_id FOR NO KEY UPDATE", params)
+    if not cursor.fetchall():
         return []
     cursor.execute(f"""
         SELECT s.staff_user_id, p.batch_size, p.refill_mode, work.active_count
@@ -127,21 +158,27 @@ def team_policies(cursor, company_id, team_id):
             SELECT count(*) AS active_count FROM visible_ticket t
             WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
         ) work
-        WHERE s.company_id=%s AND s.team_id=%s AND p.is_enabled AND {CONDUCT}
+        WHERE s.company_id=%s {"AND s.team_id=%s" if team_id is not None else ""} AND p.is_enabled AND {CONDUCT}
         ORDER BY work.active_count,
             (SELECT max(ev.created_at) FROM ticket_event ev JOIN event_type et USING(event_type_id)
              WHERE ev.recipient_id=s.staff_user_id AND et.code IN ('assigned','ticket_transfer'))
                 NULLS FIRST, s.staff_user_id
         FOR KEY SHARE OF s
-    """, (company_id, team_id))
+    """, params)
     return fetch_rows(cursor)
 
 
 def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
+    if team_id is None:
+        scope = f"t.assigned_team_id IS NOT NULL AND t.is_category_manual AND {TEAM_FORM_ROOT}"
+        params = (company_id,)
+    else:
+        scope = "t.assigned_team_id=%s"
+        params = (company_id, team_id)
     cursor.execute(f"""
         WITH waiting AS (
             SELECT t.ticket_id FROM ticket t
-            WHERE t.company_id=%s AND t.assigned_team_id=%s AND t.assignee_id IS NULL
+            WHERE t.company_id=%s AND {scope} AND t.assignee_id IS NULL
               AND t.status='미처리' AND t.category_status='succeeded' AND t.category_id IS NOT NULL
               AND t.category_review_reason IS NULL
               AND {ASSIGNABLE_INQUIRY}
@@ -149,12 +186,12 @@ def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
             ORDER BY t.created_at,t.ticket_number LIMIT %s FOR UPDATE OF t SKIP LOCKED
         ), assigned AS (
             UPDATE ticket SET assignee_id=%s,updated_at=now()
-            WHERE ticket_id IN (SELECT ticket_id FROM waiting) RETURNING ticket_id
+            WHERE ticket_id IN (SELECT ticket_id FROM waiting) RETURNING ticket_id,assigned_team_id
         )
         INSERT INTO ticket_event(ticket_id,event_type_id,recipient_id,detail_json)
-        SELECT ticket_id,event_type_id,%s,jsonb_build_object('team_id',%s::uuid)
+        SELECT ticket_id,event_type_id,%s,jsonb_build_object('team_id',assigned_team_id)
         FROM assigned CROSS JOIN (SELECT event_type_id FROM event_type WHERE code='assigned') ev
-    """, (company_id, team_id, slots, staff_uuid, staff_uuid, team_id))
+    """, (*params, slots, staff_uuid, staff_uuid))
     return cursor.rowcount
 
 

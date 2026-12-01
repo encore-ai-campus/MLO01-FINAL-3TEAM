@@ -1,18 +1,22 @@
 """Exercise category assignment with the existing PostgreSQL ticket schema."""
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
+from django.db import connection
 from django.test import Client, SimpleTestCase, override_settings
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
+from psycopg2.extras import Json
 
-from apps.assignment.management.commands.assign_classified_tickets import assign_next
+from apps.assignment.management.commands.assign_classified_tickets import assign_form_tickets, assign_next
 from tests.database import use_database
 
 
@@ -49,7 +53,7 @@ class AssignmentTests(unittest.TestCase):
         cls.cursor = cls.cn.cursor()
         cls.addClassCleanup(cls.cursor.close)
         collector = Path(__file__).resolve().parents[2] / "collector"
-        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql",
+        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql", "channel_intake_schema.sql",
                        "ticket_recontact_schema.sql", "ticket_recontact_activation.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.cursor.execute((collector.parent / "workers/classification/schema.sql").read_text(encoding="utf-8"))
@@ -124,6 +128,109 @@ class AssignmentTests(unittest.TestCase):
         }, content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {TEST_TOKEN}")
         self.assertEqual(response.status_code, status, response.content)
         return response.json()
+
+    parent = "1574583810085879871"
+    guild = "1567812692176019546"
+
+    def enable_discord(self):
+        channel = self.insert("INSERT INTO channel(company_id,type,name) VALUES (%s,'discord','문의') RETURNING channel_id",
+                              self.company)
+        self.cursor.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'discord',%s,%s,%s,%s,now())",
+                            (self.tenant, self.guild, self.parent, self.company, channel))
+
+    def discord_message(self, message, room, *, root=None, category=None):
+        event = str(uuid4())
+        context = {"channel_id": room, "is_thread": bool(root)}
+        if root:
+            context.update(form_parent=self.parent, form_root=root, form_requester="42", form_title="배송 문의",
+                           form_category_id=category or self.categories[0])
+        self.cursor.execute("""
+            INSERT INTO voc.bronze_message VALUES (%s,%s,'discord',%s,%s,'discord_gateway',now(),%s,'{}')
+        """, (event, self.tenant, self.guild, message, Json(context)))
+        self.cursor.execute("INSERT INTO voc.standardize_outbox(event_id) VALUES (%s)", (event,))
+        self.cursor.execute("""
+            INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,body_version,
+                received_at,source_metadata_json) VALUES (4,%s,%s,'discord',%s,%s,%s,%s,'unknown','42','문의 본문',1,now(),'{}')
+        """, (event, self.tenant, self.guild, message, room, room))
+        self.assertEqual(self.insert("SELECT verified_message_kind FROM voc.standardize_outbox WHERE event_id=%s", event),
+                         "customer_inquiry" if root else None)
+        self.cursor.execute("UPDATE voc.silver_message SET message_kind='customer_inquiry' WHERE event_id=%s", (event,))
+        return event
+
+    def test_thread_only_projection_and_form_assignment(self):
+        self.enable_discord()
+        # An old queued parent message stays out even when its Silver kind was already confirmed.
+        self.discord_message("100", self.parent)
+        reply = self.discord_message("201", "20", root="200")
+        self.assertEqual(self.insert("SELECT reason FROM voc.ticket_projection_issue WHERE event_id=%s", reply),
+                         "discord_form_root_pending")
+        root = self.discord_message("200", "20", root="200")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 1)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s", ticket), 2)
+        self.assertEqual(self.insert("SELECT array_agg(analysis_kind) FROM voc.ticket_analysis_outbox WHERE event_id=%s",
+                                     root), ["sentiment"])
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.cursor.execute("SELECT assigned_team_id::text,assignee_id::text FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cursor.fetchone(), (self.teams[0], self.staff[1]))
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (ticket,))
+        self.cursor.execute("SELECT voc.project_ticket(%s)", (reply,))
+        self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "답변완료")
+        self.discord_message("202", "20", root="200")
+        self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "미처리")
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s", ticket), 3)
+        later = self.discord_message("300", "30", root="300")
+        self.assertEqual(self.insert("SELECT inquiry_state FROM ticket WHERE source_event_id=%s", later), "standalone")
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertFalse(assign_form_tickets(self.company))  # The sole eligible counselor is at capacity.
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", later))
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (ticket,))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", later), self.staff[1])
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id)
+                                       WHERE ticket_id=%s AND code='assigned'""", ticket), 1)
+        self.assertFalse(assign_form_tickets(self.company))
+
+    def test_concurrent_form_assignment_respects_capacity(self):
+        self.enable_discord()
+        for n in range(3):
+            root = str(500 + n)
+            self.discord_message(root, str(50 + n), root=root)
+        start = Barrier(2)
+
+        def run_worker():
+            try:
+                start.wait(timeout=5)
+                return assign_form_tickets(self.company)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(run_worker) for _ in range(2)]
+            self.assertEqual(sum(result.result(timeout=10) for result in results), 1)
+        self.cursor.execute("""
+            SELECT count(*),count(assignee_id),count(distinct assignee_id),count(assigned_team_id)
+            FROM ticket WHERE company_id=%s
+        """, (self.company,))
+        self.assertEqual(self.cursor.fetchone(), (3, 2, 2, 3))
+        self.assertEqual(self.insert("""
+            SELECT count(*) FROM ticket_event e JOIN event_type et USING(event_type_id)
+            JOIN ticket t USING(ticket_id) WHERE t.company_id=%s AND et.code='assigned'
+        """, self.company), 2)
+
+    def test_route_removed_after_submission_waits_for_mapping(self):
+        self.enable_discord()
+        root = self.discord_message("400", "40", root="400", category=self.categories[2])
+        self.assertFalse(assign_form_tickets(self.company))
+        self.assertIsNone(self.insert("SELECT assigned_team_id FROM ticket WHERE source_event_id=%s", root))
+        self.cursor.execute("INSERT INTO ticket_category_team_route VALUES (%s,%s,%s,%s)",
+                            (self.company, self.domain, self.categories[2], self.teams[1]))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE source_event_id=%s", root), self.teams[1])
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 1)
 
     def test_review_gets_an_owner_and_linking_refills_the_freed_slot(self):
         self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=2,refill_mode='immediate' "

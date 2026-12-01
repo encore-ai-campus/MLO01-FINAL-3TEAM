@@ -3,6 +3,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import discord
@@ -10,10 +11,10 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 
 from infra.channel_probe.providers import gmail_get
-from .discord_forms import DiscordForms, form_categories
+from .discord_forms import DiscordForms, form_categories, team_categories
 from .events import (
     COMPANY, DISCORD_CHANNEL, GMAIL_LABEL, ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD,
-    TEAM_FORM_CATEGORIES, make_event, status,
+    make_event, status,
 )
 from .spool import CaptureStore, Checkpoint, Scope
 
@@ -63,7 +64,7 @@ async def run_discord():
     history_task = None
     form_task = None
     forms = None
-    form_only = os.getenv("DISCORD_FORM_INTAKE") == "1"
+    form_only = str(channel_id) == TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_INTAKE") == "1"
 
     async def run_forms():
         while True:
@@ -74,10 +75,6 @@ async def run_discord():
                 print(f"Discord form registration retry: HTTP {exc.status}", flush=True)
                 await asyncio.sleep(30)
         await forms.recover()
-
-    def form_done(task):
-        if not task.cancelled() and task.exception():
-            print(f"Discord form processing stopped: {type(task.exception()).__name__}", flush=True)
 
     async def history():
         scope = Scope(COMPANY, "discord", str(channel.guild.id), str(channel_id))
@@ -109,7 +106,7 @@ async def run_discord():
 
     @client.event
     async def on_ready():
-        nonlocal channel, history_task, form_task, forms, form_only
+        nonlocal channel, history_task, form_task, forms
         try:
             channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
             if not isinstance(channel, (discord.TextChannel, discord.Thread)) or not channel.permissions_for(channel.guild.me).view_channel:
@@ -121,17 +118,20 @@ async def run_discord():
                 team_channel = isinstance(channel, discord.TextChannel) and (
                     str(channel.guild.id), str(channel_id)
                 ) == (TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL)
-                form_only = form_only and not team_channel
                 if not form_only:
                     history_task = asyncio.create_task(history())
                     history_task.add_done_callback(history_done)
-                if team_channel or form_only:
-                    categories = ([(label, label) for label in TEAM_FORM_CATEGORIES] if team_channel else
-                                  form_categories(os.getenv("DISCORD_FORM_CATEGORIES", "")))
-                    forms = DiscordForms(client, store, channel_id, categories,
-                                         command_name="문의하기" if team_channel else "문의접수")
+                else:
+                    native_team = team_channel and os.getenv("DISCORD_FORM_BRIDGE") != "1"
+                    if native_team:
+                        load_categories = partial(team_categories, ROOT)
+                    else:
+                        configured = form_categories(os.getenv("DISCORD_FORM_CATEGORIES", ""))
+                        load_categories = partial(list, configured)
+                    forms = DiscordForms(client, store, channel_id, load_categories,
+                                         command_name="문의하기" if native_team else "문의접수")
                     form_task = asyncio.create_task(run_forms())
-                    form_task.add_done_callback(history_done if form_only else form_done)
+                    form_task.add_done_callback(history_done)
         except Exception as exc:
             if not fail.done():
                 fail.set_exception(exc)

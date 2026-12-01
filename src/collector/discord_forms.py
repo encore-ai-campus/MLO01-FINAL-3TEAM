@@ -1,12 +1,13 @@
 """Private Discord inquiries using the normal capture and ticket pipeline."""
 import asyncio
 import json
+import time
 from uuid import UUID
 
 import discord
 from discord import app_commands
 
-from .events import COMPANY, make_event, status
+from .events import COMPANY, make_event, status, team_category_file
 from .spool import Checkpoint, Scope
 
 
@@ -26,14 +27,24 @@ def form_categories(raw):
         raise ValueError("DISCORD_FORM_CATEGORIES needs category names and distinct UUIDs") from None
 
 
+def team_categories(root):
+    try:
+        snapshot = json.loads(team_category_file(root, COMPANY).read_text(encoding="utf-8"))
+        if not 0 <= time.time() - snapshot["updated"] <= 90:
+            return []
+        return form_categories(json.dumps(snapshot["categories"])) if snapshot["categories"] else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 class Inquiry(discord.ui.Modal, title="문의 접수"):
-    def __init__(self, service):
+    def __init__(self, service, categories):
         super().__init__()
         self.service = service
         self.category = discord.ui.Select(
             custom_id="inquiry_category", placeholder="문의 유형을 선택해 주세요",
             min_values=1, max_values=1, required=True,
-            options=[discord.SelectOption(label=label, value=value) for label, value in service.categories],
+            options=[discord.SelectOption(label=label, value=value) for label, value in categories],
         )
         self.subject = discord.ui.TextInput(custom_id="inquiry_title", required=True, max_length=50)
         self.details = discord.ui.TextInput(
@@ -49,12 +60,11 @@ class Inquiry(discord.ui.Modal, title="문의 접수"):
 
 
 class DiscordForms:
-    def __init__(self, client, store, parent_id, categories, *, command_name="문의접수"):
+    def __init__(self, client, store, parent_id, load_categories, *, command_name="문의접수"):
         self.client = client
         self.store = store
         self.parent_id = parent_id
-        self.categories = categories
-        self.category_ids = {value for _, value in categories}
+        self.load_categories = load_categories
         self.command_name = command_name
         self.tree = None
         self.command = None
@@ -77,7 +87,11 @@ class DiscordForms:
                 if not self.allowed(interaction):
                     await interaction.response.send_message("문의 접수 채널에서 실행해 주세요.", ephemeral=True)
                     return
-                await interaction.response.send_modal(Inquiry(self))
+                categories = self.load_categories()
+                if not categories:
+                    await interaction.response.send_message("현재 접수 가능한 문의 유형이 없습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
+                    return
+                await interaction.response.send_modal(Inquiry(self, categories))
 
             self.command = open_form
         # The team bot can have other guild commands. Update just this command.
@@ -92,8 +106,8 @@ class DiscordForms:
         if not self.allowed(interaction) or not title or not details:
             await interaction.response.send_message("문의접수 채널에서 제목과 내용을 입력해 주세요.", ephemeral=True)
             return
-        if len(category_values) != 1 or category_values[0] not in self.category_ids:
-            await interaction.response.send_message("폼에서 문의 유형을 다시 선택해 주세요.", ephemeral=True)
+        if len(category_values) != 1 or category_values[0] not in {value for _, value in self.load_categories()}:
+            await interaction.response.send_message("접수 가능한 유형이 변경되었습니다. 문의 양식을 다시 열어 주세요.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         thread = None

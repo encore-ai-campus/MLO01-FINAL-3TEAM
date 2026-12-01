@@ -31,8 +31,9 @@ def save_policy(cursor, company_id, staff_uuid, policy):
 
 
 def refill_team(cursor, company_id, team_id):
-    """Serialize staff rotation for a team while allowing concurrent case updates."""
+    """Fill team slots, or use company-wide slots for team Discord form tickets when team_id is None."""
     policies = repo.team_policies(cursor, company_id, team_id)
+    total = 0
     if settings.VOC_POC_RANDOM_ASSIGNMENT:
         eligible = [p for p in policies if p["active_count"] < p["batch_size"]
                     and (p["refill_mode"] == "immediate" or not p["active_count"])]
@@ -41,17 +42,19 @@ def refill_team(cursor, company_id, team_id):
             assigned = repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], 1)
             if not assigned:
                 break
+            total += assigned
             policy["active_count"] += 1
             if policy["active_count"] == policy["batch_size"]:
                 eligible.remove(policy)
-        return
+        return total
     for policy in policies:
         active = policy["active_count"]
         if policy["refill_mode"] == "after_all" and active:
             continue
         slots = policy["batch_size"] - active
         if slots > 0:
-            repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], slots)
+            total += repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], slots)
+    return total
 
 
 def refill_after_completion(ticket_id):

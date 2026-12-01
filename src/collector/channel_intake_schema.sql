@@ -23,7 +23,8 @@ LANGUAGE sql VOLATILE AS $$
       AND (o.event_id,o.target_schema_version,o.body_version)=(s.event_id,s.schema_version,s.body_version)
       AND o.verified_message_kind IS NULL AND o.auto_customer_confirmed_at IS NULL
       AND ((s.source_channel_type='discord' AND b.origin IN ('discord_gateway','discord_history')
-            AND b.context_json->>'channel_id'=s.source_channel_id)
+            AND b.context_json->>'channel_id'=s.source_channel_id
+            AND NOT voc.is_team_discord_room(s.source_connection_id,s.source_channel_id))
         OR (s.source_channel_type='gmail' AND b.origin='gmail_api' AND b.context_json->>'label'='VOC'
             AND NOT ((s.source_metadata_json->'label_ids') ?| ARRAY['SENT','DRAFT','SPAM','TRASH'])));
 $$;
