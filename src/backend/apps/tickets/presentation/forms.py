@@ -6,8 +6,16 @@ from django import forms
 
 from config.http import DeskError
 
+from ..status import PROCESSING_STATUSES
+
 SORTS = ("default", "updated-desc", "updated-asc", "received-desc", "received-asc")
-STATUSES = ("미처리", "보류", "답변완료", "문의 종료")
+LEGACY_STATUS_FILTERS = {"미처리": ("신규", "재문의"), "보류": ("신규",), "문의 종료": ("해결",)}
+
+
+def normalize_status_filters(values):
+    return list(dict.fromkeys(
+        status for value in values for status in LEGACY_STATUS_FILTERS.get(value, (value,))
+    ))
 SENTIMENTS = ("긍정", "중립", "부정", "매우 부정")
 
 
@@ -49,7 +57,8 @@ def parse_query(data):
         for key in ("team", "assignee", "category"):
             filters[key] = [value if value == "unassigned" and key != "category" else str(UUID(value))
                             for value in filters[key]]
-        if not set(filters["status"]).issubset(STATUSES) or not set(filters["sentiment"]).issubset(SENTIMENTS):
+        filters["status"] = normalize_status_filters(filters["status"])
+        if not set(filters["status"]).issubset(PROCESSING_STATUSES) or not set(filters["sentiment"]).issubset(SENTIMENTS):
             raise ValueError
     except ValueError:
         raise DeskError(422, "INVALID_FILTER", "필터 값을 확인해 주세요.") from None

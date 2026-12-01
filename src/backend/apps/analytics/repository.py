@@ -2,6 +2,7 @@
 
 import json
 
+from apps.tickets.status import RESOLVED_AT_SQL
 from config.database import fetch_rows
 
 
@@ -23,14 +24,18 @@ WITH scoped AS (
 
 
 def receipts(cursor, filters):
-    cursor.execute(SCOPED_TICKETS + """
+    cursor.execute(SCOPED_TICKETS + f"""
         SELECT count(*) FILTER (WHERE created_at >= %(start)s AND created_at < %(end)s) AS received,
                count(*) FILTER (WHERE created_at >= %(compare_start)s AND created_at < %(start)s) AS previous,
-               count(*) FILTER (WHERE status <> '답변완료' AND created_at <= %(now)s - interval '24 hours') AS aged,
-               count(*) FILTER (WHERE status = '미처리' AND assignee_id IS NULL AND created_at < %(now)s) AS unassigned,
-               count(*) FILTER (WHERE status = '미처리' AND assignee_id IS NOT NULL AND created_at < %(now)s) AS assigned,
-               count(*) FILTER (WHERE status = '보류' AND created_at < %(now)s) AS held
-        FROM scoped
+               count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+                   AND created_at <= %(now)s - interval '24 hours') AS aged,
+               count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+                   AND assignee_id IS NULL AND created_at < %(now)s) AS unassigned,
+               count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+                   AND assignee_id IS NOT NULL AND created_at < %(now)s) AS assigned,
+               count(*) FILTER (WHERE resolved.at >= %(start)s AND resolved.at < %(end)s) AS resolved
+        FROM scoped t
+        CROSS JOIN LATERAL (SELECT ({RESOLVED_AT_SQL}) AS at) resolved
     """, filters)
     summary = fetch_rows(cursor)[0]
     cursor.execute(SCOPED_TICKETS + """
@@ -109,7 +114,7 @@ def staff_in_scope(cursor, filters):
 
 def active_assignments(cursor, filters):
     cursor.execute("""
-        SELECT assignee_id::text, count(*) FILTER (WHERE status <> '답변완료')
+        SELECT assignee_id::text, count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked')
         FROM visible_ticket WHERE company_id = %(company)s AND assignee_id IS NOT NULL
           AND created_at < %(now)s GROUP BY assignee_id
     """, filters)
@@ -125,7 +130,7 @@ def event_history(cursor, filters):
             SELECT e.*, CASE WHEN kind.code = 'ticket_transfer' THEN 'transferred' ELSE kind.code END AS code
             FROM ticket_event AS e JOIN event_type AS kind USING (event_type_id)
             JOIN tickets USING (ticket_id)
-            WHERE kind.code IN ('assigned', 'transferred', 'ticket_transfer', 'answer_completed', 'ticket_manually_completed')
+            WHERE kind.code IN ('assigned', 'transferred', 'ticket_transfer', 'answer_completed', 'ticket_manually_completed', 'ticket_reply_completed')
               AND e.created_at < %(now)s
         ),
         last_assignment AS (
@@ -137,7 +142,7 @@ def event_history(cursor, filters):
             SELECT DISTINCT ON (e.ticket_id) e.ticket_id, e.actor_id, e.created_at
             FROM ledger AS e
             JOIN staff_user AS actor ON actor.staff_user_id = e.actor_id AND actor.company_id = %(company)s
-            WHERE e.code IN ('answer_completed', 'ticket_manually_completed') AND e.to_status::text IN ('답변완료', 'answered')
+            WHERE e.code IN ('answer_completed', 'ticket_manually_completed', 'ticket_reply_completed') AND e.to_status::text IN ('답변완료', 'answered')
               AND COALESCE(e.from_status::text, '') NOT IN ('답변완료', 'answered')
             ORDER BY e.ticket_id, e.created_at, e.ticket_event_id
         ),
@@ -166,9 +171,9 @@ def event_history(cursor, filters):
         ),
         staff_pending AS (
             SELECT t.assignee_id AS id,
-                   count(*) FILTER (WHERE t.status <> '답변완료' AND a.code = 'assigned') AS assigned,
-                   count(*) FILTER (WHERE t.status <> '답변완료' AND a.code = 'transferred') AS transferred,
-                   count(*) FILTER (WHERE t.status <> '답변완료' AND a.code IS NULL) AS unknown,
+                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND a.code = 'assigned') AS assigned,
+                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND a.code = 'transferred') AS transferred,
+                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND a.code IS NULL) AS unknown,
                    count(*) FILTER (WHERE a.created_at >= date_trunc('day', %(now)s, 'Asia/Seoul')) AS today
             FROM tickets AS t LEFT JOIN last_assignment AS a
               ON a.ticket_id = t.ticket_id AND a.recipient_id = t.assignee_id
@@ -199,6 +204,7 @@ def first_answer_times(cursor, filters):
             FROM ticket_message AS m JOIN visible_ticket AS t USING (ticket_id)
             JOIN staff_user AS author ON author.staff_user_id = m.staff_user_id AND author.company_id = t.company_id
             WHERE t.company_id = %(company)s AND m.sender_type = 'staff' AND m.message_type = 'reply'
+              AND m.delivery_status = 'sent' AND m.linked_ticket_id IS NULL
               AND m.sent_at >= t.created_at AND m.sent_at < %(end)s
             ORDER BY m.ticket_id, m.sent_at, m.ticket_message_id
         ), duration AS (

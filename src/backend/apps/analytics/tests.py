@@ -46,12 +46,14 @@ class AnalyticsPageTests(TestCase):
             CREATE TABLE category (category_id uuid PRIMARY KEY, domain_id uuid, name text);
             CREATE TABLE ticket (
                 ticket_id uuid PRIMARY KEY, company_id uuid, assigned_team_id uuid, assignee_id uuid,
-                category_id uuid, domain_id uuid, status text, sentiment text, created_at timestamptz, visible boolean
+                category_id uuid, domain_id uuid, status text, sentiment text, created_at timestamptz, visible boolean,
+                inquiry_state text, inquiry_decided_at timestamptz
             );
             CREATE VIEW visible_ticket AS SELECT * FROM ticket WHERE visible;
             CREATE TABLE ticket_message (
                 ticket_message_id uuid PRIMARY KEY, ticket_id uuid, staff_user_id uuid,
-                sender_type text, message_type text
+                sender_type text, message_type text, sent_at timestamptz,
+                delivery_status text, linked_ticket_id uuid
             );
         """)
         self.company, self.other, self.team, self.other_team, self.domain, self.category = (str(uuid4()) for _ in range(6))
@@ -89,7 +91,7 @@ class AnalyticsPageTests(TestCase):
 
     def ticket(self, created, sentiment, status, assignee=None, category=True, visible=True, other=False):
         uid = str(uuid4())
-        self.cur.execute("INSERT INTO ticket VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (
+        self.cur.execute("INSERT INTO ticket(ticket_id,company_id,assigned_team_id,assignee_id,category_id,domain_id,status,sentiment,created_at,visible) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (
             uid, self.other if other else self.company, self.other_team if other else self.team, assignee,
             self.category if category else None, self.domain, status, sentiment, created, visible,
         ))
@@ -106,24 +108,23 @@ class AnalyticsPageTests(TestCase):
                 ticket_event_id uuid PRIMARY KEY, ticket_id uuid, event_type_id uuid, actor_id uuid,
                 recipient_id uuid, from_status text, to_status text, created_at timestamptz
             );
-            ALTER TABLE ticket_message ADD COLUMN sent_at timestamptz;
             CREATE TABLE collab_request (
                 collab_request_id uuid PRIMARY KEY, ticket_id uuid, recipient_id uuid,
                 request_type text, status text
             );
         """)
-        kinds = {code: str(uuid4()) for code in ("assigned", "ticket_transfer", "answer_completed", "ticket_manually_completed")}
+        kinds = {code: str(uuid4()) for code in ("assigned", "ticket_transfer", "answer_completed", "ticket_reply_completed")}
         for code, uid in kinds.items():
             self.cur.execute("INSERT INTO event_type VALUES (%s,%s)", (uid, code))
         for ticket, code, time in (
             (self.solved, "assigned", "2026-11-24T08:01:00+09"),
             (self.solved, "assigned", "2026-11-24T08:02:00+09"),
-            (self.solved, "ticket_manually_completed", "2026-11-24T10:00:00+09"),
-            (self.solved, "ticket_manually_completed", "2026-11-24T10:05:00+09"),
+            (self.solved, "ticket_reply_completed", "2026-11-24T10:00:00+09"),
+            (self.solved, "ticket_reply_completed", "2026-11-24T10:05:00+09"),
             (self.held, "ticket_transfer", "2026-11-22T09:01:00+09"),
             (self.past, "answer_completed", "2026-11-17T23:59:59+09"),
         ):
-            complete = code in ("answer_completed", "ticket_manually_completed")
+            complete = code in ("answer_completed", "ticket_reply_completed")
             self.cur.execute("INSERT INTO ticket_event VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                              (str(uuid4()), ticket, kinds[code], self.agent, None if complete else self.agent,
                               "미처리" if complete else None, "답변완료" if complete else None, time))
@@ -131,7 +132,7 @@ class AnalyticsPageTests(TestCase):
             ("memo", "2026-11-24T08:08:00+09"),
             ("reply", None), ("reply", "2026-11-24T09:00:00+09"), ("reply", "2026-11-24T09:40:00+09"),
         ):
-            self.cur.execute("INSERT INTO ticket_message VALUES (%s,%s,%s,'staff',%s,%s)",
+            self.cur.execute("INSERT INTO ticket_message VALUES (%s,%s,%s,'staff',%s,%s,'sent',NULL)",
                              (str(uuid4()), self.solved, self.agent, mode, time))
         for state in ("pending", "accepted", "declined", "replied"):
             self.cur.execute("INSERT INTO collab_request VALUES (%s,%s,%s,'review',%s)",
@@ -142,7 +143,7 @@ class AnalyticsPageTests(TestCase):
         response = self.client.get("/analytics/", {"scope": self.team})
         self.assertEqual(response.status_code, 200, response.content)
         metrics = {label: value for label, value, _, _ in response.context["metrics"]}
-        self.assertEqual(metrics, {"신규 접수": 3, "처리 완료": "—", "24시간 이상 미처리": 1,
+        self.assertEqual(metrics, {"신규 접수": 3, "답변완료": "—", "해결": 0, "24시간 이상 미처리": 1,
                                   "부정·매우 부정 문의 비율": 100.0})
         self.assertEqual(response.context["sentiments"], [
             ("긍정", 0, 0.0), ("중립", 0, 0.0), ("부정", 1, 50.0), ("매우 부정", 1, 50.0)])
@@ -156,6 +157,19 @@ class AnalyticsPageTests(TestCase):
         self.assertNotIn("분석 실패", response.content.decode())
         previous = self.client.get("/analytics/", {"period": "previous"})
         self.assertEqual(previous.context["metrics"][0][1], 1)
+
+    def test_resolved_counts_timed_closures_and_links_separately_from_answers(self):
+        self.events()
+        linked = self.ticket("2026-11-23T10:00:00+09", None, "미처리")
+        self.cur.execute("UPDATE ticket SET inquiry_state='linked',inquiry_decided_at=%s WHERE ticket_id=%s",
+                         ("2026-11-24T11:00:00+09", linked))
+        self.cur.execute("INSERT INTO ticket_message VALUES (%s,%s,%s,'staff','reply',%s,'sent',NULL)",
+                         (str(uuid4()), self.past, self.agent, "2026-11-20T08:00:00+09"))
+        self.login()
+        response = self.client.get("/analytics/", {"scope": self.team})
+        metrics = {label: value for label, value, _, _ in response.context["metrics"]}
+        self.assertEqual((metrics["답변완료"], metrics["해결"]), (1, 2))
+        self.assertEqual(response.context["pending"]["total"], 2)
 
     def test_counselor_history_comparison_and_scope(self):
         self.events()
