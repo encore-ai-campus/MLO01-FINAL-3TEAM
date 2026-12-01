@@ -36,3 +36,8 @@ class TrackScheduleForm(forms.Form):
         if scheduled <= timezone.now():
             raise forms.ValidationError("현재보다 늦은 추적 날짜와 시각을 입력해 주세요.")
         return scheduled
+
+
+class TicketFollowUpForm(TrackScheduleForm):
+    ticket_id = None
+    assignee_id = forms.UUIDField()

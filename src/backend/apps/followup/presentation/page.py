@@ -18,6 +18,7 @@ from .forms import CompleteForm, TrackScheduleForm
 TABS = {"tracked": "추적 티켓", "scheduled": "연락 예정", "completed": "연락 완료"}
 REMINDERS = ((60, "1시간 전"), (30, "30분 전"), (10, "10분 전"), (5, "5분 전"), (0, "정시"))
 NOTICES = {"registered": "추적을 등록했습니다.", "removed": "추적을 해제했습니다.",
+           "existing": "이미 등록된 팔로업입니다.",
            "completed": "연락 완료를 저장했습니다."}
 
 
@@ -103,11 +104,12 @@ def page_context(desk, request):
     rows = [row for row in rows if term in row["number"].casefold() or term in row["title"].casefold()]
     for row in rows:
         row["url"] = page_url(tab, selected=row["id"], query=query)
-    detail = next((row for row in rows if str(row["id"]) == selected), rows[0] if rows else None)
+    detail = next((row for row in rows if str(row["id"]) == selected), None)
     choices = desk.track_options() if tab == "tracked" else []
     return {"actor": desk.actor, "active": "followup", "tab": tab, "tab_name": tabs[tab], "query": query,
             "tabs": [(key, label, page_url(key)) for key, label in tabs.items()],
-            "rows": rows, "detail": detail, "now": now, "track_options": choices,
+            "rows": rows, "detail": detail, "close_detail_url": page_url(tab, query=query),
+            "now": now, "track_options": choices,
             "show_followup_history": desk.can_read, "followup_history": activity(tracks, contacts, events),
             "notice": NOTICES.get(request.GET.get("notice")),
             "reminder_summary": " · ".join(label for _, label in REMINDERS)}

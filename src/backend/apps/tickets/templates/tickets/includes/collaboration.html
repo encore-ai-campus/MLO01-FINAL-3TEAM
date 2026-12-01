@@ -1,6 +1,26 @@
 <div class="ticket-actions detail-collaboration">
   <button class="desk-button" type="button" data-detail-dialog="detail-transfer-dialog">이관하기</button>
   <button class="desk-button" type="button" data-detail-dialog="detail-review-dialog">검토 요청</button>
+  {% if assignment_recipients %}
+    <button class="desk-button" type="button" data-detail-dialog="detail-followup-dialog">팔로업 등록</button>
+    <dialog id="detail-followup-dialog"{% if followup_error %} data-reopen{% endif %} aria-labelledby="detail-followup-title">
+      <div class="detail-dialog-heading"><h2 id="detail-followup-title">팔로업 등록</h2>
+        <button type="button" class="desk-button" data-close-dialog>닫기</button></div>
+      <form method="post" action="{% url 'tickets:register-followup' ticket.ticket_id %}{% querystring %}">
+        {% csrf_token %}
+        <label>담당자
+          <select name="assignee_id" required>
+            {% for person in assignment_recipients %}
+              <option value="{{ person.staff_user_id }}"{% if person.staff_user_id|stringformat:"s" == followup_form.assignee_id.value|stringformat:"s" %} selected{% endif %}>{{ person.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>기한<input type="datetime-local" name="scheduled_at" required value="{{ followup_form.scheduled_at.value|default_if_none:'' }}"></label>
+        {% if followup_error %}<p class="detail-send-error" role="alert">{{ followup_error }}</p>{% endif %}
+        <button class="desk-button desk-button-solid" type="submit">등록</button>
+      </form>
+    </dialog>
+  {% endif %}
   <dialog id="detail-transfer-dialog" aria-labelledby="detail-transfer-title">
     <div class="detail-dialog-heading"><h2 id="detail-transfer-title">이관하기</h2>
       <button type="button" class="desk-button" data-close-dialog>닫기</button></div>

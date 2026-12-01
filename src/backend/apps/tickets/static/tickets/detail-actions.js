@@ -143,6 +143,7 @@ document.querySelectorAll("[data-detail-dialog]").forEach(button => {
   const dialog = document.getElementById(button.dataset.detailDialog);
   button.addEventListener("click", () => dialog.showModal());
   dialog.querySelector("[data-close-dialog]").addEventListener("click", () => dialog.close());
+  if (dialog.hasAttribute("data-reopen")) dialog.showModal();
 });
 
 document.querySelectorAll("[data-recipient-search]").forEach(search => {

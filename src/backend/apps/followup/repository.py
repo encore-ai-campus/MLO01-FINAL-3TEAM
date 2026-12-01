@@ -9,6 +9,27 @@ def add_track(cursor, company, staff, ticket):
     return bool(cursor.rowcount)
 
 
+def lock_track(cursor, company, staff, ticket):
+    cursor.execute("""
+        SELECT 1 FROM followup_track
+        WHERE company_id=%s AND staff_user_id=%s AND ticket_id=%s
+        FOR UPDATE
+    """, (company, staff, ticket))
+    return cursor.fetchone() is not None
+
+
+def pending_tracking_contact(cursor, company, staff, ticket):
+    cursor.execute("""
+        SELECT contact_id FROM followup_contact
+        WHERE company_id=%s AND created_by_id=%s AND ticket_id=%s
+          AND reminders_started_at IS NOT NULL AND reminders_stopped_at IS NULL AND contacted_at IS NULL
+        ORDER BY reminders_started_at DESC, contact_id
+        LIMIT 1
+    """, (company, staff, ticket))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
 def remove_track(cursor, company, staff, ticket):
     cursor.execute("""
         DELETE FROM followup_track WHERE company_id=%s AND staff_user_id=%s AND ticket_id=%s

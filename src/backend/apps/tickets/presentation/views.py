@@ -7,6 +7,9 @@ from django.views.decorators.http import require_GET, require_POST
 from django.utils.http import content_disposition_header
 
 from apps.accounts.presentation.views import session_token
+from apps.followup.presentation.forms import TicketFollowUpForm
+from apps.followup.presentation.page import page_url
+from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
 from .. import actions, services
 from . import action_forms
@@ -40,6 +43,10 @@ def options(request):
 
 @require_GET
 def detail(request, ticket_id, as_json=False):
+    return render_detail(request, ticket_id, as_json=as_json)
+
+
+def render_detail(request, ticket_id, *, as_json=False, followup_form=None, followup_error=None, status=200):
     with services.open_desk(session_token(request)) as desk:
         try:
             ticket_id = UUID(str(ticket_id))
@@ -61,13 +68,38 @@ def detail(request, ticket_id, as_json=False):
         author = entry["author_name"] if customer else None
         conversation.append({**entry, "show_avatar": not customer or author != previous_customer})
         previous_customer = author
+    assignees = result.get("assignment_recipients", [])
+    default_assignee = result["ticket"]["assignee_id"]
+    if not any(row["staff_user_id"] == default_assignee for row in assignees):
+        default_assignee = staff
+    if followup_form is None:
+        followup_form = TicketFollowUpForm(initial={"assignee_id": default_assignee})
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "customer_tickets": sorted(result["customer_tickets"], key=lambda row: row["updated_at"], reverse=True),
         "is_assignee": result["ticket"]["assignee_id"] == desk.actor["staff_user_id"],
         "show_memos": request.GET.get("memos") == "1",
         "request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
-    })
+        "followup_form": followup_form, "followup_error": followup_error,
+    }, status=status)
+
+
+@require_POST
+def register_followup(request, ticket_id):
+    form = TicketFollowUpForm(record_input(request.POST, TicketFollowUpForm.base_fields))
+    try:
+        with open_followup(session_token(request)) as desk:
+            if not form.is_valid():
+                error = next(iter(form.errors.values()))[0]
+            else:
+                contact_id, created = desk.register_from_ticket(ticket_id, form.cleaned_data)
+                return redirect(page_url("scheduled", selected=contact_id,
+                                         notice="registered" if created else "existing"))
+    except DeskError as exc:
+        if exc.code not in ("STAFF_NOT_FOUND", "TRACK_CHANGED"):
+            raise
+        return render_detail(request, ticket_id, followup_form=form, followup_error=exc.message, status=exc.status)
+    return render_detail(request, ticket_id, followup_form=form, followup_error=error, status=422)
 
 
 @require_GET
