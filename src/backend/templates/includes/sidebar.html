@@ -35,6 +35,9 @@
       {% if actor.can_manage_accounts %}
         <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:departments' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
       {% endif %}
+      {% if actor.is_company_admin %}
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'policy:entry' %}"{% if management_section == 'policy' %} aria-current="page"{% endif %}>사내 규정 관리</a>
+      {% endif %}
     </div>
   </details>
 </nav>

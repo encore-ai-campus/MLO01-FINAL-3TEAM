@@ -145,7 +145,7 @@ class FollowUpDesk:
 def open_desk(token):
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(token, cursor)
-        require_voc(actor, allow_super_admin=True)
+        require_voc(actor)
         desk = FollowUpDesk(cursor, actor)
         if not (desk.can_read or desk.can_chat):
             raise DeskError(403, "WORK_PERMISSION_REQUIRED", "팔로업을 조회할 권한이 없습니다.")

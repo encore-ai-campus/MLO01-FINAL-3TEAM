@@ -30,7 +30,7 @@ def identity(request, cursor, *, lock=False):
     token = session_token(request)
     actor = current_actor(token, cursor, include_password=True, lock=lock)
     password_hash = actor.pop("password_hash")
-    require_settings_admin(actor, write=False)
+    require_settings_admin(actor)
     # Bind to the live login and current credential without serializing either.
     material = f"{token}|{actor['staff_user_id']}|{actor['company_id']}|{password_hash}"
     binding = salted_hmac(ACCESS_SALT, material, algorithm="sha256").hexdigest()
@@ -39,8 +39,7 @@ def identity(request, cursor, *, lock=False):
 
 def verified_identity(request, cursor, *, lock=False):
     actor, password_hash, binding = identity(request, cursor, lock=lock)
-    if lock:
-        require_settings_admin(actor)
+
     grant = request.get_signed_cookie(COOKIE, default="", salt=ACCESS_SALT, max_age=ACCESS_AGE)
     fields = grant.split(".", 2)
     if len(fields) != 3 or not constant_time_compare(fields[0], binding):
@@ -66,8 +65,7 @@ def management(view):
         try:
             with connection.cursor() as cursor:
                 actor, _, request.policy_visit = verified_identity(request, cursor)
-                if request.method == "POST":
-                    require_settings_admin(actor)
+
             return view(request, actor, *args, **kwargs)
         except ConfirmationRequired:
             target = request.get_full_path()

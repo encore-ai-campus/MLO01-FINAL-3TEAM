@@ -14,13 +14,13 @@
 </form>
 <div class="settings-table-wrap settings-directory-table">
   <table class="desk-table">
-    <thead><tr><th scope="col">이름</th><th scope="col">회사 이메일</th><th scope="col">소속 부서</th><th scope="col">역할</th><th scope="col">관리</th></tr></thead>
+    <thead><tr><th scope="col">이름</th><th scope="col">회사 이메일</th><th scope="col">소속 부서</th><th scope="col">역할</th><th scope="col" class="settings-directory-action-cell">관리</th></tr></thead>
     <tbody>
       {% for employee in staff %}
         <tr>
           <th scope="row">{{ employee.name }}</th><td>{{ employee.email }}</td><td>{{ employee.team|default:"—" }}</td>
           <td>{{ employee.role_name|default:"—" }}</td>
-          <td><div class="settings-directory-actions">
+          <td class="settings-directory-action-cell"><div class="settings-directory-actions">
             {% if employee.can_edit %}<a class="desk-button" href="{% url 'accounts:staff-edit' employee.staff_user_id %}" aria-label="{{ employee.name }} 수정">수정</a>{% endif %}
             {% if employee.can_delete %}<a class="desk-button settings-danger" href="{% url 'accounts:staff-delete' employee.staff_user_id %}" aria-label="{{ employee.name }} 삭제">삭제</a>{% endif %}
           </div></td>

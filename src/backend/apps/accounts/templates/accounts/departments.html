@@ -11,20 +11,20 @@
 </form>
 <div class="settings-table-wrap settings-directory-table">
   <table class="desk-table">
-    <thead><tr><th scope="col">부서명</th>{% if actor.is_super_admin %}<th scope="col">관리</th>{% endif %}</tr></thead>
+    <thead><tr><th scope="col">부서명</th><th scope="col" class="settings-directory-action-cell">관리</th></tr></thead>
     <tbody>
       {% for team_id, name in departments %}
         <tr>
           <th scope="row">{{ name }}</th>
-          {% if actor.is_super_admin %}
-          <td><div class="settings-directory-actions">
+          <td class="settings-directory-action-cell"><div class="settings-directory-actions">
+            {% if actor.is_super_admin %}
             <a class="desk-button" href="{% url 'accounts:department-edit' team_id %}" aria-label="{{ name }} 수정">수정</a>
             <a class="desk-button settings-danger" href="{% url 'accounts:department-delete' team_id %}" aria-label="{{ name }} 삭제">삭제</a>
+            {% endif %}
           </div></td>
-          {% endif %}
         </tr>
       {% empty %}
-        <tr><td colspan="{{ actor.is_super_admin|yesno:'2,1' }}">조회할 부서가 없습니다.</td></tr>
+        <tr><td colspan="2">조회할 부서가 없습니다.</td></tr>
       {% endfor %}
     </tbody>
   </table>

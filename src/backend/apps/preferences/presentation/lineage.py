@@ -7,7 +7,7 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
 from apps.accounts.presentation.views import session_token
-from apps.accounts.roles import can_view_engineering
+from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
@@ -38,7 +38,7 @@ class LineageSearchForm(forms.Form):
 @require_GET
 def page(request):
     actor = current_actor(session_token(request))
-    if not can_view_engineering(actor.get("role")):
+    if not can_engineer(actor.get("role")):
         raise DeskError(403, "LINEAGE_FORBIDDEN", "데이터 리니지에 접근할 권한이 없습니다.")
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
