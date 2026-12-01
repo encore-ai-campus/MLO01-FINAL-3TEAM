@@ -122,7 +122,7 @@ def team_policies(cursor, company_id, team_id):
         FROM staff_user s JOIN staff_assignment_policy p USING(company_id,staff_user_id)
         CROSS JOIN LATERAL (
             SELECT count(*) AS active_count FROM visible_ticket t
-            WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND t.status<>'답변완료'
+            WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
         ) work
         WHERE s.company_id=%s AND s.team_id=%s AND p.is_enabled AND {CONDUCT}
         ORDER BY work.active_count,
@@ -140,6 +140,7 @@ def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
             WHERE t.company_id=%s AND t.assigned_team_id=%s AND t.assignee_id IS NULL
               AND t.status='미처리' AND t.category_status='succeeded' AND t.category_id IS NOT NULL
               AND t.category_review_reason IS NULL
+              AND coalesce(t.inquiry_state,'standalone')='standalone'
               AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
             ORDER BY t.created_at,t.ticket_number LIMIT %s FOR UPDATE OF t SKIP LOCKED
         ), assigned AS (

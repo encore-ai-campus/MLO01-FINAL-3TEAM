@@ -18,6 +18,7 @@
 !collector/training_schema.sql
 !collector/retraining_schema.sql
 !collector/schema-order.txt
+!collector/ticket_recontact_schema.sql
 !collector/rename_schema.sql
 !workers/classification/schema.sql
 !collector/model_policy_schema.sql

@@ -8,6 +8,8 @@ urlpatterns = [
     path("tickets/<uuid:ticket_id>/", views.detail, name="detail"),
     path("tickets/<uuid:ticket_id>/complete/", views.complete_ticket, name="complete"),
     path("tickets/<uuid:ticket_id>/assign/", views.assign_ticket, name="assign"),
+    path("tickets/<uuid:ticket_id>/inquiry-decision/", views.decide_inquiry, name="inquiry-decision"),
+    path("api/tickets/<uuid:ticket_id>/inquiry-decision", views.decide_inquiry, {"as_json": True}),
     path("tickets/<uuid:ticket_id>/follow-up/", views.register_followup, name="register-followup"),
     path("api/tickets/options", views.options),
     path("tickets/<uuid:ticket_id>/attachments/<uuid:attachment_id>/",

@@ -28,8 +28,8 @@ def can_conduct(cursor, actor):
 
 def lock_ticket(cursor, actor, ticket_id):
     cursor.execute(f"""
-        SELECT t.ticket_id, {STATUS_SQL} AS status, t.assignee_id, t.csv_import_kind
-        FROM ticket t
+        SELECT t.ticket_id,t.ticket_number,t.customer_id,t.channel_id, {STATUS_SQL} AS status, t.assignee_id, t.csv_import_kind, t.assigned_team_id, t.inquiry_state, t.inquiry_target_id, t.inquiry_late, c.type AS channel
+        FROM ticket t JOIN channel c ON c.channel_id=t.channel_id AND c.company_id=t.company_id
         WHERE t.ticket_id=%s AND t.company_id=%s
           AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
         FOR UPDATE OF t
@@ -39,24 +39,28 @@ def lock_ticket(cursor, actor, ticket_id):
 
 def has_unsettled_reply(cursor, ticket_id):
     cursor.execute("""
-        SELECT 1 FROM ticket_message WHERE ticket_id=%s AND delivery_status IN ('sending','unknown')
-    """, (ticket_id,))
+        SELECT 1 FROM ticket_message WHERE (ticket_id=%s OR linked_ticket_id=%s)
+          AND delivery_status IN ('sending','unknown')
+    """, (ticket_id, ticket_id))
     return cursor.fetchone() is not None
 
 
-def reply_source(cursor, ticket_id):
+def reply_source(cursor, ticket_id, source_event=None):
     cursor.execute("""
         SELECT t.company_id, s.source_channel_type AS source_kind, s.source_connection_id AS connection_id, s.source_message_id,
                s.source_conversation_id, s.source_channel_id, s.sender_ref AS reply_address,
-               s.title AS original_subject, (b.raw_payload_json #> '{payload,headers}')::text AS headers
-        FROM ticket t JOIN voc.silver_message s ON s.event_id=t.source_event_id AND s.schema_version=4
+               s.event_id AS source_event_id, s.title AS original_subject, (b.raw_payload_json #> '{payload,headers}')::text AS headers
+        FROM ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+        JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
         JOIN voc.bronze_message b ON b.event_id=s.event_id
         JOIN voc.ticket_source_connection route ON
             (route.source_company_id, route.source_channel_type, route.source_connection_id, route.source_channel_id,
              route.company_id, route.channel_id) =
             (s.source_company_id, s.source_channel_type, s.source_connection_id, COALESCE(s.source_channel_id,''), t.company_id, t.channel_id)
         WHERE t.ticket_id=%s AND s.message_kind='customer_inquiry'
-    """, (ticket_id,))
+          AND (%s::uuid IS NULL OR s.event_id=%s)
+        ORDER BY coalesce(s.occurred_at,s.received_at) DESC, s.received_at DESC, s.event_id DESC LIMIT 1
+    """, (ticket_id, source_event, source_event))
     source = next(iter(fetch_rows(cursor)), None)
     if source and source["source_kind"] == "gmail":
         headers = json.loads(source.pop("headers") or "[]")

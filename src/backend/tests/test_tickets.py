@@ -91,6 +91,7 @@ class TicketTests(unittest.TestCase):
             WHERE ticket_id=%s""", (cls.employees[0],b))
         cls.cur.execute("INSERT INTO ticket_duplicate_candidate(ticket_id,candidate_ticket_id) VALUES (%s,%s)",
                         sorted((a,discord)))
+        cls.cur.execute((SRC / "collector" / "ticket_recontact_schema.sql").read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
 
     @staticmethod

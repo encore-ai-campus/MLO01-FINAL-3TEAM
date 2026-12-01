@@ -1,0 +1,164 @@
+-- Gmail/Discord intake decisions are kept on the original numbered ticket.
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_state text
+    CHECK (inquiry_state IN ('classifying','review','standalone','linked'));
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_target_id uuid REFERENCES public.ticket;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS previous_ticket_id uuid REFERENCES public.ticket;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_by uuid REFERENCES public.staff_user;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_at timestamptz;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_late boolean NOT NULL DEFAULT false;
+ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS reply_source_event_id uuid REFERENCES voc.bronze_message;
+ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS linked_ticket_id uuid REFERENCES public.ticket;
+CREATE INDEX IF NOT EXISTS ticket_link_reference ON public.ticket_message(linked_ticket_id)
+    WHERE linked_ticket_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ticket_inquiry_pending ON public.ticket(company_id, created_at, ticket_id)
+    WHERE inquiry_state='classifying';
+
+CREATE OR REPLACE VIEW public.visible_ticket AS
+SELECT t.* FROM public.ticket t LEFT JOIN voc.silver_message s
+    ON s.event_id=t.source_event_id AND s.schema_version=4
+WHERE s.message_kind='customer_inquiry' OR t.csv_import_kind IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION voc.mark_inquiry_intake() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.inquiry_state IS NULL AND NEW.csv_import_kind IS NULL AND EXISTS (
+        SELECT FROM voc.silver_message s WHERE s.event_id=NEW.source_event_id AND s.schema_version=4
+          AND s.source_channel_type IN ('gmail','discord') AND s.message_kind='customer_inquiry'
+    ) AND EXISTS (
+        SELECT FROM public.visible_ticket peer WHERE peer.company_id=NEW.company_id
+          AND peer.customer_id=NEW.customer_id AND peer.channel_id=NEW.channel_id
+          AND peer.inquiry_state IS DISTINCT FROM 'linked'
+    ) THEN
+        NEW.inquiry_state := 'classifying';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION voc.ticket_close_due(target uuid) RETURNS timestamptz LANGUAGE sql STABLE AS $$
+    SELECT max(sent_at) + interval '72 hours'
+    FROM public.ticket_message
+    WHERE ticket_id=target AND message_type='reply' AND delivery_status='sent'
+$$;
+
+CREATE OR REPLACE FUNCTION voc.inquiry_candidates(intake uuid)
+RETURNS TABLE(ticket_id uuid, same_thread boolean, same_category boolean, received_at timestamptz, due_at timestamptz)
+LANGUAGE sql STABLE AS $$
+    SELECT peer.ticket_id, threads.same_thread,
+           coalesce(peer.category_id=current_ticket.category_id,false) AS same_category,
+           coalesce(incoming.occurred_at,incoming.received_at),
+           CASE WHEN peer.inquiry_state='linked' THEN peer.inquiry_decided_at
+                WHEN peer.status='답변완료' THEN voc.ticket_close_due(peer.ticket_id) END
+    FROM public.visible_ticket current_ticket
+    JOIN voc.silver_message incoming ON incoming.event_id=current_ticket.source_event_id AND incoming.schema_version=4
+    JOIN public.visible_ticket peer ON peer.company_id=current_ticket.company_id
+        AND peer.channel_id=current_ticket.channel_id AND peer.customer_id=current_ticket.customer_id
+        AND peer.ticket_id<>current_ticket.ticket_id
+        AND (coalesce(peer.inquiry_state,'standalone')='standalone' OR (
+            peer.inquiry_state='linked' AND EXISTS (
+                SELECT FROM public.ticket_message notice WHERE notice.ticket_id=peer.ticket_id
+                  AND notice.linked_ticket_id=peer.inquiry_target_id AND notice.delivery_status='sent'
+            )
+        ))
+    JOIN voc.silver_message original ON original.event_id=peer.source_event_id AND original.schema_version=4
+        AND (original.source_company_id,original.source_channel_type,original.source_connection_id,coalesce(original.source_channel_id,'')) =
+            (incoming.source_company_id,incoming.source_channel_type,incoming.source_connection_id,coalesce(incoming.source_channel_id,''))
+    CROSS JOIN LATERAL (
+        SELECT EXISTS (
+            SELECT FROM public.ticket_message m JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
+            WHERE m.ticket_id=peer.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+              AND s.message_kind='customer_inquiry'
+              AND (s.source_conversation_id=incoming.source_conversation_id
+                   OR (incoming.source_channel_type='discord' AND s.source_message_id=incoming.reply_to_message_id))
+              AND (s.source_company_id,s.source_channel_type,s.source_connection_id,coalesce(s.source_channel_id,'')) =
+                  (incoming.source_company_id,incoming.source_channel_type,incoming.source_connection_id,coalesce(incoming.source_channel_id,''))
+        ) AS same_thread
+    ) threads
+    WHERE current_ticket.ticket_id=intake
+      AND (threads.same_thread OR peer.category_id=current_ticket.category_id)
+      AND (peer.created_at,peer.ticket_number)<(current_ticket.created_at,current_ticket.ticket_number)
+$$;
+
+-- Both intake resolution and user decisions take the company lock before ticket locks.
+CREATE OR REPLACE FUNCTION voc.link_inquiry(intake uuid, target uuid, decided_by uuid)
+RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE source public.ticket%ROWTYPE;
+BEGIN
+    SELECT * INTO source FROM public.ticket WHERE ticket_id=intake FOR UPDATE;
+    IF source.inquiry_state='linked' AND source.inquiry_target_id=target THEN RETURN true; END IF;
+    IF source.inquiry_state IS NULL OR source.inquiry_state NOT IN ('review','classifying') OR source.inquiry_late THEN RETURN false; END IF;
+    PERFORM 1 FROM public.ticket WHERE ticket_id=target AND company_id=source.company_id FOR UPDATE;
+    IF NOT FOUND OR EXISTS (
+        SELECT FROM public.ticket_message m WHERE m.linked_ticket_id IS NOT NULL
+          AND m.delivery_status IN ('sending','unknown')
+          AND (m.ticket_id IN (intake,target) OR m.linked_ticket_id IN (intake,target))
+    ) OR NOT EXISTS (
+        SELECT FROM voc.inquiry_candidates(intake) c WHERE c.ticket_id=target
+          AND (c.due_at IS NULL OR (c.due_at>clock_timestamp() AND c.received_at<c.due_at))
+    ) THEN RETURN false; END IF;
+    UPDATE public.ticket_message SET ticket_id=target
+    WHERE ticket_id=intake AND source_event_id=source.source_event_id AND sender_type='customer';
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE public.ticket SET status='미처리',updated_at=clock_timestamp() WHERE ticket_id=target;
+    UPDATE public.ticket SET inquiry_state='linked',inquiry_target_id=target,
+        inquiry_decided_by=decided_by,inquiry_decided_at=clock_timestamp(),updated_at=clock_timestamp()
+    WHERE ticket_id=intake;
+    RETURN true;
+END $$;
+
+CREATE OR REPLACE FUNCTION voc.resolve_inquiry(owner_id uuid, chosen uuid DEFAULT NULL)
+RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE intake public.ticket%ROWTYPE;
+        open_count integer;
+        automatic_target uuid;
+        previous_target uuid;
+        was_late boolean;
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM public.visible_ticket WHERE company_id=owner_id AND inquiry_state='classifying'
+          AND category_status IN ('succeeded','failed')
+          AND (chosen IS NULL OR ticket_id=chosen)
+    ) THEN RETURN false; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || owner_id::text,0));
+    SELECT t.* INTO intake FROM public.ticket t
+    WHERE t.company_id=owner_id AND t.inquiry_state='classifying'
+      AND t.category_status IN ('succeeded','failed')
+      AND (chosen IS NULL OR t.ticket_id=chosen)
+      AND NOT EXISTS (
+          SELECT FROM public.ticket_message m WHERE m.linked_ticket_id IS NOT NULL
+            AND m.delivery_status IN ('sending','unknown')
+            AND (m.ticket_id=t.ticket_id OR m.linked_ticket_id=t.ticket_id)
+      )
+      AND EXISTS (SELECT FROM public.visible_ticket v WHERE v.ticket_id=t.ticket_id)
+    ORDER BY t.created_at,t.ticket_number LIMIT 1 FOR UPDATE OF t SKIP LOCKED;
+    IF NOT FOUND THEN RETURN false; END IF;
+
+    SELECT count(*), max(c.ticket_id::text) FILTER (WHERE c.same_thread AND c.same_category)::uuid
+    INTO open_count, automatic_target
+    FROM voc.inquiry_candidates(intake.ticket_id) c
+    WHERE c.due_at IS NULL OR (c.due_at>clock_timestamp() AND c.received_at<c.due_at);
+
+    SELECT c.ticket_id, c.received_at<c.due_at INTO previous_target, was_late
+    FROM voc.inquiry_candidates(intake.ticket_id) c JOIN public.ticket t USING(ticket_id)
+    WHERE c.same_thread AND c.due_at<=clock_timestamp()
+    ORDER BY t.created_at DESC,t.ticket_number DESC LIMIT 1;
+
+    IF coalesce(was_late,false) THEN
+        UPDATE public.ticket SET inquiry_state='review',inquiry_late=true,previous_ticket_id=previous_target
+        WHERE ticket_id=intake.ticket_id;
+    ELSIF previous_target IS NOT NULL
+       AND NOT EXISTS (
+           SELECT FROM voc.inquiry_candidates(intake.ticket_id) c WHERE c.same_thread
+             AND (c.due_at IS NULL OR c.due_at>clock_timestamp())
+       ) THEN
+        UPDATE public.ticket SET inquiry_state='standalone',previous_ticket_id=previous_target,
+            inquiry_decided_at=clock_timestamp() WHERE ticket_id=intake.ticket_id;
+    ELSIF open_count=1 AND automatic_target IS NOT NULL THEN
+        IF NOT voc.link_inquiry(intake.ticket_id,automatic_target,NULL) THEN
+            UPDATE public.ticket SET inquiry_state='review' WHERE ticket_id=intake.ticket_id;
+        END IF;
+    ELSE
+        UPDATE public.ticket SET inquiry_state=CASE WHEN open_count>0 THEN 'review' ELSE 'standalone' END,
+            inquiry_decided_at=CASE WHEN open_count=0 THEN clock_timestamp() END
+        WHERE ticket_id=intake.ticket_id;
+    END IF;
+    RETURN true;
+END $$;

@@ -467,7 +467,8 @@ def process_one(cn, config):
             finish(cn, job, error=exc, config=config)
         else:
             finish(cn, job, label=label, config=config)
-    return queued or claimed
+    resolved = cn.execute("SELECT voc.resolve_inquiry(%s) AS resolved", (config.company,)).fetchone()["resolved"]
+    return queued or claimed or resolved
 
 
 def main():

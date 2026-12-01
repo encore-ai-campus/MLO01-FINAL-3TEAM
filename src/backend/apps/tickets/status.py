@@ -8,4 +8,4 @@ CLOSE_AT_SQL = """
           AND m.delivery_status = 'sent'
     ) END
 """
-STATUS_SQL = f"CASE WHEN ({CLOSE_AT_SQL}) <= now() THEN '문의 종료' ELSE t.status END"
+STATUS_SQL = f"CASE WHEN t.inquiry_state = 'linked' OR ({CLOSE_AT_SQL}) <= now() THEN '문의 종료' ELSE t.status END"

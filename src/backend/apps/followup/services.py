@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import timedelta
 
 from django.db import connection, transaction
 
@@ -7,6 +8,24 @@ from apps.accounts.services import CHAT_HANDLE, current_actor
 from apps.tickets.action_repository import can_conduct
 from config.http import DeskError
 from . import repository
+
+
+REMINDERS = ((60, "1시간 전"), (30, "30분 전"), (10, "10분 전"), (5, "5분 전"), (0, "정시"))
+
+
+def reminders(tracks, contacts):
+    history = []
+    tracked = {row["ticket_id"] for row in tracks}
+    for row in contacts:
+        started, stopped = row["reminders_started_at"], row["reminders_stopped_at"]
+        if started is None:
+            continue
+        for minutes, label in REMINDERS:
+            moment = row["scheduled_at"] - timedelta(minutes=minutes)
+            if moment >= started and (stopped is None or moment <= stopped):
+                history.append({**row, "occurred_at": moment, "label": f"후속 연락 {label} 알림",
+                                "unread": row["ticket_id"] in tracked and stopped is None})
+    return history
 
 
 class FollowUpDesk:
