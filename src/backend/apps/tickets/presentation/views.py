@@ -11,7 +11,7 @@ from apps.followup.presentation.forms import TicketFollowUpForm
 from apps.followup.presentation.page import page_url
 from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
-from .. import actions, recontact, services
+from .. import actions, original_attachments, recontact, services
 from . import action_forms
 from .forms import MemoForm, parse_query
 
@@ -63,12 +63,13 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     retry_message = last_reply if last_reply and last_reply["delivery_status"] == "failed" and not uncertain else None
     retry_draft = retry_message["body"] if retry_message else ""
     conversation = []
-    previous_customer = None
+    no_customer = object()
+    previous_customer = no_customer
     for entry in sorted(result["messages"] + result["memos"] + result.get("transfer_notes", []), key=lambda row: row["created_at"]):
         customer = entry["sender_type"] == "customer"
         author = entry["author_name"] if customer else None
         conversation.append({**entry, "show_avatar": not customer or author != previous_customer})
-        previous_customer = author
+        previous_customer = author if customer else no_customer
     assignees = result.get("assignment_recipients", [])
     default_assignee = result["ticket"]["assignee_id"]
     if not any(row["staff_user_id"] == default_assignee for row in assignees):
@@ -78,6 +79,8 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
+        "can_self_assign": (result["can_conduct"] and not desk.actor["is_super_admin"]
+                            and result["ticket"]["assignee_id"] is None and not uncertain),
         "reply_available": can_act and not uncertain and not result["inquiry_pending"],
         "manual_completion_available": bool(result["ticket"]["csv_import_kind"])
                                        or result["ticket"]["channel"] not in ("gmail", "discord"),
@@ -154,6 +157,35 @@ def ticket_action(request, ticket_id, action, as_json=False):
     if action == "messages" and message[0] == "memo":
         params["memos"] = "1"
     return redirect(f"{url}?{params.urlencode()}" if params else url)
+
+
+@require_POST
+def self_assign(request, ticket_id):
+    actions.assign(session_token(request), ticket_id)
+    return redirect(reverse("tickets:detail", args=(ticket_id,), query=request.GET))
+
+
+@require_GET
+def similar_tickets(request, ticket_id):
+    with services.open_desk(session_token(request)) as desk:
+        matches = desk.similar_tickets(ticket_id)
+    response = render(request, "tickets/includes/similar_results.html", {"similar_items": matches})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@require_GET
+def original_attachment(request, ticket_id, event_id, index):
+    with services.open_desk(session_token(request)) as desk:
+        source, file = desk.original_attachment(ticket_id, event_id, index)
+    body = original_attachments.content(source, file)
+    preview = file["preview"] and request.GET.get("preview") == "1"
+    response = HttpResponse(body, content_type=file["content_type"] if preview else "application/octet-stream")
+    response.headers["Content-Disposition"] = content_disposition_header(not preview, file["filename"])
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_POST

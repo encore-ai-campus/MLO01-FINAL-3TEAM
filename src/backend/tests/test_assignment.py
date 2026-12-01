@@ -1,9 +1,11 @@
 """Exercise category assignment with the existing PostgreSQL ticket schema."""
+import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -11,6 +13,7 @@ from uuid import UUID, uuid4
 import psycopg2
 from argon2 import PasswordHasher
 from django.db import connection
+from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
@@ -217,6 +220,87 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
         self.result(first, self.categories[0])
         self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", first), self.staff[1])
+
+    def test_web_reply_to_discord_form_and_customer_followup(self):
+        self.check_web_reply_round_trip(include_category=True)
+
+    def test_web_reply_after_automatic_form_classification(self):
+        self.check_web_reply_round_trip(include_category=False)
+
+    def check_web_reply_round_trip(self, *, include_category):
+        self.enable_discord()
+        root = self.discord_message("700", "70", root="700", include_category=include_category)
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        if include_category:
+            self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        else:
+            self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[1],))
+            self.result(root, self.categories[0])
+            self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+        self.discord_message("701", "70", root="700", include_category=include_category)
+        endpoint = reverse("tickets:messages", args=[ticket])
+        data = {"message_type": "reply", "body": "배송 상태를 확인했습니다.", "request_key": str(uuid4())}
+        with TemporaryDirectory() as folder:
+            token = Path(folder) / "discord_token"
+            token.write_text("test-bot-token\n")
+            with (patch.dict(os.environ, {"TASK3_REPLY_CONNECTIONS": "", "VOC_DISCORD_REPLY_SOURCE_COMPANY": self.tenant,
+                                          "VOC_DISCORD_REPLY_PARENT_ID": self.parent}),
+                  patch("apps.tickets.delivery.TEAM_DISCORD_TOKEN", token),
+                  patch("apps.tickets.delivery.request_json", side_effect=[
+                      {"id": "70", "type": 12, "parent_id": self.parent, "guild_id": self.guild},
+                      {"id": "702", "channel_id": "70"},
+                  ]) as discord):
+                self.assertEqual(self.client.post(endpoint, data).status_code, 302)
+                self.assertEqual(self.client.post(endpoint, data).status_code, 302)
+                self.assertEqual(discord.call_count, 2)
+                lookup = discord.call_args_list[0]
+                self.assertEqual(lookup.args, ("https://discord.com/api/v10/channels/70",))
+                self.assertEqual(lookup.kwargs, {"authorization": "Bot test-bot-token"})
+                url, raw, content_type, auth = discord.call_args.args
+                self.assertEqual((url, content_type, auth),
+                                 ("https://discord.com/api/v10/channels/70/messages", "application/json", "Bot test-bot-token"))
+                self.assertEqual(json.loads(raw), {"content": data["body"], "allowed_mentions": {"parse": [], "replied_user": False},
+                                                   "message_reference": {"message_id": "701", "fail_if_not_exists": True}})
+                memo = dict(data, message_type="memo", request_key=str(uuid4()))
+                self.assertEqual(self.client.post(endpoint, memo).status_code, 302)
+                self.assertEqual(discord.call_count, 2)
+        self.cursor.execute("""
+            SELECT delivery_status,provider_message_id,t.status FROM ticket t JOIN ticket_message m USING(ticket_id)
+            WHERE t.ticket_id=%s AND m.request_key=%s
+        """, (ticket, data["request_key"]))
+        self.assertEqual(self.cursor.fetchone(), ("sent", "702", "답변완료"))
+        followup = self.discord_message("703", "70", root="700", include_category=include_category)
+        self.assertEqual(self.insert("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", followup), ticket)
+        self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "미처리")
+
+    def test_team_reply_rejects_another_thread_and_legacy_parent(self):
+        self.enable_discord()
+        root = self.discord_message("800", "80", root="800")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        other = self.discord_message("900", "90", root="900")
+        self.cursor.execute("UPDATE ticket_message SET ticket_id=%s WHERE source_event_id=%s", (ticket, other))
+
+        def assert_rejected():
+            payload = {"message_type": "reply", "body": "답변", "request_key": str(uuid4())}
+            with patch("apps.tickets.delivery.send_reply") as send:
+                response = self.client.post(f"/api/tickets/{ticket}/messages", payload, content_type="application/json")
+                self.assertEqual(response.status_code, 409, response.content)
+                self.assertIn("REPLY_ROUTE_UNAVAILABLE", response.text)
+                send.assert_not_called()
+
+        assert_rejected()
+        # An unregistered latest message must not silently fall back to the earlier form.
+        self.cursor.execute("UPDATE voc.bronze_message SET context_json=context_json-'form_parent' WHERE event_id=%s",
+                            (other,))
+        assert_rejected()
+        # Represent a ticket created from parent chat before the form-only change.
+        self.cursor.execute("DELETE FROM ticket_message WHERE source_event_id=%s", (other,))
+        self.cursor.execute("UPDATE voc.bronze_message SET context_json=%s WHERE event_id=%s",
+                            (Json({"channel_id": self.parent, "is_thread": False}), root))
+        self.cursor.execute("UPDATE voc.silver_message SET source_channel_id=%s,source_conversation_id='800' WHERE event_id=%s",
+                            (self.parent, root))
+        assert_rejected()
 
     def test_concurrent_form_assignment_respects_capacity(self):
         self.enable_discord()

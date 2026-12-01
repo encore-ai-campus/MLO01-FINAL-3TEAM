@@ -106,3 +106,17 @@
 @media (max-width: 420px) {
   .desk-account-name { display: none; }
 }
+
+.desk-confirm-dialog {
+  width: min(392px, calc(100vw - 32px));
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--desk-line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--heading);
+}
+
+.desk-confirm-dialog::backdrop { background: rgb(0 0 0 / 20%); }
+.desk-confirm-dialog h2 { margin: 0 0 20px; font-size: 18px; }
+.desk-confirm-dialog form { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; margin: 0; }

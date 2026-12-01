@@ -41,8 +41,16 @@
         </div>
       </details>
       <a class="desk-menu-row" href="{% url 'accounts:account' %}">계정 관리</a>
-      <form method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button type="submit" id="desk-logout" class="desk-menu-row">로그아웃</button></form>
+      <button type="button" id="desk-logout" class="desk-menu-row" aria-haspopup="dialog">로그아웃</button>
     </div>
   </details>
+  <dialog id="desk-logout-confirm" class="desk-confirm-dialog" aria-labelledby="desk-logout-title">
+    <h2 id="desk-logout-title">로그아웃하시겠습니까?</h2>
+    <form method="post" action="{% url 'accounts:logout' %}">
+      {% csrf_token %}
+      <button type="submit" class="desk-button desk-button-solid">로그아웃</button>
+      <button type="button" class="desk-button" data-cancel-logout autofocus>취소</button>
+    </form>
+  </dialog>
   {% endif %}
 </header>

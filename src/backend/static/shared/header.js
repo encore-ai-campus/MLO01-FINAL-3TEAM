@@ -54,6 +54,16 @@
     window.addEventListener('storage', event => { if (event.key === key) setStatus(event.newValue); });
   }
 
+  const logout = header.querySelector('#desk-logout-confirm');
+  if (logout) {
+    header.querySelector('#desk-logout').addEventListener('click', () => {
+      close(account);
+      logout.showModal();
+    });
+    logout.querySelector('[data-cancel-logout]').addEventListener('click', () => logout.close());
+    logout.addEventListener('close', () => account.querySelector('summary').focus());
+  }
+
   const notifications = header.querySelector('[data-notifications-url]');
   if (!notifications) return;
   const bell = notifications.querySelector('summary');
