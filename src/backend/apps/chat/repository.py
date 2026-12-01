@@ -36,18 +36,24 @@ def remove_category(cursor, company, name):
 
 def document_info(cursor, company, document):
     cursor.execute("""
-        SELECT d.document_id,d.title,d.category, max(v.version_no) AS latest
+        SELECT d.document_id,d.title,d.category,v.version_no AS latest,
+               (SELECT left(s.body_text,140) FROM knowledge.section s
+                WHERE s.version_id=v.version_id ORDER BY s.section_order LIMIT 1) AS excerpt
         FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
-        WHERE d.company_id=%s AND d.document_id=%s GROUP BY d.document_id
+        WHERE d.company_id=%s AND d.document_id=%s ORDER BY v.version_no DESC LIMIT 1
     """, (company, document))
     return next(iter(fetch_rows(cursor)), None)
 
 
-def delete_document(cursor, company, document):
+def delete_document(cursor, company, document, expected):
     cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
                    (company, document))
     if not cursor.fetchone():
         return False
+    cursor.execute("SELECT max(version_no) FROM knowledge.document_version WHERE company_id=%s AND document_id=%s",
+                   (company, document))
+    if cursor.fetchone()[0] != expected:
+        raise RevisionConflict
     cursor.execute("DELETE FROM knowledge.document_version WHERE company_id=%s AND document_id=%s", (company, document))
     cursor.execute("DELETE FROM knowledge.document WHERE company_id=%s AND document_id=%s", (company, document))
     return True

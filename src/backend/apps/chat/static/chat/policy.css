@@ -11,28 +11,13 @@
 .policy-panel[hidden] { display: none; }
 .policy-panel header, .policy-search > div { display: flex; align-items: center; gap: 8px; }
 .policy-panel header { justify-content: space-between; }
-.policy-panel h2, .policy-preview h2, .policy-upload h2 { font-size: 17px; margin: 0 0 6px; }
+.policy-panel h2 { font-size: 17px; margin: 0 0 6px; }
 .policy-panel h3 { font-size: 14px; margin: 12px 0 4px; }
 .policy-panel header button { background: transparent; border: 0; color: var(--desk-muted, #555); cursor: pointer; }
 .policy-search label { display: block; margin: 8px 0 4px; }
-.policy-search input, .policy-fields input { min-width: 0; padding: 8px; border: 1px solid var(--desk-line, #ccc); border-radius: 6px; }
+.policy-search input { min-width: 0; padding: 8px; border: 1px solid var(--desk-line, #ccc); border-radius: 6px; }
 .policy-search input { flex: 1; }
-.policy-panel p, .policy-panel blockquote, .policy-preview p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.policy-panel p, .policy-panel blockquote { white-space: pre-wrap; overflow-wrap: anywhere; }
 .policy-panel blockquote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--primary); background: var(--desk-soft); }
 .policy-result { display: block; text-align: left; width: 100%; border: 1px solid var(--desk-line); border-radius: 7px; background: var(--desk-soft); color: inherit; padding: 8px; margin: 5px 0; cursor: pointer; }
 .policy-result small { display: block; margin-top: 4px; }
-.policy-upload, .policy-preview, .policy-versions { padding: 18px; margin: 12px 0; }
-.policy-fields { display: flex; gap: 12px; flex-wrap: wrap; }
-.policy-fields label, .policy-drop { display: grid; gap: 5px; }
-.policy-fields select { max-width: 24ch; padding: 8px; border: 1px solid var(--desk-line); border-radius: 6px; font: inherit; }
-.policy-edit { align-self: end; }
-.policy-drop { border: 2px dashed var(--desk-line); border-radius: 8px; padding: 18px; margin: 12px 0; }
-.policy-drop label { font-weight: 600; cursor: pointer; }
-.policy-file-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
-.policy-file-choice input { max-width: 100%; }
-.policy-drop [role="status"]:empty { display: none; }
-.policy-drop [data-error] { color: #a52a28; }
-.policy-drop:focus-within, .policy-drop.is-dragging { border-color: var(--primary); background: var(--desk-soft); }
-.policy-versions { list-style: none; }
-.policy-versions li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; flex-wrap: wrap; }
-.policy-upload .errorlist { color: #a52a28; }

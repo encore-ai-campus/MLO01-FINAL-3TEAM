@@ -4,16 +4,19 @@ from django import forms
 from django.db import connection, transaction
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
+from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
-from apps.accounts.services import current_actor, require_settings_admin
+from apps.accounts.services import current_actor
 from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import repository
+from . import access, navigation, repository, samples
 
 
 class FileForm(forms.Form):
@@ -22,7 +25,7 @@ class FileForm(forms.Form):
     document = forms.FileField(
         label="규정 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
         widget=forms.FileInput(attrs={
-            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE,
+            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "규정 파일",
             "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
         }),
     )
@@ -45,10 +48,21 @@ class QuestionForm(forms.Form):
     question = forms.CharField(max_length=400)
 
 
-def admin(request, cursor=None):
-    actor = current_actor(session_token(request), cursor)
-    require_settings_admin(actor)
-    return actor
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters("current_password")
+def entry(request):
+    target = access.destination(request.POST.get("next") or request.GET.get("next"))
+    origin = navigation.previous(request, navigation.SETTINGS_PAGES, "preferences:messenger")
+    form = CurrentPasswordForm(request.POST if request.method == "POST" else None)
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor, password_hash, binding = access.identity(request, cursor, lock=request.method == "POST")
+        if request.method == "POST" and form.confirms(password_hash):
+            return access.set_grant(request, redirect(target), binding, origin)
+    response = render(request, "chat/entry.html", {"form": form, "next": target, "back_url": origin, "actor": actor, "active": "settings"},
+                      status=422 if request.method == "POST" else 200)
+    if access.COOKIE in request.COOKIES:
+        response.delete_cookie(access.COOKIE, samesite="Strict")
+    return response
 
 
 def counselor(request, cursor):
@@ -63,8 +77,8 @@ def missing():
 
 
 @require_http_methods(["GET", "POST"])
-def documents(request, document=None):
-    actor = admin(request)
+@access.management
+def documents(request, actor, document=None):
     data = (request.POST, request.FILES) if request.method == "POST" else ()
     with connection.cursor() as cursor:
         company = actor["company_id"]
@@ -90,7 +104,7 @@ def documents(request, document=None):
             form.add_error("document", str(error))
         else:
             with transaction.atomic(), connection.cursor() as cursor:
-                actor = admin(request, cursor)
+                actor, _, _ = access.verified_identity(request, cursor, lock=True)
                 doc_id = document or repository.upload_target(cursor, actor["company_id"], fields["title"], fields["category"])
                 if not doc_id:
                     form.add_error("category", "사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
@@ -102,18 +116,23 @@ def documents(request, document=None):
                         raise DeskError(409, "POLICY_REVISION_CHANGED", "다른 개정판이 등록됐습니다. 개정판 등록 화면을 다시 열어 주세요.") from None
                     if not version:
                         raise missing()
-                    return redirect("policy:preview", version=version)
+                    previous = request.path if document and request.POST.get("return_to_form") else None
+                    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), previous))
     with connection.cursor() as cursor:
         items = repository.versions(cursor, actor["company_id"])
-    return render(request, "chat/documents.html", {"form": form, "items": items, "target": target, "actor": actor, "active": "settings", "management_section": "work"},
+    back = navigation.previous(request) if target else request.policy_origin
+    return render(request, "chat/documents.html", {"back_url": back, "form": form, "items": items, "target": target, "samples": samples.FILES, "actor": actor, "active": "settings", "management_section": "work"},
                   status=422 if request.method == "POST" else 200)
 
 
 @require_http_methods(["GET", "POST"])
-def categories(request):
+@access.management
+def categories(request, actor):
+    back = navigation.previous(request)
     form = CategoryForm(request.POST if request.method == "POST" else None)
     with transaction.atomic(), connection.cursor() as cursor:
-        actor = admin(request, cursor)
+        if request.method == "POST":
+            actor, _, _ = access.verified_identity(request, cursor, lock=True)
         company = actor["company_id"]
         if request.method == "POST" and form.is_valid():
             name = form.cleaned_data["name"]
@@ -124,45 +143,69 @@ def categories(request):
                     raise missing()
             else:
                 raise DeskError(400, "INVALID_ACTION", "카테고리 작업을 선택해 주세요.")
-            return redirect("policy:categories")
+            return redirect(navigation.with_parent(reverse("policy:categories"), back))
         names = repository.categories(cursor, company)
-    return render(request, "chat/categories.html", {"form": form, "names": names, "actor": actor, "active": "settings", "management_section": "work"},
+    return render(request, "chat/categories.html", {"back_url": back, "form": form, "names": names, "actor": actor, "active": "settings", "management_section": "work"},
                   status=422 if request.method == "POST" else 200)
 
 
 @require_http_methods(["GET", "POST"])
-def delete_document(request, document):
+@sensitive_post_parameters("current_password")
+@access.management
+def delete_document(request, actor, document):
+    parent = navigation.previous(request)
+    stage = request.POST.get("stage") if request.method == "POST" else None
+    form = CurrentPasswordForm(request.POST if stage == "delete" else None)
+    intent, error, status = "", "", 200
     with transaction.atomic(), connection.cursor() as cursor:
-        actor = admin(request, cursor)
-        if request.method == "POST":
-            if not repository.delete_document(cursor, actor["company_id"], document):
-                raise missing()
-            return redirect("policy:documents")
-        item = repository.document_info(cursor, actor["company_id"], document)
+        if stage == "delete":
+            actor, password_hash, visit = access.verified_identity(request, cursor, lock=True)
+        company = actor["company_id"]
+        item = repository.document_info(cursor, company, document)
         if not item:
             raise missing()
-    return render(request, "chat/delete.html", {"item": item, "actor": actor, "active": "settings", "management_section": "work"})
+        if stage == "confirm" and request.POST.get("version") == str(item["latest"]):
+            intent = access.delete_intent(request.policy_visit, document, item["latest"])
+        elif stage == "delete" and access.confirmed_deletion(request.POST.get("intent", ""), visit, document, item["latest"]):
+            intent = request.POST["intent"]
+            if form.confirms(password_hash):
+                try:
+                    deleted = repository.delete_document(cursor, company, document, expected=item["latest"])
+                except repository.RevisionConflict:
+                    item = repository.document_info(cursor, company, document)
+                    intent = ""
+                else:
+                    if not deleted:
+                        raise missing()
+                    return redirect("policy:documents")
+            status = 422
+        if request.method == "POST" and not intent:
+            error, status = "삭제할 문서와 최신 버전을 다시 확인해 주세요.", 409
+    back = navigation.with_parent(reverse("policy:delete", args=[document]), parent) if intent else parent
+    return render(request, "chat/delete.html", {"back_url": back, "cancel_url": parent, "item": item, "actor": actor, "form": form, "intent": intent,
+                  "error": error, "active": "settings", "management_section": "work"}, status=status)
 
 
 @require_GET
-def preview(request, version):
+@access.management
+def preview(request, actor, version):
     with read_snapshot() as cursor:
-        actor = admin(request, cursor)
         item = repository.preview(cursor, actor["company_id"], version)
     if not item:
         raise missing()
     return render(request, "chat/preview.html", {
-        "item": item, "actor": actor, "active": "settings", "management_section": "work",
+        "back_url": navigation.previous(request), "item": item, "actor": actor, "active": "settings", "management_section": "work",
     })
 
 
 @require_POST
-def publish(request, version):
+@access.management
+def publish(request, actor, version):
     with transaction.atomic(), connection.cursor() as cursor:
-        actor = admin(request, cursor)
+        actor, _, _ = access.verified_identity(request, cursor, lock=True)
         if not repository.publish(cursor, actor["company_id"], version):
             raise missing()
-    return redirect("policy:preview", version=version)
+    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), navigation.previous(request)))
 
 
 @require_GET

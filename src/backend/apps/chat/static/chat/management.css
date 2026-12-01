@@ -1,0 +1,63 @@
+.policy-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--desk-line); }
+.policy-heading h1, .policy-preview h2, .policy-versions li { min-width: 0; overflow-wrap: anywhere; }
+.policy-back svg { transform: rotate(180deg); }
+.policy-body { grid-template-columns: minmax(0, 1fr); }
+.policy-body > h2 { margin: 8px 0 0; font-size: 17px; }
+.policy-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: 12px 16px; }
+.policy-fields > div, .policy-drop-label > span:last-child { display: grid; gap: 6px; }
+.policy-edit { justify-self: start; }
+.policy-versions { list-style: none; margin: 0; }
+.policy-versions li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-block: 9px; font-size: 14px; }
+.policy-versions li + li { border-top: 1px solid var(--desk-line); }
+.policy-versions li > a:first-child { font-weight: 600; }
+.policy-versions li > span { color: var(--desk-muted); }
+.policy-versions li > span:last-child:has(a) { display: flex; flex-wrap: wrap; gap: 6px; }
+.policy-preview small { color: var(--desk-muted); }
+.policy-preview p { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.policy-drop {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 18px; min-width: 0;
+  border: 2px dashed var(--desk-muted); border-radius: 12px; background: var(--desk-soft);
+  color: var(--heading); cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.policy-drop .policy-drop-label { display: flex; align-items: center; gap: 12px; color: inherit; cursor: pointer; }
+.policy-drop-label strong { font-size: 15px; font-weight: 650; line-height: 21px; word-break: keep-all; overflow-wrap: anywhere; }
+.policy-drop small { color: var(--desk-muted); font-size: 12px; font-weight: 400; line-height: 18px; overflow-wrap: anywhere; }
+.policy-drop-icon { display: grid; flex: none; place-items: center; width: 40px; height: 40px; border: 1px solid var(--desk-line); border-radius: 10px; color: var(--primary); background: var(--paper); }
+.policy-drop-icon svg { width: 22px; height: 22px; }
+.policy-drop:hover, .policy-drop:focus-within, .policy-drop[data-drag="ready"] { border-color: var(--primary); background: var(--paper); }
+.policy-drop[data-drag="ready"] .policy-drop-icon { background: var(--primary); color: var(--paper); }
+.policy-drop:focus-within, .policy-drop[data-drag] { outline: 2px solid var(--primary); outline-offset: 3px; }
+.policy-drop[data-drag="over"] { border-style: solid; border-color: var(--primary); background: var(--primary); color: var(--paper); }
+.policy-drop[data-drag="over"] small, .policy-drop[data-drag="over"] [role="status"] { color: inherit; }
+.policy-file-choice { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.settings-form .policy-file-choice input[type="file"] {
+  width: 14em; max-width: 100%; padding: 0; border: 0; border-radius: 6px;
+  color: inherit; background: transparent; font: inherit; font-size: 13px; cursor: pointer;
+}
+.policy-file-choice input::file-selector-button {
+  min-height: 34px; padding-inline: 12px; margin-inline-end: 6px; border: 1px solid var(--desk-line);
+  border-radius: 8px; background: var(--paper); color: var(--heading); font: inherit; font-weight: 600; cursor: pointer;
+}
+.policy-drop [role="status"] { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.policy-drop [role="status"]:empty { display: none; }
+.policy-drop [data-error], .policy-delete-dialog [role="alert"] { color: var(--error); }
+.policy-samples { font-size: 13px; }
+.policy-samples summary { width: fit-content; font-weight: 600; cursor: pointer; }
+.policy-samples > div { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-top: 10px; }
+.policy-samples a { text-decoration: underline; text-underline-offset: 3px; }
+.policy-delete-dialog h2, .policy-delete-dialog blockquote { overflow-wrap: anywhere; }
+.policy-delete-dialog h2 { margin: 0; }
+.policy-delete-dialog p, .policy-delete-dialog blockquote { color: var(--desk-muted); font-size: 14px; line-height: 21px; }
+.policy-delete-dialog blockquote { margin: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--desk-line); white-space: pre-line; }
+
+@media (max-width: 480px) {
+  .policy-fields { grid-template-columns: minmax(0, 1fr); }
+  .policy-drop { padding: 14px; }
+  .policy-drop .policy-drop-label { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .policy-drop-icon { width: 32px; height: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .policy-drop { transition: none; }
+}

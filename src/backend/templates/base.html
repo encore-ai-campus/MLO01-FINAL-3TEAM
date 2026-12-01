@@ -6,7 +6,7 @@
   <title>{% block title %}업무 홈{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'shared/desk.css' %}">
   <link rel="stylesheet" href="{% static 'shared/header.css' %}">
-  {% if actor.can_lookup_policy %}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">
+  {% if actor.can_lookup_policy %}<link rel="stylesheet" href="{% static 'chat/policy.css' %}?v=2">
   <script defer src="{% static 'chat/policy.js' %}"></script>{% endif %}
   {% block styles %}{% endblock %}
   <script defer src="{% static 'shared/legacy.js' %}"></script>

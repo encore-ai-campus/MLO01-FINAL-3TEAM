@@ -1,0 +1,12 @@
+{% extends "preferences/base.html" %}
+{% load static %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/management.css' %}">{% endblock %}
+{% block settings_content %}
+  <header class="policy-heading">
+    <h1 class="settings-personal-title">{% block policy_heading %}사내 규정 관리{% endblock %}</h1>
+    <a class="desk-button policy-back" href="{{ back_url }}"><svg aria-hidden="true"><use href="#desk-right"/></svg>뒤로가기</a>
+  </header>
+  <div class="settings-personal-body settings-personal-account policy-body">
+    {% block policy_content %}{% endblock %}
+  </div>
+{% endblock %}
