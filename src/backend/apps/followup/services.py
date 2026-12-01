@@ -4,6 +4,7 @@ from django.db import connection, transaction
 
 from apps.accounts.repository import company_employee, work_permissions
 from apps.accounts.services import CHAT_HANDLE, current_actor
+from apps.tickets.action_repository import can_conduct
 from config.http import DeskError
 from . import repository
 
@@ -49,6 +50,25 @@ class FollowUpDesk:
         return self.schedule({
             **data, "chat_id": None, "reason": "추적 후속 연락", "assignee_id": self.staff,
         }, reminders=True)
+
+    def register_from_ticket(self, ticket_id, data):
+        if not can_conduct(self.cursor, self.actor):
+            raise DeskError(403, "TICKET_CONDUCT_FORBIDDEN", "티켓 상담 권한이 없습니다.")
+        assignee = data["assignee_id"]
+        if not company_employee(self.cursor, self.company, assignee) or not can_conduct(
+            self.cursor, {"staff_user_id": assignee}
+        ):
+            raise DeskError(404, "STAFF_NOT_FOUND", "선택할 수 있는 담당자를 확인해 주세요.")
+        self.track(ticket_id)
+        if not repository.lock_track(self.cursor, self.company, self.staff, ticket_id):
+            raise DeskError(409, "TRACK_CHANGED", "추적 상태가 변경되었습니다. 다시 등록해 주세요.")
+        existing = repository.pending_tracking_contact(self.cursor, self.company, self.staff, ticket_id)
+        if existing:
+            return existing, False
+        contact = self.schedule({
+            **data, "ticket_id": ticket_id, "chat_id": None, "reason": "추적 후속 연락",
+        }, reminders=True)
+        return contact["contact_id"], True
 
     def schedule(self, data, *, reminders=False):
         if data["chat_id"]:

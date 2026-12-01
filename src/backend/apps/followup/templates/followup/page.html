@@ -18,7 +18,7 @@
   {% if notice %}<p class="follow-notice" role="status">{{ notice }}</p>{% endif %}
   {% if error and action == "untrack" %}<p class="follow-error" role="alert">{{ error }}</p>{% endif %}
   {% if error and action == "complete" and not detail %}<p class="follow-error" role="alert">{{ error }}</p>{% endif %}
-  <div class="follow-grid">
+  <div class="follow-grid{% if detail %} follow-grid-with-detail{% endif %}">
     <div class="follow-list">
       <form class="follow-filter" method="get" action="{% url 'followup:page' %}">
         <input type="hidden" name="tab" value="{{ tab }}">
@@ -36,7 +36,7 @@
           <tbody>
             {% for row in rows %}
               <tr{% if row.id == detail.id %} data-selected{% endif %}>
-                <th scope="row"><a class="follow-row-button" href="{{ row.url }}"{% if row.id == detail.id %} aria-current="true"{% endif %}><small>{{ row.number }}</small><strong>{{ row.title }}</strong></a></th>
+                <th scope="row"><a class="follow-row-button" href="{{ row.url }}#follow-detail"{% if row.id == detail.id %} aria-current="true"{% endif %}><small>{{ row.number }}</small><strong>{{ row.title }}</strong></a></th>
                 {% if tab == "tracked" %}
                   <td><strong>{{ row.assignee|default:"미지정" }}</strong><span class="follow-badge">{{ row.status }}</span></td>
                   <td><strong>{{ row.tracked_at|date:"Y-m-d H:i" }}</strong>{% if row.events %}<small>{{ row.events.0.label }}</small>{% endif %}</td>
@@ -56,8 +56,11 @@
       </div>
     </div>
     {% if detail %}
-      <aside class="follow-detail" aria-labelledby="follow-detail-title">
-        <h2 id="follow-detail-title">{{ tab_name }} 상세</h2>
+      <aside class="follow-detail" id="follow-detail" aria-labelledby="follow-detail-title">
+        <div class="follow-detail-heading">
+          <h2 id="follow-detail-title">{{ tab_name }} 상세</h2>
+          <a class="desk-button" href="{{ close_detail_url }}" aria-label="팔로업 상세 닫기">닫기</a>
+        </div>
         <div class="follow-detail-body">
           <p class="follow-muted">{{ detail.number }}</p>
           <h3>{{ detail.title }}</h3>

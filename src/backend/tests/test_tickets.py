@@ -102,6 +102,60 @@ class TicketTests(unittest.TestCase):
     def setUp(self):
         self.client = Client()
 
+    def test_ticket_detail_registers_followup_and_selects_existing_side_panel(self):
+        self.login()
+        ticket = self.tickets[2]
+        detail = reverse("tickets:detail", args=(ticket,))
+        register = reverse("tickets:register-followup", args=(ticket,))
+        payload = {"assignee_id": self.employees[0],
+                   "scheduled_at": (timezone.now() + timedelta(hours=2)).isoformat()}
+        self.assertNotIn('data-detail-dialog="detail-followup-dialog"', self.client.get(detail).text)
+        self.assertEqual(self.client.post(register, payload).status_code, 403)
+        self.grant_conduct()
+        self.assertContainsHTML(self.client.get(detail), 'data-detail-dialog="detail-followup-dialog"')
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        self.assertEqual(csrf_client.post(register, payload).status_code, 403)
+        headers = {"HTTP_X_CSRFTOKEN": csrf_client.cookies["csrftoken"].value}
+        invalid = csrf_client.post(register, {**payload, "scheduled_at": "bad"}, **headers)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn('id="detail-followup-dialog" data-reopen', invalid.text)
+        foreign = csrf_client.post(register, {**payload, "assignee_id": self.employees[1]}, **headers)
+        self.assertEqual(foreign.status_code, 404)
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash)
+            SELECT company_id,'followup-detail@qa1.test','후속 담당자',password_hash
+            FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
+        """, (self.employees[0],))
+        assignee = str(self.cur.fetchone()[0])
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (assignee,))
+        self.cur.execute("""
+            INSERT INTO staff_permission SELECT %s,permission_id FROM permission
+            WHERE code IN ('ticket.read','ticket.handle')
+        """, (assignee,))
+        self.addCleanup(self.cur.execute, "DELETE FROM followup_track WHERE ticket_id=%s", (ticket,))
+        self.addCleanup(self.cur.execute, "DELETE FROM followup_contact WHERE ticket_id=%s", (ticket,))
+        payload["assignee_id"] = assignee
+        registered = csrf_client.post(register, payload, **headers)
+        self.assertEqual(registered.status_code, 302, registered.text)
+        self.assertIn("/follow-up/?tab=scheduled&selected=", registered["Location"])
+        repeated = csrf_client.post(register, payload, **headers)
+        self.assertEqual(repeated.status_code, 302)
+        self.assertEqual(repeated["Location"], registered["Location"].replace("notice=registered", "notice=existing"))
+        selected = csrf_client.get(registered["Location"])
+        for value in ("연락 예정 상세", 'data-selected', "후속 담당자", f'href="{detail}"', "follow-grid-with-detail"):
+            self.assertContainsHTML(selected, value)
+        listing = csrf_client.get(reverse("followup:page"), {"tab": "scheduled"})
+        self.assertContainsHTML(listing, "#follow-detail")
+        self.assertNotIn('id="follow-detail"', listing.text)
+        self.assertEqual(csrf_client.get(reverse("followup:page"), {
+            "tab": "scheduled", "selected": str(uuid4()),
+        }).context["detail"], None)
+        self.cur.execute("SELECT count(*), min(assignee_id::text) FROM followup_contact WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cur.fetchone(), (1, assignee))
+        self.cur.execute("SELECT assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertIsNone(self.cur.fetchone()[0])
+
     def test_followup_tracking_notifications_and_contact_completion(self):
         base = "/api/follow-up"
         tracked = self.tickets[0]
