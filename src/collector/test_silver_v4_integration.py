@@ -247,6 +247,12 @@ def check_pipeline(migrated):
                                   (event["event_id"], "voc.raw." + event["channel"]))
                 return [row["reason"] for row in rows]
 
+            def delivery_counts(event, topic):
+                return cn.execute("""
+                    SELECT count(*) AS total, count(*) FILTER (WHERE duplicate) AS duplicates
+                    FROM voc.event_delivery WHERE event_id=%s AND topic=%s
+                """, (event["event_id"], topic)).fetchone()
+
             def compare_storage(event, record):
                 row = wait_for("Silver row " + event["source_message_id"], lambda: silver(event))
                 columns = {"company_id": "source_company_id", "channel": "source_channel_type",
@@ -312,6 +318,8 @@ def check_pipeline(migrated):
 
             wait_worker_offsets("voc.raw.discord", "voc.raw.gmail")
             assert raw_reviews(child) == [] and raw_reviews(first) == []
+            assert delivery_counts(child, "voc.raw.discord") == {"total": 2, "duplicates": 1}
+            assert delivery_counts(first, "voc.raw.gmail") == {"total": 2, "duplicates": 1}
             edited_discord = {**child, "origin": "discord_history", "raw": {**child["raw"]["d"], "content": "수정본"}}
             edited_gmail = gmail_event(first["source_message_id"], first["raw"]["labelIds"])
             edited_gmail["raw"]["payload"]["body"]["data"] = base64.urlsafe_b64encode("수정본".encode()).decode()
@@ -336,6 +344,7 @@ def check_pipeline(migrated):
             send(kafka, STANDARD, first["event_id"], {**original, "body_text": "동일 버전 본문 변경"})
             wait_for("same-version body conflict review", lambda: reviews(first) - previous_reviews)
             assert compare_storage(first, original) == timestamp
+            assert delivery_counts(first, STANDARD) == {"total": 2, "duplicates": 1}
 
             submit(parent)
             wait_for("late Discord parent", lambda: silver(child)["source_conversation_id"] == "101")

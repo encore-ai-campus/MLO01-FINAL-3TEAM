@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).with_name("grafana") / "dashboards"
-PAGES = {"pipeline": "파이프라인", "inference": "AI 추론", "deployment": "카나리 배포", "model-guard": "모델 운영 기록"}
+PAGES = {"pipeline": "파이프라인", "inference": "AI 추론", "deployment": "카나리 배포",
+         "model-guard": "모델 운영 기록", "data-quality": "데이터 품질"}
 STEPS = {
     "capture": "수집",
     "bronze": "원문 저장",
@@ -479,6 +480,29 @@ WHERE {SCOPE} AND {period('i.started_at')} ORDER BY i.started_at DESC LIMIT 200"
 ]
 
 
+QUALITY = [
+    panel(1, "수신 이벤트의 현재 처리 상태", 0, 0, 24, 5, f"""
+SELECT count(*) AS "Bronze 고유 유입",
+       count(*) FILTER (WHERE status='stored') AS "Silver 저장 완료",
+       count(*) FILTER (WHERE status='review') AS "검토 필요",
+       count(*) FILTER (WHERE status='pending') AS "처리 중"
+FROM voc_monitor.data_quality WHERE {period('received_at')}
+""", kind="stat", description="조회 기간에 수신된 고유 이벤트를 기준으로 현재 저장 및 검토 상태를 집계합니다."),
+    panel(2, "채널별 처리 현황", 0, 5, 12, 7, f"""
+SELECT source_channel_type AS "채널", count(*) AS "Bronze 고유 유입",
+       count(*) FILTER (WHERE status='stored') AS "Silver 저장 완료",
+       count(*) FILTER (WHERE status='review') AS "검토 필요",
+       count(*) FILTER (WHERE status='pending') AS "처리 중"
+FROM voc_monitor.data_quality WHERE {period('received_at')} GROUP BY source_channel_type
+"""),
+    panel(3, "정제 검토 사유", 12, 5, 12, 7, f"""
+SELECT reason AS "검토 사유", count(*) AS "이벤트 수"
+FROM voc_monitor.data_quality WHERE status='review' AND {period('received_at')}
+GROUP BY reason ORDER BY count(*) DESC, reason
+"""),
+]
+
+
 if __name__ == "__main__":
     payloads = [
         dashboard("pipeline", PIPELINES),
@@ -486,6 +510,7 @@ if __name__ == "__main__":
         dashboard("inference", INFERENCE),
         dashboard("deployment", DEPLOYMENT),
         dashboard("model-guard", GUARD, template=GUARD_VARIABLES, time={"from": "now-24h", "to": "now"}),
+        dashboard("data-quality", QUALITY),
     ]
     for document in payloads:
         (ROOT / (document["uid"].removeprefix("voc-") + ".json")).write_text(

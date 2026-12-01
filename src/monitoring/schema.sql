@@ -57,6 +57,29 @@ SELECT standardized_at
 FROM voc.silver_message
 WHERE schema_version=4 AND message_kind='customer_inquiry';
 
+CREATE OR REPLACE VIEW voc_monitor.data_quality AS
+SELECT b.received_at, b.source_channel_type,
+       CASE WHEN s.event_id IS NOT NULL THEN 'stored'
+            WHEN review.reason IS NOT NULL THEN 'review' ELSE 'pending' END AS status,
+       CASE WHEN s.event_id IS NULL THEN review.reason END AS reason
+FROM voc.bronze_message b
+LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
+LEFT JOIN LATERAL (
+    SELECT CASE r.reason
+               WHEN 'empty text body' THEN '본문 없음'
+               WHEN 'source ID mismatch' THEN '원천 ID 불일치'
+               WHEN 'invalid source format' THEN '원천 형식 오류'
+               WHEN 'invalid MIME text' THEN '메일 본문 형식 오류'
+               WHEN 'Discord scope mismatch' THEN 'Discord 채널 범위 불일치'
+               WHEN 'invalid timestamp' THEN '시각 형식 오류'
+               ELSE '입력 검토 필요'
+           END AS reason
+    FROM voc.review_event r
+    WHERE r.event_id=b.event_id::text AND r.schema_version=4
+      AND r.topic IN ('voc.standardize.review.v4','voc.standardized.v4')
+    ORDER BY r.recorded_at DESC, r.topic, r.partition_id, r.kafka_offset LIMIT 1
+) review ON s.event_id IS NULL;
+
 CREATE OR REPLACE VIEW voc_monitor.diagnostics AS
 SELECT 'capture'::text AS stage,b.received_at AS observed_at,'원문에 기록된 수집 시각'::text AS activity,
        b.event_id::text AS event_id,NULL::text AS topic,NULL::integer AS partition_id,

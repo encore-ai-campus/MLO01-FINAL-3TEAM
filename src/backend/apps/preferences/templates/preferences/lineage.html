@@ -5,6 +5,7 @@
   {{ block.super }}
   <link rel="stylesheet" href="{% static 'preferences/lineage.css' %}">
 {% endblock %}
+{% block settings_page_class %} settings-page-wide{% endblock %}
 {% block settings_content %}
 <div class="lineage-page">
 <header class="settings-header">
@@ -15,6 +16,7 @@
   <a class="desk-button" href="?view=flow&amp;company={{ company|urlencode }}"{% if view == "flow" %} aria-current="page"{% endif %}>데이터 흐름</a>
   <a class="desk-button" href="?view=event&amp;company={{ company|urlencode }}"{% if view == "event" %} aria-current="page"{% endif %}>이벤트 추적</a>
   <a class="desk-button" href="?view=model&amp;company={{ company|urlencode }}"{% if view == "model" %} aria-current="page"{% endif %}>모델 학습 이력</a>
+  {% if quality_url %}<a class="desk-button" href="{{ quality_url }}">Grafana 데이터 품질</a>{% endif %}
 </nav>
 {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
 {% if view == "event" or view == "model" and form.company %}
