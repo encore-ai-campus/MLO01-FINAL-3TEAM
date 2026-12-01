@@ -2,7 +2,7 @@
 {% load static %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/settings.css' %}">
+  <link rel="stylesheet" href="{% static 'preferences/settings.css' %}?v=2">
 {% endblock %}
 {% block content %}
   <section class="settings-page{% block settings_page_class %}{% endblock %}">
