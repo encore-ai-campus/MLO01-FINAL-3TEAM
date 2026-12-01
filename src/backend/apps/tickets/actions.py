@@ -19,8 +19,12 @@ def require_conduct(actor, cursor):
     require_work_permission(cursor, actor, TICKET_HANDLE)
 
 
+def can_act_on_ticket(actor, ticket):
+    return actor.get("is_super_admin") or ticket["assignee_id"] == actor["staff_user_id"]
+
+
 def require_assignee(actor, ticket):
-    if ticket["assignee_id"] != actor["staff_user_id"]:
+    if not can_act_on_ticket(actor, ticket):
         raise DeskError(403, "TICKET_ASSIGNEE_REQUIRED", "현재 담당 상담사만 이 작업을 할 수 있습니다.")
 
 
@@ -194,8 +198,7 @@ def request_staff_review(token, ticket_id, recipient, memo, attachment, *, files
 def received_requests(token, kind=None):
     with read_snapshot() as cursor:
         actor = current_actor(token, cursor)
-        if not actor.get("is_super_admin"):
-            require_conduct(actor, cursor)
+        require_conduct(actor, cursor)
         return repo.inbox(cursor, actor, kind)
 
 

@@ -21,7 +21,7 @@
               <option value="">미배정</option>
               {% for team in teams %}<option value="{{ team.team_id }}"{% if team.team_id == category.team_id %} selected{% endif %}>{{ team.name }}</option>{% endfor %}
             </select>
-            <button class="desk-button" type="submit"{% if actor.is_super_admin %} disabled{% endif %}>저장</button>
+            <button class="desk-button" type="submit">저장</button>
           </form>
         </td>
       </tr>

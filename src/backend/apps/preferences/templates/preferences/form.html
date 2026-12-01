@@ -10,7 +10,7 @@
     {% if batch_sizes %}
       <datalist id="assignment-batch-sizes">{% for size in batch_sizes %}<option value="{{ size }}">{% endfor %}</datalist>
     {% endif %}
-    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit"{% if read_only %} disabled{% endif %}>저장</button></div>
+    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit">저장</button></div>
   </form>
   {% if can_delete %}
     <form method="post" class="settings-actions">

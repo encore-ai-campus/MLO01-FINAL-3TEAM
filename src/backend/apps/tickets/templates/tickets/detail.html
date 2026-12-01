@@ -97,7 +97,7 @@
                     </form>
                   {% endif %}
                 {% elif can_conduct and ticket.inquiry_state != 'linked' and ticket.status != '해결' and not delivery_uncertain and assignment_recipients %}
-                  {% if is_assignee or actor.is_company_admin %}
+                  {% if can_act_on_ticket or actor.is_company_admin %}
                     <form class="detail-assignment" method="post" action="{% url 'tickets:assign' ticket.ticket_id %}{% querystring %}">
                       {% csrf_token %}
                       <label class="detail-assignment-search">담당자 검색
@@ -115,11 +115,11 @@
                 {% else %}{{ ticket.assignee_name|default:'—' }}{% endif %}</dd>
             <dt>담당 팀</dt><dd>{{ ticket.team_name|default:'—' }}</dd>
           </dl>
-          {% if can_conduct and is_assignee and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
+          {% if can_conduct and can_act_on_ticket and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
             <a class="desk-button detail-analysis-button" href="{% url 'assignment:ticket-category' ticket.ticket_id %}{% querystring %}">분석·배정 수정</a>
           {% endif %}
           {% if can_conduct and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}{% include "tickets/includes/collaboration.html" %}{% endif %}
-          {% if manual_completion_available and can_conduct and is_assignee and ticket.status != '답변완료' and ticket.status != '해결' %}
+          {% if manual_completion_available and can_conduct and can_act_on_ticket and ticket.status != '답변완료' and ticket.status != '해결' %}
             <form class="detail-complete-form" method="post" action="{% url 'tickets:complete' ticket.ticket_id %}{% querystring %}">
               {% csrf_token %}<button class="desk-button detail-complete-button" type="submit">처리 완료</button>
             </form>

@@ -24,7 +24,7 @@
   <dialog id="detail-transfer-dialog" aria-labelledby="detail-transfer-title">
     <div class="detail-dialog-heading"><h2 id="detail-transfer-title">이관하기</h2>
       <button type="button" class="desk-button" data-close-dialog>닫기</button></div>
-    {% if not is_assignee %}
+    {% if not can_act_on_ticket %}
       <p>현재 담당 상담사만 이관을 요청할 수 있습니다.</p>
     {% elif delivery_uncertain %}<p>기존 답변의 발송 결과를 확인한 뒤 이관할 수 있습니다.</p>
     {% elif transfer_recipients %}

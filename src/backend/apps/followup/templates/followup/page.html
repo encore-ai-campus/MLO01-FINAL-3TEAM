@@ -11,7 +11,7 @@
         <a class="desk-button{% if tab == key %} desk-button-solid{% endif %}" href="{{ url }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
     </nav>
-    {% if tab == "tracked" and not actor.is_super_admin %}
+    {% if tab == "tracked" %}
       <button class="desk-button desk-button-solid" type="button" data-follow-dialog="follow-register">추적 등록</button>
     {% endif %}
   </div>
@@ -75,14 +75,13 @@
                 {% endfor %}
               </ol>
             {% else %}<p class="follow-muted">추적을 시작한 뒤 변경된 내용이 없습니다.</p>{% endif %}
-            {% if not actor.is_super_admin %}
+
             <form class="follow-actions" method="post" action="{{ detail.url }}">
               {% csrf_token %}
               <input type="hidden" name="action" value="untrack">
               <input type="hidden" name="ticket_id" value="{{ detail.id }}">
               <button class="desk-button" type="submit">추적 해제</button>
             </form>
-            {% endif %}
           {% else %}
             {% if tab == "scheduled" %}{% include "followup/schedule_badge.html" with row=detail %}{% endif %}
             <dl>
@@ -94,7 +93,7 @@
                 <dt>처리자</dt><dd>{{ detail.completed_by }}</dd>
               {% endif %}
             </dl>
-            {% if tab == "scheduled" and not actor.is_super_admin %}
+            {% if tab == "scheduled" %}
               <button class="desk-button desk-button-solid" type="button" data-follow-dialog="follow-complete">연락 완료 처리</button>
             {% elif tab == "completed" %}<h4>연락 결과</h4><p class="follow-result">{{ detail.result }}</p>{% endif %}
           {% endif %}
@@ -104,7 +103,7 @@
     {% endif %}
   </div>
 </section>
-{% if tab == "tracked" and not actor.is_super_admin %}
+{% if tab == "tracked" %}
   <dialog class="follow-dialog" id="follow-register" aria-labelledby="follow-register-title"{% if error and action == "register" %} data-reopen{% endif %}>
     <form method="post">
       {% csrf_token %}
@@ -127,7 +126,7 @@
       </div>
     </form>
   </dialog>
-{% elif tab == "scheduled" and detail and not actor.is_super_admin %}
+{% elif tab == "scheduled" and detail %}
   <dialog class="follow-dialog" id="follow-complete" aria-labelledby="follow-complete-title"{% if error and action == "complete" %} data-reopen{% endif %}>
     <form method="post" action="{{ detail.url }}">
       {% csrf_token %}

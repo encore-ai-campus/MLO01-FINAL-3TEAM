@@ -3,7 +3,7 @@ ENGINEER_ADMIN = "engineer_admin"
 ENGINEER = "engineer"
 VOC_ADMIN = "admin"
 AGENT = "agent"
-ENGINEERING_ROLES = (ENGINEER_ADMIN, ENGINEER)
+ENGINEERING_ROLES = (ENGINEER_ADMIN, ENGINEER, SUPER_ADMIN)
 VOC_STAFF_ROLES = (AGENT, "leader", "team_lead", "counselor")
 VOC_ROLES = (VOC_ADMIN, *VOC_STAFF_ROLES)
 ACCOUNT_ROLES = {
@@ -25,9 +25,6 @@ def is_voc_role(role):
 def can_engineer(role):
     return role in ENGINEERING_ROLES
 
-
-def can_view_engineering(role):
-    return role == SUPER_ADMIN or can_engineer(role)
 
 
 def may_delete_account(actor_role, target_role):
