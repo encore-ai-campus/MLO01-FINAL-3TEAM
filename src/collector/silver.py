@@ -96,10 +96,12 @@ def current_kind(source, record):
         context = source["context"]
         if context.get("is_thread") is True and context.get("form_root") == record["source_message_id"]:
             requester = context.get("form_requester")
+            title = context.get("form_title")
             if (author.get("bot") is not True or not isinstance(requester, str)
                     or not re.fullmatch(r"[0-9]{1,20}", requester)
                     or not re.fullmatch(r"[0-9]{1,20}", str(context.get("form_parent", "")))
-                    or not isinstance(context.get("form_category_id"), str)):
+                    or not (isinstance(context.get("form_category_id"), str)
+                            or isinstance(title, str) and title.strip())):
                 raise SilverError("invalid Discord form source")
             record["sender_ref"] = requester
             record["sender_display_name"] = context.get("form_requester_name")

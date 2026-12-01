@@ -3,7 +3,6 @@ import json
 import os
 import time
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import Path
 
 import discord
@@ -11,7 +10,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 
 from infra.channel_probe.providers import gmail_get
-from .discord_forms import DiscordForms, form_categories, team_categories
+from .discord_forms import DiscordForms, form_categories
 from .events import (
     COMPANY, DISCORD_CHANNEL, GMAIL_LABEL, ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD,
     make_event, status,
@@ -123,12 +122,8 @@ async def run_discord():
                     history_task.add_done_callback(history_done)
                 else:
                     native_team = team_channel and os.getenv("DISCORD_FORM_BRIDGE") != "1"
-                    if native_team:
-                        load_categories = partial(team_categories, ROOT)
-                    else:
-                        configured = form_categories(os.getenv("DISCORD_FORM_CATEGORIES", ""))
-                        load_categories = partial(list, configured)
-                    forms = DiscordForms(client, store, channel_id, load_categories,
+                    categories = () if native_team else form_categories(os.getenv("DISCORD_FORM_CATEGORIES", ""))
+                    forms = DiscordForms(client, store, channel_id, categories,
                                          command_name="문의하기" if native_team else "문의접수")
                     form_task = asyncio.create_task(run_forms())
                     form_task.add_done_callback(history_done)

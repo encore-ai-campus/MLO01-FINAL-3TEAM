@@ -112,6 +112,10 @@ public class NormalizeMessageTest {
         field(accepted(event), "message_kind", "customer_inquiry");
         context.remove("form_category_id");
         field(accepted(event), "message_kind", "other");
+        context.put("form_parent", "11").put("form_title", "문의 제목");
+        field(accepted(event), "message_kind", "customer_inquiry");
+        context.remove("form_requester");
+        field(accepted(event), "message_kind", "other");
     }
 
     private static void gmail() throws Exception {

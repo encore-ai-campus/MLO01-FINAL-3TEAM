@@ -14,12 +14,6 @@ DISCORD_CHANNEL = os.environ.get("DISCORD_CHANNEL_ID", "")
 GMAIL_LABEL = os.environ.get("GMAIL_LABEL", "VOC")
 TEAM_DISCORD_GUILD = "1567812692176019546"
 TEAM_DISCORD_CHANNEL = "1574583810085879871"
-TEAM_FORM_CATEGORIES = ("배송", "결제")
-
-
-def team_category_file(root, company):
-    tenant = hashlib.sha256(company.encode()).hexdigest()
-    return root / "form-categories" / f"{TEAM_DISCORD_CHANNEL}-{tenant}.json"
 
 
 def now():

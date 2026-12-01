@@ -149,7 +149,11 @@ public class NormalizeMessage extends ScalarFunction {
         boolean automated = author.path("bot").asBoolean() || author.path("system").asBoolean()
             || !text(message, "webhook_id").isBlank() || (type != 0 && type != 19);
         boolean formStarter = thread && id.equals(context.path("form_root").textValue())
-            && context.path("form_requester").isTextual() && context.path("form_category_id").isTextual()
+            && context.path("form_requester").isTextual()
+            && (context.path("form_category_id").isTextual()
+                || (text(context, "form_parent").matches("[0-9]{1,20}")
+                    && text(context, "form_requester").matches("[0-9]{1,20}")
+                    && !text(context, "form_title").isBlank()))
             && author.path("bot").asBoolean(false);
         out.put("message_kind", automated && !formStarter ? "other" : verifiedKind);
         out.putNull("title");

@@ -53,7 +53,7 @@ FROM pending p WHERE t.ticket_id=p.ticket_id AND t.status='미처리' AND t.reco
 CREATE OR REPLACE FUNCTION voc.mark_inquiry_intake() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     -- Each team form submission explicitly opens a separate inquiry, even for a returning sender.
-    IF NEW.is_category_manual AND EXISTS (
+    IF EXISTS (
         SELECT FROM voc.bronze_message b WHERE b.event_id=NEW.source_event_id AND b.source_channel_type='discord'
           AND voc.is_team_discord_room(b.source_connection_id,voc.source_intake_room(b.context_json->>'channel_id',b.context_json))
           AND b.context_json->>'form_root'=b.source_message_id

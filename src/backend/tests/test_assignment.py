@@ -141,12 +141,15 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'discord',%s,%s,%s,%s,now())",
                             (self.tenant, self.guild, self.parent, self.company, channel))
 
-    def discord_message(self, message, room, *, root=None, category=None):
+    def discord_message(self, message, room, *, root=None, category=None, include_category=True):
         event = str(uuid4())
         context = {"channel_id": room, "is_thread": bool(root)}
         if root:
-            context.update(form_parent=self.parent, form_root=root, form_requester="42", form_title="배송 문의",
-                           form_category_id=category or self.categories[0])
+            context.update(form_parent=self.parent, form_root=root, form_requester="42")
+            if root == message:
+                context["form_title"] = "문의 제목"
+            if include_category:
+                context["form_category_id"] = category or self.categories[0]
         self.cursor.execute("""
             INSERT INTO voc.bronze_message VALUES (%s,%s,'discord',%s,%s,'discord_gateway',now(),%s,'{}')
         """, (event, self.tenant, self.guild, message, Json(context)))
@@ -197,12 +200,44 @@ class AssignmentTests(unittest.TestCase):
                                        WHERE ticket_id=%s AND code='assigned'""", ticket), 1)
         self.assertFalse(assign_form_tickets(self.company))
 
-    def test_web_reply_to_discord_form_and_customer_followup(self):
+    def test_uncategorized_forms_get_classified_and_replies_stay_with_their_thread(self):
         self.enable_discord()
-        root = self.discord_message("700", "70", root="700")
+        reply = self.discord_message("201", "20", root="200", include_category=False)
+        first = self.discord_message("200", "20", root="200", include_category=False)
+        second = self.discord_message("300", "30", root="300", include_category=False)
+        for event in (first, second):
+            self.cursor.execute("""SELECT title,category_id,is_category_manual,category_status,inquiry_state
+                                   FROM ticket WHERE source_event_id=%s""", (event,))
+            self.assertEqual(self.cursor.fetchone(), ("문의 제목", None, False, "pending", "standalone"))
+            self.assertEqual(self.insert("""SELECT array_agg(analysis_kind ORDER BY analysis_kind)
+                                            FROM voc.ticket_analysis_outbox WHERE event_id=%s""", event),
+                             ["category", "sentiment"])
+        self.cursor.execute("SELECT voc.project_ticket(%s)", (reply,))
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_message m JOIN ticket t USING(ticket_id)
+                                        WHERE t.source_event_id=%s AND m.source_event_id=%s""", first, reply), 1)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 2)
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.result(first, self.categories[0])
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", first), self.staff[1])
+
+    def test_web_reply_to_discord_form_and_customer_followup(self):
+        self.check_web_reply_round_trip(include_category=True)
+
+    def test_web_reply_after_automatic_form_classification(self):
+        self.check_web_reply_round_trip(include_category=False)
+
+    def check_web_reply_round_trip(self, *, include_category):
+        self.enable_discord()
+        root = self.discord_message("700", "70", root="700", include_category=include_category)
         ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
-        self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
-        self.discord_message("701", "70", root="700")
+        if include_category:
+            self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        else:
+            self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[1],))
+            self.result(root, self.categories[0])
+            self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+        self.discord_message("701", "70", root="700", include_category=include_category)
         endpoint = reverse("tickets:messages", args=[ticket])
         data = {"message_type": "reply", "body": "배송 상태를 확인했습니다.", "request_key": str(uuid4())}
         with TemporaryDirectory() as folder:
@@ -234,7 +269,7 @@ class AssignmentTests(unittest.TestCase):
             WHERE t.ticket_id=%s AND m.request_key=%s
         """, (ticket, data["request_key"]))
         self.assertEqual(self.cursor.fetchone(), ("sent", "702", "답변완료"))
-        followup = self.discord_message("703", "70", root="700")
+        followup = self.discord_message("703", "70", root="700", include_category=include_category)
         self.assertEqual(self.insert("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", followup), ticket)
         self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "미처리")
 

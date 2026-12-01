@@ -126,7 +126,7 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
             "review_reason": review_reason, "body_version": body_version, "preprocess_version": preprocess_version,
         })
         if can_assign and new_team is not None:
-            refill_team(cursor, company_id, new_team)
+            refill_team(cursor, company_id, None if ticket["team_form"] else new_team)
         outcome = "review_required" if review_reason else "applied"
         return assignment_result(repo.read_ticket(cursor, company_id, ticket_id), outcome)
 
