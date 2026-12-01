@@ -6,6 +6,7 @@ ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS previous_ticket_id uuid REFER
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_by uuid REFERENCES public.staff_user;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_at timestamptz;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_late boolean NOT NULL DEFAULT false;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS recontact_pending_at timestamptz;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS reply_source_event_id uuid REFERENCES voc.bronze_message;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS linked_ticket_id uuid REFERENCES public.ticket;
 CREATE INDEX IF NOT EXISTS ticket_link_reference ON public.ticket_message(linked_ticket_id)
@@ -17,6 +18,38 @@ CREATE OR REPLACE VIEW public.visible_ticket AS
 SELECT t.* FROM public.ticket t LEFT JOIN voc.silver_message s
     ON s.event_id=t.source_event_id AND s.schema_version=4
 WHERE s.message_kind='customer_inquiry' OR t.csv_import_kind IS NOT NULL;
+
+-- Recover pending recontacts from moved inquiries and successful manual merges.
+WITH link_events AS (
+    SELECT m.ticket_id, source.inquiry_decided_at AS linked_at
+    FROM public.ticket_message m
+    JOIN public.ticket source ON source.source_event_id=m.source_event_id
+        AND source.inquiry_state='linked' AND source.inquiry_target_id=m.ticket_id
+    WHERE m.sender_type='customer' AND m.message_type='inquiry'
+    UNION ALL
+    SELECT memo.ticket_id, source.inquiry_decided_at
+    FROM public.ticket_message memo
+    JOIN public.ticket source ON source.ticket_id=memo.linked_ticket_id
+        AND source.inquiry_state='linked' AND source.inquiry_target_id=memo.ticket_id
+    WHERE memo.message_type='memo' AND EXISTS (
+        SELECT FROM public.ticket_message reply WHERE reply.ticket_id=memo.ticket_id
+          AND reply.message_type='reply' AND reply.delivery_status='sent'
+          AND reply.linked_ticket_id IS NULL AND reply.sent_at < source.inquiry_decided_at
+    )
+), pending AS (
+    SELECT e.ticket_id, max(e.linked_at) AS linked_at
+    FROM link_events e JOIN public.ticket target ON target.ticket_id=e.ticket_id
+    WHERE target.status='미처리' AND target.recontact_pending_at IS NULL
+      AND target.inquiry_state IS DISTINCT FROM 'linked' AND e.linked_at IS NOT NULL
+      AND NOT EXISTS (
+          SELECT FROM public.ticket_message reply WHERE reply.ticket_id=target.ticket_id
+            AND reply.message_type='reply' AND reply.delivery_status='sent'
+            AND reply.linked_ticket_id IS NULL AND reply.sent_at >= e.linked_at
+      )
+    GROUP BY e.ticket_id
+)
+UPDATE public.ticket t SET recontact_pending_at=p.linked_at
+FROM pending p WHERE t.ticket_id=p.ticket_id AND t.status='미처리' AND t.recontact_pending_at IS NULL;
 
 CREATE OR REPLACE FUNCTION voc.mark_inquiry_intake() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -97,7 +130,8 @@ BEGIN
     UPDATE public.ticket_message SET ticket_id=target
     WHERE ticket_id=intake AND source_event_id=source.source_event_id AND sender_type='customer';
     IF NOT FOUND THEN RETURN false; END IF;
-    UPDATE public.ticket SET status='미처리',updated_at=clock_timestamp() WHERE ticket_id=target;
+    UPDATE public.ticket SET status='미처리',recontact_pending_at=clock_timestamp(),
+        updated_at=clock_timestamp() WHERE ticket_id=target;
     UPDATE public.ticket SET inquiry_state='linked',inquiry_target_id=target,
         inquiry_decided_by=decided_by,inquiry_decided_at=clock_timestamp(),updated_at=clock_timestamp()
     WHERE ticket_id=intake;

@@ -156,6 +156,7 @@ def merge_into(token, destination_id, source_id):
             """, (destination_id, actor["staff_user_id"], source_id))
             cursor.execute("""
                 UPDATE ticket SET status='미처리',
+                  recontact_pending_at=CASE WHEN status='답변완료' THEN clock_timestamp() ELSE recontact_pending_at END,
                   inquiry_state=CASE WHEN inquiry_state IN ('classifying','review') THEN 'standalone' ELSE inquiry_state END,
                   updated_at=clock_timestamp()
                 WHERE ticket_id=%s
