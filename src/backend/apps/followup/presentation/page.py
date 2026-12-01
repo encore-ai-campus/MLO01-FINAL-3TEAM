@@ -38,7 +38,7 @@ def page_url(tab, *, selected="", query="", notice=""):
 def save(desk, action, data):
     if action == "register":
         desk.track_and_schedule(data)
-        return page_url("tracked", selected=data["ticket_id"], notice="registered")
+        return page_url("tracked", notice="registered")
     if action == "untrack":
         desk.untrack(data["ticket_id"])
         return page_url("tracked", notice="removed")

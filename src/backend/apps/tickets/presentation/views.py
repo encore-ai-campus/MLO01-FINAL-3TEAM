@@ -92,9 +92,8 @@ def register_followup(request, ticket_id):
             if not form.is_valid():
                 error = next(iter(form.errors.values()))[0]
             else:
-                contact_id, created = desk.register_from_ticket(ticket_id, form.cleaned_data)
-                return redirect(page_url("scheduled", selected=contact_id,
-                                         notice="registered" if created else "existing"))
+                _, created = desk.register_from_ticket(ticket_id, form.cleaned_data)
+                return redirect(page_url("tracked", notice="registered" if created else "existing"))
     except DeskError as exc:
         if exc.code not in ("STAFF_NOT_FOUND", "TRACK_CHANGED"):
             raise

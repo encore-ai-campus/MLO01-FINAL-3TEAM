@@ -196,6 +196,33 @@
   justify-content: space-between;
 }
 
+#detail-followup-dialog form {
+  gap: 14px;
+  margin-top: 16px;
+}
+
+#detail-followup-dialog label {
+  gap: 6px;
+  font-weight: 600;
+}
+
+#detail-followup-dialog :is(select, input[type="datetime-local"]) {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--desk-line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--heading);
+  font: inherit;
+  font-weight: 400;
+}
+
+#detail-followup-dialog button[type="submit"] {
+  justify-self: end;
+}
+
 .detail-compose-tools {
   flex-wrap: wrap;
   font-size: 12px;

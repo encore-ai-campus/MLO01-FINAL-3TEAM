@@ -102,7 +102,7 @@ class TicketTests(unittest.TestCase):
     def setUp(self):
         self.client = Client()
 
-    def test_ticket_detail_registers_followup_and_selects_existing_side_panel(self):
+    def test_ticket_detail_registers_followup_and_opens_panel_on_row_selection(self):
         self.login()
         ticket = self.tickets[2]
         detail = reverse("tickets:detail", args=(ticket,))
@@ -138,16 +138,22 @@ class TicketTests(unittest.TestCase):
         payload["assignee_id"] = assignee
         registered = csrf_client.post(register, payload, **headers)
         self.assertEqual(registered.status_code, 302, registered.text)
-        self.assertIn("/follow-up/?tab=scheduled&selected=", registered["Location"])
+        self.assertEqual(registered["Location"], "/follow-up/?tab=tracked&notice=registered")
         repeated = csrf_client.post(register, payload, **headers)
         self.assertEqual(repeated.status_code, 302)
         self.assertEqual(repeated["Location"], registered["Location"].replace("notice=registered", "notice=existing"))
-        selected = csrf_client.get(registered["Location"])
-        for value in ("연락 예정 상세", 'data-selected', "후속 담당자", f'href="{detail}"', "follow-grid-with-detail"):
-            self.assertContainsHTML(selected, value)
-        listing = csrf_client.get(reverse("followup:page"), {"tab": "scheduled"})
-        self.assertContainsHTML(listing, "#follow-detail")
+        listing = csrf_client.get(registered["Location"])
+        row_url = f"/follow-up/?tab=tracked&selected={ticket}"
+        self.assertContainsHTML(listing, f'href="{row_url.replace("&", "&amp;")}#follow-detail"')
         self.assertNotIn('id="follow-detail"', listing.text)
+        self.assertNotIn("follow-page-with-drawer", listing.text)
+        selected = csrf_client.get(row_url)
+        for value in ("추적 티켓 상세", 'data-selected', f'href="{detail}"', "follow-page-with-drawer"):
+            self.assertContainsHTML(selected, value)
+        closed = csrf_client.get(selected.context["close_detail_url"])
+        self.assertNotIn('id="follow-detail"', closed.text)
+        self.assertContainsHTML(closed, "#follow-detail")
+        self.assertContainsHTML(csrf_client.get(reverse("followup:page"), {"tab": "scheduled"}), "후속 담당자")
         self.assertEqual(csrf_client.get(reverse("followup:page"), {
             "tab": "scheduled", "selected": str(uuid4()),
         }).context["detail"], None)
@@ -361,7 +367,9 @@ class TicketTests(unittest.TestCase):
         register["scheduled_at"] = timezone.localtime(timezone.now() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
         tracked = csrf_client.post(page, register, follow=True, **headers)
         self.assertContainsHTML(tracked, "추적을 등록했습니다.")
-        self.assertContainsHTML(tracked, f'href="{reverse("tickets:detail", args=[ticket])}"')
+        self.assertNotIn('id="follow-detail"', tracked.text)
+        selected = csrf_client.get(page, {"selected": ticket})
+        self.assertContainsHTML(selected, f'href="{reverse("tickets:detail", args=[ticket])}"')
         self.assertContainsHTML(csrf_client.get(page, {"q": "no-matching-ticket"}), "조회 결과 0건")
         self.assertContainsHTML(csrf_client.get(page, {"tab": "scheduled"}), "추적 후속 연락")
         contacts = csrf_client.get(reverse("followup:page-data")).json()["contacts"]
