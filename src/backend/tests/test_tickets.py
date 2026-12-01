@@ -324,7 +324,7 @@ class TicketTests(unittest.TestCase):
         self.login()
         self.assertContainsHTML(self.client.get(reverse("tickets:list")), f'href="{page_url}"')
         page = self.client.get(page_url)
-        for value in ('id="follow-title"', 'id="follow-register"', "followup/page.css", "followup/page.js", "shared/ticats-logo.png"):
+        for value in ('id="follow-title"', 'id="follow-register"', "followup/page.css", "followup/page.js", "shared/vip-logo.webp"):
             self.assertContainsHTML(page, value)
         ticket = self.tickets[1]
         register = reverse("followup:track-schedule")

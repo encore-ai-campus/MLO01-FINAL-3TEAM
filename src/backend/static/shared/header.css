@@ -5,7 +5,7 @@
   align-items: center;
 }
 .desk-brand-group { gap: 14px; margin-right: auto; min-width: 0; }
-.desk-brand-group .brand { flex: none; margin: 0; }
+.desk-brand-group .brand { display: flex; align-items: center; flex: none; min-height: 44px; margin: 0; }
 .desk-company {
   border-left: 1px solid var(--desk-line);
   padding: 4px 0 4px 14px;
@@ -95,9 +95,14 @@
 @media (max-width: 630px) {
   .desk-bar { gap: 6px; padding-inline: 12px; }
   .desk-brand-group { gap: 8px; }
+  .desk-brand-group .brand { width: clamp(144px, 44vw, 198px); }
   .desk-company { padding-left: 8px; font-size: 13px; }
   .desk-account-name { max-width: 7ch; }
   .desk-alert-panel { position: fixed; right: 12px; top: calc(var(--bar) - 5px); }
   .desk-status-options { position: static; width: auto; box-shadow: none; }
   .desk-menu-row svg { transform: rotate(90deg); }
+}
+
+@media (max-width: 420px) {
+  .desk-account-name { display: none; }
 }
