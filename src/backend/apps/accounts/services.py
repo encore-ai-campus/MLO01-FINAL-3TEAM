@@ -9,6 +9,7 @@ from apps.preferences.navigation import visible_sidebar
 from config.http import DeskError
 from . import repository
 from .repository import DASHBOARD_READ
+from .roles import ACCOUNT_ROLES, ENGINEER, ENGINEER_ADMIN, SUPER_ADMIN, VOC_ADMIN, VOC_ROLES, can_engineer, is_voc_role
 
 logger = logging.getLogger(__name__)
 hasher = PasswordHasher()
@@ -66,7 +67,16 @@ def current_actor(token, cursor=None, *, include_password=False, lock=False):
         else:
             actor = repository.find_staff(cursor, token, include_password=include_password, lock=lock)
         if actor:
-            actor["is_company_admin"] = actor.get("role") in {"admin", "super_admin"}
+            role = actor.get("role")
+            actor["is_company_admin"] = role == VOC_ADMIN
+            actor["can_manage_accounts"] = role in ACCOUNT_ROLES
+            actor["can_manage_permissions"] = role in (SUPER_ADMIN, VOC_ADMIN)
+            actor["can_engineer"] = can_engineer(role)
+            actor["can_work_voc"] = is_voc_role(role)
+            if not actor["can_work_voc"]:
+                actor.update(can_read=False, can_lookup_policy=False, can_read_dashboard=False)
+            elif role != VOC_ADMIN:
+                actor["can_read_dashboard"] = False
             actor["visible_sidebar"] = visible_sidebar(actor)
             return actor
     raise DeskError(401, "LOGIN_REQUIRED", "로그인해 주세요.")
@@ -78,21 +88,46 @@ def require_settings_admin(actor):
 
 
 def work_permission_targets(cursor, actor, *, staff_uuid=None, lock=False):
-    require_settings_admin(actor)
+    if not actor["can_manage_permissions"]:
+        raise DeskError(403, "SETTINGS_FORBIDDEN", "업무 권한을 관리할 수 없습니다.")
     return repository.company_staff(
-        cursor, actor["company_id"], include_super_admin=actor["role"] == "super_admin",
+        cursor, actor["company_id"], roles=VOC_ROLES,
         staff_uuid=staff_uuid, lock=lock,
     )
 
 
+def account_roles(actor):
+    roles = ACCOUNT_ROLES.get(actor["role"])
+    if not roles:
+        raise DeskError(403, "STAFF_MANAGEMENT_FORBIDDEN", "사원 계정을 관리할 수 없습니다.")
+    return roles
+
+
+def directory_staff(cursor, actor):
+    account_roles(actor)
+    roles = {VOC_ADMIN: VOC_ROLES, ENGINEER_ADMIN: (ENGINEER,)}.get(actor["role"])
+    return repository.company_staff(cursor, actor["company_id"], roles=roles)
+
+
+def require_voc(actor):
+    if not is_voc_role(actor.get("role")):
+        raise DeskError(403, "VOC_FORBIDDEN", "VoC 업무에 접근할 권한이 없습니다.")
+
+
+def require_handover_complete(cursor, company_id, staff_id):
+    if repository.has_pending_work(cursor, company_id, staff_id):
+        raise DeskError(409, "STAFF_HANDOVER_REQUIRED", "인수인계 필요: 미처리 티켓과 미회신 요청을 먼저 처리해 주세요.")
+
+
 def settings_employee(cursor, actor, staff_uuid, *, lock=False):
     staff = repository.company_employee(cursor, actor["company_id"], staff_uuid, lock=lock)
-    if not staff:
+    if not staff or not is_voc_role(staff["role"]):
         raise DeskError(404, "STAFF_NOT_FOUND", "직원을 찾을 수 없습니다.")
     return staff
 
 
 def require_work_permission(cursor, actor, code):
+    require_voc(actor)
     if code == DASHBOARD_READ:
         allowed = actor["can_read_dashboard"]
     else:

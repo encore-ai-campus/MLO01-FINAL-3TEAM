@@ -8,15 +8,17 @@ from config.database import fetch_rows
 
 SESSION_SECONDS = 8 * 60 * 60
 DASHBOARD_READ = "analytics.read"
+DEFAULT_VOC_GRANTS = {
+    "admin": ("ticket.read", "ticket.handle", DASHBOARD_READ, "quick_reply.team.edit"),
+    "agent": ("ticket.read", "ticket.handle"),
+}
 
-# Legacy read-only grants and existing two-grant counselor accounts remain valid.
-# A super admin can also open tickets through the work permission exposed in settings.
 TICKET_READ = """
-    EXISTS (
+    to_jsonb(s)->>'deactivated_at' IS NULL
+    AND coalesce(to_jsonb(s)->>'role','agent') IN ('admin','agent','leader','team_lead','counselor')
+    AND EXISTS (
         SELECT FROM staff_permission sp JOIN permission p USING(permission_id)
-        WHERE sp.staff_user_id=s.staff_user_id AND (
-            p.code='ticket.read' OR (p.code='ticket.handle' AND to_jsonb(s)->>'role'='super_admin')
-        )
+        WHERE sp.staff_user_id=s.staff_user_id AND p.code='ticket.read'
     )
 """
 
@@ -30,7 +32,7 @@ def find_password_hash(email):
         cursor.execute("""
             SELECT s.password_hash, c.email_domain
             FROM staff_user s JOIN company c USING(company_id)
-            WHERE lower(s.email) = %s LIMIT 2
+            WHERE lower(s.email) = %s AND to_jsonb(s)->>'deactivated_at' IS NULL LIMIT 2
         """, (email,))
         rows = cursor.fetchall()
     if len(rows) == 1:
@@ -48,7 +50,7 @@ def issue_session(email, password_hash):
             WITH accounts AS (
                 SELECT s.staff_user_id, s.password_hash, c.email_domain
                 FROM staff_user s JOIN company c USING(company_id)
-                WHERE lower(s.email)=%s LIMIT 2 FOR SHARE OF s
+                WHERE lower(s.email)=%s AND to_jsonb(s)->>'deactivated_at' IS NULL LIMIT 2 FOR SHARE OF s
             )
             INSERT INTO staff_session(token_hash, staff_user_id, expires_at)
             SELECT %s, staff_user_id, now() + %s * interval '1 second' FROM accounts
@@ -71,7 +73,7 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
                        WHERE sp.staff_user_id=s.staff_user_id AND p.code IN ('ticket.handle','chat.handle'))
                    AS can_lookup_policy,
                -- Before settings setup the permission does not exist and admins have dashboard access.
-               CASE WHEN dashboard.permission_id IS NULL THEN coalesce(to_jsonb(s)->>'role' IN ('admin','super_admin'), false)
+               CASE WHEN dashboard.permission_id IS NULL THEN coalesce(to_jsonb(s)->>'role' = 'admin', false)
                     ELSE dashboard_grant.staff_user_id IS NOT NULL END AS can_read_dashboard
         FROM staff_session ses JOIN staff_user s USING(staff_user_id)
         JOIN company c ON c.company_id=s.company_id
@@ -80,6 +82,7 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
             AND dashboard_grant.staff_user_id=s.staff_user_id
         WHERE ses.token_hash=%s AND ses.expires_at > now()
           AND lower(c.email_domain)=lower(split_part(s.email,'@',2))
+          AND to_jsonb(s)->>'deactivated_at' IS NULL
     """ + (" FOR SHARE OF s, ses" if lock else ""), (DASHBOARD_READ, token_digest(token)))
     actor = next(iter(fetch_rows(cursor)), None)
     if actor:
@@ -118,15 +121,16 @@ def update_password(cursor, actor, token, password_hash):
     """, (actor["staff_user_id"], token_digest(token)))
 
 
-def company_staff(cursor, company_id, *, include_super_admin=True, staff_uuid=None, lock=False):
+def company_staff(cursor, company_id, *, roles=None, staff_uuid=None, lock=False):
     query = """
         SELECT s.staff_user_id, coalesce(s.name,s.email) AS name, s.email, t.name AS team, to_jsonb(s)->>'role' AS role
         FROM staff_user s LEFT JOIN team t ON t.company_id=s.company_id AND t.team_id=s.team_id
-        WHERE s.company_id=%s
+        WHERE s.company_id=%s AND to_jsonb(s)->>'deactivated_at' IS NULL
     """
     params = [company_id]
-    if not include_super_admin:
-        query += " AND s.role IS DISTINCT FROM 'super_admin'"
+    if roles is not None:
+        query += " AND coalesce(s.role,'agent')=ANY(%s)"
+        params.append(list(roles))
     if staff_uuid is not None:
         query += " AND s.staff_user_id=%s"
         params.append(staff_uuid)
@@ -139,11 +143,78 @@ def company_staff(cursor, company_id, *, include_super_admin=True, staff_uuid=No
 
 def company_employee(cursor, company_id, staff_uuid, *, lock=False):
     query = """
-        SELECT staff_user_id, coalesce(name,email) AS name, email, role
-        FROM staff_user WHERE company_id=%s AND staff_user_id=%s
+        SELECT staff_user_id, coalesce(name,email) AS name, email, role, team_id
+        FROM staff_user AS s WHERE company_id=%s AND staff_user_id=%s
+          AND to_jsonb(s)->>'deactivated_at' IS NULL
     """
     cursor.execute(query + (" FOR UPDATE" if lock else ""), (company_id, staff_uuid))
     return next(iter(fetch_rows(cursor)), None)
+
+
+def account_options(cursor, company_id):
+    cursor.execute("SELECT email_domain FROM company WHERE company_id=%s", (company_id,))
+    domain = cursor.fetchone()[0]
+    cursor.execute("SELECT team_id,name FROM team WHERE company_id=%s ORDER BY name,team_id", (company_id,))
+    return domain, [(str(key), name) for key, name in cursor.fetchall()]
+
+
+def account_email_available(cursor, email, exclude_id=None):
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (email,))
+    cursor.execute("""
+        SELECT 1 FROM staff_user AS s WHERE lower(email)=%s AND deactivated_at IS NULL
+          AND staff_user_id IS DISTINCT FROM %s::uuid
+    """, (email, exclude_id))
+    return cursor.fetchone() is None
+
+
+def create_company_account(cursor, actor, data, password_hash):
+    company_id = actor["company_id"]
+    cursor.execute("""
+        INSERT INTO staff_user(company_id,team_id,email,name,password_hash,role)
+        VALUES (%s,%s,%s,%s,%s,%s) RETURNING staff_user_id
+    """, (company_id, data["team_id"] or None, data["email"], data["name"], password_hash, data["role"]))
+    staff_id = cursor.fetchone()[0]
+    codes = DEFAULT_VOC_GRANTS.get(data["role"], ())
+    return not codes or set_work_permissions(cursor, company_id, staff_id, codes, codes)
+
+
+def update_company_account(cursor, company_id, target, data):
+    staff_id = target["staff_user_id"]
+    old_role = target["role"]
+    role = data.get("role", old_role)
+    cursor.execute("""
+        UPDATE staff_user SET email=%s, name=%s, team_id=%s, role=%s
+        WHERE company_id=%s AND staff_user_id=%s AND deactivated_at IS NULL
+    """, (data["email"], data["name"], data["team_id"] or None, role, company_id, staff_id))
+    if role != old_role:
+        codes = DEFAULT_VOC_GRANTS.get(role, ())
+        managed = (*DEFAULT_VOC_GRANTS["admin"], "chat.handle")
+        if not set_work_permissions(cursor, company_id, staff_id, managed, codes):
+            return False
+    if role != old_role or data["email"] != target["email"]:
+        cursor.execute("DELETE FROM staff_session WHERE staff_user_id=%s", (staff_id,))
+    return True
+
+
+def deactivate_company_account(cursor, company_id, staff_id):
+    cursor.execute("""
+        UPDATE staff_user SET deactivated_at=now() WHERE company_id=%s AND staff_user_id=%s
+    """, (company_id, staff_id))
+    cursor.execute("DELETE FROM staff_session WHERE staff_user_id=%s", (staff_id,))
+
+
+def has_pending_work(cursor, company_id, staff_id):
+    cursor.execute("""
+        SELECT EXISTS (
+            SELECT FROM ticket
+            WHERE company_id=%s AND assignee_id=%s AND status<>'답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+        ) OR EXISTS (
+            SELECT FROM collab_request r JOIN ticket t USING(ticket_id)
+            WHERE t.company_id=%s AND r.recipient_id=%s
+              AND (r.status='pending' OR (r.request_type='review' AND r.status='accepted'))
+        )
+    """, (company_id, staff_id, company_id, staff_id))
+    return cursor.fetchone()[0]
 
 
 def work_permissions(cursor, company_id, staff_uuid, codes):

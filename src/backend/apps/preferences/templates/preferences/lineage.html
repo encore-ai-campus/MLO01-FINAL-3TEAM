@@ -49,7 +49,7 @@
   <h2>최근 티켓</h2>
   <div class="settings-table-wrap"><table class="desk-table">
     <thead><tr><th scope="col">티켓</th><th scope="col">제목</th><th scope="col">접수 시각</th></tr></thead>
-    <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="?view={{ view }}&amp;mode={{ mode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
+    <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="?view={{ view }}&amp;mode={{ mode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title|default:"—" }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
 {% elif view == "model" and not notice %}

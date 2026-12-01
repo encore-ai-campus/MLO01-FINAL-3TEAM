@@ -133,7 +133,11 @@ docker compose run --rm --no-deps init-db-topics
 docker compose up -d --no-deps --no-build ticket-desk
 ```
 
-DB 운영자가 회사와 직원 이메일을 확인해 첫 관리자에게 `staff_user.role = 'admin'`을 지정한다. 대시보드 접근은 설정 화면에서 직원에게 부여한다.
+기존 회사 계정의 역할은 슈퍼어드민 `super_admin`, 엔지니어 관리자 `engineer_admin`, 엔지니어 `engineer`, 상담사 관리자 `admin`, 상담사 `agent`로 구분한다. 인사 관리에서 슈퍼어드민은 같은 회사의 네 하위 역할을, 엔지니어 관리자는 엔지니어를 관리한다. 상담사 관리자에게는 상담사 등록이 허용된다. 상담사 관리자의 분석 대시보드 접근은 기존 `analytics.read` 권한을 함께 확인한다. 계정 삭제는 로그인을 중지하고 세션을 폐기해 업무 이력을 보존한다.
+
+슈퍼어드민으로 저장해 둔 자동 재학습 예약은 엔지니어 계정으로 다시 저장해야 다음 예약부터 실행된다.
+
+PostgreSQL 직접 접속용 `engineer`는 웹 계정과 별개다. DB 관리자가 대상 VoC DB에 [engineer_role.sql](src/collector/engineer_role.sql)을 적용한 뒤 `psql`의 `\password engineer`로 초기 비밀번호를 설정한다. SQL은 `public.ticket` 직접 권한을 제거하고, 다른 역할이나 `PUBLIC`을 통해 권한이 남아 있다면 적용을 중단한다. Grafana 접근 범위는 Grafana 계정에서 설정한다.
 
 Task 10은 배정 트랜잭션에서 `apps.assignment.services.get_policy(cursor, company_id, staff_uuid)`를 호출해 `enabled`, `batch_size`, `refill_mode`를 읽을 수 있다. 설정을 저장하기 전에는 자동 배정 꺼짐, 1건, 전체 소진 후 재배정이 기본값이다.
 

@@ -1,8 +1,8 @@
 from django.urls import include, path
-from django.views.generic import RedirectView
+from apps.accounts.presentation.views import entry
 
 urlpatterns = [
-    path("", RedirectView.as_view(pattern_name="tickets:list"), name="index"),
+    path("", entry, name="index"),
     path("", include("apps.accounts.presentation.urls")),
     path("operator-console/", include("apps.platform_operators.urls")),
     path("", include("apps.tickets.presentation.urls")),

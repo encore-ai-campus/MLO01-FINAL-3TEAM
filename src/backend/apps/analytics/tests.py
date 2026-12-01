@@ -188,18 +188,13 @@ class AnalyticsPageTests(TestCase):
         self.assertEqual(self.client.get("/analytics/", {"tab": "agents", "agent": self.foreign}).status_code, 404)
         self.assertEqual(self.client.get("/analytics/", {"scope": self.other_team}).status_code, 400)
 
-    def test_teamless_super_admin_uses_company_scope_only_while_granted(self):
+    def test_super_admin_cannot_open_company_dashboard_with_stale_grant(self):
         operator = self.staff(self.company, None, "operator@qa.test", "최고관리자", "super_admin")
         permission = str(uuid4())
         self.cur.execute("INSERT INTO permission VALUES (%s,'analytics.read')", (permission,))
         self.cur.execute("INSERT INTO staff_permission VALUES (%s,%s)", (operator, permission))
         self.login("operator@qa.test")
-        response = self.client.get("/analytics/", {"scope": "org", "tab": "agents"})
-        self.assertEqual(response.status_code, 200)
-        self.assertNotIn(operator, [row["id"] for row in response.context["agents"]])
-        self.assertEqual(self.client.get("/analytics/", {"scope": self.other_team}).status_code, 400)
-        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s", (operator,))
-        self.assertEqual(self.client.get("/analytics/").status_code, 403)
+        self.assertEqual(self.client.get("/analytics/", {"scope": "org", "tab": "agents"}).status_code, 403)
 
     def test_non_admin_and_missing_role_fail_closed(self):
         self.assertEqual(self.client.get("/analytics/").status_code, 302)
@@ -211,25 +206,16 @@ class AnalyticsPageTests(TestCase):
         self.cur.execute("ALTER TABLE staff_user DROP COLUMN role")
         self.assertEqual(self.client.get("/analytics/").status_code, 403)
 
-    def test_dashboard_access_follows_employee_grant_instead_of_role_after_settings_setup(self):
+    def test_dashboard_requires_voc_admin_role_and_employee_grant(self):
         permission = str(uuid4())
         self.cur.execute("INSERT INTO permission VALUES (%s,'analytics.read')", (permission,))
         self.cur.execute("INSERT INTO staff_permission VALUES (%s,%s)", (self.agent, permission))
-        unrelated_team = str(uuid4())
-        self.cur.execute("INSERT INTO team VALUES (%s,%s,'같은 회사 다른 팀')", (unrelated_team, self.company))
         self.login("agent1@qa.test")
-        default = self.client.get("/analytics/")
-        self.assertEqual(default.status_code, 200)
-        self.assertEqual(default.context["scope"], self.team)
-        self.assertIn('href="/analytics/"', default.content.decode())
-        self.assertEqual(self.client.get("/analytics/", {"scope": "org"}).status_code, 400)
-        self.assertEqual(self.client.get("/analytics/", {"scope": unrelated_team}).status_code, 400)
-        self.assertEqual(self.client.get("/analytics/", {"scope": self.other_team}).status_code, 400)
-        self.assertEqual(self.client.get("/analytics/", {"tab": "agents", "agent": self.agent}).status_code, 403)
-        self.cur.execute("UPDATE staff_user SET role='team_lead' WHERE staff_user_id=%s", (self.agent,))
-        self.assertEqual(self.client.get("/analytics/", {"tab": "agents"}).status_code, 200)
-        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s AND permission_id=%s",
-                         (self.agent, permission))
         self.assertEqual(self.client.get("/analytics/").status_code, 403)
         self.login()
         self.assertEqual(self.client.get("/analytics/").status_code, 403)
+        self.cur.execute("INSERT INTO staff_permission VALUES (%s,%s)", (self.admin, permission))
+        dashboard = self.client.get("/analytics/")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard.context["scope"], "org")
+        self.assertEqual(self.client.get("/analytics/", {"scope": self.other_team}).status_code, 400)

@@ -90,14 +90,14 @@ def transformation_preview(event):
             json.dumps(silver, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2) if event["schema_version"] else "")
 
 
-def event_trace(company, query, page):
+def event_trace(company, query, page, *, include_titles=True):
     with read_snapshot() as cursor:
         if not query:
             cursor.execute("""
-                SELECT ticket_number, title, created_at, source_event_id
+                SELECT ticket_number, CASE WHEN %s THEN title END AS title, created_at, source_event_id
                 FROM public.ticket WHERE company_id=%s
                 ORDER BY created_at DESC, ticket_id DESC LIMIT 26 OFFSET %s
-            """, (company, (page - 1) * 25))
+            """, (include_titles, company, (page - 1) * 25))
             rows = fetch_rows(cursor)
             return {"tickets": rows[:25], "has_next": len(rows) > 25}
 
@@ -105,7 +105,7 @@ def event_trace(company, query, page):
         cursor.execute("""
             SELECT b.event_id, b.source_channel_type, b.source_message_id, b.received_at, b.origin,
                    o.queued_at, o.published_at, o.body_version AS requested_body_version,
-                   s.standardized_at, s.schema_version, s.body_version, s.title AS silver_title,
+                   s.standardized_at, s.schema_version, s.body_version, CASE WHEN %s THEN s.title END AS silver_title,
                    length(s.body_text) AS silver_body_length,
                    raw.message->>'channel_id' AS raw_channel_id,
                    coalesce(raw.message->>'timestamp',raw.message->>'internalDate') AS raw_occurred,
@@ -115,7 +115,7 @@ def event_trace(company, query, page):
                    s.source_channel_id AS silver_channel_id, s.occurred_at AS silver_occurred_at,
                    s.received_at AS silver_received_at,
                    t.ticket_id, t.ticket_number, t.created_at AS ticket_created_at,
-                   t.title AS ticket_title, m.body_version AS ticket_body_version,
+                   CASE WHEN %s THEN t.title END AS ticket_title, m.body_version AS ticket_body_version,
                    length(m.body) AS ticket_body_length, t.sentiment_status, t.category_status
             FROM voc.bronze_message b
             CROSS JOIN LATERAL (
@@ -137,7 +137,7 @@ def event_trace(company, query, page):
                         CASE WHEN b.source_channel_type='discord' THEN raw.message->>'channel_id' END,'')
               )))
             ORDER BY b.received_at DESC LIMIT 1
-        """, (company, query, query.removeprefix("#").zfill(8), company))
+        """, (include_titles, include_titles, company, query, query.removeprefix("#").zfill(8), company))
         event = next(iter(fetch_rows(cursor)), None)
         if not event:
             return {"notice": "소속 회사에서 해당 수집 이벤트를 찾을 수 없습니다. 수집 이벤트가 없는 티켓은 추적할 수 없습니다."}

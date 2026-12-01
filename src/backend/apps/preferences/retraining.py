@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.utils import timezone
 
+from apps.accounts.roles import ENGINEERING_ROLES, can_engineer
 from config.http import DeskError
 from . import training, training_inputs
 
@@ -160,7 +161,7 @@ def _validated(current, data):
 
 
 def save_policy(actor, data):
-    if actor.get("role") != "super_admin":
+    if not can_engineer(actor.get("role")):
         raise DeskError(403,"TRAINING_FORBIDDEN","모델 학습 권한이 필요합니다.")
     company = actor["company_id"]
     with transaction.atomic(), connection.cursor() as cursor:
@@ -191,6 +192,16 @@ def save_policy(actor, data):
     return read_policy(company)
 
 
+def _active_engineer_role(cursor, company_id, staff_id):
+    cursor.execute("""
+        SELECT role FROM public.staff_user AS s
+        WHERE staff_user_id=%s AND company_id=%s AND role=ANY(%s)
+          AND to_jsonb(s)->>'deactivated_at' IS NULL
+    """, (staff_id, company_id, list(ENGINEERING_ROLES)))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
 def _reserve(company,now):
     with transaction.atomic(), connection.cursor() as cursor:
         policy = _policy(cursor,company,lock=True)
@@ -200,7 +211,7 @@ def _reserve(company,now):
         if last and last["state"] in ("pending","running"):
             return last["request_id"]
         opened = quiet_window(now,policy["window_start"],policy["window_end"])
-        if not policy["enabled"] or not opened:
+        if not policy["enabled"] or not opened or not _active_engineer_role(cursor, company, policy["requested_by"]):
             return None
         if last and last["state"]=="failed" and last["revision"]==policy["revision"] and last["finished_at"]>=opened:
             return None
@@ -302,9 +313,8 @@ def process_company(company, now=None):
                 cursor.execute("SELECT 1 FROM voc.model_version WHERE workflow_ref=%s",(request["argo_uid"],))
                 phase = "Succeeded" if cursor.fetchone() else "Failed"
                 return _record_remote(cursor,request,{"metadata":{"uid":request["argo_uid"]},"status":{"phase":phase}},moment)
-            cursor.execute("""SELECT 1 FROM public.staff_user WHERE staff_user_id=%s AND company_id=%s
-                AND role='super_admin'""",(request["requested_by"],company))
-            if not cursor.fetchone() or not policy["enabled"] or policy["revision"]!=request["revision"]:
+            role = _active_engineer_role(cursor, company, request["requested_by"])
+            if not role or not policy["enabled"] or policy["revision"]!=request["revision"]:
                 _set_dispatch(cursor,req,"cancelled","예약 설정 또는 담당자 권한 변경",finished=moment)
                 return "cancelled"
             if not quiet_window(moment,policy["window_start"],policy["window_end"]):
@@ -329,7 +339,7 @@ def process_company(company, now=None):
             closing = datetime.combine(opening.date(),policy["window_end"],SEOUL)
             if closing <= opening:
                 closing += timedelta(days=1)
-            actor = {"company_id":company,"staff_user_id":request["requested_by"],"role":"super_admin",
+            actor = {"company_id":company,"staff_user_id":request["requested_by"],"role":role,
                      "scheduled":True,"submit_before":closing}
             selection = {"request_id":req,"as_of_at":request["cutoff"],"model":request["model"],"eval_dataset":request["eval_dataset"]}
             training.submit(actor,selection)

@@ -23,7 +23,7 @@ class LineageAccessTests(SimpleTestCase):
         self.assertNotContains(response, '#lineage-stage')
 
     def test_grafana_link_uses_a_stable_secondary_tab(self):
-        self.actor["role"] = "super_admin"
+        self.actor["role"] = "engineer"
         with self.settings(VOC_GRAFANA_URL="https://grafana.example.test"):
             response = self.client.get("/lineage/")
         self.assertContains(response, 'target="ticats-lineage-quality"')
@@ -31,13 +31,13 @@ class LineageAccessTests(SimpleTestCase):
         self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin-allow-popups")
 
     def setUp(self):
-        self.actor = {"role": "admin", "is_company_admin": True, "company_id": str(uuid4()), "visible_sidebar": ["analytics"], "name": "관리자"}
+        self.actor = {"role": "engineer", "can_engineer": True, "company_id": str(uuid4()), "visible_sidebar": ["analytics"], "name": "관리자"}
         self.enterContext(patch("apps.preferences.presentation.lineage.current_actor", return_value=self.actor))
         self.client = Client()
 
     def test_regular_staff_cannot_open_each_tab(self):
         with patch.object(lineage, "event_trace") as events, patch.object(lineage, "model_history") as models:
-            for role in (None, "agent"):
+            for role in (None, "agent", "admin", "super_admin"):
                 self.actor["role"] = role
                 self.actor["is_company_admin"] = False
                 for view in ("flow", "event", "replay", "model"):
@@ -45,9 +45,9 @@ class LineageAccessTests(SimpleTestCase):
             events.assert_not_called()
             models.assert_not_called()
 
-    def test_every_lookup_uses_session_company_for_both_admin_roles(self):
+    def test_every_lookup_uses_session_company_for_both_engineering_roles(self):
         foreign_company = str(uuid4())
-        for role in ("admin", "super_admin"):
+        for role in ("engineer_admin", "engineer"):
             self.actor["role"] = role
             with patch.object(lineage, "event_trace", return_value={"has_next": True}) as events:
                 for view, mode in (("event", "source"), ("replay", "flink")):
@@ -58,7 +58,7 @@ class LineageAccessTests(SimpleTestCase):
                         self.assertContains(response, f"?view={view}&amp;mode={mode}&amp;page=2")
                         self.assertNotContains(response, 'name="company"')
                         self.assertNotContains(response, "company=")
-                        events.assert_called_once_with(self.actor["company_id"], "00000012", 1)
+                        events.assert_called_once_with(self.actor["company_id"], "00000012", 1, include_titles=False)
                         events.reset_mock()
             with patch.object(lineage, "model_history", return_value={"runs": []}) as models:
                 response = self.client.get("/lineage/", {"view": "model", "company": foreign_company})
@@ -66,16 +66,16 @@ class LineageAccessTests(SimpleTestCase):
                 self.assertNotContains(response, "company=")
                 models.assert_called_once_with(self.actor["company_id"], 1)
 
-    def test_settings_page_sidebar_links_to_lineage_for_both_admin_roles(self):
+    def test_settings_page_sidebar_links_to_lineage_for_both_engineering_roles(self):
         actor_path = "apps.accounts.presentation.views.services.current_actor"
         with patch(actor_path, return_value=self.actor), patch("apps.accounts.presentation.views.connection"):
             self.actor["team_id"] = None
-            for role in ("admin", "super_admin", "agent"):
-                self.actor.update(role=role, is_company_admin=role in {"admin", "super_admin"})
+            for role in ("engineer_admin", "engineer", "admin", "super_admin", "agent"):
+                self.actor.update(role=role, can_engineer=role in {"engineer_admin", "engineer"})
                 response = self.client.get("/settings/account/")
                 self.assertEqual(response.status_code, 200)
                 html = response.content.decode()
-                self.assertEqual(html.count('href="/lineage/"'), int(self.actor["is_company_admin"]))
+                self.assertEqual(html.count('href="/lineage/"'), int(self.actor["can_engineer"]))
                 self.assertNotIn("<strong>데이터 리니지</strong>", html)
 
     def test_invalid_inputs_do_not_query_data(self):
@@ -220,7 +220,9 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("event", lineage.event_trace(self.company, self.foreign_event, 1))
         self.assertNotIn("event", lineage.event_trace(self.foreign, self.event, 1))
         self.assertEqual([row["title"] for row in lineage.event_trace(self.company, "", 1)["tickets"]], ["내 회사"])
-        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        self.assertEqual([row["title"] for row in lineage.event_trace(self.company, "", 1, include_titles=False)["tickets"]],
+                         [None])
+        actor = {"role": "engineer", "can_engineer": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             response = Client().get("/settings/lineage/?view=event&q=12")
         self.assertEqual(response.status_code, 200)
@@ -228,7 +230,7 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("다른 회사", response.content.decode())
 
     def test_event_model_stage_shows_the_linked_registered_version(self):
-        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        actor = {"role": "engineer", "can_engineer": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             response = Client().get("/lineage/?view=event&q=12&step=model")
         self.assertEqual(response.status_code, 200)
@@ -247,7 +249,7 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("event", lineage.event_trace(self.foreign, self.raw_event, 1))
 
     def test_processing_history_shows_masked_comparison_and_a_replay_link(self):
-        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        actor = {"role": "engineer", "can_engineer": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             response = Client().get("/lineage/?view=event&q=12&step=silver")
         self.assertEqual(response.status_code, 200)
@@ -258,7 +260,7 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("시연", html)
 
     def test_replay_tabs_show_only_the_requested_kafka_stages(self):
-        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        actor = {"role": "engineer", "can_engineer": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             source = Client().get("/lineage/?view=replay&mode=source&q=12")
             flink = Client().get("/lineage/?view=replay&mode=flink&q=12")
@@ -275,15 +277,15 @@ class LineageDatabaseTests(TestCase):
 
     def test_training_runs_are_company_scoped(self):
         self.assertEqual([row["workflow_ref"] for row in lineage.model_history(self.company, 1)["runs"]], ["내 회사"])
-        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        actor = {"role": "engineer", "can_engineer": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             response = Client().get("/settings/lineage/?view=model")
         self.assertEqual(response.status_code, 200)
         self.assertIn("내 회사", response.content.decode())
         self.assertNotIn("다른 회사", response.content.decode())
 
-    def test_super_admin_cannot_override_the_session_company(self):
-        actor = {"role": "super_admin", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
+    def test_engineer_cannot_override_the_session_company(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             response = Client().get("/lineage/", {"view": "model", "company": self.foreign})
         self.assertEqual(response.status_code, 200)

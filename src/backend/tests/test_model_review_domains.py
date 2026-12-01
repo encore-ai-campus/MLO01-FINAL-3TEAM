@@ -64,7 +64,7 @@ class CompanyReviewDomainsTests(TestCase):
         model_review.save_domains(self.company, [], finance["domain_revision"])
         after = model_review.read(self.company, "sentiment")
         self.assertEqual([i["id"] for i in after["scopes"]], ["sentiment"])
-        client = self.signed_in("super_admin")
+        client = self.signed_in("engineer")
         self.assertIn(client.get(self.path, {"scope": "category", "domain": "finance"}).status_code, (400, 403, 404))
         self.assertIn(client.post(self.path, {"scope": "category", "domain": "finance", "action": "save",
                                              "revision": 1, "recall__card_loss": 12}).status_code, (400, 403, 404))
@@ -103,7 +103,7 @@ class CompanyReviewDomainsTests(TestCase):
         self.assertEqual(visible["evaluation_samples"], 4)
         self.assertTrue(visible["original_available"])
         self.assertFalse(model_review.read(self.other, **args)["original_available"])
-        client = self.signed_in("super_admin")
+        client = self.signed_in("engineer")
         html = client.get(self.path, {**args, "pair": "original"})
         self.assertEqual(html.status_code, 200)
         self.assertIn("표본 부족", html.content.decode())

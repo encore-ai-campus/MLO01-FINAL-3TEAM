@@ -8,7 +8,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from apps.accounts.presentation.views import session_token
 from apps.accounts.repository import company_staff, work_permissions
-from apps.accounts.services import TEAM_REPLY_EDIT, current_actor, require_settings_admin, require_work_permission
+from apps.accounts.services import TEAM_REPLY_EDIT, current_actor, require_settings_admin, require_voc, require_work_permission
 from config.http import DeskError
 
 from .. import repository
@@ -31,6 +31,7 @@ def display(request):
     return_url = reverse("workspace:home" if request.GET.get("from") == "home" else "accounts:account")
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
+        require_voc(actor)
         defaults = [{"id": key, "visible": True} for key in HOME_CARD_LABELS]
         saved = actor["display_preferences_json"]
         cards = saved.get("cards", defaults)
@@ -61,6 +62,7 @@ def display(request):
 def home_cards(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
+        require_voc(actor)
         form = HomeCardsForm(request.POST)
         if not form.is_valid():
             raise DeskError(400, "INVALID_HOME_CARDS", "업무 홈 카드 설정을 확인해 주세요.")
@@ -72,6 +74,7 @@ def home_cards(request):
 def replies(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
+        require_voc(actor)
         company, staff = actor["company_id"], actor["staff_user_id"]
         categories = [(str(key), name) for key, name in repository.categories(cursor, company)]
         form = ReplySearchForm(request.GET, categories=categories)
@@ -104,6 +107,7 @@ def reply(request, reply_id=None):
     saving = request.method == "POST"
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
+        require_voc(actor)
         company = actor["company_id"]
         existing = None
         if reply_id:

@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from apps.accounts.presentation.views import session_token
+from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
@@ -37,7 +38,7 @@ class TrainingForm(forms.Form):
 
 def training_actor(request):
     actor = current_actor(session_token(request))
-    if actor.get("role") != "super_admin":
+    if not can_engineer(actor.get("role")):
         raise DeskError(403, "TRAINING_FORBIDDEN", "모델 학습 권한이 필요합니다.")
     return actor
 

@@ -1,7 +1,7 @@
 {% extends "preferences/base.html" %}
 {% block title %}인사 관리 · 사원 관리{% endblock %}
 {% block settings_content %}
-<div class="desk-heading"><h2>사원 목록</h2></div>
+<div class="desk-heading"><h2>사원 목록</h2><a class="desk-button" href="{% url 'accounts:staff-create' %}">사원 등록</a></div>
 <form class="settings-form settings-directory-search" method="get">
   <div><label for="staff-query">사원 검색</label><input id="staff-query" type="search" name="q" value="{{ query }}" placeholder="이름 또는 회사 이메일 검색"></div>
   <div><label for="staff-team">소속 팀</label>
@@ -17,7 +17,13 @@
     <thead><tr><th scope="col">이름</th><th scope="col">회사 이메일</th><th scope="col">소속 팀</th><th scope="col">역할</th></tr></thead>
     <tbody>
       {% for employee in staff %}
-        <tr><th scope="row">{{ employee.name }}</th><td>{{ employee.email }}</td><td>{{ employee.team|default:"—" }}</td><td>{{ employee.role_name|default:"—" }}</td></tr>
+        <tr>
+          <th scope="row">{{ employee.name }}</th><td>{{ employee.email }}</td><td>{{ employee.team|default:"—" }}</td>
+          <td>{{ employee.role_name|default:"—" }}
+            {% if employee.can_edit %}<a class="desk-button" href="{% url 'accounts:staff-edit' employee.staff_user_id %}">수정</a>{% endif %}
+            {% if employee.can_delete %}<a class="desk-button" href="{% url 'accounts:staff-delete' employee.staff_user_id %}">삭제</a>{% endif %}
+          </td>
+        </tr>
       {% empty %}
         <tr><td colspan="4">조건에 맞는 사원이 없습니다.</td></tr>
       {% endfor %}

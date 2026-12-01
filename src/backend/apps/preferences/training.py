@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.utils import timezone
 
+from apps.accounts.roles import can_engineer
 from config.http import DeskError
 from . import training_inputs
 from .training_status import FAILURES, TERMINAL, project
@@ -258,7 +259,7 @@ def reconcile_stop_request(name, company):
 
 
 def request_stop(actor, name):
-    if actor.get("role") != "super_admin":
+    if not can_engineer(actor.get("role")):
         raise DeskError(403, "TRAINING_FORBIDDEN", "모델 학습 권한이 필요합니다.")
     company = actor["company_id"]
     flow = get_workflow(name, company)

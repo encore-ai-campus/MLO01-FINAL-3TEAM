@@ -67,6 +67,7 @@ def assign(token, ticket_id, recipient):
         cursor.execute(f"""
             SELECT s.team_id FROM staff_user s
             WHERE s.staff_user_id=%s AND s.company_id=%s AND {repo.CONDUCT}
+            FOR KEY SHARE OF s
         """, (recipient, actor["company_id"]))
         candidate = cursor.fetchone()
         if candidate is None:
@@ -91,6 +92,7 @@ def transfer(token, ticket_id, recipient, reason, attached_reply, *, immediate=F
         cursor.execute(f"""
             SELECT s.team_id FROM staff_user s
             WHERE s.staff_user_id=%s AND s.company_id=%s AND {repo.CONDUCT}
+            FOR KEY SHARE OF s
         """, (recipient, actor["company_id"]))
         candidate = cursor.fetchone()
         if candidate is None:
@@ -155,6 +157,7 @@ def request_review(token, ticket_id, channel, memo, attachment):
             JOIN staff_user s USING (company_id,staff_user_id)
             WHERE m.company_id=%s AND m.review_channel_id=%s AND s.staff_user_id<>%s AND {repo.CONDUCT}
             ORDER BY s.staff_user_id
+            FOR KEY SHARE OF s
         """, (actor["company_id"], channel, actor["staff_user_id"]))
         recipients = cursor.fetchall()
         if not recipients:
@@ -175,6 +178,7 @@ def request_staff_review(token, ticket_id, recipient, memo, attachment, *, files
             SELECT 1 FROM staff_user s
             WHERE s.staff_user_id=%s AND s.company_id=%s
               AND s.staff_user_id<>%s AND {repo.CONDUCT}
+            FOR KEY SHARE OF s
         """, (recipient, actor["company_id"], actor["staff_user_id"]))
         if cursor.fetchone() is None:
             raise DeskError(422, "INVALID_RECIPIENT", "검토를 받을 상담사를 선택해 주세요.")

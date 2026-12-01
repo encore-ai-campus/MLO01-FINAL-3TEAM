@@ -7,7 +7,9 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
 from apps.accounts.presentation.views import session_token
-from apps.accounts.services import current_actor, require_settings_admin
+from apps.accounts.roles import can_engineer
+from apps.accounts.services import current_actor
+from config.http import DeskError
 
 from .. import lineage, training
 
@@ -36,17 +38,15 @@ class LineageSearchForm(forms.Form):
 @require_GET
 def page(request):
     actor = current_actor(session_token(request))
-    is_operator = actor.get("role") == "super_admin"
-    if not is_operator:
-        require_settings_admin(actor)
+    if not can_engineer(actor.get("role")):
+        raise DeskError(403, "LINEAGE_FORBIDDEN", "데이터 리니지에 접근할 권한이 없습니다.")
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
                               "mode": request.GET.get("mode", "source")})
     context = {"actor": actor, "active": "lineage", "form": form}
-    if is_operator:
-        grafana = training.browser_url(settings.VOC_GRAFANA_URL)
-        if grafana:
-            context["quality_url"] = grafana.rstrip("/") + "/d/voc-data-quality/data-quality"
+    grafana = training.browser_url(settings.VOC_GRAFANA_URL)
+    if grafana:
+        context["quality_url"] = grafana.rstrip("/") + "/d/voc-data-quality/data-quality"
     status = 200
     if form.is_valid():
         selection = form.cleaned_data
@@ -56,7 +56,7 @@ def page(request):
         context["next_page"] = selection["page"] + 1
         try:
             if selection["view"] in {"event", "replay"}:
-                context.update(lineage.event_trace(company, selection["q"], selection["page"]))
+                context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
             elif selection["view"] == "model":
                 context.update(lineage.model_history(company, selection["page"]))
         except DatabaseError:

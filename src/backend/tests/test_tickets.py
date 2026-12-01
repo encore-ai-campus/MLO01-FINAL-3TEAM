@@ -299,7 +299,7 @@ class TicketTests(unittest.TestCase):
         self.login(company=2)
         self.assertEqual(self.client.get(f"{contacts}/{ident}").status_code, 404)
 
-    def test_followup_sidebar_reflects_a_dashboard_grant_in_the_current_session(self):
+    def test_followup_sidebar_requires_admin_role_and_dashboard_grant_in_current_session(self):
         self.login()
         url = reverse("followup:page")
         staff = self.employees[0]
@@ -312,6 +312,12 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(before.status_code, 200)
         self.assertNotIn('href="/analytics/"', before.content.decode())
         self.cur.execute("INSERT INTO staff_permission(staff_user_id,permission_id) VALUES (%s,%s)", (staff, permission))
+        agent = self.client.get(url)
+        self.assertEqual(agent.status_code, 200)
+        self.assertNotIn('href="/analytics/"', agent.text)
+        set_role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.addCleanup(self.cur.execute, set_role, ("agent", staff))
+        self.cur.execute(set_role, ("admin", staff))
         self.assertContainsHTML(self.client.get(url), 'href="/analytics/"')
         self.cur.execute(remove, (staff, permission))
         revoked = self.client.get(url)
@@ -510,7 +516,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.cookies["voc_session"]["httponly"])
 
-    def test_super_admin_with_ticket_work_permission_can_open_current_company_tickets(self):
+    def test_super_admin_with_stale_ticket_grant_cannot_open_tickets(self):
         self.cur.execute("""
             INSERT INTO staff_user(company_id,email,name,password_hash,role)
             SELECT company_id,'operator@qa1.test','Operator',password_hash,'super_admin'
@@ -523,11 +529,6 @@ class TicketTests(unittest.TestCase):
         auth = self.client.post("/api/auth/login", {"email": "operator@qa1.test", "password": "SamplePass1!"},
                                 content_type="application/json")
         self.assertEqual(auth.status_code, 200)
-        response = self.client.get("/api/tickets", {"scope": "all"})
-        self.assertEqual(response.status_code, 200)
-        ticket = response.json()["items"][0]["ticket_uuid"]
-        self.assertTrue(self.client.get(f"/tickets/{ticket}/").context["can_conduct"])
-        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s", (operator,))
         self.assertEqual(self.client.get("/api/tickets").status_code, 403)
 
     def test_identity_tenant_permissions_and_logout(self):
@@ -969,7 +970,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
         self.assertEqual(self.client.post(delete).status_code, 403)
         self.assertEqual(submit(revise, expected=3).status_code, 403)
-        self.cur.execute("UPDATE staff_user SET role='super_admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.unlock_policy()
         self.assertEqual(self.client.post(delete).status_code, 409)
         self.delete_test_policy(identifier)

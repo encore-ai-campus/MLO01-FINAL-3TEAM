@@ -205,42 +205,24 @@ def review(request):
     domain = query.get("domain") or None
     pair = query.get("pair", "saved")
     action = request.POST.get("action") if request.method == "POST" else None
+    if action in {"save", "save_domains"}:
+        raise DeskError(403, "ROLLOUT_POLICY_FORBIDDEN", "운영 배포 정책을 변경할 권한이 없습니다.")
     if scope not in ("sentiment", "category") or pair not in ("saved", "original"):
         raise DeskError(400, "INVALID_MODEL_SCOPE", "감성 또는 세부유형 업무를 선택해 주세요.")
     error = None
     preview = False
     status = 200
-    if action == "save_domains":
-        domain_codes = request.POST.getlist("domains")
-        try:
-            model_review.save_domains(company, domain_codes, request.POST.get("domain_revision"))
-        except model_review.PolicyConflict as exc:
-            error, status = str(exc), 409
-        except ValueError as exc:
-            error, status = str(exc), 400
-        else:
-            if scope == "category" and domain not in domain_codes:
-                scope, domain = "sentiment", None
-            return saved_redirect("model-review", **review_params(scope, domain, pair), updated="domains")
-
     try:
         data = model_review.read(company, scope, domain=domain, pair=pair)
     except ValueError as exc:
-        if action != "save_domains" or not error:
-            raise DeskError(400, "INVALID_MODEL_SCOPE", str(exc)) from exc
-        # Another administrator may have removed the displayed domain while the form was open.
-        scope, domain, pair = "sentiment", None, "saved"
-        data = model_review.read(company, scope)
+        raise DeskError(400, "INVALID_MODEL_SCOPE", str(exc)) from exc
     domain = data["domain"]
     before = data["decision"]
-    submitted = request.POST if request.method == "POST" and action != "save_domains" else None
+    submitted = request.POST if request.method == "POST" else None
     if submitted is not None:
         try:
             if pair == "original":
                 raise ValueError("교체 기준은 저장된 모델 비교에서 변경해 주세요.")
-            if action == "save":
-                model_review.save(company, scope, submitted, domain=domain)
-                return saved_redirect("model-review", **review_params(scope, domain, pair))
             if action != "preview":
                 raise ValueError("요청한 동작을 확인해 주세요.")
             data = model_review.preview(company, scope, submitted, domain=domain)
@@ -287,7 +269,5 @@ def review(request):
         "baseline_name": model_names.get(data["policy"]["baseline_uri"]),
         "candidate_name": model_names.get(data["policy"]["candidate_uri"]),
         "groups": edit_groups(data, submitted), "selected": selected, "before": before, "preview": preview,
-        "error": error, "domain_error": error if action == "save_domains" else None, "conflict": status == 409,
-        "saved": request.method == "GET" and request.GET.get("saved") == "1",
-        "domains_saved": request.GET.get("updated") == "domains",
+        "error": error, "conflict": status == 409,
     }, status=status)
