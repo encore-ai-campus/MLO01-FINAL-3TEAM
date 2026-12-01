@@ -1,13 +1,12 @@
 """Private Discord inquiries using the normal capture and ticket pipeline."""
 import asyncio
 import json
-import time
 from uuid import UUID
 
 import discord
 from discord import app_commands
 
-from .events import COMPANY, make_event, status, team_category_file
+from .events import COMPANY, make_event, status
 from .spool import Checkpoint, Scope
 
 
@@ -27,44 +26,37 @@ def form_categories(raw):
         raise ValueError("DISCORD_FORM_CATEGORIES needs category names and distinct UUIDs") from None
 
 
-def team_categories(root):
-    try:
-        snapshot = json.loads(team_category_file(root, COMPANY).read_text(encoding="utf-8"))
-        if not 0 <= time.time() - snapshot["updated"] <= 90:
-            return []
-        return form_categories(json.dumps(snapshot["categories"])) if snapshot["categories"] else []
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-
-
 class Inquiry(discord.ui.Modal, title="문의 접수"):
-    def __init__(self, service, categories):
+    def __init__(self, service):
         super().__init__()
         self.service = service
-        self.category = discord.ui.Select(
-            custom_id="inquiry_category", placeholder="문의 유형을 선택해 주세요",
-            min_values=1, max_values=1, required=True,
-            options=[discord.SelectOption(label=label, value=value) for label, value in categories],
-        )
+        self.category = None
+        if service.categories:
+            self.category = discord.ui.Select(
+                custom_id="inquiry_category", placeholder="문의 유형을 선택해 주세요",
+                min_values=1, max_values=1, required=True,
+                options=[discord.SelectOption(label=label, value=value) for label, value in service.categories],
+            )
+            self.add_item(discord.ui.Label(text="문의 유형", component=self.category))
         self.subject = discord.ui.TextInput(custom_id="inquiry_title", required=True, max_length=50)
         self.details = discord.ui.TextInput(
             custom_id="inquiry_body", style=discord.TextStyle.paragraph, required=True, max_length=1800,
             placeholder="어떤 문제가 있었고 무엇을 확인받고 싶은지 적어 주세요",
         )
-        self.add_item(discord.ui.Label(text="문의 유형", component=self.category))
         self.add_item(discord.ui.Label(text="제목", component=self.subject))
         self.add_item(discord.ui.Label(text="문의 내용", component=self.details))
 
     async def on_submit(self, interaction):
-        await self.service.submit(interaction, self.category.values, self.subject.value.strip(), self.details.value.strip())
+        category_id = self.category.values[0] if self.category and self.category.values else None
+        await self.service.submit(interaction, self.subject.value.strip(), self.details.value.strip(), category_id)
 
 
 class DiscordForms:
-    def __init__(self, client, store, parent_id, load_categories, *, command_name="문의접수"):
+    def __init__(self, client, store, parent_id, categories=(), *, command_name="문의접수"):
         self.client = client
         self.store = store
         self.parent_id = parent_id
-        self.load_categories = load_categories
+        self.categories = categories
         self.command_name = command_name
         self.tree = None
         self.command = None
@@ -87,11 +79,7 @@ class DiscordForms:
                 if not self.allowed(interaction):
                     await interaction.response.send_message("문의 접수 채널에서 실행해 주세요.", ephemeral=True)
                     return
-                categories = self.load_categories()
-                if not categories:
-                    await interaction.response.send_message("현재 접수 가능한 문의 유형이 없습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
-                    return
-                await interaction.response.send_modal(Inquiry(self, categories))
+                await interaction.response.send_modal(Inquiry(self))
 
             self.command = open_form
         # The team bot can have other guild commands. Update just this command.
@@ -102,11 +90,11 @@ class DiscordForms:
     def allowed(self, interaction):
         return interaction.guild_id == self.parent.guild.id and interaction.channel_id == self.parent_id
 
-    async def submit(self, interaction, category_values, title, details):
+    async def submit(self, interaction, title, details, category_id=None):
         if not self.allowed(interaction) or not title or not details:
             await interaction.response.send_message("문의접수 채널에서 제목과 내용을 입력해 주세요.", ephemeral=True)
             return
-        if len(category_values) != 1 or category_values[0] not in {value for _, value in self.load_categories()}:
+        if (self.categories or category_id is not None) and category_id not in {value for _, value in self.categories}:
             await interaction.response.send_message("접수 가능한 유형이 변경되었습니다. 문의 양식을 다시 열어 주세요.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -118,12 +106,13 @@ class DiscordForms:
             starter = await thread.send(details, allowed_mentions=discord.AllowedMentions.none())
             raw = await self.client.http.get_message(thread.id, starter.id)
             owner = str(interaction.user.id)
-            category_id = category_values[0]
             event = make_event("discord", self.guild_id, str(starter.id), "discord_history", raw,
                                channel_id=str(thread.id), channel_name=self.parent.name, is_thread=True,
                                form_parent=str(self.parent_id), form_root=str(starter.id),
                                form_requester=owner, form_requester_name=interaction.user.display_name,
-                               form_title=title, form_category_id=category_id)
+                               form_title=title)
+            if category_id:
+                event["context"]["form_category_id"] = category_id
             await asyncio.to_thread(self.store.stage_discord_form, event, str(self.parent_id), str(thread.id), owner, category_id)
             recorded = True
             self.threads[str(thread.id)] = (str(starter.id), owner, category_id)
@@ -150,9 +139,12 @@ class DiscordForms:
         if (author.get("id") != owner or author.get("bot") or message.get("webhook_id")
                 or message.get("type", 0) not in (0, 19) or not (message.get("content") or "").strip()):
             return None
-        return make_event("discord", self.guild_id, message["id"], origin, raw,
-                          channel_id=room, channel_name=self.parent.name, is_thread=True,
-                          form_parent=str(self.parent_id), form_root=root, form_requester=owner, form_category_id=category_id)
+        event = make_event("discord", self.guild_id, message["id"], origin, raw,
+                           channel_id=room, channel_name=self.parent.name, is_thread=True,
+                           form_parent=str(self.parent_id), form_root=root, form_requester=owner)
+        if category_id:
+            event["context"]["form_category_id"] = category_id
+        return event
 
     async def capture(self, message, raw):
         if message.get("guild_id") == self.guild_id:

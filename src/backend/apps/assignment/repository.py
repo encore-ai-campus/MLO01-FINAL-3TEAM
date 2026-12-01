@@ -7,15 +7,16 @@ from config.database import fetch_rows
 # A review needs an owner to decide whether to link it or handle it separately.
 ASSIGNABLE_INQUIRY = "coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
 
-# The submitted category is a counselor-editable decision. Only route an unchanged form root.
+# Use company-wide capacity for classified forms and for unchanged legacy form selections.
 TEAM_FORM_ROOT = """
     EXISTS (SELECT FROM voc.bronze_message b WHERE b.event_id=t.source_event_id
             AND b.source_channel_type='discord' AND b.context_json->>'form_root'=b.source_message_id
             AND voc.is_team_discord_room(b.source_connection_id,b.context_json->>'form_parent')
-            AND b.context_json->>'form_category_id'=t.category_id::text)
+            AND ((NOT t.is_category_manual AND NOT (b.context_json ? 'form_category_id'))
+                 OR (t.is_category_manual AND b.context_json->>'form_category_id'=t.category_id::text)))
 """
 FORM_WAITING = f"""
-    t.company_id=%s AND t.status='미처리' AND t.is_category_manual
+    t.company_id=%s AND t.status='미처리' AND t.category_id IS NOT NULL
     AND t.category_status='succeeded' AND t.category_review_reason IS NULL AND {ASSIGNABLE_INQUIRY}
     AND {TEAM_FORM_ROOT} AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
 """
@@ -38,7 +39,7 @@ def read_ticket(cursor, company_id, ticket_id):
 
 def lock_result_ticket(cursor, company_id, event_id):
     cursor.execute(f"""
-        SELECT {TICKET_FIELDS} FROM ticket t
+        SELECT {TICKET_FIELDS}, {TEAM_FORM_ROOT} AS team_form FROM ticket t
         WHERE t.company_id=%s AND t.source_event_id=%s
           AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
         FOR UPDATE OF t
@@ -170,7 +171,7 @@ def team_policies(cursor, company_id, team_id):
 
 def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
     if team_id is None:
-        scope = f"t.assigned_team_id IS NOT NULL AND t.is_category_manual AND {TEAM_FORM_ROOT}"
+        scope = f"t.assigned_team_id IS NOT NULL AND {TEAM_FORM_ROOT}"
         params = (company_id,)
     else:
         scope = "t.assigned_team_id=%s"

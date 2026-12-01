@@ -138,12 +138,15 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'discord',%s,%s,%s,%s,now())",
                             (self.tenant, self.guild, self.parent, self.company, channel))
 
-    def discord_message(self, message, room, *, root=None, category=None):
+    def discord_message(self, message, room, *, root=None, category=None, include_category=True):
         event = str(uuid4())
         context = {"channel_id": room, "is_thread": bool(root)}
         if root:
-            context.update(form_parent=self.parent, form_root=root, form_requester="42", form_title="배송 문의",
-                           form_category_id=category or self.categories[0])
+            context.update(form_parent=self.parent, form_root=root, form_requester="42")
+            if root == message:
+                context["form_title"] = "문의 제목"
+            if include_category:
+                context["form_category_id"] = category or self.categories[0]
         self.cursor.execute("""
             INSERT INTO voc.bronze_message VALUES (%s,%s,'discord',%s,%s,'discord_gateway',now(),%s,'{}')
         """, (event, self.tenant, self.guild, message, Json(context)))
@@ -193,6 +196,27 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.insert("""SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id)
                                        WHERE ticket_id=%s AND code='assigned'""", ticket), 1)
         self.assertFalse(assign_form_tickets(self.company))
+
+    def test_uncategorized_forms_get_classified_and_replies_stay_with_their_thread(self):
+        self.enable_discord()
+        reply = self.discord_message("201", "20", root="200", include_category=False)
+        first = self.discord_message("200", "20", root="200", include_category=False)
+        second = self.discord_message("300", "30", root="300", include_category=False)
+        for event in (first, second):
+            self.cursor.execute("""SELECT title,category_id,is_category_manual,category_status,inquiry_state
+                                   FROM ticket WHERE source_event_id=%s""", (event,))
+            self.assertEqual(self.cursor.fetchone(), ("문의 제목", None, False, "pending", "standalone"))
+            self.assertEqual(self.insert("""SELECT array_agg(analysis_kind ORDER BY analysis_kind)
+                                            FROM voc.ticket_analysis_outbox WHERE event_id=%s""", event),
+                             ["category", "sentiment"])
+        self.cursor.execute("SELECT voc.project_ticket(%s)", (reply,))
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_message m JOIN ticket t USING(ticket_id)
+                                        WHERE t.source_event_id=%s AND m.source_event_id=%s""", first, reply), 1)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 2)
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.result(first, self.categories[0])
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", first), self.staff[1])
 
     def test_concurrent_form_assignment_respects_capacity(self):
         self.enable_discord()

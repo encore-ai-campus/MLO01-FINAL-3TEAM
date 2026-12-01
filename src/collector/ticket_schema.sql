@@ -309,6 +309,7 @@ DECLARE
     capture jsonb;
     intake_room text;
     form_category uuid;
+    team_form boolean;
     pending_reply uuid;
 BEGIN
     SELECT * INTO STRICT s FROM voc.silver_message WHERE event_id=source_id AND schema_version=4;
@@ -324,6 +325,8 @@ BEGIN
     END IF;
     SELECT context_json INTO STRICT capture FROM voc.bronze_message WHERE event_id=source_id;
     intake_room := voc.source_intake_room(s.source_channel_id,capture);
+    team_form := s.source_channel_type='discord' AND intake_room<>s.source_channel_id
+                 AND voc.is_team_discord_room(s.source_connection_id,intake_room);
     SELECT ticket_id,company_id INTO projected_ticket_id,owner_id FROM public.ticket WHERE source_event_id=source_id;
     IF projected_ticket_id IS NULL THEN
         -- Ignore parent chat already in flight when the collector switches to forms.
@@ -338,16 +341,19 @@ BEGIN
                       WHEN destination.domain_id IS NULL THEN 'missing_company_domain'
                       WHEN nullif(btrim(s.sender_ref),'') IS NULL THEN 'missing_sender' END;
         IF issue IS NULL AND s.source_channel_type='discord' AND intake_room <> s.source_channel_id THEN
-            SELECT c.category_id INTO form_category FROM public.category c
-            WHERE c.domain_id=destination.domain_id AND c.category_id::text=capture->>'form_category_id'
-              AND s.sender_ref=capture->>'form_requester';
-            IF NOT FOUND THEN
-                issue := 'invalid_discord_form_category';
+            IF s.sender_ref IS DISTINCT FROM capture->>'form_requester' THEN
+                issue := 'invalid_discord_form_requester';
+            ELSIF capture ? 'form_category_id' OR NOT team_form THEN
+                SELECT c.category_id INTO form_category FROM public.category c
+                WHERE c.domain_id=destination.domain_id AND c.category_id::text=capture->>'form_category_id';
+                IF NOT FOUND THEN
+                    issue := 'invalid_discord_form_category';
+                END IF;
+            ELSIF capture->>'form_root'=s.source_message_id AND nullif(btrim(capture->>'form_title'),'') IS NULL THEN
+                issue := 'invalid_discord_form_title';
             END IF;
         END IF;
-        IF issue IS NULL AND form_category IS NOT NULL
-           AND voc.is_team_discord_room(s.source_connection_id,intake_room)
-           AND capture->>'form_root'<>s.source_message_id THEN
+        IF issue IS NULL AND team_form AND capture->>'form_root'<>s.source_message_id THEN
             SELECT t.ticket_id INTO projected_ticket_id
             FROM voc.bronze_message root
             JOIN public.ticket t ON t.source_event_id=root.event_id
@@ -390,12 +396,12 @@ BEGIN
         VALUES (source_id,owner_id,destination.domain_id,destination.channel_id,projected_customer_id,
                 voc.next_ticket_number(owner_id),
                 voc.ticket_display_title(
-                    CASE WHEN form_category IS NOT NULL AND capture->>'form_root'=s.source_message_id
+                    CASE WHEN (team_form OR form_category IS NOT NULL) AND capture->>'form_root'=s.source_message_id
                          THEN capture->>'form_title' ELSE s.title END, s.body_text),
                 s.received_at,s.received_at,form_category,
                 CASE WHEN form_category IS NULL THEN 'pending' ELSE 'succeeded' END,form_category IS NOT NULL)
         RETURNING ticket_id INTO projected_ticket_id;
-        IF form_category IS NOT NULL AND voc.is_team_discord_room(s.source_connection_id,intake_room) THEN
+        IF team_form THEN
             FOR pending_reply IN
                 SELECT b.event_id FROM voc.ticket_projection_issue i JOIN voc.bronze_message b USING(event_id)
                 WHERE i.reason='discord_form_root_pending'
