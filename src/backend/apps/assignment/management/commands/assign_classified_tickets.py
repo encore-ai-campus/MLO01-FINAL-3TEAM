@@ -16,7 +16,8 @@ def assign_next(company, version):
             LEFT JOIN voc.classification_projection p ON p.request_id=j.request_id AND p.status='succeeded'
             WHERE j.company_id=%s AND j.model_version=%s AND j.analysis_kind='category'
               AND j.state='succeeded' AND j.applied AND j.assignment_checked_at IS NULL
-              AND EXISTS (SELECT FROM visible_ticket t WHERE t.company_id=j.company_id AND t.source_event_id=j.event_id)
+              AND EXISTS (SELECT FROM visible_ticket t WHERE t.company_id=j.company_id AND t.source_event_id=j.event_id
+                          AND coalesce(t.inquiry_state,'standalone')='standalone')
             ORDER BY j.finished_at,j.request_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
         """, (company, version))
         row = cursor.fetchone()

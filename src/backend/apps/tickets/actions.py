@@ -1,6 +1,7 @@
 import base64
 from contextlib import contextmanager
 
+from django.utils import timezone
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
@@ -30,6 +31,8 @@ def write_ticket(token, ticket_id):
         ticket = repo.lock_ticket(cursor, actor, ticket_id)
         if ticket is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        if ticket["inquiry_state"] == "linked":
+            raise DeskError(409, "INQUIRY_ALREADY_LINKED", "기존 티켓에 연결된 문의입니다.")
         if ticket["status"] == "문의 종료":
             raise DeskError(409, "TICKET_CLOSED", "종료된 문의는 처리할 수 없습니다.")
         yield cursor, actor, ticket
@@ -196,7 +199,7 @@ def request_attachment(token, action_uuid, attachment_id=None):
         return attachment
 
 
-def store_message(token, ticket_id, message_type, body, request_key, *, files=(), retry_message=None):
+def store_message(token, ticket_id, message_type, body, request_key, *, files=(), retry_message=None, reuse_retry_files=True):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         if message_type == "reply":
             require_assignee(actor, ticket)
@@ -211,8 +214,18 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
             return {"message": existing, "ticket_status": ticket["status"]}
 
         files = [dict(file, content=base64.b64decode(file["content"])) for file in files]
+        pinned_source = None
         if retry_message and message_type == "reply":
-            files = repo.retry_attachments(cursor, ticket_id, actor["staff_user_id"], retry_message) + files
+            cursor.execute("""
+                SELECT reply_source_event_id FROM ticket_message WHERE ticket_message_id=%s AND ticket_id=%s
+                  AND staff_user_id=%s AND message_type='reply' AND delivery_status='failed'
+            """, (retry_message, ticket_id, actor["staff_user_id"]))
+            retry = cursor.fetchone()
+            if retry is None:
+                raise DeskError(422, "INVALID_RETRY_MESSAGE", "재전송할 답변을 확인해 주세요.")
+            pinned_source = retry[0]
+            if reuse_retry_files:
+                files = repo.retry_attachments(cursor, ticket_id, actor["staff_user_id"], retry_message) + files
         if sum(len(file["content"]) for file in files) > 10 * 1024 * 1024:
             raise DeskError(422, "FILE_LIMIT_EXCEEDED", "첨부파일의 전체 크기는 10 MiB까지 허용됩니다.")
 
@@ -221,7 +234,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
             if ticket["csv_import_kind"] == "migration":
                 status = "internal_only"
             else:
-                source = repo.reply_source(cursor, ticket_id)
+                source = repo.reply_source(cursor, ticket_id, pinned_source)
                 if source is None:
                     raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "고객 회신 경로를 확인해 주세요.")
                 if repo.has_unsettled_reply(cursor, ticket_id):
@@ -230,11 +243,11 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
         cursor.execute(f"""
             INSERT INTO ticket_message
                 (ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,created_at,request_key,
-                 reviewed_feature_snapshot_id)
+                 reviewed_feature_snapshot_id,reply_source_event_id)
             VALUES (%s,%s,%s,'staff',%s,%s,now(),%s,
-                    CASE WHEN %s THEN voc.ticket_feature_uuid(%s) END) RETURNING {repo.MESSAGE_FIELDS}
+                    CASE WHEN %s THEN voc.ticket_feature_uuid(%s) END,%s) RETURNING {repo.MESSAGE_FIELDS}
         """, (ticket_id, actor["staff_user_id"], body, message_type, status, request_key,
-              status == "sending", ticket_id))
+              status == "sending", ticket_id, source and source["source_event_id"]))
         message = fetch_rows(cursor)[0]
         for file in files:
             repo.save_message_attachment(cursor, message["ticket_message_id"], file)
@@ -250,17 +263,29 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
     except delivery.DeliveryError as error:
         status = error.status
 
+    acknowledged_at = timezone.now() if status == "sent" else None
+
     # The unique active-delivery record survives timeouts and prevents an unsafe retry.
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("SELECT status FROM ticket WHERE ticket_id=%s FOR UPDATE", (ticket_id,))
         ticket_status = cursor.fetchone()[0]
         cursor.execute(f"""
             UPDATE ticket_message SET delivery_status=%s,provider_message_id=%s,
-                sent_at=CASE WHEN %s THEN coalesce(sent_at,clock_timestamp()) ELSE sent_at END
+                sent_at=coalesce(sent_at,%s)
             WHERE ticket_message_id=%s RETURNING {repo.MESSAGE_FIELDS}
-        """, (status, provider_id, status == "sent", message["ticket_message_id"]))
+        """, (status, provider_id, acknowledged_at, message["ticket_message_id"]))
         message = fetch_rows(cursor)[0]
-        if status == "sent" and ticket_status != "답변완료":
+        has_newer_inquiry = False
+        if status == "sent":
+            cursor.execute("""
+                SELECT EXISTS (
+                    SELECT FROM ticket_message m JOIN voc.silver_message s ON s.event_id=m.source_event_id
+                    WHERE m.ticket_id=%s AND m.sender_type='customer' AND s.schema_version=4
+                      AND coalesce(s.occurred_at,s.received_at)>%s
+                )
+            """, (ticket_id, acknowledged_at))
+            has_newer_inquiry = cursor.fetchone()[0]
+        if status == "sent" and not has_newer_inquiry and ticket_status != "답변완료":
             repo.add_event(cursor, ticket_id, actor, "ticket_reply_completed",
                            from_status=ticket_status, to_status="답변완료")
             ticket_status = "답변완료"

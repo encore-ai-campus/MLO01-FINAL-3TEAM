@@ -60,6 +60,15 @@ BEGIN
     EXECUTE format('CREATE INDEX IF NOT EXISTS quick_reply_company_owner ON %s(company_id, owner_id) WHERE team_id IS NULL', reply_table);
     EXECUTE format('CREATE INDEX IF NOT EXISTS quick_reply_company_team ON %s(company_id, team_id) WHERE team_id IS NOT NULL', reply_table);
 
+    IF to_regclass('quick_reply_favorite') IS NULL THEN
+        EXECUTE format('CREATE TABLE quick_reply_favorite (
+            staff_user_id uuid NOT NULL REFERENCES staff_user ON DELETE CASCADE,
+            reply_id uuid NOT NULL REFERENCES %s ON DELETE CASCADE,
+            PRIMARY KEY (staff_user_id, reply_id)
+        )', reply_table);
+    END IF;
+    CREATE INDEX IF NOT EXISTS quick_reply_favorite_reply ON quick_reply_favorite(reply_id);
+
     ALTER TABLE company ADD COLUMN IF NOT EXISTS messenger_provider text CHECK (messenger_provider IN ('slack', 'discord'));
 
     IF coalesce(to_regclass('messenger_destination'),

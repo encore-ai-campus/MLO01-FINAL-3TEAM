@@ -89,6 +89,8 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
     """The classification worker calls this after mapping its category label to a UUID."""
     version = (body_version, preprocess_version)
     with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || %s,0))",
+                       (str(company_id),))
         # The Silver trigger can touch the ticket while projecting a new body version.
         current_version = repo.latest_category_version(cursor, company_id, event_id)
         ticket = repo.lock_result_ticket(cursor, company_id, event_id)
@@ -111,6 +113,7 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
         ticket_id = ticket["ticket_id"]
         repo.update_category(cursor, ticket_id, category_id, new_team, ticket["assignee_id"],
                              review_reason, version)
+        cursor.execute("SELECT voc.resolve_inquiry(%s,%s)", (company_id, ticket_id))
         repo.record_event(cursor, ticket_id, "ticket_category_changed", details={
             "category_before": ticket["category_id"], "category_after": category_id,
             "team_before": ticket["assigned_team_id"], "team_after": new_team,

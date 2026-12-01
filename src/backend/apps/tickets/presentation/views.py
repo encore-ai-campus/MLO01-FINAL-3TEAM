@@ -11,7 +11,7 @@ from apps.followup.presentation.forms import TicketFollowUpForm
 from apps.followup.presentation.page import page_url
 from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
-from .. import actions, services
+from .. import actions, recontact, services
 from . import action_forms
 from .forms import MemoForm, parse_query
 
@@ -76,7 +76,6 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         followup_form = TicketFollowUpForm(initial={"assignee_id": default_assignee})
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
-        "customer_tickets": sorted(result["customer_tickets"], key=lambda row: row["updated_at"], reverse=True),
         "is_assignee": result["ticket"]["assignee_id"] == desk.actor["staff_user_id"],
         "show_memos": request.GET.get("memos") == "1",
         "request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
@@ -127,7 +126,8 @@ def ticket_action(request, ticket_id, action, as_json=False):
         message = action_forms.message_payload(data)
         retry = action_forms.identifier(data["retry_message"]) if data.get("retry_message") else None
         result = actions.store_message(token, ticket_id, *message, files=action_forms.uploaded_references(request),
-                                       retry_message=retry)
+                                       retry_message=retry,
+                                       reuse_retry_files=data.get("reuse_retry_files", "1") == "1")
     elif action == "transfer":
         result = actions.transfer(token, ticket_id, action_forms.identifier(data.get("recipient_id")),
                                   action_forms.text(data.get("reason"), "이관 사유"),
@@ -203,3 +203,19 @@ def add_memo(request, ticket_id):
     data = validate_form(MemoForm, request)
     memo = services.add_memo(session_token(request), ticket_id, data["body"])
     return JsonResponse(record_output(memo), status=201, encoder=DeskJSONEncoder)
+
+
+@require_POST
+def decide_inquiry(request, ticket_id, as_json=False):
+    data = record_input(action_forms.fields(request), ("target_id",))
+    decision = data.get("decision")
+    if decision not in ("link", "merge", "standalone"):
+        raise action_forms.invalid("연결 또는 새 티켓 처리를 선택해 주세요.")
+    target = action_forms.identifier(data.get("target_id")) if decision in ("link", "merge") else None
+    if decision == "merge":
+        result = recontact.merge_into(session_token(request), ticket_id, target)
+    else:
+        result = recontact.decide(session_token(request), ticket_id, target)
+    if as_json:
+        return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
+    return redirect(reverse("tickets:detail", args=(ticket_id,), query=request.GET))

@@ -48,7 +48,7 @@ class AssignmentTests(unittest.TestCase):
         cls.cursor = cls.cn.cursor()
         cls.addClassCleanup(cls.cursor.close)
         collector = Path(__file__).resolve().parents[2] / "collector"
-        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql"):
+        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql", "ticket_recontact_schema.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
 
@@ -108,9 +108,9 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("""
             INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
                 source_message_id,source_conversation_id,message_kind,sender_ref,body_text,body_version,received_at,source_metadata_json)
-            VALUES (4,%s,%s,'gmail','account',%s,'thread','customer_inquiry','customer_qa','배송 상담',1,now(),
+            VALUES (4,%s,%s,'gmail','account',%s,'thread','customer_inquiry',%s,'배송 상담',1,now(),
                    '{"label_ids":[],"to_addresses":[]}')
-        """, (event_id, self.tenant, event_id))
+        """, (event_id, self.tenant, event_id, event_id))
         ticket_id = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event_id)
         return event_id, ticket_id
 

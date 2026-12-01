@@ -18,23 +18,36 @@ def categories(cursor, company_id):
     return cursor.fetchall()
 
 
-def visible_replies(cursor, actor, *, reply_id=None, scope=None, query="", category=None, lock=False):
+def visible_replies(cursor, actor, *, reply_id=None, scope=None, query="", category=None,
+                    favorites_only=False, lock=False):
     cursor.execute("""
         SELECT r.reply_id, r.category_id::text AS category_id, r.name, r.body, r.updated_at,
-               k.name AS category_name, CASE WHEN r.team_id IS NULL THEN 'personal' ELSE 'team' END AS scope
+               k.name AS category_name, t.name AS team_name, f.reply_id IS NOT NULL AS is_favorite,
+               CASE WHEN r.team_id IS NULL THEN 'personal' ELSE 'team' END AS scope
         FROM quick_reply r JOIN category k USING(domain_id,category_id)
+        LEFT JOIN team t ON t.company_id=r.company_id AND t.team_id=r.team_id
+        LEFT JOIN quick_reply_favorite f ON f.reply_id=r.reply_id AND f.staff_user_id=%s
         WHERE r.company_id=%s
           AND ((r.team_id IS NULL AND r.owner_id=%s) OR r.team_id=%s)
           AND (%s::uuid IS NULL OR r.reply_id=%s)
           AND (%s::text IS NULL OR (r.team_id IS NULL)=%s)
           AND strpos(lower(r.name),lower(%s)) > 0
           AND (%s::uuid IS NULL OR r.category_id=%s)
+          AND (NOT %s OR f.reply_id IS NOT NULL)
         ORDER BY r.updated_at DESC,r.reply_id
     """ + (" FOR UPDATE OF r" if lock else ""), (
-        actor["company_id"], actor["staff_user_id"], actor.get("team_id"),
-        reply_id, reply_id, scope, scope == "personal", query, category, category,
+        actor["staff_user_id"], actor["company_id"], actor["staff_user_id"], actor.get("team_id"),
+        reply_id, reply_id, scope, scope == "personal", query, category, category, favorites_only,
     ))
     return fetch_rows(cursor)
+
+
+def set_reply_favorite(cursor, actor, reply_id, favorite):
+    key = (actor["staff_user_id"], reply_id)
+    if favorite:
+        cursor.execute("INSERT INTO quick_reply_favorite VALUES (%s,%s) ON CONFLICT DO NOTHING", key)
+    else:
+        cursor.execute("DELETE FROM quick_reply_favorite WHERE staff_user_id=%s AND reply_id=%s", key)
 
 
 def create_reply(cursor, actor, data, team_id):

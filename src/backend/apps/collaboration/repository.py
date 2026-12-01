@@ -141,3 +141,24 @@ def insert_reply(cursor, request_id, author, body):
     cursor.execute("""
         UPDATE collab_request SET status='replied', read_at=coalesce(read_at, now()) WHERE collab_request_id=%s
     """, (request_id,))
+
+
+def notification_rows(cursor, scope):
+    cursor.execute(f"""
+        SELECT 'transfer' AS kind, r.collab_request_id AS id, t.ticket_number, t.title,
+               r.created_at AS occurred_at, r.read_at IS NULL AS unread,
+               coalesce(requester.name, requester.email) AS author, left(r.memo, 180) AS body
+        {REQUEST_FROM}
+        WHERE t.company_id=%s AND r.recipient_id=%s AND r.request_type='transfer'
+        UNION ALL
+        SELECT 'review', rep.collab_review_reply_id, t.ticket_number, t.title,
+               rep.created_at, rep.read_at IS NULL, coalesce(recipient.name, recipient.email), left(rep.body, 180)
+        {REQUEST_FROM}
+        {REPLY_JOIN}
+        WHERE t.company_id=%s AND r.requester_id=%s AND r.request_type='review'
+        UNION ALL
+        SELECT 'transfer', e.ticket_event_id, t.ticket_number, t.title,
+               e.created_at, false, coalesce(requester.name, requester.email), left(e.transfer_reason, 180)
+        {LEGACY_FROM}
+    """, scope * 3)
+    return fetch_rows(cursor)

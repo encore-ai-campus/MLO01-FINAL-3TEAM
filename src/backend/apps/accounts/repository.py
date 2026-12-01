@@ -48,7 +48,7 @@ def issue_session(email, password_hash):
             WITH accounts AS (
                 SELECT s.staff_user_id, s.password_hash, c.email_domain
                 FROM staff_user s JOIN company c USING(company_id)
-                WHERE lower(s.email)=%s LIMIT 2
+                WHERE lower(s.email)=%s LIMIT 2 FOR SHARE OF s
             )
             INSERT INTO staff_session(token_hash, staff_user_id, expires_at)
             SELECT %s, staff_user_id, now() + %s * interval '1 second' FROM accounts
@@ -61,6 +61,7 @@ def find_staff(cursor, token):
     cursor.execute(f"""
         SELECT s.staff_user_id, s.company_id, lower(s.email) AS email,
                coalesce(s.name, s.email) AS name,
+               coalesce(nullif(btrim(to_jsonb(c)->>'name'), ''), c.email_domain) AS company_name,
                to_jsonb(s)->>'role' AS role,
                to_jsonb(s)->>'display_preferences_json' AS display_preferences_json,
                to_jsonb(s)->>'team_id' AS team_id,
@@ -85,9 +86,40 @@ def find_staff(cursor, token):
     return actor
 
 
+def staff_team_name(cursor, actor):
+    cursor.execute("SELECT name FROM team WHERE company_id=%s AND team_id=%s",
+                   (actor["company_id"], actor["team_id"]))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def lock_password(cursor, actor):
+    cursor.execute("""
+        SELECT password_hash FROM staff_user WHERE company_id=%s AND staff_user_id=%s FOR UPDATE
+    """, (actor["company_id"], actor["staff_user_id"]))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def session_is_active(cursor, actor, token):
+    cursor.execute("""
+        SELECT 1 FROM staff_session WHERE staff_user_id=%s AND token_hash=%s AND expires_at > now()
+    """, (actor["staff_user_id"], token_digest(token)))
+    return cursor.fetchone() is not None
+
+
+def update_password(cursor, actor, token, password_hash):
+    cursor.execute("""
+        UPDATE staff_user SET password_hash=%s WHERE company_id=%s AND staff_user_id=%s
+    """, (password_hash, actor["company_id"], actor["staff_user_id"]))
+    cursor.execute("""
+        DELETE FROM staff_session WHERE staff_user_id=%s AND token_hash<>%s
+    """, (actor["staff_user_id"], token_digest(token)))
+
+
 def company_staff(cursor, company_id, *, include_super_admin=True, staff_uuid=None, lock=False):
     query = """
-        SELECT s.staff_user_id, coalesce(s.name,s.email) AS name, s.email, t.name AS team
+        SELECT s.staff_user_id, coalesce(s.name,s.email) AS name, s.email, t.name AS team, to_jsonb(s)->>'role' AS role
         FROM staff_user s LEFT JOIN team t ON t.company_id=s.company_id AND t.team_id=s.team_id
         WHERE s.company_id=%s
     """

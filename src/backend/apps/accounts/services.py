@@ -3,7 +3,7 @@ from secrets import token_urlsafe
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, connection, transaction
 
 from apps.preferences.navigation import visible_sidebar
 from config.http import DeskError
@@ -40,6 +40,22 @@ def login(email, password):
     if not token:
         raise DeskError(401, "INVALID_CREDENTIALS", "이메일 또는 비밀번호를 확인해 주세요.")
     return token
+
+
+def change_password(token, current_password, new_password):
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = current_actor(token, cursor)
+        password_hash = repository.lock_password(cursor, actor)
+        if not password_hash or not repository.session_is_active(cursor, actor, token):
+            raise DeskError(401, "LOGIN_REQUIRED", "로그인해 주세요.")
+        try:
+            matches = hasher.verify(password_hash, current_password)
+        except (InvalidHashError, VerificationError):
+            matches = False
+        if not matches:
+            return False
+        repository.update_password(cursor, actor, token, hasher.hash(new_password))
+    return True
 
 
 def current_actor(token, cursor=None):
