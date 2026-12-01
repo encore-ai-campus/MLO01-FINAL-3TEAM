@@ -1,7 +1,9 @@
 {% load static %}
 <header class="desk-bar" data-desk-header {% if actor %}data-staff-id="{{ actor.staff_user_id }}"{% endif %}>
   <div class="desk-brand-group">
-    <a class="brand" href="{% url 'workspace:home' %}" aria-label="TiCats 업무 홈"><img src="{% static 'shared/ticats-logo.png' %}" alt="TiCats" width="102" height="34"></a>
+    <a class="brand" href="{% url 'workspace:home' %}" aria-label="V.I.P 업무 홈">
+      <img src="{% static 'shared/vip-logo.webp' %}" alt="V.I.P (VOC intelligence Platform)" width="231" height="35">
+    </a>
     {% if actor.company_name %}<span class="desk-company" title="{{ actor.company_name }}">{{ actor.company_name }}</span>{% endif %}
   </div>
   {% if actor %}{% firstof actor.name actor.email as account_name %}
