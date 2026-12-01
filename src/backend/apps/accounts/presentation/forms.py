@@ -4,7 +4,8 @@ from django import forms
 
 from config.http import DeskError
 
-from ..services import WORK_PERMISSIONS, password_matches
+from ..services import password_matches
+from ..roles import ROLE_NAMES
 
 DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 EMAIL_PATTERN = re.compile(rf"[a-z0-9]{{5,15}}@{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})+", re.ASCII | re.IGNORECASE)
@@ -23,8 +24,43 @@ def credentials(data):
 
 class WorkPermissionsForm(forms.Form):
     permissions = forms.MultipleChoiceField(
-        label="업무 권한", choices=WORK_PERMISSIONS, required=False, widget=forms.CheckboxSelectMultiple,
+        label="업무 권한", required=False, widget=forms.CheckboxSelectMultiple,
     )
+
+    def __init__(self, *args, permissions, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["permissions"].choices = permissions
+
+
+class StaffProfileForm(forms.Form):
+    name = forms.CharField(label="이름", max_length=100)
+    email = forms.EmailField(label="회사 이메일", max_length=254)
+    team_id = forms.ChoiceField(label="소속 팀", required=False)
+
+    def __init__(self, *args, domain, teams, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.domain = domain.lower()
+        self.fields["team_id"].choices = [("", "소속 팀 없음"), *teams]
+
+    def clean_email(self):
+        email = self.cleaned_data["email"].lower()
+        if not EMAIL_PATTERN.fullmatch(email) or email.split("@", 1)[1] != self.domain:
+            raise forms.ValidationError("로그인에 사용할 수 있는 소속 회사 이메일을 입력해 주세요.")
+        return email
+
+
+class StaffRoleForm(StaffProfileForm):
+    role = forms.ChoiceField(label="역할")
+
+    def __init__(self, *args, roles, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["role"].choices = [(role, ROLE_NAMES[role]) for role in roles]
+        self.fields["role"].initial = roles[0]
+
+
+class StaffCreationForm(StaffRoleForm):
+    password = forms.CharField(label="초기 비밀번호", min_length=8, max_length=1024, strip=False,
+                               widget=forms.PasswordInput(attrs={"autocomplete": "new-password"}))
 
 
 class CurrentPasswordForm(forms.Form):

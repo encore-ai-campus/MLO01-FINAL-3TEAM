@@ -10,15 +10,16 @@ from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
+from django.views.decorators.debug import sensitive_post_parameters
 
 from config.http import DeskError
 from .. import repository, services
 from ..repository import SESSION_SECONDS
-from .forms import PasswordChangeForm, WorkPermissionsForm, credentials
+from ..roles import ENGINEER_ADMIN, ROLE_NAMES, SUPER_ADMIN, VOC_ADMIN, is_voc_role, may_delete_account
+from .forms import PasswordChangeForm, StaffCreationForm, StaffProfileForm, StaffRoleForm, WorkPermissionsForm, credentials
 
 # Existing API clients retain their /api cookie. The desk token covers server-rendered pages.
 COOKIE_PATHS = {"voc_desk_session": "/", "voc_session": "/api"}
-ROLE_NAMES = {"super_admin": "슈퍼어드민", "admin": "관리자", "leader": "팀 리더", "agent": "상담사"}
 
 
 def session_token(request):
@@ -86,7 +87,17 @@ def safe_destination(request):
     dest = request.POST.get("next") or request.GET.get("next")
     if dest and url_has_allowed_host_and_scheme(dest, {request.get_host()}, require_https=request.is_secure()):
         return dest
-    return reverse("tickets:list")
+    return reverse("index")
+
+
+@require_GET
+def entry(request):
+    actor = services.current_actor(session_token(request))
+    if actor["role"] == SUPER_ADMIN:
+        return redirect("accounts:staff-directory")
+    if actor["can_engineer"]:
+        return redirect("preferences:lineage")
+    return redirect("tickets:list" if actor["can_read"] else "accounts:account")
 
 
 @require_http_methods(["GET", "POST"])
@@ -144,13 +155,17 @@ def account(request):
 def staff_directory(request):
     with connection.cursor() as cursor:
         actor = services.current_actor(session_token(request), cursor)
-        staff = services.work_permission_targets(cursor, actor)
+        roles = services.account_roles(actor)
+        staff = services.directory_staff(cursor, actor)
     query = request.GET.get("q", "").strip()
     selected_team = request.GET.get("team", "")
     teams = sorted({employee["team"] for employee in staff if employee["team"]})
     query_key = query.casefold()
     matching = [
-        {**employee, "role_name": ROLE_NAMES.get(employee["role"], employee["role"])}
+        {**employee, "role_name": ROLE_NAMES.get(employee["role"], employee["role"]),
+         "can_edit": actor["role"] in (SUPER_ADMIN, ENGINEER_ADMIN)
+         and (employee["role"] or "agent") in roles,
+         "can_delete": may_delete_account(actor["role"], employee["role"] or "agent")}
         for employee in staff
         if (not selected_team or employee["team"] == selected_team)
         and (query_key in employee["name"].casefold() or query_key in employee["email"].casefold())
@@ -158,6 +173,70 @@ def staff_directory(request):
     return render(request, "accounts/staff_directory.html", {
         "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "staff",
         "staff": matching, "teams": teams, "query": query, "selected_team": selected_team,
+    })
+
+
+@sensitive_post_parameters("password")
+@require_http_methods(["GET", "POST"])
+def manage_staff(request, staff_uuid=None):
+    saving = request.method == "POST"
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = services.current_actor(session_token(request), cursor, lock=saving)
+        roles = services.account_roles(actor)
+        company = actor["company_id"]
+        target = None
+        if staff_uuid is not None:
+            target = repository.company_employee(cursor, company, staff_uuid, lock=saving)
+            if (not target or actor["role"] not in (SUPER_ADMIN, ENGINEER_ADMIN)
+                    or (target["role"] or "agent") not in roles):
+                raise DeskError(404, "STAFF_NOT_FOUND", "직원을 찾을 수 없습니다.")
+        domain, teams = repository.account_options(cursor, company)
+        data = request.POST if saving else None
+        if target:
+            initial = {**target, "role": target["role"] or "agent",
+                       "team_id": str(target["team_id"]) if target["team_id"] else ""}
+            if actor["role"] == SUPER_ADMIN:
+                form = StaffRoleForm(data, domain=domain, teams=teams, roles=roles, initial=initial)
+            else:
+                form = StaffProfileForm(data, domain=domain, teams=teams, initial=initial)
+        else:
+            form = StaffCreationForm(data, domain=domain, teams=teams, roles=roles)
+        if saving and form.is_valid():
+            values = form.cleaned_data
+            if not repository.account_email_available(cursor, values["email"], staff_uuid):
+                form.add_error("email", "이미 등록된 회사 이메일입니다.")
+            else:
+                if target:
+                    role = values.get("role", target["role"])
+                    if is_voc_role(target["role"]) and not is_voc_role(role):
+                        services.require_handover_complete(cursor, company, target["staff_user_id"])
+                    if not repository.update_company_account(cursor, company, target, values):
+                        raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "계정을 수정할 권한 설정이 준비되지 않았습니다.")
+                elif not repository.create_company_account(cursor, actor, values, services.hasher.hash(values["password"])):
+                    raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "계정을 생성할 권한 설정이 준비되지 않았습니다.")
+                return redirect("accounts:staff-directory")
+    return render(request, "preferences/form.html", {
+        "actor": actor, "active": "settings", "title": "사원 수정" if target else "사원 등록",
+        "form": form, "back_url": "accounts:staff-directory", "management_section": "hr", "management_tab": "staff",
+    }, status=400 if saving else 200)
+
+
+@require_http_methods(["GET", "POST"])
+def retire_staff(request, staff_uuid):
+    saving = request.method == "POST"
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = services.current_actor(session_token(request), cursor, lock=saving)
+        services.account_roles(actor)
+        target = repository.company_employee(cursor, actor["company_id"], staff_uuid, lock=saving)
+        if not target or not may_delete_account(actor["role"], target["role"] or "agent"):
+            raise DeskError(404, "STAFF_NOT_FOUND", "직원을 찾을 수 없습니다.")
+        if saving:
+            if is_voc_role(target["role"]):
+                services.require_handover_complete(cursor, actor["company_id"], staff_uuid)
+            repository.deactivate_company_account(cursor, actor["company_id"], staff_uuid)
+            return redirect("accounts:staff-directory")
+    return render(request, "accounts/retire_staff.html", {
+        "actor": actor, "active": "settings", "staff": target, "management_section": "hr", "management_tab": "staff",
     })
 
 
@@ -183,8 +262,11 @@ def employee_permissions(request, staff_uuid):
             raise DeskError(404, "STAFF_NOT_FOUND", "직원을 찾을 수 없습니다.")
         staff = targets[0]
         codes = services.WORK_PERMISSION_CODES
-        granted = repository.work_permissions(cursor, company, staff_uuid, codes)
-        form = WorkPermissionsForm(request.POST if saving else None, initial={"permissions": granted})
+        choices = [(code, label) for code, label in services.WORK_PERMISSIONS
+                   if code != services.DASHBOARD_READ or staff["role"] == VOC_ADMIN]
+        granted = repository.work_permissions(cursor, company, staff_uuid, [code for code, _ in choices])
+        form = WorkPermissionsForm(request.POST if saving else None, permissions=choices,
+                                   initial={"permissions": granted})
         if saving and form.is_valid():
             if not repository.set_work_permissions(cursor, company, staff_uuid, codes, form.cleaned_data["permissions"]):
                 raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "업무 권한을 저장할 수 없습니다. 설정 스키마 적용 상태를 확인해 주세요.")

@@ -1,4 +1,5 @@
 ALTER TABLE staff_user ADD COLUMN IF NOT EXISTS role text;
+ALTER TABLE staff_user ADD COLUMN IF NOT EXISTS deactivated_at timestamptz;
 ALTER TABLE staff_user ADD COLUMN IF NOT EXISTS display_preferences_json jsonb NOT NULL DEFAULT '{}';
 
 INSERT INTO permission(code, name) VALUES

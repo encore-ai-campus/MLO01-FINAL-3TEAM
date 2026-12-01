@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from django.test import Client, override_settings
+from django.urls import reverse
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -35,6 +36,10 @@ class SettingsTests(TestCase):
         schema_file = Path(__file__).resolve().parents[2] / "collector" / "ticket_schema.sql"
         foundation = schema_file.read_text(encoding="utf-8").split("CREATE TABLE IF NOT EXISTS public.customer")[0]
         self.cursor.execute(foundation.replace("CREATE EXTENSION IF NOT EXISTS vector;", "").replace("public.", ""))
+        self.cursor.execute("""
+            CREATE TABLE ticket (ticket_id uuid PRIMARY KEY, company_id uuid, assignee_id uuid, status text, inquiry_state text);
+            CREATE TABLE collab_request (ticket_id uuid, recipient_id uuid, request_type text, status text);
+        """)
 
         self.domain, self.category, self.other_category = (str(uuid4()) for _ in range(3))
         other_domain = str(uuid4())
@@ -198,12 +203,70 @@ class SettingsTests(TestCase):
         self.assertEqual(self.session(self.admin, csrf=True).post(
             f"/settings/permissions/{self.agent}/", {}).status_code, 403)
 
+    def test_account_creation_is_restricted_to_delegated_roles_and_company(self):
+        path = "/settings/staff/new/"
+        payload = {"name": "새 상담사", "email": "newagent@inside.test", "role": "agent",
+                   "password": "ExamplePass78!", "team_id": self.team}
+        agent = self.session(self.agent)
+        self.assertNotContains(agent.get("/settings/account/"), "/settings/staff/")
+        self.assertEqual(agent.post(path, payload).status_code, 403)
+        for data in ({"role": "admin"}, {"email": "newagent@outside.test"}, {"team_id": self.other_team}):
+            self.assertEqual(self.client.post(path, {**payload, **data}).status_code, 400)
+        self.assertEqual(self.client.post(path, payload).status_code, 302)
+        new_agent = Client()
+        self.assertEqual(new_agent.post("/api/auth/login", {
+            "email": payload["email"], "password": payload["password"],
+        }, content_type="application/json").status_code, 200)
+        self.assertEqual(new_agent.get("/settings/staff/").status_code, 403)
+        super_admin = self.session(self.make_staff("Owner", "inside.test", self.company, None, "super_admin"))
+        self.assertEqual(super_admin.post(path, {**payload, "role": "engineer_admin",
+                                                "email": "englead@inside.test", "team_id": ""}).status_code, 302)
+        self.assertEqual(super_admin.post(path, {**payload, "role": "super_admin"}).status_code, 400)
+
+    def test_engineer_admin_edits_and_deactivates_only_same_company_engineers(self):
+        manager = self.make_staff("EngLead", "inside.test", self.company, None, "engineer_admin")
+        engineer = self.make_staff("Engineer", "inside.test", self.company, None, "engineer")
+        foreign = self.make_staff("Engineer", "outside.test", self.other_company, None, "engineer")
+        manager_client = self.session(manager)
+        engineer_client = self.session(engineer)
+        self.assertEqual(manager_client.get("/").url, "/lineage/")
+        self.assertEqual(manager_client.get("/lineage/").status_code, 200)
+        for action in ("save", "save_domains"):
+            self.assertEqual(engineer_client.post(reverse("preferences:model-review"), {"action": action}).status_code, 403)
+        for path in ("/tickets/", "/analytics/", "/settings/messenger/"):
+            self.assertEqual(engineer_client.get(path).status_code, 403)
+        self.assertEqual(manager_client.post(f"/settings/staff/{foreign}/delete/").status_code, 404)
+        self.assertEqual(manager_client.post(f"/settings/staff/{self.admin}/delete/").status_code, 404)
+        self.assertEqual(manager_client.post(f"/settings/staff/{engineer}/edit/", {
+            "name": "수정한 엔지니어", "email": "engineer@inside.test", "team_id": "", "role": "super_admin",
+        }).status_code, 302)
+        self.cursor.execute("SELECT name,role FROM staff_user WHERE staff_user_id=%s", (engineer,))
+        self.assertEqual(self.cursor.fetchone(), ("수정한 엔지니어", "engineer"))
+        self.assertEqual(engineer_client.get("/api/auth/me").status_code, 200)
+        self.assertEqual(manager_client.post(f"/settings/staff/{engineer}/delete/").status_code, 302)
+        self.assertEqual(engineer_client.get("/api/auth/me").status_code, 401)
+
+    def test_staff_deactivation_waits_for_ticket_and_review_handover(self):
+        operator = self.make_staff("Owner", "inside.test", self.company, None, "super_admin")
+        manager = self.session(operator)
+        agent = self.session(self.agent)
+        path = f"/settings/staff/{self.agent}/delete/"
+        ticket = str(uuid4())
+        self.cursor.execute("INSERT INTO ticket VALUES (%s,%s,%s,'미처리',NULL)", (ticket, self.company, self.agent))
+        self.assertEqual(manager.post(path).status_code, 409)
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (ticket,))
+        self.cursor.execute("INSERT INTO collab_request VALUES (%s,%s,'review','pending')", (ticket, self.agent))
+        self.assertEqual(manager.post(path).status_code, 409)
+        self.assertEqual(agent.get("/api/auth/me").status_code, 200)
+        self.cursor.execute("UPDATE collab_request SET status='replied' WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(manager.post(path).status_code, 302)
+        self.assertEqual(agent.get("/api/auth/me").status_code, 401)
+
     def test_admin_cannot_list_open_or_save_super_admin_permissions(self):
         operator = self.make_staff("Operator", "inside.test", self.company, None, "super_admin")
         owner = self.session(operator)
         path = f"/settings/permissions/{operator}/"
-        grant = {"permissions": ["analytics.read"]}
-        self.assertEqual(owner.post(path, grant).status_code, 302)
+        self.assertEqual(owner.post(path, {"permissions": ["analytics.read"]}).status_code, 404)
 
         listing = self.client.get("/settings/permissions/")
         self.assertNotContains(listing, "operator@inside.test")
@@ -214,21 +277,23 @@ class SettingsTests(TestCase):
         for response in (self.client.get(path), self.client.post(path, {"permissions": ["chat.handle"]})):
             self.assertEqual(response.status_code, 404)
             self.assertEqual(response.content, missing.content)
-        self.assertEqual(owner.get(path).context["form"].initial["permissions"], grant["permissions"])
+        self.assertEqual(owner.get(path).status_code, 404)
 
-    def test_super_admin_can_list_and_edit_all_company_roles(self):
+    def test_super_admin_can_edit_ticket_staff_permissions_and_manage_engineering_roles(self):
         operator = self.make_staff("Operator", "inside.test", self.company, None, "super_admin")
         peer = self.make_staff("Peer", "inside.test", self.company, None, "super_admin")
         owner = self.session(operator)
         self.assertContains(owner.get("/settings/staff/"), 'href="/settings/permissions/"')
         listing = owner.get("/settings/permissions/")
         grants = ["analytics.read", "chat.handle", "quick_reply.team.edit", "ticket.handle"]
-        for staff in (operator, peer, self.admin, self.agent):
+        self.assertNotContains(listing, f"/settings/permissions/{peer}/")
+        for staff in (self.admin, self.agent):
             with self.subTest(staff=staff):
                 path = f"/settings/permissions/{staff}/"
                 self.assertContains(listing, path)
-                self.assertEqual(owner.post(path, {"permissions": grants}).status_code, 302)
-                self.assertEqual(owner.get(path).context["form"].initial["permissions"], grants)
+                allowed = grants if staff == self.admin else grants[1:]
+                self.assertEqual(owner.post(path, {"permissions": allowed}).status_code, 302)
+                self.assertEqual(owner.get(path).context["form"].initial["permissions"], allowed)
                 self.assertEqual(owner.post(path, {}).status_code, 302)
                 self.assertEqual(owner.get(path).context["form"].initial["permissions"], [])
 
@@ -236,15 +301,20 @@ class SettingsTests(TestCase):
         self.assertNotContains(listing, foreign)
         self.assertEqual(owner.get(foreign).status_code, 404)
         self.assertEqual(owner.post(foreign, {}).status_code, 404)
+        promotion = owner.post(f"/settings/staff/{self.agent}/edit/", {
+            "name": "엔지니어", "email": "agent@inside.test", "role": "engineer", "team_id": "",
+        })
+        self.assertEqual(promotion.status_code, 302)
+        self.assertEqual(self.session(self.agent).get("/lineage/").status_code, 200)
 
     @override_settings(MLFLOW_TRACKING_URI="http://mlflow.test", ARGO_WORKFLOWS_URL="http://argo.test")
     def test_training_form_uses_company_choices_and_reuses_workflow_on_post_retry(self):
         page = "/model-training/"
-        super_admin = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
-        client = self.session(super_admin)
+        engineer = self.make_staff("Operator", "inside.test", self.company, self.team, "engineer")
+        client = self.session(engineer)
         self.assertEqual(self.session(self.agent).get(page).status_code, 403)
         self.assertEqual(self.client.post(page, {}).status_code, 403)
-        self.assertEqual(self.session(super_admin, csrf=True).post(page, {}).status_code, 403)
+        self.assertEqual(self.session(engineer, csrf=True).post(page, {}).status_code, 403)
         token_file = Path(self.enterContext(TemporaryDirectory())) / "argo-token"
         self.enterContext(override_settings(ARGO_WORKFLOWS_TOKEN="", ARGO_WORKFLOWS_TOKEN_FILE=token_file))
         token_file.write_text("expired", encoding="utf-8")
@@ -319,8 +389,8 @@ class SettingsTests(TestCase):
             self.assertIn(f"company={self.company}", submissions[0]["parameters"])
             self.assertIn("label-cutoff=2025-11-20T10:05:00+09:00", submissions[0]["parameters"])
 
-    def test_training_menu_and_legacy_address_require_super_admin(self):
-        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
+    def test_training_menu_and_legacy_address_require_engineer(self):
+        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "engineer")
         client = self.session(operator)
         page = client.get("/settings/account/").text
         self.assertLess(page.index('href="/model-training/"'), page.index('<details class="desk-settings-menu"'))
@@ -331,7 +401,7 @@ class SettingsTests(TestCase):
 
     @override_settings(MLFLOW_TRACKING_URI="http://mlflow.test", ARGO_WORKFLOWS_URL="http://argo.test")
     def test_retry_after_lost_argo_response_reuses_the_accepted_workflow(self):
-        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
+        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "engineer")
         client = self.session(operator)
         form = {"request_id": str(uuid4()), "as_of_at": "2025-11-20T10:05",
                 "model": "models:/base/1", "eval_dataset": "eval-v1"}
@@ -365,8 +435,8 @@ class SettingsTests(TestCase):
             self.assertEqual(changed.status_code, 503)
             self.assertNotIn("Location", changed.headers)
 
-    def test_revoking_super_admin_blocks_the_existing_session(self):
-        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
+    def test_revoking_engineer_blocks_the_existing_session(self):
+        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "engineer")
         client = self.session(operator)
         name = "voc-training-" + uuid4().hex
         self.assertContains(client.get("/settings/account/"), 'href="/model-training/"')
@@ -382,9 +452,9 @@ class SettingsTests(TestCase):
 
     @override_settings(ARGO_WORKFLOWS_UI_URL="http://argo.test", MINIO_CONSOLE_URL="http://minio.test")
     def test_training_history_and_detail_only_show_company_web_runs(self):
-        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
+        operator = self.make_staff("Operator", "inside.test", self.company, self.team, "engineer")
         client = self.session(operator)
-        other_operator = self.make_staff("Operator", "outside.test", self.other_company, self.other_team, "super_admin")
+        other_operator = self.make_staff("Operator", "outside.test", self.other_company, self.other_team, "engineer")
 
         def workflow(index, company=self.company, desk=True):
             return {
@@ -425,9 +495,10 @@ class SettingsTests(TestCase):
         self.cursor.execute("""
             INSERT INTO staff_permission SELECT %s, permission_id FROM permission WHERE code='ticket.read'
         """, (self.agent,))
-        self.assertEqual(self.change_rights(self.agent, "analytics.read").status_code, 302)
+        self.assertEqual(self.change_rights(self.agent, "analytics.read").status_code, 400)
+        self.assertEqual(self.change_rights(self.agent, "chat.handle").status_code, 302)
         response = self.client.get(f"/settings/permissions/{self.agent}/")
-        self.assertEqual(response.context["form"].initial["permissions"], ["analytics.read"])
+        self.assertEqual(response.context["form"].initial["permissions"], ["chat.handle"])
         agent = self.session(self.agent)
         self.assertEqual(self.team_reply(agent).status_code, 403)
         self.assertEqual(self.change_rights(self.agent, "quick_reply.team.edit").status_code, 302)
@@ -502,17 +573,24 @@ class SettingsTests(TestCase):
         agent = self.session(self.agent)
         for staff, client in ((self.admin, self.client), (self.agent, agent)):
             for granted in (True, False):
-                codes = ["analytics.read"] if granted else []
-                self.assertEqual(self.change_rights(staff, *codes).status_code, 302)
+                self.cursor.execute("""
+                    DELETE FROM staff_permission USING permission WHERE staff_permission.permission_id=permission.permission_id
+                      AND staff_user_id=%s AND code='analytics.read'
+                """, (staff,))
+                if granted:
+                    self.cursor.execute("""
+                        INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='analytics.read'
+                    """, (staff,))
                 for saved in (None, ["tickets", "analytics"], []):
                     with self.subTest(staff=staff, granted=granted, sidebar=saved):
                         preferences = {} if saved is None else {"sidebar": saved}
                         self.cursor.execute("UPDATE staff_user SET display_preferences_json=%s WHERE staff_user_id=%s",
                                             (json.dumps(preferences), staff))
-                        visible = granted and (saved is None or "analytics" in saved)
+                        allowed = granted and staff == self.admin
+                        visible = allowed and (saved is None or "analytics" in saved)
                         display = client.get("/settings/display/")
                         self.assertEqual(display.status_code, 200)
-                        self.assertEqual('value="analytics"' in display.content.decode(), granted)
+                        self.assertEqual('value="analytics"' in display.content.decode(), allowed)
                         home = client.get("/home/")
                         self.assertEqual(home.status_code, 200)
                         self.assertEqual('href="/analytics/"' in home.content.decode(), visible)

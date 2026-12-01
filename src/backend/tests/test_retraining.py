@@ -40,13 +40,13 @@ class SchedulerTests(TestCase):
         self.company,self.staff,self.domain=uuid4(),uuid4(),uuid4()
         self.now=datetime(2026,1,12,3,tzinfo=sched.SEOUL)
         self.clock=self.enterContext(patch("django.utils.timezone.now",return_value=self.now))
-        self.actor={"role":"super_admin","staff_user_id":self.staff,"company_id":self.company}
+        self.actor={"role":"engineer","staff_user_id":self.staff,"company_id":self.company}
         self.model="models:/voc-bert-base/1"
         self.eval=str(uuid4())
         self.cursor=self.enterContext(connection.cursor())
         self.cursor.execute("INSERT INTO public.domain(domain_id,name) VALUES (%s,'시험')",(self.domain,))
         self.cursor.execute("INSERT INTO public.company(company_id,email_domain) VALUES (%s,'schedule.test')",(self.company,))
-        self.cursor.execute("INSERT INTO public.staff_user(staff_user_id,company_id,email,password_hash,role) VALUES (%s,%s,'qa','!','super_admin')",(self.staff,self.company))
+        self.cursor.execute("INSERT INTO public.staff_user(staff_user_id,company_id,email,password_hash,role) VALUES (%s,%s,'qa','!','engineer')",(self.staff,self.company))
         self.cursor.execute("""INSERT INTO voc.training_dataset(company_id,dataset_version,purpose,selection_sha256,
             snapshot_ref,sha256,row_count,finalized_at) VALUES(%s,%s,'eval',%s,'s3://tests/frozen.parquet',repeat('a',64),1,now()) RETURNING dataset_id""",
             (self.company,self.eval,self.eval))
@@ -171,7 +171,7 @@ class SchedulerTests(TestCase):
         self.cursor.execute("INSERT INTO public.company(company_id,email_domain) VALUES (%s,'other.test')",
                             (other_company,))
         self.cursor.execute("""INSERT INTO public.staff_user(staff_user_id,company_id,email,password_hash,role)
-            VALUES (%s,%s,'qa','!','super_admin')""", (other_admin, other_company))
+            VALUES (%s,%s,'qa','!','engineer')""", (other_admin, other_company))
         actor = {**self.actor, "company_id": other_company, "staff_user_id": other_admin}
         with self.assertRaisesRegex(ValueError, "고정 평가셋"):
             sched.save_policy(actor, self.options)

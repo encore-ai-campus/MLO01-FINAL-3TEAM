@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.db import connection, transaction
 
 from apps.accounts.repository import company_employee, work_permissions
-from apps.accounts.services import CHAT_HANDLE, current_actor
+from apps.accounts.services import CHAT_HANDLE, current_actor, require_voc
 from apps.tickets.action_repository import can_conduct
 from config.http import DeskError
 from . import repository
@@ -139,6 +139,7 @@ class FollowUpDesk:
 def open_desk(token):
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(token, cursor)
+        require_voc(actor)
         desk = FollowUpDesk(cursor, actor)
         if not (desk.can_read or desk.can_chat):
             raise DeskError(403, "WORK_PERMISSION_REQUIRED", "팔로업을 조회할 권한이 없습니다.")

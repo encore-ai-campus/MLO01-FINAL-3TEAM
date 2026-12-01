@@ -37,8 +37,8 @@
     {% elif panel.key == "ticket" %}
       <dl>
         <div><dt><code>ticket.source_event_id</code></dt><dd>{{ event.event_id }}</dd></div>
-        <div><dt><code>ticket.ticket_number</code></dt><dd><a class="settings-inline-link" href="{% url 'tickets:detail' event.ticket_id %}">#{{ event.ticket_number }}</a></dd></div>
-        <div><dt><code>ticket.title</code></dt><dd>{{ event.ticket_title }}</dd></div>
+        <div><dt><code>ticket.ticket_number</code></dt><dd>#{{ event.ticket_number }}</dd></div>
+        <div><dt><code>ticket.title</code></dt><dd>{{ event.ticket_title|default:"—" }}</dd></div>
         <div><dt><code>ticket_message.body · body_version</code></dt><dd>{% if event.ticket_body_version %}{{ event.ticket_body_length }}자 · 버전 {{ event.ticket_body_version }}{% else %}기록 없음{% endif %}</dd></div>
         <div><dt><code>ticket.created_at</code></dt><dd>{{ event.ticket_created_at|date:"Y/m/d H:i:s" }}</dd></div>
         <div><dt><code>sentiment_status · category_status</code></dt><dd>{{ event.sentiment_status|default:"—" }} · {{ event.category_status|default:"—" }}</dd></div>

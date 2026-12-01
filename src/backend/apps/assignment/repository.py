@@ -129,6 +129,7 @@ def team_policies(cursor, company_id, team_id):
             (SELECT max(ev.created_at) FROM ticket_event ev JOIN event_type et USING(event_type_id)
              WHERE ev.recipient_id=s.staff_user_id AND et.code IN ('assigned','ticket_transfer'))
                 NULLS FIRST, s.staff_user_id
+        FOR KEY SHARE OF s
     """, (company_id, team_id))
     return fetch_rows(cursor)
 

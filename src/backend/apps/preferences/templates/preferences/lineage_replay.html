@@ -9,7 +9,7 @@
   <dl class="lineage-timeline">
     <div><dt>Bronze 원본</dt><dd>1건</dd></div>
     <div><dt>Silver 저장</dt><dd>{% if event.schema_version %}1건 · 본문 버전 {{ event.body_version }}{% else %}기록 없음{% endif %}</dd></div>
-    <div><dt>티켓 적재</dt><dd>{% if event.ticket_id %}<a class="settings-inline-link" href="{% url 'tickets:detail' event.ticket_id %}">1건 · #{{ event.ticket_number }}</a>{% else %}기록 없음{% endif %}</dd></div>
+    <div><dt>티켓 적재</dt><dd>{% if event.ticket_id %}1건 · #{{ event.ticket_number }}{% else %}기록 없음{% endif %}</dd></div>
     <div><dt>담당자 배정</dt><dd>{% if event.ticket_id %}{{ event.assignments }}건{% else %}기록 없음{% endif %}</dd></div>
   </dl>
   <div class="settings-table-wrap"><table class="desk-table" aria-label="재전송 및 중복 처리 이력">
