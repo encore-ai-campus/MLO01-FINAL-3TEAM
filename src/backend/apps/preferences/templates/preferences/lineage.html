@@ -10,28 +10,32 @@
 <div class="lineage-page">
 <header class="settings-header">
   <h1>데이터 리니지</h1>
-  <p class="desk-sub">원본 문의가 표준화되어 어느 테이블과 컬럼에 적재되고, 어떤 데이터셋과 모델에 연결됐는지 확인합니다.</p>
+  <p class="desk-sub">우리 회사 문의가 어떻게 수집·변환·저장됐는지 확인합니다. 재전송 기록과 모델 학습에 쓰인 데이터도 조회할 수 있습니다.</p>
 </header>
 <nav class="settings-toolbar lineage-tabs" aria-label="리니지 조회">
-  <a class="desk-button" href="?view=flow&amp;company={{ company|urlencode }}"{% if view == "flow" %} aria-current="page"{% endif %}>데이터 흐름</a>
-  <a class="desk-button" href="?view=event&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "event" %} aria-current="page"{% endif %}>이벤트 추적</a>
-  <a class="desk-button" href="?view=replay&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "replay" %} aria-current="page"{% endif %}>재전송 검증</a>
-  <a class="desk-button" href="?view=model&amp;company={{ company|urlencode }}"{% if view == "model" %} aria-current="page"{% endif %}>모델 학습 이력</a>
-  {% if quality_url %}<a class="desk-button" href="{{ quality_url }}">Grafana 데이터 품질</a>{% endif %}
+  <a class="desk-button" href="?view=flow"{% if view == "flow" %} aria-current="page"{% endif %}>데이터 흐름</a>
+  <a class="desk-button" href="?view=event{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "event" %} aria-current="page"{% endif %}>이벤트 추적</a>
+  <a class="desk-button" href="?view=replay{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "replay" %} aria-current="page"{% endif %}>재전송 검증</a>
+  <a class="desk-button" href="?view=model"{% if view == "model" %} aria-current="page"{% endif %}>모델 학습 이력</a>
+  {% if quality_url %}<a class="desk-button" href="{{ quality_url }}" target="ticats-lineage-quality"
+    referrerpolicy="no-referrer" data-lineage-quality>Grafana 데이터 품질 <span aria-hidden="true">↗</span></a>{% endif %}
 </nav>
 {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
 {% if view == "replay" %}
+<p class="desk-sub">같은 문의가 여러 번 전달됐을 때, 전달 기록과 실제 저장 건수를 비교합니다.</p>
 <nav class="settings-toolbar" aria-label="재전송 유형">
-  <a class="desk-button" href="?view=replay&amp;mode=source&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "source" %} aria-current="page"{% endif %}>원천 이벤트 재전송</a>
-  <a class="desk-button" href="?view=replay&amp;mode=flink&amp;company={{ company|urlencode }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "flink" %} aria-current="page"{% endif %}>Flink 요청 재전송</a>
+  <a class="desk-button" href="?view=replay&amp;mode=source{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "source" %} aria-current="page"{% endif %}>원천 이벤트 재전송</a>
+  <a class="desk-button" href="?view=replay&amp;mode=flink{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "flink" %} aria-current="page"{% endif %}>Flink 요청 재전송</a>
 </nav>
 {% endif %}
-{% if view == "event" or view == "replay" or view == "model" and form.company %}
+{% if view == "event" %}
+<p class="desk-sub">티켓 번호로 수신·표준화·저장 시각을 확인합니다. 티켓이 생성되기 전의 문의는 이벤트 UUID로 조회하세요.</p>
+{% endif %}
+{% if view == "event" or view == "replay" %}
 <form method="get" class="settings-form lineage-search">
   <input type="hidden" name="view" value="{{ view }}">
   {% if view == "replay" %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
-  {% if form.company %}<p>{{ form.company.label_tag }}{{ form.company }}</p>{% endif %}
-  {% if view == "event" or view == "replay" %}<p>{{ form.q.label_tag }}{{ form.q }}</p>{% endif %}
+  <p>{{ form.q.label_tag }}{{ form.q }}</p>
   <button class="desk-button" type="submit">조회</button>
 </form>
 {% endif %}
@@ -45,13 +49,13 @@
   <h2>최근 티켓</h2>
   <div class="settings-table-wrap"><table class="desk-table">
     <thead><tr><th scope="col">티켓</th><th scope="col">제목</th><th scope="col">접수 시각</th></tr></thead>
-    <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="?view={{ view }}&amp;mode={{ mode }}&amp;company={{ company|urlencode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
+    <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="?view={{ view }}&amp;mode={{ mode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
 {% elif view == "model" and not notice %}
 <section class="settings-link-group">
   <h2>모델 학습 이력</h2>
-  <p class="desk-sub">조회 대상 회사의 학습·평가 데이터셋을 사용한 실행을 표시합니다.</p>
+  <p class="desk-sub">우리 회사 데이터로 학습하거나 평가한 실행입니다. 항목을 펼치면 데이터셋 버전과 등록된 모델 정보를 볼 수 있습니다.</p>
   {% for run in runs %}
   <details class="desk-card">
     <summary>{{ run.workflow_ref }} · {{ run.model_name|default:"모델 미등록" }}{% if run.registry_version %} v{{ run.registry_version }}{% endif %}</summary>
@@ -75,9 +79,10 @@
 {% endif %}
 {% if previous_page or has_next %}
 <nav class="settings-toolbar" aria-label="조회 페이지">
-  {% if previous_page %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;company={{ company|urlencode }}&amp;page={{ previous_page }}">이전</a>{% endif %}
-  {% if has_next %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;company={{ company|urlencode }}&amp;page={{ next_page }}">다음</a>{% endif %}
+  {% if previous_page %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;page={{ previous_page }}">이전</a>{% endif %}
+  {% if has_next %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;page={{ next_page }}">다음</a>{% endif %}
 </nav>
 {% endif %}
 </div>
 {% endblock %}
+{% block scripts %}<script defer src="{% static 'preferences/lineage-navigation.js' %}"></script>{% endblock %}

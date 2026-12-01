@@ -4,7 +4,7 @@
       <h2 id="replay-title">{% if mode == "flink" %}Flink 요청 재전송{% else %}원천 이벤트 재전송{% endif %}</h2>
       <p><code>{{ event.event_id }}</code> · {{ event.source_channel_type }}</p>
     </div>
-    <a class="desk-button" href="?view=event&amp;company={{ company|urlencode }}&amp;q={{ q|urlencode }}">이벤트 처리 경로 보기</a>
+    <a class="desk-button" href="?view=event&amp;q={{ q|urlencode }}">이벤트 처리 경로 보기</a>
   </header>
   <dl class="lineage-timeline">
     <div><dt>Bronze 원본</dt><dd>1건</dd></div>
@@ -24,5 +24,5 @@
       {% endfor %}
     </tbody>
   </table></div>
-  <p class="desk-sub">서로 다른 Kafka 오프셋을 집계합니다. {% if mode == "flink" %}정제 요청은 Kafka에서 관측한 건수이며, 중복 미반영은 Silver 저장 단계에서 기록합니다.{% else %}중복 미반영은 Bronze 저장 단계에서 기록합니다.{% endif %}</p>
+  <p class="desk-sub">같은 이벤트의 서로 다른 Kafka 오프셋을 집계합니다. {% if mode == "flink" %}Flink는 정제 요청을 처리하며, 중복 미반영은 Silver 저장 단계에서 확인합니다.{% else %}중복 미반영은 Bronze 저장 단계에서 확인합니다.{% endif %} 위의 티켓·배정 건수는 현재 연결된 전체 기록입니다.</p>
 </section>

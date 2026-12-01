@@ -6,6 +6,7 @@
   --lineage-border: var(--desk-line);
   --lineage-soft: var(--desk-soft);
   container-type: inline-size;
+  overflow-anchor: none;
 }
 
 .lineage-tabs {
@@ -181,3 +182,84 @@
 @media (prefers-reduced-motion: reduce) {
   .lineage-track li + li::before { animation: none; }
 }
+
+.lineage-field-controls {
+  display: flex;
+  gap: 8px;
+  margin-block: 12px;
+}
+.lineage-field-controls[hidden], .lineage-field-bridge[hidden], .lineage-field-badge[hidden] {
+  display: none;
+}
+.lineage-field-controls .desk-button:disabled {
+  cursor: default;
+  opacity: .5;
+}
+.lineage-field-bridge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: center;
+  padding: 10px 14px;
+  margin-top: 12px;
+  border: 1px solid var(--desk-line);
+  border-radius: 8px;
+  background: #f4f9fa;
+  text-align: center;
+}
+.lineage-field-bridge code { overflow-wrap: anywhere; color: #174c70; font-weight: 700; }
+.lineage-field-bridge strong {
+  font-size: 12px;
+  color: #176068;
+}
+.lineage-field-bridge strong::before { content: '── '; }
+.lineage-field-bridge strong::after { content: ' ──▶'; }
+.lineage-field-bridge p {
+  grid-column: 1 / -1;
+  margin: 0;
+  min-block-size: 2.8em;
+  display: grid;
+  align-content: center;
+  font-size: 12px;
+  color: #43546a;
+}
+[data-lineage-fields] .lineage-comparison pre { white-space: pre; overflow-x: auto; }
+[data-lineage-fields] .lineage-comparison section { min-width: 0; }
+[data-lineage-fields] .settings-table-wrap { max-width: 100%; overflow-x: auto; }
+.lineage-json-line {
+  display: inline-block;
+  vertical-align: top;
+  min-width: 100%;
+  border-left: 3px solid transparent;
+  padding-inline: 5px;
+}
+.lineage-field-selected .lineage-json-line:not(.lineage-json-focus) .lineage-json-text { opacity: .45; }
+.lineage-json-line.lineage-json-focus { background: #e6f2ff; border-left-color: #236aa4; }
+.lineage-comparison section:nth-child(2) .lineage-json-focus {
+  background: #e1f5ef;
+  border-left-color: #167564;
+}
+.lineage-field-badge {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  vertical-align: top;
+  border-radius: 999px;
+  font: 700 10px/1.75 system-ui, sans-serif;
+  color: #145647;
+  background: #d2ebe4;
+}
+[data-json-field="received_at"] .lineage-field-badge { color: #394c64; background: #e4e9f0; }
+.lineage-stage .desk-table .lineage-field-current > * { background: #eef7f8; }
+[data-field-select] {
+  font: inherit;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #174c70;
+  text-align: left;
+}
+[data-field-select]:enabled { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+[data-field-select]:disabled { color: inherit; }
+[data-field-select][aria-pressed="true"] { border-color: #66999e; background: #dff1f1; }

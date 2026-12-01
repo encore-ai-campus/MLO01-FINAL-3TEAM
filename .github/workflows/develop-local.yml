@@ -20,16 +20,16 @@ jobs:
       pull-requests: read
       issues: write
     steps:
-      - name: Close issue 85 after its feature PR reaches develop
+      - name: Close issue 103 after its lineage PR reaches develop
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          pr_filter='.[] | select(.merged_at != null) | .merge_commit_sha'
-          merged="$(gh api --method GET "repos/$GH_REPO/pulls" -f state=closed -f base=develop -f "head=$REPO_OWNER:feature/85" --jq "$pr_filter")"
+          pr_filter='.[] | select(.merged_at != null and ((.body // "") | split("\n") | map(rtrimstr("\r")) | index("Closes #103") != null)) | .merge_commit_sha'
+          merged="$(gh api --method GET "repos/$GH_REPO/pulls" -f state=closed -f base=develop -f "head=$REPO_OWNER:feature52/lineage" --jq "$pr_filter")"
           if grep -Fxq "$GITHUB_SHA" <<< "$merged"; then
-            gh api --method PATCH "repos/$GH_REPO/issues/85" --silent -f state=closed -f state_reason=completed
+            gh api --method PATCH "repos/$GH_REPO/issues/103" --silent -f state=closed -f state_reason=completed
           fi
   classification:
     uses: ./.github/workflows/classification-worker.yml

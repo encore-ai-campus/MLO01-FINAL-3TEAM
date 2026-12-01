@@ -90,15 +90,6 @@ def transformation_preview(event):
             json.dumps(silver, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2) if event["schema_version"] else "")
 
 
-def companies():
-    with read_snapshot() as cursor:
-        cursor.execute("""
-            SELECT company_id::text AS id, coalesce(nullif(name,''),email_domain) AS name
-            FROM public.company ORDER BY name, company_id
-        """)
-        return fetch_rows(cursor)
-
-
 def event_trace(company, query, page):
     with read_snapshot() as cursor:
         if not query:

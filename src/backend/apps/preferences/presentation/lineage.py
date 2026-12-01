@@ -16,7 +16,8 @@ class LineageSearchForm(forms.Form):
     view = forms.ChoiceField(choices=(("flow", "데이터 흐름"), ("event", "이벤트 추적"),
                                       ("replay", "재전송 검증"), ("model", "모델 학습 이력")))
     mode = forms.ChoiceField(choices=(("source", "원천 이벤트 재전송"), ("flink", "Flink 요청 재전송")))
-    q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False)
+    q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False,
+                        widget=forms.TextInput(attrs={"placeholder": "예: #00000042"}))
     page = forms.IntegerField(min_value=1, max_value=100000, initial=1)
 
     def clean_q(self):
@@ -40,31 +41,21 @@ def page(request):
         require_settings_admin(actor)
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
-                              "company": request.GET.get("company", ""), "mode": request.GET.get("mode", "source")})
+                              "mode": request.GET.get("mode", "source")})
     context = {"actor": actor, "active": "lineage", "form": form}
     if is_operator:
         grafana = training.browser_url(settings.VOC_GRAFANA_URL)
         if grafana:
             context["quality_url"] = grafana.rstrip("/") + "/d/voc-data-quality/data-quality"
-        try:
-            choices = [(row["id"], row["name"]) for row in lineage.companies()]
-        except DatabaseError:
-            return render(request, "preferences/lineage.html", {
-                **context, "notice": "고객사 목록을 조회할 수 없습니다. 데이터 연결 상태를 확인해 주세요.",
-            }, status=503)
-        form.fields["company"] = forms.ChoiceField(label="고객사", required=False,
-                                                   choices=[("", "고객사 선택"), *choices])
     status = 200
     if form.is_valid():
         selection = form.cleaned_data
         context.update(selection)
-        company = selection.get("company") if is_operator else actor["company_id"]
+        company = actor["company_id"]
         context["previous_page"] = selection["page"] - 1
         context["next_page"] = selection["page"] + 1
         try:
-            if is_operator and not company and selection["view"] != "flow":
-                context["notice"] = "조회할 고객사를 선택해 주세요."
-            elif selection["view"] in {"event", "replay"}:
+            if selection["view"] in {"event", "replay"}:
                 context.update(lineage.event_trace(company, selection["q"], selection["page"]))
             elif selection["view"] == "model":
                 context.update(lineage.model_history(company, selection["page"]))
@@ -97,9 +88,12 @@ def page(request):
     if step not in lineage.FLOW:
         step = "bronze"
     context["steps"] = [
-        {"key": key, "title": title, "layer": layer, "table": table, "status": records.get(key)}
-        for key, (title, layer, table, _) in lineage.FLOW.items()
+        {"key": key, "title": title, "layer": layer, "table": table,
+         "status": records.get(key), "mappings": mappings}
+        for key, (title, layer, table, mappings) in lineage.FLOW.items()
     ]
     context["stage"] = next(stage for stage in context["steps"] if stage["key"] == step)
-    context["mappings"] = lineage.FLOW[step][3]
-    return render(request, "preferences/lineage.html", context, status=status)
+    response = render(request, "preferences/lineage.html", context, status=status)
+    if context.get("quality_url"):
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    return response
