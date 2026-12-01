@@ -5,6 +5,11 @@ document.querySelectorAll('[data-follow-dialog]').forEach(button => {
   if (dialog.hasAttribute('data-reopen')) dialog.showModal();
 });
 
+const detail = document.getElementById('follow-detail');
+if (detail && !document.querySelector('dialog[open]')) {
+  detail.querySelector('h2').focus({ preventScroll: true });
+}
+
 const alerts = document.querySelectorAll('[data-follow-alert]');
 const badges = document.querySelectorAll('[data-scheduled-at]');
 const emptyHistory = document.querySelector('[data-follow-empty]');

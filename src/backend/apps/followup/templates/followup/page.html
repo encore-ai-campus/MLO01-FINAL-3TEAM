@@ -2,7 +2,7 @@
 {% load static %}
 {% block title %}팔로업{% endblock %}
 {% block content %}
-<section class="follow-page" aria-labelledby="follow-title">
+<section class="follow-page{% if detail %} follow-page-with-drawer{% endif %}" aria-labelledby="follow-title">
   <h1 id="follow-title">팔로업</h1>
   <p class="follow-muted">추적 중인 문의와 연락 일정을 확인합니다.</p>
   <div class="follow-top">
@@ -18,7 +18,7 @@
   {% if notice %}<p class="follow-notice" role="status">{{ notice }}</p>{% endif %}
   {% if error and action == "untrack" %}<p class="follow-error" role="alert">{{ error }}</p>{% endif %}
   {% if error and action == "complete" and not detail %}<p class="follow-error" role="alert">{{ error }}</p>{% endif %}
-  <div class="follow-grid{% if detail %} follow-grid-with-detail{% endif %}">
+  <div class="follow-grid">
     <div class="follow-list">
       <form class="follow-filter" method="get" action="{% url 'followup:page' %}">
         <input type="hidden" name="tab" value="{{ tab }}">
@@ -58,7 +58,7 @@
     {% if detail %}
       <aside class="follow-detail" id="follow-detail" aria-labelledby="follow-detail-title">
         <div class="follow-detail-heading">
-          <h2 id="follow-detail-title">{{ tab_name }} 상세</h2>
+          <h2 id="follow-detail-title" tabindex="-1">{{ tab_name }} 상세</h2>
           <a class="desk-button" href="{{ close_detail_url }}" aria-label="팔로업 상세 닫기">닫기</a>
         </div>
         <div class="follow-detail-body">
@@ -144,4 +144,4 @@
   </dialog>
 {% endif %}
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'followup/page.js' %}"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'followup/page.js' %}?v=drawer"></script>{% endblock %}
