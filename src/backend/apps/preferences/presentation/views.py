@@ -31,7 +31,7 @@ def display(request):
     return_url = reverse("workspace:home" if request.GET.get("from") == "home" else "accounts:account")
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_voc(actor, allow_super_admin=True)
+        require_voc(actor)
         defaults = [{"id": key, "visible": True} for key in HOME_CARD_LABELS]
         saved = actor["display_preferences_json"]
         cards = saved.get("cards", defaults)
@@ -62,7 +62,7 @@ def display(request):
 def home_cards(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_voc(actor, allow_super_admin=True)
+        require_voc(actor)
         form = HomeCardsForm(request.POST)
         if not form.is_valid():
             raise DeskError(400, "INVALID_HOME_CARDS", "업무 홈 카드 설정을 확인해 주세요.")
@@ -74,7 +74,7 @@ def home_cards(request):
 def replies(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_voc(actor, allow_super_admin=True)
+        require_voc(actor)
         company, staff = actor["company_id"], actor["staff_user_id"]
         categories = [(str(key), name) for key, name in repository.categories(cursor, company)]
         form = ReplySearchForm(request.GET, categories=categories)
@@ -95,7 +95,9 @@ def replies(request):
             cursor, actor, scope=scope, query=filters["q"], category=filters["category"] or None,
             favorites_only=filters["favorites"],
         ) if valid else []
-        can_edit_team = bool(actor["team_id"] and work_permissions(cursor, company, staff, (TEAM_REPLY_EDIT,)))
+        can_edit_team = bool(actor["team_id"] and (
+            actor.get("is_super_admin") or work_permissions(cursor, company, staff, (TEAM_REPLY_EDIT,))
+        ))
     return render(request, "preferences/replies.html", {
         "actor": actor, "active": "settings", "personal_tab": "replies", "form": form,
         "replies": rows, "can_edit_team": can_edit_team, "reply_scope": scope,
@@ -107,7 +109,7 @@ def reply(request, reply_id=None):
     saving = request.method == "POST"
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_voc(actor, allow_super_admin=True)
+        require_voc(actor)
         company = actor["company_id"]
         existing = None
         if reply_id:
@@ -125,8 +127,8 @@ def reply(request, reply_id=None):
         form = QuickReplyForm(request.POST if saving else None, initial=initial,
                               categories=categories, editing=bool(existing))
         if not saving and not existing:
-            can_edit_team = actor.get("team_id") and work_permissions(
-                cursor, company, actor["staff_user_id"], (TEAM_REPLY_EDIT,),
+            can_edit_team = actor.get("team_id") and (
+                actor.get("is_super_admin") or work_permissions(cursor, company, actor["staff_user_id"], (TEAM_REPLY_EDIT,))
             )
             if not can_edit_team:
                 form.fields["scope"].choices = [("personal", "내 신속답변")]
@@ -158,7 +160,7 @@ def messenger(request):
     saving = request.method == "POST"
     with transaction.atomic(), connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
-        require_settings_admin(actor, write=saving)
+        require_settings_admin(actor)
         company = actor["company_id"]
         active_provider = repository.active_messenger(cursor, company)
         requested = (request.POST if saving else request.GET).get("provider")

@@ -7,12 +7,12 @@ from config.database import fetch_rows
 from config.http import DeskError
 
 from . import action_repository as repo, delivery
-from .actions import require_conduct
+from .actions import can_act_on_ticket, require_conduct
 from .status import PROCESSING_STATUS_SQL
 
 
 def can_decide(actor, ticket):
-    return ticket["assignee_id"] == actor["staff_user_id"] or (
+    return can_act_on_ticket(actor, ticket) or (
         actor["role"] in ("team_lead", "leader")
         and bool(actor["team_id"])
         and str(ticket["assigned_team_id"]) == str(actor["team_id"])

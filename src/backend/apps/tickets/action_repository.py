@@ -22,6 +22,8 @@ MESSAGE_FIELDS = """
 
 
 def can_conduct(cursor, actor):
+    if actor.get("is_super_admin"):
+        return True
     cursor.execute(f"SELECT {CONDUCT} FROM staff_user s WHERE s.staff_user_id=%s", (actor["staff_user_id"],))
     return cursor.fetchone()[0]
 

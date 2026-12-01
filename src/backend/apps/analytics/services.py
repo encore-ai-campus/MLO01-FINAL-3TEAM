@@ -242,7 +242,7 @@ def counselor_context(cursor, filters, history, first_answers, review_counts, se
 def analytics_context(cursor, actor, params):
     company = actor["company_id"]
     role = actor.get("role")
-    admin = actor["is_company_admin"] or actor.get("is_super_admin", False)
+    admin = actor["is_company_admin"]
     team_id = actor.get("team_id")
     scopes = {"org": "조직 전체"} if admin else {}
     scopes.update((team["id"], team["name"]) for team in repository.teams(cursor, company)

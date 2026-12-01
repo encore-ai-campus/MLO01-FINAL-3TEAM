@@ -143,7 +143,17 @@ class SettingsTests(TestCase):
                 self.assertContains(response, f'<h1 class="settings-personal-title">{group}</h1>')
                 self.assertContains(response, f'href="{path}" aria-current="page">{label}</a>')
                 self.assertEqual(agent.get(path).status_code, 403)
-        self.assertContains(self.client.get("/settings/messenger/"), 'href="/settings/policies/"')
+        work_page = self.client.get("/settings/messenger/")
+        sidebar = work_page.text.split('<nav class="desk-nav"', 1)[1].split("</nav>", 1)[0]
+        tabs = work_page.text.split('aria-label="업무 관리 메뉴"', 1)[1].split("</nav>", 1)[0]
+        self.assertLess(sidebar.index('href="/settings/departments/"'), sidebar.index('href="/settings/policies/"'))
+        self.assertNotIn('href="/settings/policies/"', tabs)
+        entry = self.client.get("/settings/policies/")
+        self.assertContains(entry, 'href="/settings/policies/" aria-current="page"')
+        self.assertNotContains(agent.get("/settings/account/"), 'href="/settings/policies/"')
+        permissions = self.client.get("/settings/permissions/")
+        self.assertContains(permissions, f'aria-label="Agent 수정">수정</a>')
+        self.assertNotContains(permissions, f'href="/settings/permissions/{self.agent}/">Agent</a>')
         directory = self.client.get("/settings/staff/", {"q": "AGENT", "team": "inside.test"})
         self.assertContains(directory, "agent@inside.test")
         self.assertNotContains(directory, "admin@inside.test")
@@ -252,7 +262,7 @@ class SettingsTests(TestCase):
             f"/settings/permissions/{self.agent}/", {}).status_code, 403)
 
     @override_settings(MLFLOW_TRACKING_URI="", ARGO_WORKFLOWS_URL="")
-    def test_super_admin_can_open_customer_pages_without_work_write_access(self):
+    def test_super_admin_can_open_customer_pages_and_manage_work_settings(self):
         staff = self.make_staff("Owner", "inside.test", self.company, None, "super_admin")
         owner = self.session(staff)
         pages = ("/home/", "/settings/account/", "/settings/display/", "/settings/replies/",
@@ -265,10 +275,13 @@ class SettingsTests(TestCase):
         for path in ("/home/", "/tickets/", "/inbox/", "/follow-up/", "/analytics/", "/lineage/",
                      "/model-training/", "/settings/messenger/", "/settings/departments/"):
             self.assertContains(sidebar, f'href="{path}"')
-        for path in ("/settings/messenger/", f"/settings/assignment/{self.agent}/", "/model-training/",
-                     "/model-training/schedule/", "/model-training/runs/example/stop/"):
-            with self.subTest(path=path):
-                self.assertEqual(owner.post(path, {}).status_code, 403)
+        self.assertEqual(owner.post("/settings/messenger/", {
+            "provider": "slack", "channel": "#transfer", "destination": "default",
+        }).status_code, 302)
+        policy = {"enabled": "on", "batch_size": 5, "refill_mode": "after_all"}
+        self.assertEqual(owner.post(f"/settings/assignment/{self.agent}/", policy).status_code, 302)
+        self.assertEqual(owner.post(f"/settings/assignment/{self.foreign}/", policy).status_code, 404)
+        self.assertEqual(owner.post("/model-training/", {}).status_code, 503)
 
     def test_account_creation_is_restricted_to_delegated_roles_and_company(self):
         path = "/settings/staff/new/"

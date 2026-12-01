@@ -116,12 +116,31 @@ class TicketTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path).status_code, 200)
         self.assertEqual(self.client.get(f"/tickets/{self.tickets[-1]}/").status_code, 404)
-        self.assertNotIn('data-follow-dialog="follow-register"', self.client.get("/follow-up/").text)
-        self.assertEqual(self.client.post(f"/api/follow-up/tracks/{self.tickets[0]}").status_code, 403)
+        self.assertIn('data-follow-dialog="follow-register"', self.client.get("/follow-up/").text)
+        track = f"/api/follow-up/tracks/{self.tickets[0]}"
+        self.assertEqual(self.client.post(track).status_code, 201)
+        self.assertEqual(self.client.delete(track).status_code, 204)
 
         self.assertEqual(self.client.post("/settings/policies/", {"current_password": "SamplePass1!"}).status_code, 302)
         self.assertEqual(self.client.get("/settings/policies/manage/").status_code, 200)
-        self.assertEqual(self.client.post("/settings/policies/categories/", {"action": "add", "name": "차단"}).status_code, 403)
+        catalog = reverse("policy:categories")
+        documents = reverse("policy:documents")
+        category = "슈퍼어드민 업로드 검증"
+        self.assertEqual(self.client.post(catalog, {"action": "add", "name": category}).status_code, 302)
+        self.addCleanup(
+            self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s AND company_id="
+            "(SELECT company_id FROM staff_user WHERE staff_user_id=%s)", (category, staff_id),
+        )
+        upload = self.client.post(documents, {
+            "title": "슈퍼어드민 등록 문서", "category": category, "effective_from": "2025-01-01",
+            "document": SimpleUploadedFile("policy.docx", policy_file()),
+        })
+        self.assertEqual(upload.status_code, 302, upload.text)
+        preview = self.client.get(upload.url)
+        self.assertEqual(preview.status_code, 200)
+        key = (preview.context["item"]["document_id"],)
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", key)
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", key)
 
     def test_ticket_detail_registers_followup_and_opens_panel_on_row_selection(self):
         self.login()
@@ -533,7 +552,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.cookies["voc_session"]["httponly"])
 
-    def test_super_admin_with_stale_ticket_grants_can_only_read_tickets(self):
+    def test_super_admin_can_send_a_reply_to_another_agents_ticket_without_a_grant(self):
         self.cur.execute("""
             INSERT INTO staff_user(company_id,email,name,password_hash,role)
             SELECT company_id,'operator@qa1.test','Operator',password_hash,'super_admin'
@@ -541,17 +560,33 @@ class TicketTests(unittest.TestCase):
         """, (self.employees[0],))
         operator = self.cur.fetchone()[0]
         self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (operator,))
-        self.cur.execute("""
-            INSERT INTO staff_permission SELECT %s,permission_id FROM permission
-            WHERE code IN ('ticket.read','ticket.handle')
-        """, (operator,))
+
         auth = self.client.post("/api/auth/login", {"email": "operator@qa1.test", "password": "SamplePass1!"},
                                 content_type="application/json")
         self.assertEqual(auth.status_code, 200)
         self.assertEqual(self.client.get("/api/tickets").status_code, 200)
-        self.assertEqual(self.client.post(
-            f"/api/tickets/{self.tickets[0]}/memos", {"body": "blocked"}, content_type="application/json",
-        ).status_code, 403)
+        ticket = self.tickets[2]
+        self.cur.execute("SELECT assignee_id,status,updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+        assignee, status, updated_at = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s,status=%s,updated_at=%s WHERE ticket_id=%s",
+                        (assignee, status, updated_at, ticket))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        detail = self.client.get(reverse("tickets:detail", args=[ticket]))
+        self.assertContainsHTML(detail, 'name="message_type" value="reply"')
+        request_key = str(uuid4())
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_event WHERE ticket_id=%s AND actor_id=%s", (ticket, operator))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE request_key=%s", (request_key,))
+        with patch("apps.tickets.delivery.send_reply", return_value="super-admin-outbound") as send:
+            response = self.client.post(f"/api/tickets/{ticket}/messages", {
+                "message_type": "reply", "body": "검증용 답변", "request_key": request_key,
+            }, content_type="application/json")
+            self.assertEqual(response.status_code, 200, response.text)
+            send.assert_called_once()
+            denied = self.client.post(f"/api/tickets/{self.tickets[-1]}/messages", {
+                "message_type": "reply", "body": "타사 답변", "request_key": str(uuid4()),
+            }, content_type="application/json")
+            self.assertEqual(denied.status_code, 404)
+            send.assert_called_once()
 
     def test_identity_tenant_permissions_and_logout(self):
         self.assertEqual(self.client.get("/api/tickets").status_code, 401)

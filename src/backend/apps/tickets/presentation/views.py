@@ -56,6 +56,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     if as_json:
         return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
     staff = desk.actor["staff_user_id"]
+    can_act = actions.can_act_on_ticket(desk.actor, result["ticket"])
     last_reply = next((row for row in reversed(result["messages"])
                        if row["message_type"] == "reply" and row["staff_user_id"] == staff), None)
     uncertain = any(row["delivery_status"] in ("sending", "unknown") for row in result["messages"])
@@ -76,9 +77,8 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         followup_form = TicketFollowUpForm(initial={"assignee_id": default_assignee})
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
-        "is_assignee": result["ticket"]["assignee_id"] == desk.actor["staff_user_id"],
-        "reply_available": (result["ticket"]["assignee_id"] == desk.actor["staff_user_id"]
-                            and not uncertain and not result["inquiry_pending"]),
+        "can_act_on_ticket": can_act,
+        "reply_available": can_act and not uncertain and not result["inquiry_pending"],
         "manual_completion_available": bool(result["ticket"]["csv_import_kind"])
                                        or result["ticket"]["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
