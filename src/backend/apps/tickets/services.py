@@ -9,7 +9,7 @@ from apps.skills.handover.scripts.summarize import summarize as summarize_handov
 from config.database import read_snapshot
 from config.http import DeskError
 
-from . import action_repository, recontact, repository, summary
+from . import action_repository, original_attachments, recontact, repository, summary
 
 
 def add_memo(token, ticket_id, body):
@@ -49,6 +49,20 @@ class TicketDesk:
         return action_repository.visible_message_attachment(
             self._cursor, self.actor, ticket_id, attachment_id, can_conduct,
         )
+
+    def original_attachment(self, ticket_id, event_id, index):
+        sources = repository.original_attachment_sources(self._cursor, self.actor["company_id"], ticket_id, event_id)
+        if sources:
+            source = sources[0]
+            files = original_attachments.files(source)
+            if 0 <= index < len(files):
+                return source, files[index]
+        raise DeskError(404, "ORIGINAL_ATTACHMENT_NOT_FOUND", "원본 첨부파일을 찾을 수 없습니다.")
+
+    def similar_tickets(self, ticket_id):
+        if recontact.visible_reference(self._cursor, self.actor["company_id"], ticket_id) is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        return repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id)
 
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])

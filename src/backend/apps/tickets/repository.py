@@ -227,3 +227,67 @@ def add_memo(cursor, company, staff, ticket, body):
         RETURNING ticket_message_id, ticket_id, staff_user_id, body, created_at
     """, (staff, body, company, ticket))
     return next(iter(fetch_rows(cursor)), None)
+
+
+def original_attachment_sources(cursor, company_id, ticket_id, event_id=None):
+    cursor.execute("""
+        SELECT t.company_id, s.source_channel_type AS source_kind, s.source_connection_id AS connection_id,
+               s.source_message_id, s.source_channel_id, s.event_id,
+               coalesce(s.occurred_at,s.received_at,m.created_at) AS received_at,
+               b.raw_payload_json::text AS raw_payload
+        FROM visible_ticket t
+        JOIN ticket_message m USING (ticket_id)
+        JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
+        JOIN voc.bronze_message b ON b.event_id=s.event_id
+        WHERE t.company_id=%s AND t.ticket_id=%s
+          AND m.sender_type='customer' AND m.message_type='inquiry'
+          AND s.message_kind='customer_inquiry' AND s.source_channel_type IN ('gmail','discord')
+          AND (%s::uuid IS NULL OR s.event_id=%s)
+        ORDER BY received_at,s.event_id
+    """, (company_id, ticket_id, event_id, event_id))
+    return fetch_rows(cursor)
+
+
+def similar_tickets(cursor, company_id, ticket_id):
+    cursor.execute(f"""
+        WITH target AS (
+            SELECT t.title, original.body
+            FROM visible_ticket t
+            LEFT JOIN LATERAL (
+                SELECT m.body FROM ticket_message m
+                WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+                ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+            ) original ON true
+            WHERE t.company_id=%s AND t.ticket_id=%s
+        ), terms AS (
+            SELECT to_tsquery('simple',string_agg(quote_literal(term),' | ')) AS query
+            FROM target CROSS JOIN LATERAL unnest(
+                tsvector_to_array(to_tsvector('simple', left(title,200) || ' ' || left(coalesce(body,''),1200)))
+            ) AS term
+            WHERE length(term)>1 AND term !~ '^[0-9]+$'
+        )
+        SELECT t.ticket_id,t.ticket_number,t.title,cat.name AS category,t.category_status,
+               t.category_review_reason,ch.type AS channel,{PROCESSING_STATUS_SQL} AS status,
+               coalesce(source.occurred_at,source.received_at,t.created_at) AS source_received_at,
+               original.body AS original_body
+        FROM visible_ticket t
+        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
+        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
+        LEFT JOIN voc.silver_message source ON source.event_id=t.source_event_id AND source.schema_version=4
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body FROM ticket_message m
+            WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+        ) original ON true
+        CROSS JOIN terms
+        CROSS JOIN LATERAL (
+            SELECT setweight(to_tsvector('simple',left(t.title,200)),'A')
+                || setweight(to_tsvector('simple',coalesce(original.body,'')),'B') AS document
+        ) candidate
+        WHERE t.company_id=%s AND t.ticket_id<>%s
+          AND (t.inquiry_state IS DISTINCT FROM 'linked' OR original.body IS NOT NULL)
+          AND candidate.document @@ terms.query
+        ORDER BY ts_rank(candidate.document,terms.query,32) DESC, t.created_at DESC, t.ticket_number DESC
+        LIMIT 5
+    """, (company_id, ticket_id, company_id, ticket_id))
+    return fetch_rows(cursor)

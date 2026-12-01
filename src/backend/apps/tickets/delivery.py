@@ -61,8 +61,26 @@ def discord_payload(payload, files):
     return b''.join(parts), f'multipart/form-data; boundary={boundary}'
 
 
-def discord_bot_token(source, connections):
-    credentials = connections.get(str(source['company_id']), {}).get('discord', {}).get(source['connection_id'])
+def reply_credentials(source):
+    return json.loads(os.getenv('TASK3_REPLY_CONNECTIONS') or '{}')[
+        str(source['company_id'])][source['source_kind']][source['connection_id']]
+
+
+def gmail_access_token(credentials):
+    return request_json(
+        'https://oauth2.googleapis.com/token',
+        urlencode({'grant_type': 'refresh_token', 'client_id': credentials['client_id'],
+                   'client_secret': credentials['client_secret'],
+                   'refresh_token': credentials['refresh_token']}).encode(),
+        'application/x-www-form-urlencoded',
+    )['access_token']
+
+
+def discord_bot_token(source):
+    try:
+        credentials = reply_credentials(source)
+    except KeyError:
+        credentials = None
     if credentials is not None:
         token = credentials['bot_token']
     elif (source.get('team_discord_route') and source.get('matches_form_thread')
@@ -79,9 +97,8 @@ def discord_bot_token(source, connections):
 def send_reply(source, body, *, files=()):
     kind = source['source_kind']
     try:
-        connections = json.loads(os.getenv('TASK3_REPLY_CONNECTIONS') or '{}')
         if kind == 'gmail':
-            credentials = connections[str(source['company_id'])][kind][source['connection_id']]
+            credentials = reply_credentials(source)
             mailbox = source['connection_id']
             address = source['reply_address']
             message_id = source['rfc_message_id']
@@ -98,13 +115,7 @@ def send_reply(source, body, *, files=()):
             for file in files:
                 maintype, subtype = file["content_type"].split("/", 1)
                 message.add_attachment(file["content"], maintype, subtype, filename=file["filename"])
-            token = request_json(
-                'https://oauth2.googleapis.com/token',
-                urlencode({'grant_type': 'refresh_token', 'client_id': credentials['client_id'],
-                           'client_secret': credentials['client_secret'],
-                           'refresh_token': credentials['refresh_token']}).encode(),
-                'application/x-www-form-urlencoded',
-            )['access_token']
+            token = gmail_access_token(credentials)
             url = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
             payload = {'threadId': source['source_conversation_id'],
                        'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}
@@ -117,7 +128,7 @@ def send_reply(source, body, *, files=()):
             url = f'https://discord.com/api/v10/channels/{channel}/messages'
             payload = {'content': body, 'allowed_mentions': {'parse': [], 'replied_user': False},
                        'message_reference': {'message_id': message_id, 'fail_if_not_exists': True}}
-            authorization = f'Bot {discord_bot_token(source, connections)}'
+            authorization = f'Bot {discord_bot_token(source)}'
             if source.get('team_discord_route'):
                 # A failed lookup is safe to retry: no reply has been posted yet.
                 thread = request_json(f'https://discord.com/api/v10/channels/{channel}', authorization=authorization)

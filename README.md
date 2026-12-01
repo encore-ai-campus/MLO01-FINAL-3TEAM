@@ -155,7 +155,7 @@ Task 10은 배정 트랜잭션에서 `apps.assignment.services.get_policy(cursor
 
 티켓 목록에서 상세로 이동할 때 기존 티켓 UUID를 사용한다. 상담 기능에는 `ticket.read`와 설정 화면의 `ticket.handle` 권한이 모두 필요하다. 기존 Compose 설치에서는 `docker compose build init-db-topics ticket-desk` 후 초기화 서비스로 `src/collector/ticket_schema.sql`을 적용하고, 새 이미지로 `ticket-desk`를 띄운다. 검토 요청을 받는 사내 채널과 직원은 `ticket_review_channel`, `ticket_review_channel_member`에 등록한다. 수신함은 `collab_request`를 사용하고 신속답변은 설정 화면의 `quick_reply`를 사용한다.
 
-발송 자격 증명은 배포 환경에서 `TASK3_REPLY_CONNECTIONS` JSON으로 주입한다. 키는 회사 UUID → `gmail` 또는 `discord` → 기존 Silver `connection_id`다. Gmail 사서함에는 `client_id`, `client_secret`, 발송 범위가 있는 `refresh_token`을 설정한다. Discord 연결에는 답글 권한이 있는 `bot_token`을 설정한다. 수집용 Gmail 읽기 토큰은 계속 수집에 사용한다. 회신 경로는 티켓에 연결된 Bronze·Silver에서 가져온다.
+발송 자격 증명은 배포 환경에서 `TASK3_REPLY_CONNECTIONS` JSON으로 주입한다. 키는 회사 UUID → `gmail` 또는 `discord` → 기존 Silver `connection_id`다. Gmail 사서함에는 `client_id`, `client_secret`, 발송 범위가 있는 `refresh_token`을 설정한다. Discord 연결에는 답글 권한이 있는 `bot_token`을 설정한다. 수집용 Gmail 읽기 토큰은 계속 수집에 사용한다. 회신 경로는 티켓에 연결된 Bronze·Silver에서 가져온다. 원본 첨부파일의 이름은 Bronze에서 읽는다. 파일을 열 때 Discord는 회신 봇의 채널·스레드 접근과 메시지 기록 보기 권한을 사용한다. Gmail에서 별도 첨부 ID로 수집된 파일을 열려면 웹에 등록한 사서함 OAuth 토큰에 메일 읽기 권한도 있어야 한다.
 
 팀 Discord에서 `/문의하기`로 등록한 티켓은 담당 상담사가 상세 화면의 **전송**을 누르면 같은 비공개 스레드에 봇 답글이 올라간다. 최근 문의 메시지의 스레드·접수 원글·문의자가 원 티켓과 일치하고 Discord에서 같은 서버·접수 채널의 비공개 스레드로 확인되면 전송한다. 팀 채널의 과거 일반 채팅 티켓은 내부 메모를 사용할 수 있다. 회사·서버별 명시적 발송 설정이 없으면 웹은 수집 봇의 `discord_token` Secret을 사용한다. 이 Secret은 Compose 및 로컬 배포에서 같은 원천 회사와 접수 채널의 폼 답변에만 사용한다. 답변하려면 봇이 해당 스레드에 접근할 수 있고 스레드 메시지 전송 및 기록 보기 권한이 있어야 한다.
 
