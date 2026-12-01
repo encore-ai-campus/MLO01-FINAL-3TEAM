@@ -198,9 +198,10 @@ def store_silver(cn, record):
         if version > existing["body_version"] and record["body_text"] == existing["body_text"]:
             raise SilverError("unchanged body for a new Silver body version")
         if (version, kind, root) == (existing["body_version"], existing["message_kind"], existing["source_conversation_id"]):
-            return
+            return False
         cn.execute("""UPDATE voc.silver_message SET body_text=%s, body_version=%s, message_kind=%s, source_conversation_id=%s
                       WHERE event_id=%s AND schema_version=4""",
                    (record["body_text"], version, kind, root, record["event_id"]))
     if record["channel"] == "discord" and record["source_conversation_id"] and (not existing or not existing["source_conversation_id"]):
         attach_descendants(cn, record)
+    return True

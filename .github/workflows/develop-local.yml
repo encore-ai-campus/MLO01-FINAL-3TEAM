@@ -13,6 +13,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  close-lineage-issue:
+    if: github.event_name == 'push' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+      issues: write
+    steps:
+      - name: Close issue 85 after its feature PR reaches develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          pr_filter='.[] | select(.merged_at != null) | .merge_commit_sha'
+          merged="$(gh api --method GET "repos/$GH_REPO/pulls" -f state=closed -f base=develop -f "head=$REPO_OWNER:feature/85" --jq "$pr_filter")"
+          if grep -Fxq "$GITHUB_SHA" <<< "$merged"; then
+            gh api --method PATCH "repos/$GH_REPO/issues/85" --silent -f state=closed -f state_reason=completed
+          fi
   classification:
     uses: ./.github/workflows/classification-worker.yml
   serving:
@@ -34,6 +52,7 @@ jobs:
       VOC_TICKET_TEST_ADMIN_DSN: postgresql://postgres:fixture@localhost/postgres
       VOC_TEST_DATABASE_URL: postgresql://postgres:fixture@localhost/postgres
       VOC_ANALYTICS_TEST_DSN: postgresql://postgres:fixture@localhost/postgres
+      VOC_LINEAGE_TEST_DSN: postgresql://postgres:fixture@localhost/postgres
       VOC_TASK9_TEST_DSN: postgresql://postgres:fixture@localhost/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

@@ -117,6 +117,7 @@ def store_bronze(cn, topic, event):
         first = cn.execute("SELECT raw_payload_json FROM voc.bronze_message WHERE event_id=%s", (event["event_id"],)).fetchone()
         if source_body_changed(channel, first["raw_payload_json"], event["raw"]):
             raise SilverError("source body differs from first Bronze record")
+    return bool(saved.rowcount)
 
 
 def relay(cn, kafka):
@@ -149,8 +150,10 @@ def store_message(cn, msg):
         if isinstance(candidate, str) and len(candidate) == 36:
             ident = str(UUID(candidate))
         with cn.transaction():
+            stored = None
+            body_version = None
             if msg.topic() in RAW:
-                store_bronze(cn,msg.topic(),record)
+                stored = store_bronze(cn,msg.topic(),record)
             elif msg.topic() == REVIEW:
                 reason = record.get("error")
                 if (record.keys() != {"event_id", "schema_version", "error"} or record["schema_version"] != VERSION
@@ -158,9 +161,15 @@ def store_message(cn, msg):
                     raise SilverError("invalid v4 review record")
                 add_review(cn, msg, ident, reason)
             elif msg.topic() == STANDARD:
-                store_silver(cn, record)
+                stored = store_silver(cn, record)
+                body_version = record["body_version"]
             else:
                 raise ValueError("unexpected topic")
+            if stored is not None:
+                cn.execute("""
+                    INSERT INTO voc.event_delivery(event_id, topic, partition_id, kafka_offset, body_version, duplicate)
+                    VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
+                """, (record["event_id"], msg.topic(), msg.partition(), msg.offset(), body_version, not stored))
     except (ValueError, KeyError, TypeError, psycopg.DataError, psycopg.IntegrityError) as error:
         # Malformed inputs are durably accounted for before the Kafka offset advances.
         # Never include the raw payload or driver diagnostics containing personal data.

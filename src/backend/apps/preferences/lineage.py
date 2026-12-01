@@ -1,4 +1,9 @@
 """Read company-scoped lineage from the collector and training records."""
+import json
+import re
+
+from django.core.serializers.json import DjangoJSONEncoder
+
 from config.database import fetch_rows, read_snapshot
 
 
@@ -8,7 +13,12 @@ FLOW = {
         ("Discord 메시지 ID / Gmail 메시지 ID", "bronze_message.source_message_id", "원천 ID 보존"),
         ("회사·채널·연결·원천 메시지 ID", "bronze_message.event_id", "수집 이벤트 식별자 생성"),
     )),
-    "silver": ("표준화", "Silver", "voc.silver_message", (
+    "flink": ("Flink 정제", "처리", "voc.standardize_outbox", (
+        ("bronze_message.event_id", "standardize_outbox.event_id", "원본 이벤트의 정제 요청 등록"),
+        ("voc.standardize.request.v4", "voc.standardized.v4", "입력 검증과 Silver v4 변환"),
+        ("입력 검증 실패", "voc.standardize.review.v4", "검토 이유 발행"),
+    )),
+    "silver": ("표준화", "Silver v4", "voc.silver_message", (
         ("bronze_message.event_id", "silver_message.event_id", "원본 수집 이벤트와 연결"),
         ("bronze_message.raw_payload_json", "silver_message.body_text", "Discord 메시지 내용 또는 Gmail MIME 본문 추출"),
         ("Gmail 제목 헤더", "silver_message.title", "이메일 제목 디코딩"),
@@ -37,6 +47,48 @@ FLOW = {
     )),
 }
 
+REVIEW_REASONS = {
+    "empty text body": "본문 없음",
+    "source ID mismatch": "원천 ID 불일치",
+    "Discord scope mismatch": "Discord 채널 범위 불일치",
+    "invalid timestamp": "시각 형식 오류",
+    "invalid MIME text": "메일 본문 형식 오류",
+    "invalid source format": "원천 형식 오류",
+    "different body for the same Silver body version": "동일 본문 버전의 내용 불일치",
+    "source body differs from first Bronze record": "처음 저장된 원문과 본문 불일치",
+}
+
+
+def transformation_preview(event):
+    common = {key: event[key] for key in ("event_id", "source_message_id", "source_channel_type")}
+    bronze = {**common, "received_at": event["received_at"]}
+    raw_occurred = event["raw_occurred"] or ""
+    if event["source_channel_type"] == "discord":
+        channel_id = event["raw_channel_id"] or ""
+        message = {
+            "id": event["source_message_id"],
+            "channel_id": channel_id if re.fullmatch(r"[0-9]{1,25}", channel_id) else None,
+            "timestamp": raw_occurred if re.fullmatch(r"[0-9TZ+:.\-]{10,40}", raw_occurred) else None,
+            "content": event["raw_content_masked"],
+        }
+        bronze["raw_payload_json"] = {"d": message} if event["origin"] == "discord_gateway" else message
+    else:
+        mime_type = event["raw_mime_type"]
+        bronze["raw_payload_json"] = {
+            "id": event["source_message_id"],
+            "internalDate": raw_occurred if re.fullmatch(r"[0-9]{1,20}", raw_occurred) else None,
+            "payload": {"mimeType": mime_type if mime_type in {
+                "text/plain", "text/html", "multipart/alternative", "multipart/mixed", "multipart/related",
+            } else None},
+        }
+    silver = {
+        **common, "schema_version": event["schema_version"], "body_version": event["body_version"],
+        "source_channel_id": event["silver_channel_id"], "occurred_at": event["silver_occurred_at"],
+        "received_at": event["silver_received_at"], "body_text": event["silver_content_masked"],
+    }
+    return (json.dumps(bronze, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2),
+            json.dumps(silver, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2) if event["schema_version"] else "")
+
 
 def companies():
     with read_snapshot() as cursor:
@@ -61,29 +113,74 @@ def event_trace(company, query, page):
         # Scope the source through its ticket or registered source connection before reading it.
         cursor.execute("""
             SELECT b.event_id, b.source_channel_type, b.source_message_id, b.received_at, b.origin,
+                   o.queued_at, o.published_at, o.body_version AS requested_body_version,
                    s.standardized_at, s.schema_version, s.body_version, s.title AS silver_title,
                    length(s.body_text) AS silver_body_length,
+                   raw.message->>'channel_id' AS raw_channel_id,
+                   coalesce(raw.message->>'timestamp',raw.message->>'internalDate') AS raw_occurred,
+                   raw.message#>>'{payload,mimeType}' AS raw_mime_type,
+                   regexp_replace(left(raw.message->>'content',120),'[^[:space:]]','•','g') AS raw_content_masked,
+                   regexp_replace(left(s.body_text,120),'[^[:space:]]','•','g') AS silver_content_masked,
+                   s.source_channel_id AS silver_channel_id, s.occurred_at AS silver_occurred_at,
+                   s.received_at AS silver_received_at,
                    t.ticket_id, t.ticket_number, t.created_at AS ticket_created_at,
                    t.title AS ticket_title, m.body_version AS ticket_body_version,
                    length(m.body) AS ticket_body_length, t.sentiment_status, t.category_status
             FROM voc.bronze_message b
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN b.origin='discord_gateway' THEN b.raw_payload_json->'d'
+                            ELSE b.raw_payload_json END AS message
+            ) raw
+            LEFT JOIN voc.standardize_outbox o ON o.event_id=b.event_id AND o.target_schema_version=4
             LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
             LEFT JOIN public.ticket t ON t.source_event_id=b.event_id AND t.company_id=%s
             LEFT JOIN public.ticket_message m ON m.ticket_id=t.ticket_id AND m.source_event_id=b.event_id
             WHERE (b.event_id::text=%s OR t.ticket_number=%s)
-              AND (t.ticket_id IS NOT NULL OR EXISTS (
+              AND (t.ticket_id IS NOT NULL OR (NOT EXISTS (
+                  SELECT 1 FROM public.ticket owner WHERE owner.source_event_id=b.event_id
+              ) AND EXISTS (
                   SELECT 1 FROM voc.ticket_source_connection r
                   WHERE r.company_id=%s AND r.source_company_id=b.source_company_id
                     AND r.source_channel_type=b.source_channel_type AND r.source_connection_id=b.source_connection_id
                     AND r.source_channel_id=coalesce(s.source_channel_id,
-                        CASE WHEN b.origin='discord_gateway' THEN b.raw_payload_json#>>'{d,channel_id}'
-                             ELSE b.raw_payload_json->>'channel_id' END,'')
-              ))
+                        CASE WHEN b.source_channel_type='discord' THEN raw.message->>'channel_id' END,'')
+              )))
             ORDER BY b.received_at DESC LIMIT 1
         """, (company, query, query.removeprefix("#").zfill(8), company))
         event = next(iter(fetch_rows(cursor)), None)
         if not event:
             return {"notice": "소속 회사에서 해당 수집 이벤트를 찾을 수 없습니다. 수집 이벤트가 없는 티켓은 추적할 수 없습니다."}
+
+        if event["ticket_id"]:
+            cursor.execute("""
+                SELECT count(*) AS assignments, max(e.created_at) AS last_assigned_at
+                FROM public.ticket_event e JOIN public.event_type t USING(event_type_id)
+                WHERE e.ticket_id=%s AND t.code='assigned'
+            """, (event["ticket_id"],))
+            event.update(fetch_rows(cursor)[0])
+
+        cursor.execute("""
+            SELECT topic, reason, recorded_at FROM voc.review_event
+            WHERE event_id=%s AND schema_version=4
+              AND topic IN ('voc.raw.discord','voc.raw.gmail','voc.standardized.v4','voc.standardize.review.v4')
+            ORDER BY recorded_at DESC LIMIT 25
+        """, (str(event["event_id"]),))
+        reviews = fetch_rows(cursor)
+        for review in reviews:
+            review["reason_label"] = REVIEW_REASONS.get(review.pop("reason"), "입력 검토 필요")
+
+        cursor.execute("SELECT to_regclass('voc.event_delivery')")
+        deliveries = []
+        if cursor.fetchone()[0]:
+            cursor.execute("""
+                SELECT CASE WHEN topic='voc.standardized.v4' THEN 'Flink 정제 결과 수신'
+                            ELSE '원천 이벤트 수신' END AS stage,
+                       body_version, count(*) AS deliveries, count(*) FILTER (WHERE duplicate) AS duplicates,
+                       max(recorded_at) AS last_received
+                FROM voc.event_delivery WHERE event_id=%s
+                GROUP BY 1, body_version ORDER BY body_version NULLS FIRST
+            """, (event["event_id"],))
+            deliveries = fetch_rows(cursor)
 
         cursor.execute("""
             SELECT to_regclass('voc.feature_snapshot'), to_regclass('voc.training_dataset_item'),
@@ -126,7 +223,9 @@ def event_trace(company, query, page):
                     ORDER BY train.created_at DESC, r.workflow_ref DESC LIMIT 25
                 """, (company, company, company, event["event_id"]))
                 runs = fetch_rows(cursor)
-        return {"event": event, "features": features, "datasets": datasets, "runs": runs}
+        bronze_json, silver_json = transformation_preview(event)
+        return {"event": event, "features": features, "datasets": datasets, "runs": runs,
+                "reviews": reviews, "deliveries": deliveries, "bronze_json": bronze_json, "silver_json": silver_json}
 
 
 def model_history(company, page):

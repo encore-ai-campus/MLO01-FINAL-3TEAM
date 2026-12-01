@@ -12,6 +12,18 @@ CREATE TABLE IF NOT EXISTS voc.bronze_message (
     UNIQUE (source_company_id, source_channel_type, source_connection_id, source_message_id)
 );
 
+CREATE TABLE IF NOT EXISTS voc.event_delivery (
+    event_id uuid NOT NULL REFERENCES voc.bronze_message(event_id),
+    topic text NOT NULL,
+    partition_id integer NOT NULL,
+    kafka_offset bigint NOT NULL,
+    body_version integer,
+    duplicate boolean NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (topic, partition_id, kafka_offset)
+);
+CREATE INDEX IF NOT EXISTS event_delivery_trace ON voc.event_delivery(event_id);
+
 -- Retain the complete v1 state, including rows that previously went to review.
 DO $$ BEGIN
     IF EXISTS (SELECT FROM information_schema.tables WHERE table_schema='voc' AND table_name='standardize_outbox')

@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from django import forms
+from django.conf import settings
 from django.db import DatabaseError
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
@@ -8,7 +9,7 @@ from django.views.decorators.http import require_GET
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor, require_settings_admin
 
-from .. import lineage
+from .. import lineage, training
 
 
 class LineageSearchForm(forms.Form):
@@ -40,6 +41,9 @@ def page(request):
                               "company": request.GET.get("company", "")})
     context = {"actor": actor, "active": "lineage", "form": form}
     if is_operator:
+        grafana = training.browser_url(settings.VOC_GRAFANA_URL)
+        if grafana:
+            context["quality_url"] = grafana.rstrip("/") + "/d/voc-data-quality/data-quality"
         try:
             choices = [(row["id"], row["name"]) for row in lineage.companies()]
         except DatabaseError:
@@ -73,6 +77,9 @@ def page(request):
     if event:
         records = {
             "bronze": "수집 확인",
+            "flink": ("검토 기록" if context["reviews"] and not event["schema_version"]
+                      else "요청 발행" if event["published_at"]
+                      else "요청 등록" if event["queued_at"] else ""),
             "silver": "표준화 확인" if event["schema_version"] else "",
             "ticket": "적재 확인" if event["ticket_id"] else "",
             "feature": "저장 확인" if context["features"] else "",

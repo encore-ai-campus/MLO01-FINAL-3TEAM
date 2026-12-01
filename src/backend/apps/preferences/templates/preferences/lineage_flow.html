@@ -4,7 +4,6 @@
       <h2 id="flow-title">{% if event %}이벤트 처리 경로{% else %}수집부터 모델까지{% endif %}</h2>
       {% if event %}<p><code>{{ event.event_id }}</code></p>{% else %}<p>단계를 선택하면 원천 필드와 적재 컬럼을 볼 수 있습니다.</p>{% endif %}
     </div>
-    {% if view == "flow" %}<a class="desk-button" href="?view=event&amp;company={{ company|urlencode }}">이벤트 추적하기 <span aria-hidden="true">→</span></a>{% endif %}
   </header>
   <ol class="lineage-track">
     {% for item in steps %}
@@ -19,6 +18,7 @@
     {% endfor %}
   </ol>
 </section>
+{% if event %}{% include "preferences/lineage_processing.html" %}{% endif %}
 <section class="lineage-stage desk-card" id="lineage-stage" aria-labelledby="stage-title">
   <header>
     <div><h2 id="stage-title">{{ stage.title }}</h2><p>컬럼 매핑</p></div>
@@ -45,6 +45,8 @@
         <div><dt><code>source_message_id</code></dt><dd>{{ event.source_message_id }}</dd></div>
         <div><dt><code>received_at</code></dt><dd>{{ event.received_at|date:"Y/m/d H:i:s" }}</dd></div>
       </dl>
+    {% elif stage.key == "flink" %}
+      <p>상단 처리 이력에서 이 이벤트의 요청 시각과 입력 검토 기록을 확인할 수 있습니다.</p>
     {% elif stage.key == "silver" %}
       <dl>
         <div><dt><code>event_id</code></dt><dd>{{ event.event_id }}</dd></div>

@@ -1,0 +1,42 @@
+<section class="desk-card lineage-stage" aria-labelledby="processing-title">
+  <header><h2 id="processing-title">처리 이력</h2></header>
+  <dl class="lineage-timeline">
+    <div><dt>원본 수신</dt><dd>{{ event.received_at|date:"Y/m/d H:i:s" }}</dd></div>
+    <div><dt>정제 요청 등록</dt><dd>{{ event.queued_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+    <div><dt>Kafka 정제 요청 발행</dt><dd>{{ event.published_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}{% if event.requested_body_version %}<small>본문 버전 {{ event.requested_body_version }}</small>{% endif %}</dd></div>
+    <div><dt>최초 Silver 저장</dt><dd>{{ event.standardized_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+    {% if event.ticket_id %}
+    <div><dt>최근 담당자 배정</dt><dd>{{ event.last_assigned_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+    {% endif %}
+  </dl>
+  {% if reviews %}
+  <details class="lineage-disclosure"{% if not event.schema_version %} open{% endif %}>
+    <summary>입력 검토 기록</summary>
+    <div class="settings-table-wrap"><table class="desk-table" aria-label="입력 검토 기록">
+      <thead><tr><th scope="col">시각</th><th scope="col">사유</th><th scope="col">Kafka 토픽</th></tr></thead>
+      <tbody>{% for review in reviews %}<tr><td>{{ review.recorded_at|date:"Y/m/d H:i:s" }}</td><td>{{ review.reason_label }}</td><td><code>{{ review.topic }}</code></td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  <details class="lineage-disclosure"{% if stage.key == "silver" %} open{% endif %}>
+    <summary>원본과 변환 결과 비교</summary>
+    <p class="desk-sub">비교에 필요한 필드만 표시합니다. 본문은 처음 120자까지 문자만 가려 공백을 비교할 수 있습니다.</p>
+    <div class="lineage-comparison">
+      <section><h3>Bronze 원본</h3><pre><code>{{ bronze_json }}</code></pre></section>
+      <section><h3>Silver v4 저장값</h3>{% if silver_json %}<pre><code>{{ silver_json }}</code></pre>{% else %}<p class="desk-sub">저장된 Silver 기록이 없습니다.</p>{% endif %}</section>
+    </div>
+  </details>
+  <details class="lineage-disclosure">
+    <summary>재전송 및 중복 처리 이력</summary>
+    {% if deliveries %}
+    <div class="settings-table-wrap"><table class="desk-table" aria-label="재전송 및 중복 처리 이력">
+      <thead><tr><th scope="col">수신 위치</th><th scope="col">본문 버전</th><th scope="col">수신 기록</th><th scope="col">중복 미반영</th><th scope="col">마지막 수신 기록</th></tr></thead>
+      <tbody>{% for row in deliveries %}<tr><td>{{ row.stage }}</td><td>{{ row.body_version|default_if_none:"—" }}</td><td>{{ row.deliveries }}회</td><td>{{ row.duplicates }}회</td><td>{{ row.last_received|date:"Y/m/d H:i:s" }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="desk-sub">Kafka의 서로 다른 오프셋에서 확인한 건수입니다. 티켓 적재 {% if event.ticket_id %}<a class="settings-inline-link" href="{% url 'tickets:detail' event.ticket_id %}">1건 · #{{ event.ticket_number }}</a>{% else %}기록 없음{% endif %}</p>
+    {% else %}
+    <p class="desk-sub">이 이벤트의 수신 이력 기록이 없습니다.</p>
+    {% endif %}
+    {% if event.ticket_id %}<p class="desk-sub">티켓에 기록된 담당자 배정 {{ event.assignments }}건</p>{% endif %}
+  </details>
+</section>

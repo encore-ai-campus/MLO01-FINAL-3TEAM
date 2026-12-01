@@ -3,6 +3,11 @@ SET LOCAL ROLE voc_monitor_reader;
 DO $$
 BEGIN
     ASSERT has_table_privilege(current_user, 'voc_monitor.diagnostics', 'SELECT');
+    ASSERT has_table_privilege(current_user, 'voc_monitor.data_quality', 'SELECT');
+    ASSERT NOT EXISTS (
+        SELECT FROM voc_monitor.data_quality
+        WHERE status NOT IN ('stored','review','pending') OR (reason IS NOT NULL) <> (status='review')
+    );
     ASSERT NOT EXISTS (
         SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE (n.nspname,c.relname) IN (('voc','bronze_message'),('voc','silver_message'),

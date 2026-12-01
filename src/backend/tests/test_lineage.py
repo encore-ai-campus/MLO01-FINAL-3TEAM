@@ -80,6 +80,8 @@ class LineageAccessTests(SimpleTestCase):
         self.assertContains(flow, '/static/shared/desk.css')
         self.assertContains(flow, '/static/preferences/lineage.css')
         self.assertContains(flow, 'aria-current="step"')
+        self.assertContains(flow, 'settings-page-wide')
+        self.assertNotContains(flow, "이벤트 추적하기")
         self.assertContains(flow, "ticket_message.body / body_version")
         html = flow.content.decode()
         self.assertLess(html.index('href="/analytics/"'), html.index('href="/lineage/"'))
@@ -116,10 +118,19 @@ class LineageDatabaseTests(TestCase):
                 CREATE TABLE public.ticket(ticket_id uuid, company_id uuid, ticket_number text, title text,
                     created_at timestamptz DEFAULT now(), source_event_id uuid, sentiment_status text, category_status text);
                 CREATE TABLE public.ticket_message(ticket_id uuid, source_event_id uuid, body text, body_version integer);
+                CREATE TABLE public.event_type(event_type_id integer, code text);
+                CREATE TABLE public.ticket_event(ticket_id uuid, event_type_id integer, created_at timestamptz);
                 CREATE TABLE voc.bronze_message(event_id uuid, source_company_id text, source_channel_type text, source_connection_id text,
                     source_message_id text, origin text, received_at timestamptz DEFAULT now(), raw_payload_json jsonb DEFAULT '{}');
                 CREATE TABLE voc.silver_message(event_id uuid, schema_version integer, body_version integer,
-                    source_channel_id text, standardized_at timestamptz, title text, body_text text);
+                    source_channel_id text, standardized_at timestamptz, title text, body_text text,
+                    occurred_at timestamptz, received_at timestamptz);
+                CREATE TABLE voc.standardize_outbox(event_id uuid, target_schema_version integer, body_version integer,
+                    queued_at timestamptz, published_at timestamptz);
+                CREATE TABLE voc.review_event(event_id text, schema_version integer, topic text, reason text,
+                    recorded_at timestamptz);
+                CREATE TABLE voc.event_delivery(event_id uuid, topic text, body_version integer, duplicate boolean,
+                    recorded_at timestamptz);
                 CREATE TABLE voc.ticket_source_connection(company_id uuid, source_company_id text, source_channel_type text,
                     source_connection_id text, source_channel_id text);
                 CREATE TABLE voc.feature_snapshot(feature_snapshot_id uuid, company_id uuid, silver_event_id uuid,
@@ -131,14 +142,17 @@ class LineageDatabaseTests(TestCase):
                     base_model_uri text, mlflow_run_id text, sentiment_macro_f1 float, category_macro_f1 float);
                 CREATE TABLE voc.model_version(workflow_ref text, model_name text, registry_version integer);
             """)
+            c.execute("INSERT INTO public.event_type VALUES (1,'assigned'), (2,'ticket_transfer')")
             for company, event, title in ((cls.company, cls.event, "내 회사"), (cls.foreign, cls.foreign_event, "다른 회사")):
                 ticket = str(uuid4())
                 c.execute("INSERT INTO public.company VALUES (%s,%s,'example.test')", (company, title))
                 c.execute("INSERT INTO public.ticket(ticket_id,company_id,ticket_number,title,source_event_id) VALUES (%s,%s,'00000012',%s,%s)",
                           (ticket, company, title, event))
                 c.execute("INSERT INTO voc.bronze_message(event_id,source_message_id,source_channel_type) VALUES (%s,%s,'gmail')", (event, title))
-                c.execute("INSERT INTO voc.silver_message VALUES (%s,4,2,NULL,now(),%s,'표준화 본문')", (event, title))
+                c.execute("INSERT INTO voc.silver_message VALUES (%s,4,2,NULL,now(),%s,'표준화 본문',now(),now())", (event, title))
+                c.execute("INSERT INTO voc.standardize_outbox VALUES (%s,4,2,now(),now())", (event,))
                 c.execute("INSERT INTO public.ticket_message VALUES (%s,%s,'표준화 본문',2)", (ticket, event))
+                c.execute("INSERT INTO public.ticket_event VALUES (%s,1,now()), (%s,2,now())", (ticket, ticket))
                 feature, dataset = str(uuid4()), str(uuid4())
                 c.execute("INSERT INTO voc.feature_snapshot VALUES (%s,%s,%s,1,1,now())", (feature, company, event))
                 c.execute("INSERT INTO voc.training_dataset(dataset_id,company_id,dataset_version,purpose) VALUES (%s,%s,%s,'train')",
@@ -155,10 +169,23 @@ class LineageDatabaseTests(TestCase):
             """, (cls.company, cls.foreign))
             c.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'tenant','discord','guild','support')",
                       (cls.company,))
+            c.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'reassigned','gmail','mailbox','')",
+                      (cls.foreign,))
+            c.execute("UPDATE voc.bronze_message SET source_company_id='reassigned', source_connection_id='mailbox' WHERE event_id=%s",
+                      (cls.event,))
             c.execute("""
                 INSERT INTO voc.bronze_message(event_id,source_company_id,source_channel_type,source_connection_id,source_message_id,origin,raw_payload_json)
-                VALUES (%s,'tenant','discord','guild','gateway-message','discord_gateway','{"d":{"channel_id":"support"}}')
+                VALUES (%s,'tenant','discord','guild','gateway-message','discord_gateway','{"d":{"channel_id":"support","content":"  "}}')
             """, (cls.raw_event,))
+            c.execute("INSERT INTO voc.review_event VALUES (%s,4,'voc.standardize.review.v4','empty text body',now())",
+                      (cls.raw_event,))
+            c.execute("INSERT INTO voc.review_event VALUES (%s,4,'voc.standardize.review.v4','private@example.test',now())",
+                      (cls.raw_event,))
+            c.execute("""
+                INSERT INTO voc.event_delivery VALUES
+                    (%s,'voc.raw.gmail',NULL,false,now()), (%s,'voc.raw.gmail',NULL,true,now()),
+                    (%s,'voc.standardized.v4',2,false,now())
+            """, (cls.event, cls.event, cls.event))
             conn.commit()
 
     @classmethod
@@ -179,6 +206,7 @@ class LineageDatabaseTests(TestCase):
         self.assertEqual([row["dataset_version"] for row in result["datasets"]], ["내 회사"])
         self.assertEqual([row["workflow_ref"] for row in result["runs"]], ["내 회사"])
         self.assertNotIn("event", lineage.event_trace(self.company, self.foreign_event, 1))
+        self.assertNotIn("event", lineage.event_trace(self.foreign, self.event, 1))
         self.assertEqual([row["title"] for row in lineage.event_trace(self.company, "", 1)["tickets"]], ["내 회사"])
         actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
@@ -201,7 +229,22 @@ class LineageDatabaseTests(TestCase):
         raw = lineage.event_trace(self.company, self.raw_event, 1)
         self.assertEqual(raw["event"]["source_message_id"], "gateway-message")
         self.assertIsNone(raw["event"]["schema_version"])
+        self.assertEqual(raw["silver_json"], "")
+        self.assertEqual({item["reason_label"] for item in raw["reviews"]}, {"본문 없음", "입력 검토 필요"})
+        self.assertNotIn("private@example.test", str(raw))
         self.assertNotIn("event", lineage.event_trace(self.foreign, self.raw_event, 1))
+
+    def test_processing_history_shows_masked_comparison_and_recorded_deliveries(self):
+        actor = {"role": "admin", "is_company_admin": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/?view=event&q=12&step=silver")
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "원천 이벤트 수신",
+                      "2회", "1회", "티켓에 기록된 담당자 배정 1건"):
+            self.assertIn(label, html)
+        self.assertNotIn("표준화 본문", html)
+        self.assertNotIn("시연", html)
 
     def test_training_runs_are_company_scoped(self):
         self.assertEqual([row["workflow_ref"] for row in lineage.model_history(self.company, 1)["runs"]], ["내 회사"])

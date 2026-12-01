@@ -5,7 +5,7 @@
   <link rel="stylesheet" href="{% static 'preferences/settings.css' %}">
 {% endblock %}
 {% block content %}
-  <section class="settings-page">
+  <section class="settings-page{% block settings_page_class %}{% endblock %}">
     {% block settings_content %}{% endblock %}
   </section>
 {% endblock %}
