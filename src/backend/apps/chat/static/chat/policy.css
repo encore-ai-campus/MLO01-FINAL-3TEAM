@@ -26,8 +26,11 @@
 .policy-fields label, .policy-drop { display: grid; gap: 5px; }
 .policy-fields select { max-width: 24ch; padding: 8px; border: 1px solid var(--desk-line); border-radius: 6px; font: inherit; }
 .policy-edit { align-self: end; }
-.policy-drop { border: 2px dashed var(--desk-line); border-radius: 8px; padding: 18px; margin: 12px 0; cursor: pointer; }
-.policy-drop.is-dragging { border-color: var(--primary); background: var(--desk-soft); }
+.policy-drop { border: 2px dashed var(--desk-line); border-radius: 8px; padding: 18px; margin: 12px 0; }
+.policy-drop label { font-weight: 600; cursor: pointer; }
+.policy-drop [role="status"]:empty { display: none; }
+.policy-drop [data-error] { color: #a52a28; }
+.policy-drop:focus-within, .policy-drop.is-dragging { border-color: var(--primary); background: var(--desk-soft); }
 .policy-versions { list-style: none; }
 .policy-versions li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; flex-wrap: wrap; }
 .policy-upload .errorlist { color: #a52a28; }

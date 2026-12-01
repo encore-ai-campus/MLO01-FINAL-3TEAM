@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from tests.database import use_database
 from tests.test_counselor_skills import policy_file
+from tests.test_policy_formats import hwpx_file, xlsm_file
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -776,6 +777,40 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(reverse("policy:ask", args=[active["section_id"]]),
                                           {"question": "환불"}).status_code, 404)
         model.assert_called_once()
+
+    @patch("apps.skills.policy.scripts.answer.run_skill", return_value={"evidence": [2]})
+    def test_policy_mixed_format_revision_and_citations(self, model):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "형식 검증"})
+        self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "형식 검증"})
+        url = reverse("policy:documents")
+        fields = {"title": "형식 검증용", "category": "형식 검증", "effective_from": "2024-01-01"}
+        for version, (fmt, make_file, locator) in enumerate([
+                ("hwpx", hwpx_file, "구역 1 · 문단 2"), ("xlsm", xlsm_file, "'상담 규정'!A2")], 1):
+            content = make_file()
+            def submit(data):
+                return self.client.post(url, {**fields, "document": SimpleUploadedFile("상담." + fmt, data)})
+            self.assertEqual(submit(b"wrong format").status_code, 422)
+            draft = submit(content)
+            self.assertEqual(draft.status_code, 302, draft.text)
+            self.assertEqual(submit(content).url, draft.url)
+            self.cur.execute("SELECT document_id, source_format, original_docx, version_no "
+                             "FROM knowledge.document_version WHERE version_id=%s", (draft.url.split("/")[-2],))
+            document, source_format, original, number = self.cur.fetchone()
+            if version == 1:
+                self.addCleanup(self.client.post, reverse("policy:delete", args=[document]))
+            self.assertEqual((source_format, bytes(original), number), (fmt, content, version))
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+            found = self.client.get(reverse("policy:search"), {"question": "형식 검증용"}).json()["items"]
+            item = next(x for x in found if x["title"] == "형식 검증용")
+            self.assertEqual(item["version_no"], version)
+            result = self.client.post(reverse("policy:ask", args=[item["section_id"]]), {"question": "환불"}).json()
+            self.assertEqual(result["quotes"][0]["location"], locator)
+            url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": 2}
+        self.assertEqual(model.call_count, 2)
 
     def test_policy_category_revision_and_document_deletion(self):
         self.login()

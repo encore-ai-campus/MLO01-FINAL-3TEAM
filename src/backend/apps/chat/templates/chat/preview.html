@@ -8,7 +8,8 @@
   <p>{{ item.category }} · {{ item.original_name }} · {{ item.effective_from|date:"Y-m-d" }} 시행{% if item.effective_to %} · {{ item.effective_to|date:"Y-m-d" }}부터 대체{% endif %}</p>
   {% if item.published_at %}<p>게시됨</p>{% else %}
   <form method="post" action="{% url 'policy:publish' item.version_id %}">{% csrf_token %}
-    <p>원문과 아래 조항의 조건·예외를 확인하세요. 그림 안의 글자는 추출되지 않습니다.</p>
+    <p>원문과 아래 조항의 조건·예외를 확인하세요. 그림 안의 글자는 추출 대상에서 제외됩니다.</p>
+    {% if item.source_format == "xlsm" %}<p>보이는 시트·행·열의 값만 표시합니다. 수식은 파일에 저장된 마지막 계산값을 사용합니다.</p>{% endif %}
     <button type="submit" class="desk-button">이 버전 게시</button>
   </form>{% endif %}
   {% for section in item.sections %}
