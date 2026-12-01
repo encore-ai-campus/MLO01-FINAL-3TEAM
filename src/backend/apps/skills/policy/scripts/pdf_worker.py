@@ -107,7 +107,7 @@ def image_words(page, native, regions):
     margin = 12
     image = ImageOps.expand(canvas.crop(ink), border=margin, fill=255)
     spans = read_ocr(image, round(sx * 72))
-    if not native and quality(spans) < 72:
+    if not native and quality(spans) < 72 and (page.rotation or not has_readable_lines(spans)):
         # Scans can have sideways pixels or an incorrect PDF Rotate attribute.
         # Whole-image pages have no native text to align with, so the corrected
         # coordinates can also be used to order the recovered rows.
@@ -131,6 +131,21 @@ def image_words(page, native, regions):
 def quality(spans):
     total = sum(len(span.text) for span in spans)
     return sum(len(span.text) * span.confidence for span in spans) / total if total else 0
+
+
+def has_readable_lines(spans):
+    # Diagrams and table borders can lower the mean even when several lines
+    # read upright. Isolated digits and punctuation are weak orientation cues.
+    readable_lines = letters = 0
+    for row in lines(spans):
+        count = sum(sum(char.isalpha() for char in span.text)
+                    for span in row if span.confidence >= 75)
+        if count >= 3:
+            readable_lines += 1
+            letters += count
+            if readable_lines >= 3 and letters >= 20:
+                return True
+    return False
 
 
 def recognize(png, dpi, output, language):

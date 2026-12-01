@@ -1,5 +1,6 @@
 """Run native PDF rendering and OCR outside the threaded Django process."""
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -12,6 +13,7 @@ from .document import DocumentError
 MAX_PAGES = 100
 TIMEOUT = 60
 INVALID = "PDF를 읽을 수 없습니다. 원본을 PDF로 다시 저장해 주세요."
+logger = logging.getLogger(__name__)
 
 
 def parse_pdf(content):
@@ -32,6 +34,7 @@ def parse_pdf(content):
             except ProcessLookupError:
                 pass
             worker.communicate()
+            logger.warning("Policy PDF parsing exceeded %s seconds (input_bytes=%d)", TIMEOUT, len(content))
             raise DocumentError(f"PDF 처리 시간이 {TIMEOUT}초를 넘었습니다. 문서를 분할해 등록해 주세요.") from None
     if worker.returncode or not output:
         raise DocumentError("PDF 처리에 실패했습니다. 문서를 분할하거나 PDF로 다시 저장해 주세요.")
