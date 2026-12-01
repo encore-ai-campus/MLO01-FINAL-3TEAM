@@ -76,6 +76,18 @@ def missing():
     return DeskError(404, "POLICY_NOT_FOUND", "조회할 수 있는 규정이 없습니다.")
 
 
+PAGE_SIZE = 30
+
+
+def page_number(request):
+    raw = request.GET.get("page", "1")
+    return max(1, int(raw)) if raw.isascii() and raw.isdecimal() and len(raw) <= 8 else 1
+
+
+def page_context(rows, page):
+    return {"items": rows[:PAGE_SIZE], "page": page, "has_next": len(rows) > PAGE_SIZE}
+
+
 @require_http_methods(["GET", "POST"])
 @access.management
 def documents(request, actor, document=None):
@@ -118,11 +130,30 @@ def documents(request, actor, document=None):
                         raise missing()
                     previous = request.path if document and request.POST.get("return_to_form") else None
                     return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), previous))
+    query = request.GET.get("q", "").strip()[:200]
+    page = page_number(request)
     with connection.cursor() as cursor:
-        items = repository.versions(cursor, actor["company_id"])
+        rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
     back = navigation.previous(request) if target else request.policy_origin
-    return render(request, "chat/documents.html", {"back_url": back, "form": form, "items": items, "target": target, "actor": actor, "active": "settings", "management_section": "work"},
+    list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
+    return render(request, "chat/documents.html", {"back_url": back, "form": form, **page_context(rows, page),
+                  "query": query, "list_url": list_url, "target": target, "actor": actor, "active": "settings", "management_section": "work"},
                   status=422 if request.method == "POST" else 200)
+
+
+@require_GET
+@access.management
+def history(request, actor, document):
+    page = page_number(request)
+    with connection.cursor() as cursor:
+        rows = repository.version_history(cursor, actor["company_id"], document, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+    if not rows:
+        raise missing()
+    return render(request, "chat/history.html", {
+        **page_context(rows, page), "document": rows[0],
+        "back_url": f"{navigation.previous(request)}#policy-document-{document}",
+        "actor": actor, "active": "settings", "management_section": "work",
+    })
 
 
 @require_http_methods(["GET", "POST"])
@@ -194,7 +225,7 @@ def preview(request, actor, version):
     if not item:
         raise missing()
     return render(request, "chat/preview.html", {
-        "back_url": navigation.previous(request), "item": item, "actor": actor, "active": "settings", "management_section": "work",
+        "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS), "item": item, "actor": actor, "active": "settings", "management_section": "work",
     })
 
 
@@ -205,7 +236,7 @@ def publish(request, actor, version):
         actor, _, _ = access.verified_identity(request, cursor, lock=True)
         if not repository.publish(cursor, actor["company_id"], version):
             raise missing()
-    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), navigation.previous(request)))
+    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), navigation.previous(request, navigation.PREVIEW_PARENTS)))
 
 
 @require_GET
