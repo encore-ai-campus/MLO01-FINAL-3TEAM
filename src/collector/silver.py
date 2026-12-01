@@ -93,6 +93,17 @@ def current_kind(source, record):
     if source["channel"] == "discord":
         message = discord_message(source)
         author = message.get("author") or {}
+        context = source["context"]
+        if context.get("is_thread") is True and context.get("form_root") == record["source_message_id"]:
+            requester = context.get("form_requester")
+            if (author.get("bot") is not True or not isinstance(requester, str)
+                    or not re.fullmatch(r"[0-9]{1,20}", requester)
+                    or not re.fullmatch(r"[0-9]{1,20}", str(context.get("form_parent", "")))
+                    or not isinstance(context.get("form_category_id"), str)):
+                raise SilverError("invalid Discord form source")
+            record["sender_ref"] = requester
+            record["sender_display_name"] = context.get("form_requester_name")
+            return confirmed
         if (isinstance(author, dict) and (author.get("bot") is True or author.get("system") is True)
                 or message.get("webhook_id") or message.get("type") not in (None, 0, 19)):
             return "other"

@@ -12,6 +12,7 @@ from django.test import Client, SimpleTestCase, override_settings
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
+from apps.assignment.management.commands.assign_classified_tickets import assign_next
 from tests.database import use_database
 
 
@@ -48,8 +49,10 @@ class AssignmentTests(unittest.TestCase):
         cls.cursor = cls.cn.cursor()
         cls.addClassCleanup(cls.cursor.close)
         collector = Path(__file__).resolve().parents[2] / "collector"
-        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql", "ticket_recontact_schema.sql"):
+        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql",
+                       "ticket_recontact_schema.sql", "ticket_recontact_activation.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
+        cls.cursor.execute((collector.parent / "workers/classification/schema.sql").read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
 
     @staticmethod
@@ -101,16 +104,16 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
-    def ticket(self):
+    def ticket(self, *, sender=None, thread="thread"):
         event_id = str(uuid4())
         self.cursor.execute("INSERT INTO voc.bronze_message VALUES(%s,%s,'gmail','account',%s,'qa',now(),'{}','{}')",
                             (event_id, self.tenant, event_id))
         self.cursor.execute("""
             INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
                 source_message_id,source_conversation_id,message_kind,sender_ref,body_text,body_version,received_at,source_metadata_json)
-            VALUES (4,%s,%s,'gmail','account',%s,'thread','customer_inquiry',%s,'배송 상담',1,now(),
+            VALUES (4,%s,%s,'gmail','account',%s,%s,'customer_inquiry',%s,'배송 상담',1,now(),
                    '{"label_ids":[],"to_addresses":[]}')
-        """, (event_id, self.tenant, event_id, event_id))
+        """, (event_id, self.tenant, event_id, thread, sender or event_id))
         ticket_id = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event_id)
         return event_id, ticket_id
 
@@ -121,6 +124,40 @@ class AssignmentTests(unittest.TestCase):
         }, content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {TEST_TOKEN}")
         self.assertEqual(response.status_code, status, response.content)
         return response.json()
+
+    def test_review_gets_an_owner_and_linking_refills_the_freed_slot(self):
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=2,refill_mode='immediate' "
+                            "WHERE staff_user_id=%s", (self.staff[0],))
+        original_event, original = self.ticket(sender="repeat-customer")
+        self.result(original_event, self.categories[0])
+        event, review = self.ticket(sender="repeat-customer", thread="different-thread")
+        job = self.insert("""
+            INSERT INTO voc.classification_job(company_id,event_id,preprocess_version,body_version,analysis_kind,
+                route,model_version,model_url,state,applied,finished_at)
+            VALUES (%s,%s,1,1,'category','stable','klue-v1','fixture','succeeded',true,now()) RETURNING request_id
+        """, self.company, event)
+        self.cursor.execute("INSERT INTO voc.classification_projection VALUES (%s,'category',%s,%s,'succeeded')",
+                            (review, job, self.categories[0]))
+        self.cursor.execute("UPDATE ticket SET category_status='succeeded',category_id=%s WHERE ticket_id=%s",
+                            (self.categories[0], review))
+        self.assertFalse(assign_next(self.company, "klue-v1"))  # Intake is still classifying.
+        self.assertTrue(self.insert("SELECT voc.resolve_inquiry(%s,%s)", self.company, review))
+        self.assertTrue(assign_next(self.company, "klue-v1"))
+        self.assertFalse(assign_next(self.company, "klue-v1"))
+        self.cursor.execute("SELECT inquiry_state,assigned_team_id::text,assignee_id::text FROM ticket WHERE ticket_id=%s",
+                            (review,))
+        self.assertEqual(self.cursor.fetchone(), ("review", self.teams[0], self.staff[0]))
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id) "
+                                     "WHERE ticket_id=%s AND code='assigned'", review), 1)
+
+        waiting_event, waiting = self.ticket()
+        self.assertIsNone(self.result(waiting_event, self.categories[0])["assignee_uuid"])
+        decision = self.client.post(f"/api/tickets/{review}/inquiry-decision",
+                                    {"decision": "link", "target_id": original}, content_type="application/json")
+        self.assertEqual(decision.status_code, 200, decision.content)
+        self.assertEqual(self.insert("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", waiting), self.staff[0])
+        self.assertEqual(self.result(event, self.categories[1])["outcome"], "linked")
+        self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", review), self.categories[0])
 
     @override_settings(VOC_POC_RANDOM_ASSIGNMENT=True)
     def test_random_assignment_respects_team_slots_and_duplicate_delivery(self):
