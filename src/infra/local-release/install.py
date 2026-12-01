@@ -6,12 +6,18 @@ import re
 import shutil
 import subprocess
 import sys
-from watch import STATE
+from watch import STATE, check_access, configure_token, read_token
 
 if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--configure-token"):
+        raise SystemExit("Usage: python3 install.py /absolute/path/to/live-ticket-check [--configure-token]")
     live = Path(sys.argv[1]).expanduser().resolve()
     if not (live / "web.json").is_file():
         raise SystemExit("Usage: python3 install.py /absolute/path/to/live-ticket-check")
+    if sys.argv[2:] == ["--configure-token"]:
+        configure_token()
+    else:
+        check_access(read_token())
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
     initial = STATE / "initial"

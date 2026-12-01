@@ -6,6 +6,16 @@ GitHub의 표준 Ubuntu 러너가 PR과 병합된 develop 커밋을 각각 테�
 
 기존 Docker Desktop 시연 환경에서 실행한다. Django Compose 프로필, 로컬 모델 가중치, 수집기 계정, MLflow·Argo Workflows 연결 및 고정 평가셋이 준비돼 있어야 한다.
 
+GitHub에서 배포기 전용 fine-grained personal access token을 발급한다. 이 저장소는 공개되어 있으므로 **Public repositories (read-only)**를 선택하고 추가 권한은 비워 둔다. Mac 터미널에서 아래 명령으로 등록한다. 발급 화면에서 선택한 권한이 토큰 자체의 권한이다. [GitHub 토큰 발급 안내](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+
+```sh
+python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-team3/.local/live-ticket-check --configure-token
+```
+
+설치 명령은 입력을 숨기고 develop, Actions 실행, 병합 PR을 모두 읽을 수 있는지 확인한 후 `~/.local/share/voc-develop-cd/github-read-token`에 소유자 전용 권한으로 저장한다. 만료 전에는 `python3 ~/.local/share/voc-develop-cd/watch.py --configure-token`으로 토큰을 교체한다. 정기 조회는 이 파일을 매번 읽고, 인증 오류가 발생하면 다음 점검 주기까지 배포를 보류한다.
+
+이미 토큰을 등록한 Mac에서 배포기를 재설치할 때는 다음 명령을 사용한다.
+
 ```sh
 python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-team3/.local/live-ticket-check
 ```
@@ -24,6 +34,7 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 ## 상태 확인
 
 ```sh
+python3 ~/.local/share/voc-develop-cd/watch.py --check-auth
 launchctl print "gui/$(id -u)/local.voc.develop-release"
 tail -n 60 ~/.local/share/voc-develop-cd/release.log
 cat ~/.local/share/voc-develop-cd/deployed
