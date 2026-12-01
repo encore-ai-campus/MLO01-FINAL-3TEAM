@@ -4,7 +4,7 @@ from django import forms
 
 from config.http import DeskError
 
-from ..services import WORK_PERMISSIONS
+from ..services import WORK_PERMISSIONS, password_matches
 
 DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 EMAIL_PATTERN = re.compile(rf"[a-z0-9]{{5,15}}@{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})+", re.ASCII | re.IGNORECASE)
@@ -27,13 +27,24 @@ class WorkPermissionsForm(forms.Form):
     )
 
 
-class PasswordChangeForm(forms.Form):
+class CurrentPasswordForm(forms.Form):
     current_password = forms.CharField(
         label="현재 비밀번호", max_length=1024, strip=False,
         widget=forms.PasswordInput(attrs={
             "autocomplete": "current-password", "placeholder": "현재 비밀번호를 입력해 주세요.",
         }),
     )
+
+    def confirms(self, password_hash):
+        if not self.is_valid():
+            return False
+        if password_matches(password_hash, self.cleaned_data["current_password"]):
+            return True
+        self.add_error("current_password", "현재 비밀번호를 확인해 주세요.")
+        return False
+
+
+class PasswordChangeForm(CurrentPasswordForm):
     new_password = forms.CharField(
         label="새 비밀번호", min_length=8, max_length=1024, strip=False,
         widget=forms.PasswordInput(attrs={

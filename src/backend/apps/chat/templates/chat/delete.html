@@ -1,15 +1,37 @@
-{% extends "preferences/base.html" %}
+{% extends "chat/management_base.html" %}
 {% load static %}
-{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">{% endblock %}
 {% block title %}규정 문서 삭제{% endblock %}
-{% block settings_content %}
-  <a class="desk-back" href="{% url 'policy:documents' %}">사내 규정 관리로</a>
-  <div class="desk-heading"><h1>규정 문서 삭제</h1></div>
-  <form method="post" class="desk-card policy-upload">
-    {% csrf_token %}
-    <h2>{{ item.category }} · {{ item.title }}</h2>
-    <p>v1부터 v{{ item.latest }}까지의 원본 파일과 검색 조항을 모두 삭제합니다. 삭제 후 복구할 수 없습니다.</p>
-    <button class="desk-button" type="submit">모든 버전 삭제</button>
-    <a class="desk-button" href="{% url 'policy:documents' %}">취소</a>
-  </form>
+{% block policy_heading %}규정 문서 삭제{% endblock %}
+{% block policy_content %}
+  {% if intent %}
+    <form method="post" class="desk-card settings-account-card settings-form">
+      {% csrf_token %}<input type="hidden" name="back" value="{{ cancel_url }}">
+      <h2>{{ item.title }}</h2>
+      <p>{{ item.category }} · v1~v{{ item.latest }} 전체 삭제</p>
+      <p>{{ actor.email }} 계정의 현재 비밀번호를 입력하면 삭제됩니다.</p>
+      <input type="hidden" name="stage" value="delete"><input type="hidden" name="intent" value="{{ intent }}">
+      <label class="settings-password-field">{{ form.current_password.label }} {{ form.current_password }}</label>
+      {{ form.current_password.errors }}
+      <div class="settings-actions">
+        <a class="desk-button settings-dialog-cancel" href="{{ cancel_url }}">취소</a>
+        <button class="desk-button desk-button-solid" type="submit">모든 버전 삭제</button>
+      </div>
+    </form>
+  {% else %}
+    <dialog open class="settings-dialog settings-password-dialog policy-delete-dialog" id="policy-delete-confirm" aria-labelledby="policy-delete-title">
+      <form method="post" class="settings-form">
+        {% csrf_token %}<input type="hidden" name="back" value="{{ cancel_url }}">
+        {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+        <h2 id="policy-delete-title">[{{ item.title }}] 정말 삭제하시겠습니까?</h2>
+        <p>{{ item.category }} · v1~v{{ item.latest }} 원본과 검색 조항이 모두 삭제됩니다.</p>
+        {% if item.excerpt %}<blockquote>{{ item.excerpt }}</blockquote>{% endif %}
+        <input type="hidden" name="stage" value="confirm"><input type="hidden" name="version" value="{{ item.latest }}">
+        <div class="settings-actions">
+          <a class="desk-button settings-dialog-cancel" href="{{ cancel_url }}" data-cancel autofocus>취소</a>
+          <button class="desk-button desk-button-solid" type="submit">확인</button>
+        </div>
+      </form>
+    </dialog>
+  {% endif %}
 {% endblock %}
+{% block scripts %}{{ block.super }}<script src="{% static 'chat/delete.js' %}" defer></script>{% endblock %}

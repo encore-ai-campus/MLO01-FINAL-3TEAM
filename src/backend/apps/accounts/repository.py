@@ -57,9 +57,10 @@ def issue_session(email, password_hash):
         return token if cursor.rowcount == 1 else None
 
 
-def find_staff(cursor, token):
+def find_staff(cursor, token, *, include_password=False, lock=False):
     cursor.execute(f"""
         SELECT s.staff_user_id, s.company_id, lower(s.email) AS email,
+               {"s.password_hash," if include_password else ""}
                coalesce(s.name, s.email) AS name,
                coalesce(nullif(btrim(to_jsonb(c)->>'name'), ''), c.email_domain) AS company_name,
                to_jsonb(s)->>'role' AS role,
@@ -79,7 +80,7 @@ def find_staff(cursor, token):
             AND dashboard_grant.staff_user_id=s.staff_user_id
         WHERE ses.token_hash=%s AND ses.expires_at > now()
           AND lower(c.email_domain)=lower(split_part(s.email,'@',2))
-    """, (DASHBOARD_READ, token_digest(token)))
+    """ + (" FOR SHARE OF s, ses" if lock else ""), (DASHBOARD_READ, token_digest(token)))
     actor = next(iter(fetch_rows(cursor)), None)
     if actor:
         actor["display_preferences_json"] = json.loads(actor["display_preferences_json"] or "{}")

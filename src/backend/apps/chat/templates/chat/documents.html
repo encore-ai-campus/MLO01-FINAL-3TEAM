@@ -1,16 +1,13 @@
-{% extends "preferences/base.html" %}
+{% extends "chat/management_base.html" %}
 {% load static %}
 {% block title %}사내 규정 관리{% endblock %}
-{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">{% endblock %}
-{% block settings_content %}
-  <a class="desk-back" href="{% url 'preferences:messenger' %}">업무 관리로</a>
-  <div class="desk-heading"><h1>사내 규정 관리</h1></div>
-  <form method="post" enctype="multipart/form-data" class="desk-card policy-upload">
+{% block policy_content %}
+  <form method="post" enctype="multipart/form-data" class="desk-card settings-account-card settings-form policy-upload">
     {% csrf_token %}
     {% if target %}
       <h2>{{ target.title }} · v{{ target.latest|add:1 }} 개정판 등록</h2>
       <p>{{ target.category }} · 현재 v{{ target.latest }}. 같은 파일과 시행일로도 새 개정판을 등록할 수 있습니다.</p>
-      {{ form.expected }}{{ form.expected.errors }}
+      {{ form.expected }}{{ form.expected.errors }}<input type="hidden" name="return_to_form" value="1">
     {% else %}
       <h2>규정 등록</h2>
       <p>기존 문서의 다음 버전은 아래 목록에서 ‘개정판 등록’을 선택하세요.</p>
@@ -18,35 +15,48 @@
     {{ form.non_field_errors }}
     <div class="policy-fields">
       {% if not target %}
-      <label>{{ form.category.label }} {{ form.category }} {{ form.category.errors }}</label>
-      <label>{{ form.title.label }} {{ form.title }} {{ form.title.errors }}</label>
+      <div><label for="{{ form.category.id_for_label }}">{{ form.category.label }}</label>{{ form.category }}{{ form.category.errors }}</div>
+      <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}{{ form.title.errors }}</div>
       {% endif %}
-      <label>{{ form.effective_from.label }} {{ form.effective_from }} {{ form.effective_from.errors }}</label>
-      {% if not target %}<a class="desk-button policy-edit" href="{% url 'policy:categories' %}">카테고리 편집</a>{% endif %}
+      <div><label for="{{ form.effective_from.id_for_label }}">{{ form.effective_from.label }}</label>{{ form.effective_from }}{{ form.effective_from.errors }}</div>
+      <a class="desk-button policy-edit" href="{% url 'policy:categories' %}?back={{ request.path|urlencode:'' }}">카테고리 편집</a>
     </div>
     <div class="policy-drop" data-policy-drop>
-      <label for="{{ form.document.id_for_label }}">규정 파일을 여기에 끌어다 놓거나 선택하세요</label>
+      <label class="policy-drop-label" for="{{ form.document.id_for_label }}">
+        <span class="policy-drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></span>
+        <span><strong data-drop-prompt>규정 파일을 여기에 끌어다 놓으세요</strong><small id="policy-file-limit">파일 한 개, 최대 8 MiB</small></span>
+      </label>
       <div class="policy-file-choice">
         {{ form.document }}
         <small id="policy-file-help">{{ form.document.help_text }}</small>
       </div>
-      <small id="policy-file-limit">파일 한 개, 최대 8 MiB</small>
       <span id="policy-file-status" role="status" aria-live="polite"></span>
     </div>
     {{ form.document.errors }}
-    <button class="desk-button" type="submit">{% if target %}개정판 등록하고 미리보기{% else %}등록하고 미리보기{% endif %}</button>
-    {% if target %}<a class="desk-button" href="{% url 'policy:documents' %}">취소</a>{% endif %}
+    <details class="policy-samples">
+      <summary>드래그 앤 드롭용 테스트 문서 다운로드</summary>
+      <div>
+        <a href="{% url 'policy:sample' 'all' %}" download>전체 받기 (ZIP)</a>
+        {% for key, sample in samples.items %}
+          <a href="{% url 'policy:sample' key %}" download>{{ sample.0 }}</a>
+        {% endfor %}
+      </div>
+    </details>
+    <div class="settings-actions">
+      {% if target %}<a class="desk-button settings-dialog-cancel" href="{{ back_url }}">취소</a>{% endif %}
+      <button class="desk-button desk-button-solid" type="submit">{% if target %}개정판 등록하고 미리보기{% else %}등록하고 미리보기{% endif %}</button>
+    </div>
   </form>
   <h2>등록한 문서</h2>
-  <ul class="desk-card policy-versions">
+  <ul class="desk-card settings-account-card policy-versions">
     {% for item in items %}
-      <li><a href="{% url 'policy:preview' item.version_id %}">{{ item.title }} · v{{ item.version_no }}</a>
+      <li><a href="{% url 'policy:preview' item.version_id %}{% if target %}?back={{ request.path|urlencode:'' }}{% endif %}">{{ item.title }} · v{{ item.version_no }}</a>
       <span>{{ item.category }} · {{ item.effective_from|date:"Y-m-d" }} 시행 · {% if item.published_at %}게시됨{% else %}초안{% endif %}</span>
       {% ifchanged item.document_id %}
-        <span><a class="desk-button" href="{% url 'policy:revise' item.document_id %}">개정판 등록</a>
-        <a class="desk-button" href="{% url 'policy:delete' item.document_id %}">문서 삭제</a></span>
+        <span><a class="desk-button" href="{% url 'policy:revise' item.document_id %}{% if target and item.document_id != target.document_id %}?back={{ request.path|urlencode:'' }}{% endif %}">개정판 등록</a>
+        <a class="desk-button" href="{% url 'policy:delete' item.document_id %}{% if target %}?back={{ request.path|urlencode:'' }}{% endif %}">문서 삭제</a></span>
       {% endifchanged %}</li>
     {% empty %}<li>등록한 문서가 없습니다.</li>{% endfor %}
   </ul>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}" defer></script>{% endblock %}
+{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=2" defer></script>{% endblock %}

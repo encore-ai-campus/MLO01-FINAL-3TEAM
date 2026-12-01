@@ -26,13 +26,17 @@ WORK_PERMISSIONS = (
 WORK_PERMISSION_CODES = tuple(code for code, _ in WORK_PERMISSIONS)
 
 
+def password_matches(password_hash, password):
+    try:
+        return hasher.verify(password_hash, password)
+    except (InvalidHashError, VerificationError):
+        return False
+
+
 def login(email, password):
     try:
         password_hash = repository.find_password_hash(email)
-        try:
-            matches = hasher.verify(password_hash or dummy_hash, password)
-        except (InvalidHashError, VerificationError):
-            matches = False
+        matches = password_matches(password_hash or dummy_hash, password)
         token = repository.issue_session(email, password_hash) if password_hash and matches else None
     except DatabaseError as error:
         logger.error("Login account lookup failed (%s).", type(error).__name__)
@@ -48,23 +52,19 @@ def change_password(token, current_password, new_password):
         password_hash = repository.lock_password(cursor, actor)
         if not password_hash or not repository.session_is_active(cursor, actor, token):
             raise DeskError(401, "LOGIN_REQUIRED", "로그인해 주세요.")
-        try:
-            matches = hasher.verify(password_hash, current_password)
-        except (InvalidHashError, VerificationError):
-            matches = False
-        if not matches:
+        if not password_matches(password_hash, current_password):
             return False
         repository.update_password(cursor, actor, token, hasher.hash(new_password))
     return True
 
 
-def current_actor(token, cursor=None):
+def current_actor(token, cursor=None, *, include_password=False, lock=False):
     if token and len(token) <= 128:
         if cursor is None:
             with connection.cursor() as cursor:
-                actor = repository.find_staff(cursor, token)
+                actor = repository.find_staff(cursor, token, include_password=include_password, lock=lock)
         else:
-            actor = repository.find_staff(cursor, token)
+            actor = repository.find_staff(cursor, token, include_password=include_password, lock=lock)
         if actor:
             actor["is_company_admin"] = actor.get("role") in {"admin", "super_admin"}
             actor["visible_sidebar"] = visible_sidebar(actor)
