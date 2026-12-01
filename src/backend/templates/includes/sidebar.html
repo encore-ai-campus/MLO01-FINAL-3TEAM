@@ -28,10 +28,10 @@
       <svg class="desk-settings-chevron" aria-hidden="true"><use href="#desk-down"></use></svg>
     </summary>
     <div class="desk-settings-links" role="group" aria-label="설정 메뉴">
-      <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:index' %}#personal">개인 설정</a>
+      <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:account' %}"{% if personal_tab %} aria-current="page"{% endif %}>개인 설정</a>
       {% if actor.is_company_admin %}
-        <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:index' %}#work">업무 관리</a>
-        <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:index' %}#hr">인사 관리</a>
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:messenger' %}"{% if management_section == 'work' %} aria-current="page"{% endif %}>업무 관리</a>
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:staff-directory' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
       {% endif %}
     </div>
   </details>

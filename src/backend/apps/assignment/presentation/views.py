@@ -29,7 +29,7 @@ def assignment(request):
         staff = company_staff(cursor, actor["company_id"])
     return render(request, "assignment/employees.html", {
         "actor": actor, "active": "settings", "title": "자동 배정 설정", "staff": staff,
-        "employee_url": "assignment:policy",
+        "employee_url": "assignment:policy", "management_section": "work", "management_tab": "assignment",
     })
 
 
@@ -48,6 +48,7 @@ def policy(request, staff_uuid):
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "자동 배정 설정", "subject": staff["name"],
         "form": form, "back_url": "assignment:index", "batch_sizes": (1, 5, 10),
+        "management_section": "work", "management_tab": "assignment",
     }, status=400 if saving else 200)
 
 
@@ -68,6 +69,7 @@ def category_routes(request):
             return redirect("assignment:category-routes")
     return render(request, "assignment/category_routes.html", {
         "actor": actor, "active": "settings", "categories": categories, "teams": teams,
+        "management_section": "work", "management_tab": "assignment",
     })
 
 

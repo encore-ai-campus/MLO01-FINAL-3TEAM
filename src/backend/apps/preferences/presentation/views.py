@@ -14,21 +14,21 @@ from config.http import DeskError
 from .. import repository
 from ..navigation import SIDEBAR_ITEMS, available_sidebar_items
 from .forms import (
-    HOME_CARD_LABELS, PROVIDERS, DisplayForm, HomeCardsForm, MessengerForm, QuickReplyForm, ReplySearchForm,
+    HOME_CARD_LABELS, PROVIDERS, DisplayForm, HomeCardsForm, MessengerForm, QuickReplyForm,
+    ReplyFavoriteForm, ReplySearchForm,
 )
 
 
 @require_GET
 def index(request):
-    actor = current_actor(session_token(request))
-    return render(request, "preferences/index.html", {"actor": actor, "active": "settings"})
+    current_actor(session_token(request))
+    return redirect("accounts:account")
 
 
 @require_http_methods(["GET", "POST"])
 def display(request):
     saving = request.method == "POST"
-    settings_url = reverse("preferences:index") + "#personal"
-    return_url = reverse("workspace:home") if request.GET.get("from") == "home" else settings_url
+    return_url = reverse("workspace:home" if request.GET.get("from") == "home" else "accounts:account")
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
         defaults = [{"id": key, "visible": True} for key in HOME_CARD_LABELS]
@@ -53,7 +53,7 @@ def display(request):
         "actor": actor, "active": "settings", "form": form, "cards_json": json.dumps(cards), "card_rows": card_rows,
         "card_order": list(HOME_CARD_LABELS), "use_local_cards": "cards" not in saved and not saving,
         "sidebar": sidebar_selection, "sidebar_items": sidebar_items,
-        "settings_url": settings_url, "return_url": return_url,
+        "personal_tab": "display", "return_url": return_url,
     }, status=400 if saving else 200)
 
 
@@ -68,7 +68,7 @@ def home_cards(request):
     return JsonResponse({"cards": form.cleaned_data["cards"]})
 
 
-@require_GET
+@require_http_methods(["GET", "POST"])
 def replies(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
@@ -76,14 +76,26 @@ def replies(request):
         categories = [(str(key), name) for key, name in repository.categories(cursor, company)]
         form = ReplySearchForm(request.GET, categories=categories)
         valid = form.is_valid()
-        rows = []
-        if valid:
-            filters = form.cleaned_data
-            rows = repository.visible_replies(cursor, actor, scope=filters["scope"] or "personal",
-                                              query=filters["q"], category=filters["category"] or None)
-        can_edit_team = bool(work_permissions(cursor, company, staff, (TEAM_REPLY_EDIT,)))
+        filters = form.cleaned_data
+        scope = filters.get("scope") or "personal"
+        if request.method == "POST":
+            favorite = ReplyFavoriteForm(request.POST)
+            if not valid or not favorite.is_valid():
+                raise DeskError(400, "INVALID_REPLY_FAVORITE", "즐겨찾기 요청을 확인해 주세요.")
+            data = favorite.cleaned_data
+            with transaction.atomic():
+                if not repository.visible_replies(cursor, actor, reply_id=data["reply_id"], lock=True):
+                    raise DeskError(404, "QUICK_REPLY_NOT_FOUND", "신속답변을 찾을 수 없습니다.")
+                repository.set_reply_favorite(cursor, actor, data["reply_id"], data["favorite"] == "add")
+            return redirect(request.get_full_path())
+        rows = repository.visible_replies(
+            cursor, actor, scope=scope, query=filters["q"], category=filters["category"] or None,
+            favorites_only=filters["favorites"],
+        ) if valid else []
+        can_edit_team = bool(actor["team_id"] and work_permissions(cursor, company, staff, (TEAM_REPLY_EDIT,)))
     return render(request, "preferences/replies.html", {
-        "actor": actor, "active": "settings", "form": form, "replies": rows, "can_edit_team": can_edit_team,
+        "actor": actor, "active": "settings", "personal_tab": "replies", "form": form,
+        "replies": rows, "can_edit_team": can_edit_team, "reply_scope": scope,
     }, status=200 if valid else 400)
 
 
@@ -133,7 +145,7 @@ def reply(request, reply_id=None):
             form.add_error("category_id", "현재 회사에서 사용할 수 있는 카테고리를 다시 선택해 주세요.")
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "신속답변 편집" if existing else "신속답변 등록",
-        "form": form, "back_url": "preferences:replies", "can_delete": bool(existing),
+        "form": form, "back_url": "preferences:replies", "can_delete": bool(existing), "personal_tab": "replies",
     }, status=400 if saving else 200)
 
 
@@ -169,6 +181,6 @@ def messenger(request):
             repository.save_messenger_route(cursor, company, forms[destination].cleaned_data)
             return redirect(f"{reverse('preferences:messenger')}?provider={provider}")
     return render(request, "preferences/messenger.html", {
-        "actor": actor, "active": "settings", "provider": provider, "providers": PROVIDERS,
+        "actor": actor, "active": "settings", "management_section": "work", "management_tab": "messenger", "provider": provider, "providers": PROVIDERS,
         "active_provider": active_provider, "forms": forms, "routes": routes,
     }, status=400 if saving else 200)

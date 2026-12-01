@@ -97,7 +97,7 @@ def documents(request, document=None):
                     return redirect("policy:preview", version=version)
     with connection.cursor() as cursor:
         items = repository.versions(cursor, actor["company_id"])
-    return render(request, "chat/documents.html", {"form": form, "items": items, "target": target, "actor": actor, "active": "settings"},
+    return render(request, "chat/documents.html", {"form": form, "items": items, "target": target, "actor": actor, "active": "settings", "management_section": "work"},
                   status=422 if request.method == "POST" else 200)
 
 
@@ -118,7 +118,7 @@ def categories(request):
                 raise DeskError(400, "INVALID_ACTION", "카테고리 작업을 선택해 주세요.")
             return redirect("policy:categories")
         names = repository.categories(cursor, company)
-    return render(request, "chat/categories.html", {"form": form, "names": names, "actor": actor, "active": "settings"},
+    return render(request, "chat/categories.html", {"form": form, "names": names, "actor": actor, "active": "settings", "management_section": "work"},
                   status=422 if request.method == "POST" else 200)
 
 
@@ -133,7 +133,7 @@ def delete_document(request, document):
         item = repository.document_info(cursor, actor["company_id"], document)
         if not item:
             raise missing()
-    return render(request, "chat/delete.html", {"item": item, "actor": actor, "active": "settings"})
+    return render(request, "chat/delete.html", {"item": item, "actor": actor, "active": "settings", "management_section": "work"})
 
 
 @require_GET
@@ -143,7 +143,9 @@ def preview(request, version):
         item = repository.preview(cursor, actor["company_id"], version)
     if not item:
         raise missing()
-    return render(request, "chat/preview.html", {"item": item, "actor": actor, "active": "settings"})
+    return render(request, "chat/preview.html", {
+        "item": item, "actor": actor, "active": "settings", "management_section": "work",
+    })
 
 
 @require_POST

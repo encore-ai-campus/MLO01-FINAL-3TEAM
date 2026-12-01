@@ -14,6 +14,7 @@ from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
 from apps.accounts.repository import token_digest
+from apps.accounts.services import hasher
 from tests.database import use_database
 
 
@@ -100,18 +101,90 @@ class SettingsTests(TestCase):
         })
 
     def test_settings_load_styles_and_show_only_allowed_navigation(self):
-        pages = ("/settings/", "/settings/display/", "/settings/replies/", "/settings/messenger/",
-                 "/settings/permissions/", "/settings/assignment/")
+        pages = ("/settings/account/", "/settings/display/", "/settings/replies/", "/settings/messenger/",
+                 "/settings/staff/", "/settings/permissions/", "/settings/assignment/")
         for path in pages:
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertContains(response, "/static/preferences/settings.css")
-                self.assertContains(response, 'href="/settings/#hr"')
-        employee = self.session(self.agent).get("/settings/")
-        self.assertContains(employee, 'href="/settings/#personal"')
-        self.assertNotContains(employee, 'href="/settings/#hr"')
+                self.assertContains(response, 'class="desk-nav-item desk-nav-subitem" href="/settings/staff/"')
+        employee = self.session(self.agent).get("/settings/account/")
+        self.assertContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/account/"')
+        self.assertNotContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/staff/"')
         self.assertNotContains(employee, 'href="/settings/assignment/"')
         self.assertNotContains(self.client.get("/home/"), "/static/preferences/settings.css")
+
+    def test_personal_settings_tabs_link_to_existing_pages(self):
+        pages = (("/settings/account/", "계정 관리"), ("/settings/replies/", "신속답변"),
+                 ("/settings/display/", "화면 설정"))
+        for path, label in pages:
+            with self.subTest(path=path):
+                response = self.session(self.agent).get(path)
+                self.assertContains(response, '<h1 class="settings-personal-title">개인 설정</h1>')
+                self.assertContains(response, f'href="{path}" aria-current="page">{label}</a>')
+
+    def test_management_tabs_open_existing_admin_routes(self):
+        pages = (
+            ("/settings/messenger/", "업무 관리", "메신저 연동"),
+            ("/settings/assignment/", "업무 관리", "자동 배정"),
+            ("/settings/staff/", "인사 관리", "사원 관리"),
+            ("/settings/permissions/", "인사 관리", "권한 관리"),
+        )
+        agent = self.session(self.agent)
+        for path, group, label in pages:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertContains(response, f'<h1 class="settings-personal-title">{group}</h1>')
+                self.assertContains(response, f'href="{path}" aria-current="page">{label}</a>')
+                self.assertEqual(agent.get(path).status_code, 403)
+        self.assertContains(self.client.get("/settings/messenger/"), 'href="/settings/policies/"')
+        directory = self.client.get("/settings/staff/", {"q": "AGENT", "team": "inside.test"})
+        self.assertContains(directory, "agent@inside.test")
+        self.assertNotContains(directory, "admin@inside.test")
+        self.assertNotContains(directory, "foreign@outside.test")
+
+    def test_change_password_checks_current_password_and_retires_other_sessions(self):
+        old_password = "OldPass123!"
+        new_password = "NewPass123!"
+        self.cursor.execute("UPDATE staff_user SET password_hash=%s WHERE staff_user_id=%s",
+                            (hasher.hash(old_password), self.agent))
+        client = self.session(self.agent, csrf=True)
+        other_session = self.session(self.agent)
+        path = "/settings/account/"
+        self.assertContains(client.get(path), "소속 팀")
+        payload = {"current_password": "WrongPass123!", "new_password": new_password,
+                   "confirm_password": new_password}
+        self.assertEqual(client.post(path, payload).status_code, 403)
+        csrf = client.cookies["csrftoken"].value
+        denied = client.post(path, payload, HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn(b'data-settings-reopen', denied.content)
+        payload["current_password"] = old_password
+        changed = client.post(path, payload, HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(changed["Location"], path + "?changed=1")
+        self.assertContains(client.get(changed["Location"]), "비밀번호를 변경했습니다.")
+        self.assertEqual(other_session.get("/api/auth/me").status_code, 401)
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 200)
+        for password, expected_status in ((old_password, 401), (new_password, 200)):
+            browser = Client()
+            response = browser.post("/api/auth/login", {"email": "agent@inside.test", "password": password},
+                                    content_type="application/json")
+            self.assertEqual(response.status_code, expected_status)
+
+    def test_team_reply_favorites_are_private_and_respect_reply_access(self):
+        self.assertEqual(self.change_rights(self.agent, "quick_reply.team.edit").status_code, 302)
+        reply = self.team_reply(self.session(self.agent))
+        reply_id = reply["Location"].rstrip("/").rsplit("/", 1)[1]
+        list_path = "/settings/replies/?scope=team"
+        favorites = list_path + "&favorites=true"
+        data = {"reply_id": reply_id, "favorite": "add"}
+        self.assertEqual(self.session(self.foreign).post(list_path, data).status_code, 404)
+        for _ in range(2):
+            self.assertEqual(self.client.post(list_path, data)["Location"], list_path)
+        self.assertContains(self.client.get(favorites), "배송 안내")
+        self.assertNotContains(self.session(self.agent).get(favorites), "배송 안내")
+        self.assertEqual(self.client.post(favorites, {**data, "favorite": "remove"})["Location"], favorites)
+        self.assertNotContains(self.client.get(favorites), "배송 안내")
 
     def test_only_company_admin_can_manage_staff_permissions(self):
         listing = self.client.get("/settings/permissions/")
@@ -147,7 +220,7 @@ class SettingsTests(TestCase):
         operator = self.make_staff("Operator", "inside.test", self.company, None, "super_admin")
         peer = self.make_staff("Peer", "inside.test", self.company, None, "super_admin")
         owner = self.session(operator)
-        self.assertContains(owner.get("/settings/"), 'href="/settings/permissions/"')
+        self.assertContains(owner.get("/settings/staff/"), 'href="/settings/permissions/"')
         listing = owner.get("/settings/permissions/")
         grants = ["analytics.read", "chat.handle", "quick_reply.team.edit", "ticket.handle"]
         for staff in (operator, peer, self.admin, self.agent):
@@ -249,10 +322,10 @@ class SettingsTests(TestCase):
     def test_training_menu_and_legacy_address_require_super_admin(self):
         operator = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
         client = self.session(operator)
-        page = client.get("/settings/").text
+        page = client.get("/settings/account/").text
         self.assertLess(page.index('href="/model-training/"'), page.index('<details class="desk-settings-menu"'))
-        self.assertNotContains(self.client.get("/settings/"), 'href="/model-training/"')
-        self.assertNotContains(self.session(self.agent).get("/settings/"), 'href="/model-training/"')
+        self.assertNotContains(self.client.get("/settings/account/"), 'href="/model-training/"')
+        self.assertNotContains(self.session(self.agent).get("/settings/account/"), 'href="/model-training/"')
         self.assertEqual(client.get("/settings/model-training/").url, "/model-training/")
         self.assertEqual(self.client.get("/settings/model-training/").status_code, 403)
 
@@ -296,9 +369,9 @@ class SettingsTests(TestCase):
         operator = self.make_staff("Operator", "inside.test", self.company, self.team, "super_admin")
         client = self.session(operator)
         name = "voc-training-" + uuid4().hex
-        self.assertContains(client.get("/settings/"), 'href="/model-training/"')
+        self.assertContains(client.get("/settings/account/"), 'href="/model-training/"')
         self.cursor.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (operator,))
-        self.assertNotContains(client.get("/settings/"), 'href="/model-training/"')
+        self.assertNotContains(client.get("/settings/account/"), 'href="/model-training/"')
         with patch("apps.preferences.training.argo_request") as argo:
             for path in ("/model-training/", "/model-training/runs/",
                          f"/model-training/runs/{name}/", f"/model-training/runs/{name}/status/"):
@@ -452,7 +525,7 @@ class SettingsTests(TestCase):
         cards = [{"id": "requests", "visible": False}, {"id": "tickets", "visible": True},
                  {"id": "performance", "visible": True}]
         response = agent.post("/settings/display/", {"sidebar": ["home", "analytics"], "cards": json.dumps(cards)})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/settings/account/")
         self.assertEqual(agent.post("/settings/display/", {"sidebar": ["tickets"], "cards": "[]"}).status_code, 400)
         self.assertEqual(agent.post("/settings/display/cards/", {"cards": "[]"}).status_code, 400)
         reopened = self.session(self.agent).get("/home/")

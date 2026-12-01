@@ -1,0 +1,27 @@
+{% extends "preferences/base.html" %}
+{% block title %}인사 관리 · 사원 관리{% endblock %}
+{% block settings_content %}
+<div class="desk-heading"><h2>사원 목록</h2></div>
+<form class="settings-form settings-directory-search" method="get">
+  <div><label for="staff-query">사원 검색</label><input id="staff-query" type="search" name="q" value="{{ query }}" placeholder="이름 또는 회사 이메일 검색"></div>
+  <div><label for="staff-team">소속 팀</label>
+    <select id="staff-team" name="team">
+      <option value="">팀 전체</option>
+      {% for team in teams %}<option value="{{ team }}"{% if selected_team == team %} selected{% endif %}>{{ team }}</option>{% endfor %}
+    </select>
+  </div>
+  <button class="desk-button" type="submit">검색</button>
+</form>
+<div class="settings-table-wrap settings-directory-table">
+  <table class="desk-table">
+    <thead><tr><th scope="col">이름</th><th scope="col">회사 이메일</th><th scope="col">소속 팀</th><th scope="col">역할</th></tr></thead>
+    <tbody>
+      {% for employee in staff %}
+        <tr><th scope="row">{{ employee.name }}</th><td>{{ employee.email }}</td><td>{{ employee.team|default:"—" }}</td><td>{{ employee.role_name|default:"—" }}</td></tr>
+      {% empty %}
+        <tr><td colspan="4">조건에 맞는 사원이 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

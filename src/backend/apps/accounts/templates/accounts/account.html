@@ -1,0 +1,40 @@
+{% extends "preferences/personal.html" %}
+{% block title %}개인 설정 · 계정 관리{% endblock %}
+{% block personal_content %}
+<section class="desk-card settings-account-card" aria-labelledby="account-information">
+  <h2 id="account-information">내 계정 정보</h2>
+  <dl>
+    <div><dt>이름</dt><dd>{{ actor.name }}</dd></div>
+    <div><dt>회사 이메일</dt><dd>{{ actor.email }}</dd></div>
+    <div><dt>소속 팀</dt><dd>{{ team_name|default:"—" }}</dd></div>
+    <div><dt>역할</dt><dd>{{ role_name|default:"—" }}</dd></div>
+  </dl>
+</section>
+<section class="desk-card settings-account-card settings-password-card" aria-labelledby="account-password">
+  <h2 id="account-password">비밀번호</h2>
+  <div class="settings-password-row">
+    <p>로그인에 사용하는 비밀번호를 변경합니다.</p>
+    <button class="desk-button" type="button" aria-haspopup="dialog" aria-controls="settings-password-dialog"
+            data-settings-dialog>변경</button>
+  </div>
+  {% if password_saved %}<p role="status">비밀번호를 변경했습니다.</p>{% endif %}
+</section>
+<dialog class="settings-dialog settings-password-dialog" id="settings-password-dialog" aria-labelledby="password-change-title"
+        {% if password_form.errors %}data-settings-reopen{% endif %}>
+  <h2 id="password-change-title">비밀번호 변경</h2>
+  <form class="settings-form" method="post" action="{% url 'accounts:account' %}">
+    {% csrf_token %}
+    {% for field in password_form %}
+      <div class="settings-password-field">
+        {{ field.label_tag }}
+        {{ field }}
+        {{ field.errors }}
+      </div>
+    {% endfor %}
+    <div class="settings-actions">
+      <button type="button" class="desk-button settings-dialog-cancel" data-settings-close>취소</button>
+      <button type="submit" class="desk-button desk-button-solid">변경</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

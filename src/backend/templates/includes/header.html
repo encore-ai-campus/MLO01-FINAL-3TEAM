@@ -1,13 +1,46 @@
 {% load static %}
-<header class="desk-bar">
-  <a class="brand" href="/home/" aria-label="TiCats 업무 홈"><img src="{% static 'shared/ticats-logo.png' %}" alt="TiCats" width="102" height="34"></a>
-  {% if show_followup_history %}
-    {% include "followup/history.html" %}
-  {% else %}
-    <span title="알림"><svg aria-label="알림" role="img"><use href="#desk-bell"></use></svg></span>
-  {% endif %}
+<header class="desk-bar" data-desk-header {% if actor %}data-staff-id="{{ actor.staff_user_id }}"{% endif %}>
+  <div class="desk-brand-group">
+    <a class="brand" href="{% url 'workspace:home' %}" aria-label="TiCats 업무 홈"><img src="{% static 'shared/ticats-logo.png' %}" alt="TiCats" width="102" height="34"></a>
+    {% if actor.company_name %}<span class="desk-company" title="{{ actor.company_name }}">{{ actor.company_name }}</span>{% endif %}
+  </div>
   {% if actor %}{% firstof actor.name actor.email as account_name %}
-    <span class="desk-account" aria-label="내 계정 {{ account_name }}"><span class="desk-avatar" aria-hidden="true">{{ account_name|first }}</span>{{ account_name }}</span>
-    <form method="post" action="/logout/">{% csrf_token %}<button id="desk-logout" class="desk-button desk-logout">로그아웃</button></form>
+  {% if actor.can_read %}
+  <details class="desk-popover" data-desk-popover data-notifications-url="{% url 'workspace:notifications' %}">
+    <summary class="desk-bell-trigger" aria-label="알림">
+      <svg aria-hidden="true"><use href="#desk-bell"></use></svg>
+      <span class="desk-bell-count" data-alert-count hidden></span>
+    </summary>
+    <section class="desk-alert-panel" aria-labelledby="desk-alert-title">
+      <header class="desk-alert-heading">
+        <h2 id="desk-alert-title">알림</h2>
+        <span class="desk-alert-count" data-alert-heading-count hidden></span>
+        <button type="button" class="desk-alert-close" data-close-popover aria-label="알림 닫기">×</button>
+      </header>
+      <p data-alert-message role="status">알림을 불러오는 중입니다.</p>
+      <ul class="desk-alert-list" aria-label="알림 이력" tabindex="0" data-alert-list hidden></ul>
+    </section>
+  </details>
+  {% endif %}
+  <details class="desk-popover desk-account-popover" data-desk-popover>
+    <summary class="desk-account" aria-label="내 계정 {{ account_name }} · 온라인">
+      <span class="desk-avatar" aria-hidden="true">{{ account_name|first }}<span class="desk-presence" data-current-status data-status="online"></span></span>
+      <span class="desk-account-name" data-account-name>{{ account_name }}</span>
+      <svg aria-hidden="true"><use href="#desk-down"></use></svg>
+    </summary>
+    <div class="desk-account-menu" aria-label="내 계정 메뉴">
+      <details class="desk-status-menu">
+        <summary class="desk-menu-row">상태 변경 <svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
+        <div class="desk-status-options" aria-label="상태 선택">
+          <button type="button" class="desk-menu-row" data-pick-status="online" aria-pressed="true"><span class="desk-presence" data-status="online"></span>온라인</button>
+          <button type="button" class="desk-menu-row" data-pick-status="meeting" aria-pressed="false"><span class="desk-presence" data-status="meeting"></span>회의</button>
+          <button type="button" class="desk-menu-row" data-pick-status="away" aria-pressed="false"><span class="desk-presence" data-status="away"></span>자리 비움</button>
+          <button type="button" class="desk-menu-row" data-pick-status="offline" aria-pressed="false"><span class="desk-presence" data-status="offline"></span>오프라인</button>
+        </div>
+      </details>
+      <a class="desk-menu-row" href="{% url 'accounts:account' %}">계정 관리</a>
+      <form method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button type="submit" id="desk-logout" class="desk-menu-row">로그아웃</button></form>
+    </div>
+  </details>
   {% endif %}
 </header>

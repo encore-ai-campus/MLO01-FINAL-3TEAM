@@ -31,12 +31,19 @@ class DisplayForm(HomeCardsForm):
 
 class ReplySearchForm(forms.Form):
     scope = forms.ChoiceField(label="사용 범위", choices=REPLY_SCOPES, required=False)
-    q = forms.CharField(label="이름 검색", max_length=80, required=False)
+    q = forms.CharField(label="이름 검색", max_length=80, required=False,
+                        widget=forms.TextInput(attrs={"type": "search", "placeholder": "신속답변 이름 검색"}))
     category = forms.ChoiceField(label="카테고리", required=False)
+    favorites = forms.BooleanField(label="즐겨찾기만", required=False)
 
     def __init__(self, *args, categories, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["category"].choices = [("", "전체"), *categories]
+        self.fields["category"].choices = [("", "카테고리 전체"), *categories]
+
+
+class ReplyFavoriteForm(forms.Form):
+    reply_id = forms.UUIDField()
+    favorite = forms.ChoiceField(choices=(("add", "추가"), ("remove", "해제")))
 
 
 class QuickReplyForm(forms.Form):

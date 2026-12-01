@@ -141,8 +141,17 @@ if (grip && responseBody) {
 
 document.querySelectorAll("[data-detail-dialog]").forEach(button => {
   const dialog = document.getElementById(button.dataset.detailDialog);
-  button.addEventListener("click", () => dialog.showModal());
-  dialog.querySelector("[data-close-dialog]").addEventListener("click", () => dialog.close());
+  if (dialog) button.addEventListener("click", () => dialog.showModal());
+});
+document.querySelectorAll("dialog").forEach(dialog => {
+  dialog.querySelector("[data-close-dialog]")?.addEventListener("click", () => dialog.close());
+  if (dialog.classList.contains("detail-ticket-preview")) {
+    dialog.addEventListener("click", event => {
+      if (event.target !== dialog) return;
+      const { left, right, top, bottom } = dialog.getBoundingClientRect();
+      if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) dialog.close();
+    });
+  }
   if (dialog.hasAttribute("data-reopen")) dialog.showModal();
 });
 

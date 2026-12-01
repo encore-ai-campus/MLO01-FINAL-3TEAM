@@ -1,7 +1,7 @@
 {% extends "preferences/base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block settings_content %}
-<div class="desk-heading"><h1>{{ title }}</h1><a class="desk-button" href="{% url back_url %}">돌아가기</a></div>
+<div class="desk-heading">{% if management_tab %}<h2>{{ title }}</h2>{% else %}<h1>{{ title }}</h1>{% endif %}<a class="desk-button" href="{% url back_url %}">돌아가기</a></div>
 <section class="desk-card">
   {% if subject %}<h2>{{ subject }}</h2>{% endif %}
   <form method="post" class="settings-form">

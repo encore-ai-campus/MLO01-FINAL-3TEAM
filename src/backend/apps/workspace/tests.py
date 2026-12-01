@@ -19,6 +19,11 @@ class WorkspacePageTests(SimpleTestCase):
                 self.assertEqual(target.path, "/login/")
                 self.assertEqual(parse_qs(target.query).get("next"), [url])
 
+    @patch("apps.preferences.presentation.views.current_actor")
+    def test_legacy_settings_entry_redirects_to_account(self, actor):
+        self.assertRedirects(self.client.get("/settings/"), reverse("accounts:account"), fetch_redirect_response=False)
+        actor.assert_called_once()
+
     @patch("apps.workspace.presentation.views.current_actor", return_value={"name": "상담사", "email": "staff@example.org"})
     def test_home_is_rendered_server_side(self, actor):
         self.assertContains(self.client.get("/home/"), "상담사님의 오늘 업무")
@@ -29,7 +34,8 @@ class WorkspacePageTests(SimpleTestCase):
     def test_settings_navigation_follows_analytics_and_links_to_django(self, actor):
         response = self.client.get("/home/")
         self.assertContains(response, '<details class="desk-settings-menu">')
-        self.assertContains(response, 'href="/settings/#personal"')
+        self.assertContains(response, 'class="desk-nav-item desk-nav-subitem" href="/settings/account/"')
+        self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, "07-SettingsPage.html")
         html = response.content.decode()
         followup_link = f'href="{reverse("followup:page")}"'

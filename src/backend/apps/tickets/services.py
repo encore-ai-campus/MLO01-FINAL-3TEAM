@@ -9,7 +9,7 @@ from apps.skills.handover.scripts.summarize import summarize as summarize_handov
 from config.database import read_snapshot
 from config.http import DeskError
 
-from . import action_repository, repository, summary
+from . import action_repository, recontact, repository, summary
 
 
 def add_memo(token, ticket_id, body):
@@ -21,8 +21,8 @@ def add_memo(token, ticket_id, body):
         ticket = action_repository.lock_ticket(cursor, actor, ticket_id)
         if ticket is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        if ticket["status"] == "문의 종료":
-            raise DeskError(409, "TICKET_CLOSED", "종료된 문의는 처리할 수 없습니다.")
+        if ticket["inquiry_state"] == "linked" or ticket["status"] == "문의 종료":
+            raise DeskError(409, "TICKET_CLOSED", "종료되었거나 기존 티켓에 연결된 문의입니다.")
         memo = repository.add_memo(cursor, actor["company_id"], actor["staff_user_id"], ticket_id, body)
         if memo is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
@@ -76,6 +76,33 @@ class TicketDesk:
         if result is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
         result["can_conduct"] = can_conduct
+        ticket = result["ticket"]
+        result["can_decide_inquiry"] = can_conduct and recontact.can_decide(self.actor, ticket)
+        pending = ticket["inquiry_state"] in ("classifying", "review")
+        result["inquiry_pending"] = pending
+        result["inquiry_candidates"] = (
+            recontact.candidates(self._cursor, self.actor["company_id"], ticket_id)
+            if pending and can_conduct and not ticket["inquiry_late"] else []
+        )
+        result["inquiry_link"] = recontact.visible_reference(
+            self._cursor, self.actor["company_id"], ticket["inquiry_target_id"] or ticket["previous_ticket_id"],
+        )
+        if with_controls:
+            can_link = (result["can_decide_inquiry"] and ticket["status"] != "문의 종료"
+                        and ticket["channel"] in ("gmail", "discord") and not ticket["inquiry_late"])
+            original = next((message for message in result["messages"] if message["sender_type"] == "customer"), {})
+            result["history_items"] = [{
+                **ticket,
+                "current": True,
+                "original_body": original.get("body"),
+                "source_received_at": original.get("source_received_at") or ticket["created_at"],
+            }]
+            result["history_items"].extend({
+                **item,
+                "can_link": can_link and item["status"] != "문의 종료" and not item["inquiry_late"],
+                "is_previous": item["ticket_id"] == ticket["previous_ticket_id"],
+            } for item in result["customer_tickets"])
+            result["has_linkable_ticket"] = any(row.get("can_link") for row in result["history_items"])
         if with_controls and can_conduct:
             result.update(action_repository.options(self._cursor, self.actor, result["ticket"]))
             result["quick_replies"] = action_repository.quick_replies(self._cursor, self.actor, ticket_id)

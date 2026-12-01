@@ -3,7 +3,7 @@
 {% block title %}사내 규정 관리{% endblock %}
 {% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/policy.css' %}">{% endblock %}
 {% block settings_content %}
-  <a class="desk-back" href="{% url 'preferences:index' %}">설정으로</a>
+  <a class="desk-back" href="{% url 'preferences:messenger' %}">업무 관리로</a>
   <div class="desk-heading"><h1>사내 규정 관리</h1></div>
   <form method="post" enctype="multipart/form-data" class="desk-card policy-upload">
     {% csrf_token %}

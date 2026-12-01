@@ -42,6 +42,11 @@ def badge_color(label):
 
 
 @register.filter
+def history_badge(status):
+    return {"답변완료": "답변완료", "문의 종료": "종료"}.get(status, "신규")
+
+
+@register.filter
 def channel_label(value):
     return {"discord": "Discord", "gmail": "Gmail"}.get(value, value)
 
