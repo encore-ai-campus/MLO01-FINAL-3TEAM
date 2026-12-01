@@ -57,7 +57,9 @@
             <td>{% include 'tickets/includes/badge.html' with value=ticket|analysis_label:'category' %}</td>
             <td>{% if ticket.team_name %}{{ ticket.team_name }}{% else %}{% include 'tickets/includes/badge.html' with value='미배정' %}{% endif %}</td>
             <td>{{ ticket.assignee_name|default:'미지정' }}</td>
-            <td>{% include 'tickets/includes/badge.html' with value=ticket.status %}</td>
+            <td>{% include 'tickets/includes/badge.html' with value=ticket.status %}
+              {% if ticket.inquiry_state == 'review' or ticket.inquiry_state == 'classifying' %}<small>연결 검토 중</small>{% endif %}
+            </td>
             <td>{% include 'tickets/includes/badge.html' with value=ticket|analysis_label:'sentiment' %}</td>
             <td class="ticket-updated-cell">
               <time data-relative datetime="{{ ticket.updated_at|timestamp }}">{{ ticket.updated_at|updated_label }}</time>

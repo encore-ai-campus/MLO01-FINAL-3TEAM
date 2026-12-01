@@ -60,10 +60,12 @@ class LineageAccessTests(SimpleTestCase):
         query.assert_called_once_with(self.actor["company_id"], "00000012", 1)
 
     def test_settings_page_sidebar_links_to_lineage_for_both_admin_roles(self):
-        with patch("apps.preferences.presentation.views.current_actor", return_value=self.actor):
+        actor_path = "apps.accounts.presentation.views.services.current_actor"
+        with patch(actor_path, return_value=self.actor), patch("apps.accounts.presentation.views.connection"):
+            self.actor["team_id"] = None
             for role in ("admin", "super_admin", "agent"):
                 self.actor.update(role=role, is_company_admin=role in {"admin", "super_admin"})
-                response = self.client.get("/settings/")
+                response = self.client.get("/settings/account/")
                 self.assertEqual(response.status_code, 200)
                 html = response.content.decode()
                 self.assertEqual(html.count('href="/lineage/"'), int(self.actor["is_company_admin"]))

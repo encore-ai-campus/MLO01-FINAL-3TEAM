@@ -6,6 +6,11 @@
 {% endblock %}
 {% block content %}
   <section class="settings-page{% block settings_page_class %}{% endblock %}">
+    {% if management_tab %}
+      {% include "preferences/management_tabs.html" %}
+      <div class="settings-management-body{% if management_tab == 'staff' %} settings-management-directory{% endif %}">
+    {% endif %}
     {% block settings_content %}{% endblock %}
+    {% if management_tab %}</div>{% endif %}
   </section>
 {% endblock %}

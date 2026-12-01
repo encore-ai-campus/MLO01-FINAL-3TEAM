@@ -91,7 +91,8 @@ class TicketTests(unittest.TestCase):
             WHERE ticket_id=%s""", (cls.employees[0],b))
         cls.cur.execute("INSERT INTO ticket_duplicate_candidate(ticket_id,candidate_ticket_id) VALUES (%s,%s)",
                         sorted((a,discord)))
-        cls.cur.execute((SRC / "collector" / "ticket_recontact_schema.sql").read_text(encoding="utf-8"))
+        for name in ("ticket_recontact_schema.sql", "ticket_recontact_activation.sql"):
+            cls.cur.execute((SRC / "collector" / name).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
 
     @staticmethod
@@ -225,6 +226,10 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(notifications["count"], 2)
         self.assertEqual(self.client.get(base + "/notifications", {"summary": "1"}).json(),
                          {"count": 2, "ticket_count": 1})
+        header_alerts = self.client.get(reverse("workspace:notifications")).json()["items"]
+        updates = [item for item in header_alerts if item["kind"] == "followup"]
+        self.assertEqual(len(updates), 2)
+        self.assertTrue(all(item["tracked_ticket"] == tracked for item in updates))
         state = self.client.get(reverse("followup:page-data")).json()
         self.assertEqual(state["tracks"][0]["ticket_uuid"], tracked)
         self.assertEqual({item["kind"] for item in state["notifications"]}, {"memo", "customer_inquiry"})
@@ -412,7 +417,23 @@ class TicketTests(unittest.TestCase):
             INSERT INTO collab_request_attachment(collab_request_id,original_filename,content_type,storage_key,size_bytes)
             VALUES (%s,'검토.txt','text/plain','private/fixture',12)
         """, (requests["review"],))
+        url = reverse("workspace:notifications")
+        self.assertEqual(self.client.get(url).status_code, 401)
         self.login()
+        self.cur.execute("""
+            UPDATE company SET name='encore mall' WHERE company_id=(
+                SELECT company_id FROM staff_user WHERE staff_user_id=%s)
+        """, (recipient,))
+        self.addCleanup(self.cur.execute, "UPDATE company SET name=NULL WHERE email_domain='qa1.test'")
+        self.assertContainsHTML(self.client.get(reverse("accounts:account")), "encore mall")
+        home = self.client.get(reverse("workspace:home"))
+        self.assertContainsHTML(home, 'class="desk-company" title="encore mall"')
+        self.assertContainsHTML(home, "data-notifications-url")
+        items = self.client.get(url).json()["items"]
+        transfer = next(item for item in items if item["kind"] == "transfer")
+        self.assertIn("배송 담당 변경", transfer["body"])
+        self.assertTrue(transfer["unread"])
+        self.assertEqual(self.client.get(transfer["url"]).status_code, 200)
         for kind, ticket, memo in (("transfer", transfer_ticket, "배송 담당 변경"), ("review", review_ticket, "응대 문구 검토")):
             with self.subTest(kind=kind):
                 page = self.client.get("/inbox/", {"tab": kind, "request": requests[kind]})
@@ -444,6 +465,8 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(reply, {"body": "확인했습니다."}).status_code, 200)
         self.assertEqual(self.client.post(reply, {"body": "다른 답변"}).status_code, 409)
         self.login(2)
+        self.assertFalse(self.client.get(url).json()["items"])
+        self.assertContainsHTML(self.client.get(reverse("accounts:account")), "qa2.test")
         self.assertNotIn("다른 회사 요청", self.client.get("/inbox/", {"tab": "review"}).text)
         self.assertEqual(self.client.post(read).status_code, 404)
         self.client.post("/api/auth/login", {"email": "agent2@qa1.test", "password": "SamplePass1!"}, content_type="application/json")
@@ -459,7 +482,12 @@ class TicketTests(unittest.TestCase):
         self.assertContainsHTML(sent_review, "확인했습니다.")
         self.assertNotIn("다른 회사 요청", sent_review.text)
         self.assertContainsHTML(self.client.get("/inbox/", {"tab": "reply", "request": reply_id}), "확인했습니다.")
+        reply_alert = next(item for item in self.client.get(url).json()["items"] if item["kind"] == "review")
+        self.assertIn("확인했습니다.", reply_alert["body"])
+        self.assertEqual(reply_alert["url"], reverse("workspace:request", args=[reply_id]))
+        self.assertTrue(reply_alert["unread"])
         self.assertEqual(self.client.post(reverse("workspace:inbox-read", args=["reply", reply_id])).status_code, 200)
+        self.assertFalse(next(item for item in self.client.get(url).json()["items"] if item["kind"] == "review")["unread"])
         unread = self.client.get("/inbox/", {"tab": "sent_review", "scope": "unread"})
         self.assertNotIn("확인했습니다.", unread.text)
         self.assertEqual(unread.context["tabs"][3][2:], (2, 0))
@@ -871,7 +899,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("DELETE FROM ticket_message WHERE ticket_id=%s AND message_type='reply'", (discord,))
         self.cur.execute("UPDATE ticket SET status='미처리' WHERE ticket_id=%s", (discord,))
 
-    def test_assignee_can_mark_ticket_complete_without_sending_a_reply(self):
+    def test_external_ticket_cannot_be_manually_completed_without_reply(self):
         self.login()
         self.grant_conduct()
         ticket = self.tickets[0]
@@ -885,7 +913,7 @@ class TicketTests(unittest.TestCase):
             DELETE FROM ticket_event USING event_type WHERE ticket_event.event_type_id=event_type.event_type_id
               AND ticket_id=%s AND code='ticket_manually_completed'
         """, (ticket,))
-        self.assertContainsHTML(self.client.get(path), "처리 완료</button>")
+        self.assertNotIn("처리 완료</button>", self.client.get(path).text)
         self.assertEqual(self.client.get(complete).status_code, 405)
         csrf_client = Client(enforce_csrf_checks=True)
         csrf_client.cookies.update(self.client.cookies)
@@ -893,19 +921,172 @@ class TicketTests(unittest.TestCase):
 
         with patch("apps.tickets.delivery.send_reply") as send:
             first = self.client.post(complete + "?scope=mine")
-            self.assertEqual((first.status_code, first.url), (302, path + "?scope=mine"))
-            self.assertEqual(self.client.post(complete).status_code, 302)
+            self.assertEqual(first.status_code, 409)
+            self.assertEqual(self.client.post(complete).status_code, 409)
             send.assert_not_called()
         detail = self.client.get(path)
-        self.assertContainsHTML(detail, 'data-ticket-status="답변완료"')
+        self.assertNotIn('data-ticket-status="답변완료"', detail.text)
         self.assertNotIn("처리 완료</button>", detail.text)
         self.cur.execute("""
             SELECT code,actor_id::text,from_status,to_status FROM ticket_event JOIN event_type USING(event_type_id)
             WHERE ticket_id=%s AND code='ticket_manually_completed'
         """, (ticket,))
-        self.assertEqual(self.cur.fetchall(), [("ticket_manually_completed", self.employees[0], "미처리", "답변완료")])
+        self.assertEqual(self.cur.fetchall(), [])
         self.cur.execute("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND message_type='reply'", (ticket,))
         self.assertEqual(self.cur.fetchone()[0], 0)
+
+    def test_recontact_decision_and_auto_close(self):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("SELECT company_id,domain_id FROM company WHERE email_domain='qa1.test'")
+        company, domain = self.cur.fetchone()
+        category = str(uuid4())
+        self.cur.execute("INSERT INTO category(category_id,domain_id,name) VALUES (%s,%s,'재문의 검증')", (category, domain))
+        sender = "customer-" + uuid4().hex
+        now = timezone.now()
+
+        def receive(thread, when, *, kind="gmail", sender_id=sender):
+            source = str(uuid4())
+            room = "101" if kind == "discord" else None
+            metadata = '{}' if room else '{"label_ids":[],"to_addresses":[]}'
+            self.cur.execute("""
+                INSERT INTO voc.bronze_message VALUES (%s,'tenant-1',%s,'account',%s,'test',clock_timestamp(),'{}','{}')
+            """, (source, kind, source))
+            self.cur.execute("""
+                INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                    source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,
+                    body_version,occurred_at,received_at,source_metadata_json)
+                VALUES (4,%s,'tenant-1',%s,'account',%s,%s,%s,'customer_inquiry',%s,'고객 재문의',1,%s,clock_timestamp(),%s)
+            """, (source, kind, source, thread, room, sender_id, when, metadata))
+            self.cur.execute("""
+                UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s RETURNING ticket_id
+            """, (category, source))
+            ticket = str(self.cur.fetchone()[0])
+            self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s", (source,))
+            return ticket, source
+
+        original, _ = receive("recontact-a", now - timedelta(minutes=30))
+        self.assign_unassigned_ticket(original)
+        self.cur.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (original,))
+        self.cur.execute("""
+            INSERT INTO ticket_message(ticket_id,body,sender_type,message_type,delivery_status,sent_at,created_at)
+            VALUES (%s,'이전 답변','staff','reply','sent',%s,%s)
+        """, (original, now - timedelta(minutes=20), now - timedelta(minutes=20)))
+        detail_url = reverse("tickets:detail", args=[original])
+        self.assertContainsHTML(self.client.get(detail_url), "자동 종료 예정")
+
+        incoming, source = receive("recontact-a", now - timedelta(minutes=10))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, incoming))
+        self.assertTrue(self.cur.fetchone()[0])
+        self.cur.execute("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", (source,))
+        self.assertEqual(str(self.cur.fetchone()[0]), original)
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, incoming))
+        self.assertFalse(self.cur.fetchone()[0])
+        detail = self.client.get(detail_url)
+        self.assertContainsHTML(detail, "추가 문의")
+        self.assertNotIn("자동 종료 예정", detail.text)
+
+        review, manual_source = receive("recontact-b", now - timedelta(minutes=5))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, review))
+        self.assertTrue(self.cur.fetchone()[0])
+        decision = f"/api/tickets/{review}/inquiry-decision"
+        payload = {"decision": "link", "target_id": original}
+        self.assertEqual(self.client.post(decision, payload, content_type="application/json").status_code, 403)
+        self.assign_unassigned_ticket(review)
+        review_page = self.client.get(reverse("tickets:detail", args=[review]))
+        self.assertContainsHTML(review_page, "고객 문의 이력")
+        self.assertNotIn("재문의 연결 검토", review_page.text)
+        self.assertEqual(review_page.text.count(f'data-detail-dialog="history-preview-{original}"'), 1)
+        self.assertEqual(review_page.text.count(f'data-detail-dialog="history-confirm-{original}"'), 1)
+        self.assertContainsHTML(review_page, "연결하시겠습니까?")
+        self.assertIn('data-status="신규"', review_page.text)
+        blocked = self.client.post(f"/api/tickets/{review}/messages",
+            {"message_type": "reply", "body": "검토 중 답변", "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(blocked.status_code, 409)
+        for _ in range(2):
+            self.assertEqual(self.client.post(decision, payload, content_type="application/json").status_code, 200)
+        with patch("apps.tickets.delivery.send_reply", return_value="recontact-outbound") as send:
+            reply = self.client.post(f"/api/tickets/{original}/messages",
+                {"message_type": "reply", "body": "새 답변", "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(str(send.call_args.args[0]["source_event_id"]), manual_source)
+        self.assertEqual(reply.json()["ticket_status"], "답변완료")
+
+        self.cur.execute("UPDATE ticket_message SET sent_at=%s WHERE ticket_id=%s AND message_type='reply'",
+                         (now - timedelta(hours=73), original))
+        late, _ = receive("recontact-b", now - timedelta(hours=2))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, late))
+        self.cur.execute("SELECT inquiry_state,inquiry_late FROM ticket WHERE ticket_id=%s", (late,))
+        self.assertEqual(self.cur.fetchone(), ("review", True))
+        new, _ = receive("recontact-b", now - timedelta(minutes=1))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, new))
+        self.cur.execute("SELECT inquiry_state,previous_ticket_id FROM ticket WHERE ticket_id=%s", (new,))
+        state, previous = self.cur.fetchone()
+        self.assertEqual((state, str(previous)), ("standalone", original))
+        self.assertEqual(self.client.get(f"/api/tickets/{original}").json()["ticket"]["status"], "문의 종료")
+        closed_history = self.client.get(reverse("tickets:detail", args=[new]))
+        self.assertIn(f'data-detail-dialog="history-preview-{original}"', closed_history.text)
+        self.assertIn('data-status="종료"', closed_history.text)
+        self.assertNotIn(f'data-detail-dialog="history-confirm-{original}"', closed_history.text)
+
+        # The selected historical ticket closes only after the provider acknowledges its notice.
+        from apps.tickets.delivery import DeliveryError
+
+        destination, _ = receive("merge-destination", now, sender_id=sender + "-merge")
+        other, other_original = receive("merge-source", now, sender_id=sender + "-merge")
+        self.assign_unassigned_ticket(destination)
+        merge_endpoint = f"/api/tickets/{destination}/inquiry-decision"
+        merge_payload = {"decision": "merge", "target_id": other}
+        self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (destination,))
+        destination_number = self.cur.fetchone()[0]
+        self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (other,))
+        other_number = self.cur.fetchone()[0]
+        expected_notice = f"이 문의는 #{destination_number}에서 답변드리겠습니다."
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")):
+            failure = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
+        self.assertEqual(failure.status_code, 502)
+        self.assertNotEqual(self.client.get(f"/api/tickets/{other}").json()["ticket"]["status"], "문의 종료")
+        with patch("apps.tickets.delivery.send_reply", return_value="merge-proof") as provider:
+            for _ in range(2):
+                response = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
+                self.assertEqual(response.status_code, 200, response.text)
+            provider.assert_called_once()
+            route, body = provider.call_args.args
+        self.assertEqual(str(route["source_event_id"]), other_original)
+        self.assertEqual(body, expected_notice)
+        other_detail = self.client.get(f"/api/tickets/{other}").json()
+        self.assertEqual(other_detail["ticket"]["status"], "문의 종료")
+        self.assertIn(expected_notice, [row["body"] for row in other_detail["messages"]])
+        logged = f"#{other_number}가 연결되었습니다."
+        dest_detail = self.client.get(f"/api/tickets/{destination}").json()
+        self.assertIn(logged, [row["body"] for row in dest_detail["memos"]])
+        self.assertNotIn(logged, [row["body"] for row in dest_detail["messages"]])
+        dest_page = self.client.get(reverse("tickets:detail", args=[destination]))
+        self.assertEqual(dest_page.text.count(f'data-detail-dialog="history-preview-{other}"'), 2)
+        self.assertNotIn(f'data-detail-dialog="history-confirm-{other}"', dest_page.text)
+        other_page = self.client.get(reverse("tickets:detail", args=[other]))
+        self.assertIn("에서 답변드리겠습니다.", other_page.text)
+        self.assertIn(f'data-detail-dialog="history-preview-{destination}"', other_page.text)
+        self.assertIn("티켓으로 이동", other_page.text)
+        self.assertIn(f'data-detail-dialog="history-confirm-{destination}"', other_page.text)
+        self.assertIn("현재 티켓이 종료되었습니다.", other_page.text)
+
+        after_link, _ = receive("merge-source", timezone.now() + timedelta(seconds=1), sender_id=sender + "-merge")
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, after_link))
+        self.cur.execute("SELECT inquiry_state,previous_ticket_id FROM ticket WHERE ticket_id=%s", (after_link,))
+        after_state, previous = self.cur.fetchone()
+        self.assertEqual((after_state, str(previous)), ("standalone", other))
+
+        unsure, _ = receive("merge-unknown", timezone.now(), sender_id=sender + "-merge")
+        unsure_payload = {"decision": "merge", "target_id": unsure}
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("unknown")) as provider:
+            for _ in range(2):
+                outcome = self.client.post(merge_endpoint, unsure_payload, content_type="application/json")
+                self.assertEqual(outcome.status_code, 409)
+                self.assertEqual(outcome.json()["detail"]["code"], "DELIVERY_UNCERTAIN")
+            provider.assert_called_once()
+        self.assertNotEqual(self.client.get(f"/api/tickets/{unsure}").json()["ticket"]["status"], "문의 종료")
+
 
     def test_gmail_failure_preserves_status_and_uses_original_headers(self):
         from apps.tickets.delivery import DeliveryError

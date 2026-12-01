@@ -41,6 +41,8 @@ def write_ticket(token, ticket_id):
 def complete_ticket(token, ticket_id):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         require_assignee(actor, ticket)
+        if ticket["csv_import_kind"] is None and ticket["channel"] in ("gmail", "discord"):
+            raise DeskError(409, "MANUAL_COMPLETION_DISABLED", "답변을 발송하면 자동 종료 기한이 시작됩니다.")
         if ticket["status"] == "답변완료":
             return
         cursor.execute("""
@@ -54,7 +56,10 @@ def complete_ticket(token, ticket_id):
 
 def assign(token, ticket_id, recipient):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
-        if not actor["is_company_admin"]:
+        if ticket["inquiry_state"] in ("classifying", "review"):
+            if recipient != actor["staff_user_id"] or ticket["assignee_id"] not in (None, recipient):
+                raise DeskError(403, "INQUIRY_SELF_ASSIGN_ONLY", "검토 중인 미배정 문의는 내게 할당할 수 있습니다.")
+        elif not actor["is_company_admin"]:
             require_assignee(actor, ticket)
         if repo.has_unsettled_reply(cursor, ticket_id):
             raise DeskError(409, "DELIVERY_UNCERTAIN", "답변 발송 결과를 확인한 뒤 담당자를 변경해 주세요.")
@@ -203,6 +208,8 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         if message_type == "reply":
             require_assignee(actor, ticket)
+            if ticket["inquiry_state"] in ("classifying", "review"):
+                raise DeskError(409, "INQUIRY_DECISION_REQUIRED", "연결 여부를 결정한 뒤 답변을 보내 주세요.")
         cursor.execute(f"SELECT {repo.MESSAGE_FIELDS} FROM ticket_message WHERE ticket_id=%s AND request_key=%s",
                        (ticket_id, request_key))
         existing = next(iter(fetch_rows(cursor)), None)

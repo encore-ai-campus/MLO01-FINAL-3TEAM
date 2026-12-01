@@ -1,7 +1,10 @@
 {% extends "preferences/base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block settings_content %}
-<div class="desk-heading"><h1>{{ title }}</h1><a class="desk-button" href="{% url 'preferences:index' %}">설정</a></div>
+<div class="desk-heading">
+  {% if management_tab %}<h2>{{ title }}</h2>{% else %}<h1>{{ title }}</h1>{% endif %}
+  {% block employee_actions %}{% endblock %}
+</div>
 <section class="desk-card settings-table-wrap">
   <table class="desk-table">
     <thead><tr><th scope="col">이름</th><th scope="col">이메일</th><th scope="col">팀</th></tr></thead>

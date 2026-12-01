@@ -14,10 +14,11 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from config.http import DeskError
 from .. import repository, services
 from ..repository import SESSION_SECONDS
-from .forms import WorkPermissionsForm, credentials
+from .forms import PasswordChangeForm, WorkPermissionsForm, credentials
 
 # Existing API clients retain their /api cookie. The desk token covers server-rendered pages.
 COOKIE_PATHS = {"voc_desk_session": "/", "voc_session": "/api"}
+ROLE_NAMES = {"super_admin": "슈퍼어드민", "admin": "관리자", "leader": "팀 리더", "agent": "상담사"}
 
 
 def session_token(request):
@@ -118,6 +119,48 @@ def logout(request):
     return clear_session(request, redirect("accounts:login"))
 
 
+@require_http_methods(["GET", "POST"])
+def account(request):
+    token = session_token(request)
+    saving = request.method == "POST"
+    with connection.cursor() as cursor:
+        actor = services.current_actor(token, cursor)
+        team_name = repository.staff_team_name(cursor, actor) if actor["team_id"] else None
+    form = PasswordChangeForm(request.POST if saving else None)
+    if saving and form.is_valid():
+        data = form.cleaned_data
+        if services.change_password(token, data["current_password"], data["new_password"]):
+            rotate_token(request)
+            return redirect(reverse("accounts:account") + "?changed=1")
+        form.add_error("current_password", "현재 비밀번호를 확인해 주세요.")
+    return render(request, "accounts/account.html", {
+        "actor": actor, "active": "settings", "personal_tab": "account",
+        "team_name": team_name, "role_name": ROLE_NAMES.get(actor["role"], actor["role"]),
+        "password_form": form, "password_saved": not saving and request.GET.get("changed") == "1",
+    }, status=400 if saving else 200)
+
+
+@require_GET
+def staff_directory(request):
+    with connection.cursor() as cursor:
+        actor = services.current_actor(session_token(request), cursor)
+        staff = services.work_permission_targets(cursor, actor)
+    query = request.GET.get("q", "").strip()
+    selected_team = request.GET.get("team", "")
+    teams = sorted({employee["team"] for employee in staff if employee["team"]})
+    query_key = query.casefold()
+    matching = [
+        {**employee, "role_name": ROLE_NAMES.get(employee["role"], employee["role"])}
+        for employee in staff
+        if (not selected_team or employee["team"] == selected_team)
+        and (query_key in employee["name"].casefold() or query_key in employee["email"].casefold())
+    ]
+    return render(request, "accounts/staff_directory.html", {
+        "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "staff",
+        "staff": matching, "teams": teams, "query": query, "selected_team": selected_team,
+    })
+
+
 @require_GET
 def permissions(request):
     with connection.cursor() as cursor:
@@ -125,7 +168,7 @@ def permissions(request):
         staff = services.work_permission_targets(cursor, actor)
     return render(request, "preferences/employees.html", {
         "actor": actor, "active": "settings", "title": "업무 권한 설정", "staff": staff,
-        "employee_url": "accounts:employee-permissions",
+        "employee_url": "accounts:employee-permissions", "management_section": "hr", "management_tab": "permissions",
     })
 
 
@@ -148,5 +191,5 @@ def employee_permissions(request, staff_uuid):
             return redirect("accounts:employee-permissions", staff_uuid=staff_uuid)
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "업무 권한 설정", "subject": staff["name"],
-        "form": form, "back_url": "accounts:permissions",
+        "form": form, "back_url": "accounts:permissions", "management_section": "hr", "management_tab": "permissions",
     }, status=400 if saving else 200)

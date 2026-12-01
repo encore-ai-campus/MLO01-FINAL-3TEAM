@@ -13,7 +13,7 @@ TICKET_COLUMNS = f"""
     t.ticket_id, t.ticket_number, c.external_customer_id AS customer_id, t.title,
     tm.name AS team_name, COALESCE(st.name, st.email) AS assignee_name, {STATUS_SQL} AS status,
     cat.name AS category, t.category_status, t.category_review_reason, t.sentiment, t.sentiment_status,
-    t.created_at, t.updated_at, ch.type AS channel
+    t.created_at, t.updated_at, ch.type AS channel,t.inquiry_state
 """
 TICKET_FROM = """
     FROM visible_ticket AS t
@@ -39,8 +39,9 @@ def filter_options(cursor, company_id):
 
 
 def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False):
-    customer_fields = f", c.name AS customer_name, c.email AS customer_email, ({CLOSE_AT_SQL}) AS close_at" if for_page else ""
-    cursor.execute("SELECT " + TICKET_COLUMNS + ", t.customer_id AS internal_customer_id,t.assignee_id,t.csv_import_kind"
+    customer_fields = ", c.name AS customer_name, c.email AS customer_email" if for_page else ""
+    cursor.execute("SELECT " + TICKET_COLUMNS + f""", t.customer_id AS internal_customer_id,t.channel_id,t.assignee_id,t.assigned_team_id,t.csv_import_kind,
+                         t.inquiry_target_id,t.previous_ticket_id,t.inquiry_late,({CLOSE_AT_SQL}) AS close_at"""
                    + customer_fields + TICKET_FROM
                    + " WHERE t.ticket_id=%s AND t.company_id=%s", (str(ticket_id), company_id))
     ticket = next(iter(fetch_rows(cursor)), None)
@@ -49,21 +50,47 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
     customer_id = ticket.pop("internal_customer_id")
     cursor.execute(f"""
         SELECT t.ticket_id,t.ticket_number,m.sender_type,m.message_type,m.body,m.created_at,m.delivery_status,
+               (m.sender_type='customer' AND m.source_event_id IS DISTINCT FROM t.source_event_id AND source.event_id IS NOT NULL) AS is_recontact,
+               source.source_channel_type AS source_channel,
+               linked.ticket_id AS linked_ticket_id,linked.ticket_number AS linked_ticket_number,
+               coalesce(source.occurred_at,source.received_at) AS source_received_at,
                {"m.staff_user_id,m.ticket_message_id," if for_page else ""}
                CASE WHEN m.sender_type='customer' THEN c.name ELSE s.name END AS author_name
         FROM visible_ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id
         JOIN customer c ON c.customer_id=t.customer_id AND c.company_id=t.company_id
         LEFT JOIN staff_user s ON s.staff_user_id=m.staff_user_id AND s.company_id=t.company_id
+        LEFT JOIN voc.silver_message source ON source.event_id=m.source_event_id AND source.schema_version=4
+        LEFT JOIN visible_ticket linked ON linked.ticket_id=m.linked_ticket_id AND linked.company_id=t.company_id
         WHERE t.company_id=%s AND t.ticket_id=%s AND (%s OR m.message_type<>'memo')
+          AND (m.linked_ticket_id IS NULL OR m.delivery_status IS DISTINCT FROM 'failed')
         ORDER BY m.created_at,m.ticket_message_id
         """, (company_id, str(ticket_id), include_memos))
     messages, memos = [], []
     for message in fetch_rows(cursor):
         (memos if message["message_type"] == "memo" else messages).append(message)
-    cursor.execute("SELECT " + TICKET_COLUMNS + TICKET_FROM + """
-        WHERE t.company_id=%s AND t.customer_id=%s AND t.ticket_id<>%s
-        ORDER BY t.created_at,t.ticket_number
-    """, (company_id, customer_id, str(ticket_id)))
+    history_fields = ", t.inquiry_late, original.body AS original_body,recent.body AS recent_body,recent.message_type AS recent_type" if for_page else ""
+    history_previews = """
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body FROM ticket_message m
+            WHERE m.sender_type='customer' AND
+              (m.source_event_id=t.source_event_id OR (t.source_event_id IS NULL AND m.ticket_id=t.ticket_id))
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+        ) original ON true
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body,m.message_type FROM ticket_message m
+            WHERE m.ticket_id=t.ticket_id AND
+              (m.sender_type='customer' OR (m.message_type='reply' AND m.delivery_status='sent'))
+            ORDER BY m.created_at DESC,m.ticket_message_id DESC LIMIT 1
+        ) recent ON true
+    """ if for_page else ""
+    cursor.execute("SELECT " + TICKET_COLUMNS + """,
+        coalesce(source.occurred_at,source.received_at,t.created_at) AS source_received_at
+    """ + history_fields + TICKET_FROM + """
+        LEFT JOIN voc.silver_message source ON source.event_id=t.source_event_id AND source.schema_version=4
+    """ + history_previews + """
+        WHERE t.company_id=%s AND t.customer_id=%s AND t.channel_id=%s AND t.ticket_id<>%s
+        ORDER BY source_received_at DESC,t.ticket_number DESC
+    """, (company_id, customer_id, ticket["channel_id"], str(ticket_id)))
     related = fetch_rows(cursor)
     cursor.execute("""
         SELECT peer.ticket_id,peer.ticket_number,peer.title,ch.type AS channel
@@ -151,7 +178,12 @@ def _id_filter(conditions, params, column, entries):
 
 
 def list_tickets(cursor, company_id, assignee_id, query):
-    conditions = ["t.company_id=%s"]
+    conditions = ["t.company_id=%s", """
+        (t.inquiry_state IS DISTINCT FROM 'linked' OR EXISTS (
+            SELECT FROM ticket_message notice WHERE notice.ticket_id=t.ticket_id
+              AND notice.linked_ticket_id IS NOT NULL AND notice.delivery_status='sent'
+        ))
+    """]
     params = [company_id]
     if assignee_id:
         conditions.append("t.assignee_id=%s")

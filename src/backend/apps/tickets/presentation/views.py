@@ -77,6 +77,10 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "is_assignee": result["ticket"]["assignee_id"] == desk.actor["staff_user_id"],
+        "reply_available": (result["ticket"]["assignee_id"] == desk.actor["staff_user_id"]
+                            and not uncertain and not result["inquiry_pending"]),
+        "manual_completion_available": bool(result["ticket"]["csv_import_kind"])
+                                       or result["ticket"]["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
         "request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
         "followup_form": followup_form, "followup_error": followup_error,

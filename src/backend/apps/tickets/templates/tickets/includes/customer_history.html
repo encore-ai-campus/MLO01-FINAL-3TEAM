@@ -1,0 +1,37 @@
+{% load ticket_ui %}
+<details class="detail-history detail-customer-history" open>
+  <summary>고객 문의 이력 <small>{{ history_items|length }}건</small></summary>
+  <ul class="detail-history-items">
+    {% for item in history_items %}
+      <li{% if item.current %} class="detail-current-ticket"{% endif %}>
+        {% with badge=item.status|history_badge %}
+        <button type="button" class="detail-history-row" aria-haspopup="dialog"
+          data-detail-dialog="history-preview-{{ item.ticket_id }}">
+          <span class="detail-history-title">
+            <strong{% if item.current %} aria-current="page"{% endif %}>#{{ item.ticket_number }} {{ item.title }}</strong>
+            <span class="detail-history-badge" data-status="{{ badge }}">{{ badge }}</span>
+          </span>
+          <small>{% if item.current %}현재 티켓 · {% elif item.is_previous %}이전 티켓 · {% endif %}{{ item.channel|channel_label }} · {{ item|analysis_label:'category' }} · {{ item.source_received_at|detail_time }} 접수</small>
+          <span class="detail-history-chevron" aria-hidden="true">›</span>
+        </button>
+        {% endwith %}
+      </li>
+    {% endfor %}
+  </ul>
+  {% if inquiry_pending %}
+    <div class="detail-review-actions">
+      {% if ticket.inquiry_late %}
+        <p class="detail-caption">마감 전에 채널에 도착했지만 종료 뒤 수집된 문의입니다.</p>
+      {% elif ticket.inquiry_state == 'classifying' %}
+        <p class="detail-caption">분류 결과를 기다리고 있습니다.</p>
+      {% elif can_decide_inquiry and not has_linkable_ticket %}
+        <p class="detail-caption">현재 연결 가능한 후보가 없습니다.</p>
+      {% endif %}
+      {% if can_decide_inquiry %}
+        <form method="post" action="{% url 'tickets:inquiry-decision' ticket.ticket_id %}{% querystring %}">
+          {% csrf_token %}<button class="desk-button" name="decision" value="standalone">새 티켓으로 처리</button>
+        </form>
+      {% endif %}
+    </div>
+  {% endif %}
+</details>
