@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -137,6 +138,58 @@ class SentimentReleaseTests(unittest.TestCase):
               patch.object(release.time, "sleep"),
               self.assertRaisesRegex(RuntimeError, "did not synchronize expected")):
             release.wait_app("expected", [])
+
+    def test_web_release_preserves_paused_canary_and_checks_routes_with_traffic(self):
+        before = {"models": {"stable": {"version": "s"}, "canary": {"version": "c"}},
+                  "sentimentRollout": {"enabled": True, "trafficEnabled": True, "prometheusAddress": "http://metrics"}}
+        pin, target = "1" * 40, "2" * 40
+        source = {"repoURL": release.GIT_URL, "targetRevision": pin, "path": release.CHART,
+                  "helm": {"valueFiles": ["values-klue.json"], "valuesObject": {
+                      "worker": {"schemaMode": "verify-schema", "companyUUID": "tenant"},
+                      "sentimentRollout": before["sentimentRollout"], "models": {"stable": {}, "canary": {}}}}}
+        resource = {"namespace": release.CLASSIFY, "kind": "Rollout", "name": release.SENTIMENT, "status": "Synced"}
+        stale = {"namespace": release.CLASSIFY, "kind": "Service", "name": release.APP + "-old",
+                 "status": "OutOfSync", "requiresPruning": True}
+        app = {"spec": {"source": source}, "status": {"health": {"status": "Suspended"},
+               "sync": {"status": "OutOfSync", "revision": pin}, "resources": [resource, stale]}}
+        routes = [{"name": release.SENTIMENT + "-stable", "weight": 90},
+                  {"name": release.SENTIMENT + "-canary", "weight": 10}]
+        weighted = {"spec": {"weighted": {"services": routes}}}
+        with (patch.object(release, "kube", side_effect=[app, weighted, app, weighted]),
+              patch.object(release.Path, "read_text", return_value=json.dumps(before)),
+              patch.object(release, "read", return_value=json.dumps(before)),
+              patch.object(release.subprocess, "run", return_value=Mock(returncode=0)) as diff,
+              patch.object(release, "classification_ready", side_effect=[True, False]) as health,
+              patch.object(release, "app_source") as update, ExitStack() as undo):
+            release.release_models("web-last", target, lambda *_: False, undo)
+            diff.assert_called_once_with(["git", "diff", "--quiet", "--no-ext-diff", pin, target, "--",
+                                          *release.CLASSIFICATION_INPUTS], cwd=release.ROOT)
+            self.assertIn((release.CLASSIFY, release.SENTIMENT + "-canary"), health.call_args.args[0])
+            with self.assertRaisesRegex(RuntimeError, "not ready"):
+                release.release_models("web-last", target, lambda *_: False, undo)
+            update.assert_not_called()
+
+        desired = {**source, "targetRevision": target}
+        for mutation in ("chart", "drift", "worker", "unobserved", "unknown", "error", "no-rollout", "value"):
+            case, wanted = deepcopy(app), deepcopy(desired)
+            status = case["status"]
+            if mutation == "drift":
+                status["resources"][1]["requiresPruning"] = False
+            elif mutation == "worker":
+                status["resources"][1]["name"] = release.APP + "-worker"
+            elif mutation == "unobserved":
+                status["sync"]["revision"] = "3" * 40
+            elif mutation == "unknown":
+                status["sync"]["status"] = "Unknown"
+            elif mutation == "error":
+                status["conditions"] = [{"type": "ComparisonError"}]
+            elif mutation == "no-rollout":
+                status["resources"] = [stale]
+            elif mutation == "value":
+                wanted["helm"]["valuesObject"]["worker"]["image"] = {"tag": "new"}
+            with self.subTest(mutation=mutation), patch.object(release.subprocess, "run",
+                    return_value=Mock(returncode=int(mutation == "chart"))):
+                self.assertFalse(release.unchanged_paused_rollout(case, wanted, target, []))
 
     def test_candidate_requires_an_applied_worker_cutover(self):
         with self.assertRaisesRegex(RuntimeError, "enable worker traffic"):

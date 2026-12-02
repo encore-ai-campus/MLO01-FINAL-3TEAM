@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,8 @@ WEB = "voc-live-ticket-web"
 GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 CHART = "src/infra/helm/voc-classification"
+CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
+                         "src/infra/argocd/voc-sentiment-controllers.yaml", "src/infra/canary-demo/klue")
 PROFILE = LIVE / "web.json"
 HTTP = build_opener(ProxyHandler({}))
 COLLECTOR_SERVICES = ("discord", "gmail", "publish", "db-worker")
@@ -127,18 +130,51 @@ def service_ready(namespace, name):
                for group in slices["items"] for endpoint in group["endpoints"])
 
 
+def classification_ready(services):
+    worker = kube(CLASSIFY, "deployment", APP + "-worker")
+    status = worker.get("status", {})
+    return (status.get("observedGeneration") == worker["metadata"]["generation"]
+            and status.get("updatedReplicas") == status.get("availableReplicas") == 1
+            and status.get("replicas") == 1
+            and all(service_ready(namespace, name) for namespace, name in services))
+
+
+def unchanged_paused_rollout(app, source, sha, services):
+    """Keep a paused model evaluation on its own revision during an unrelated release."""
+    status = app.get("status", {})
+    old = app["spec"]["source"]
+    pin = old.get("targetRevision", "")
+    sync = status.get("sync", {})
+    if (status.get("health", {}).get("status") != "Suspended" or not re.fullmatch(r"[0-9a-f]{40}", pin)
+            or sync.get("revision") != pin or sync.get("status") not in ("Synced", "OutOfSync")
+            or old != {**source, "targetRevision": pin}
+            or any(c["type"].endswith("Error") for c in status.get("conditions", []))):
+        return False
+    # Argo CD can postpone pruning old model Services and Deployments until a Rollout is healthy.
+    resources = status.get("resources", [])
+    if not any(r["kind"] == "Rollout" and r.get("namespace") == CLASSIFY and r["name"] == SENTIMENT
+               and r.get("status") == "Synced" for r in resources):
+        return False
+    protected = {name for namespace, name in services if namespace == CLASSIFY} | {
+        APP + "-worker", SENTIMENT + "-canary", SENTIMENT + "-stable"}
+    drift = [r for r in resources if r.get("status") != "Synced"]
+    if (sync["status"] == "OutOfSync" and not drift) or any(
+        r.get("status") != "OutOfSync" or not r.get("requiresPruning") or r.get("namespace") != CLASSIFY
+        or r["kind"] not in ("Deployment", "Service") or not r["name"].startswith(APP + "-")
+        or r["name"] in protected for r in drift
+    ):
+        return False
+    # Compare against the actual model pin, which may precede several successful web releases.
+    return subprocess.run(["git", "diff", "--quiet", "--no-ext-diff", pin, sha, "--", *CLASSIFICATION_INPUTS],
+                          cwd=ROOT).returncode == 0
+
+
 def wait_app(sha, services):
     limit = time.monotonic() + 360
     while time.monotonic() < limit:
         sync = kube("argocd", "application", APP).get("status", {}).get("sync", {})
-        if sync.get("revision") == sha and sync.get("status") == "Synced":
-            worker = kube(CLASSIFY, "deployment", APP + "-worker")
-            status = worker.get("status", {})
-            if (status.get("observedGeneration") == worker["metadata"]["generation"]
-                    and status.get("updatedReplicas") == status.get("availableReplicas") == 1
-                    and status.get("replicas") == 1
-                    and all(service_ready(namespace, name) for namespace, name in services)):
-                return
+        if sync.get("revision") == sha and sync.get("status") == "Synced" and classification_ready(services):
+            return
         time.sleep(4)
     raise RuntimeError(f"Classification did not synchronize {sha} with a ready worker and model services")
 
@@ -227,7 +263,8 @@ def model_version(model):
 
 
 def release_models(previous, sha, changed, undo):
-    old = kube("argocd", "application", APP)["spec"]["source"]
+    app = kube("argocd", "application", APP)
+    old = app["spec"]["source"]
     source = copy.deepcopy(old)
     first = old["repoURL"] != GIT_URL
     cfg = source["helm"].setdefault("valuesObject", {})
@@ -308,6 +345,13 @@ def release_models(previous, sha, changed, undo):
         services.extend(((CLASSIFY, SENTIMENT + "-stable"), ("voc-traffic", TRAFFIC)))
     source.update(repoURL=GIT_URL, targetRevision=sha, path=CHART)
     source["helm"]["valueFiles"] = ["values-klue.json"]
+    if unchanged_paused_rollout(app, source, sha, services):
+        weighted = kube(CLASSIFY, "traefikservice", "api-weighted")["spec"]["weighted"]["services"]
+        lanes_in_use = [(CLASSIFY, lane["name"]) for lane in weighted if lane["weight"] > 0]
+        if not lanes_in_use or not classification_ready(set(services) | set(lanes_in_use)):
+            raise RuntimeError("Classification worker or active sentiment route is not ready")
+        print(f"Keeping paused classification at {old['targetRevision']}; serving endpoints ready", flush=True)
+        return
     applied = app_source(source, expected=old)
     undo.callback(app_source, old, expected=applied)
     wait_app(sha, services)

@@ -53,6 +53,8 @@ docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker
 
 ## 감성 Canary 적용 순서
 
+감성 카나리가 판정 대기로 일시 정지된 동안에도 웹과 수집기 변경을 배포할 수 있다. 배포기는 Argo CD가 관찰한 분류기 커밋과 새 커밋의 차트·워커·서빙 소스, 실제 Helm 설정을 대조한다. 현재 리소스가 동기화됐고 정리 대기인 이전 모델 외에 차이가 없으면 카나리 커밋과 트래픽 비율을 유지한다. 이 경우 웹 커밋과 분류기 커밋이 다를 수 있다. 성공 전에는 분류 워커와 트래픽을 받는 서비스의 엔드포인트, 실제 감성·카테고리 추론을 확인한다.
+
 격리 검증 후 팀 k3s 접근, KLUE v1·v2 이미지, Agent와 내부 Prometheus 수신기를 확인한다.
 기존 모니터링 Compose의 `VOC_MONITOR_BRIDGE_IP`와 `VOC_MONITOR_NODE_CIDR`을 수집기 환경 파일에 넣는다.
 배포기에서 Helm을 사용할 수 있어야 한다.
