@@ -1,4 +1,4 @@
-.policy-heading { border-bottom: 1px solid var(--desk-line); }
+.policy-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--desk-line); }
 .policy-heading h1, .policy-preview h2, .policy-versions li { min-width: 0; overflow-wrap: anywhere; }
 
 .policy-body { grid-template-columns: minmax(0, 1fr); }

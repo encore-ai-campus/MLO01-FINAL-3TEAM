@@ -45,7 +45,7 @@ def display(request):
                     selected.append("analytics")
                 form.cleaned_data["sidebar"] = selected
             repository.save_display(cursor, actor, form.cleaned_data)
-            return redirect(return_url)
+            return redirect(request.path + ("?from=home&saved=1" if request.GET.get("from") == "home" else "?saved=1"))
     entered = getattr(form, "cleaned_data", {})
     cards = entered.get("cards", cards)
     sidebar_selection = entered.get("sidebar", sidebar)
@@ -121,7 +121,12 @@ def reply(request, reply_id=None):
                 require_work_permission(cursor, actor, TEAM_REPLY_EDIT)
             if saving and request.POST.get("action") == "delete":
                 repository.delete_reply(cursor, company, reply_id)
-                return redirect("preferences:replies")
+                return redirect(f'{reverse("preferences:replies")}?scope={existing["scope"]}&deleted=1')
+            if not saving and request.GET.get("confirm") == "delete":
+                return render(request, "preferences/reply_delete.html", {
+                    "actor": actor, "active": "settings", "personal_tab": "replies",
+                    "reply": existing, "reply_id": reply_id,
+                })
         categories = [(str(key), name) for key, name in repository.categories(cursor, company)]
         initial = existing or {"scope": "team" if request.GET.get("scope") == "team" else "personal"}
         form = QuickReplyForm(request.POST if saving else None, initial=initial,
@@ -147,11 +152,14 @@ def reply(request, reply_id=None):
                 reply_id = repository.create_reply(cursor, actor, data, team)
                 saved = bool(reply_id)
             if saved:
-                return redirect("preferences:reply-edit", reply_id=reply_id)
+                result = "updated" if existing else "saved"
+                if request.headers.get("X-Settings-Dialog") == "1":
+                    return redirect(f'{reverse("preferences:replies")}?scope={data["scope"]}&{result}=1')
+                return redirect(reverse("preferences:reply-edit", args=[reply_id]) + f"?{result}=1")
             form.add_error("category_id", "현재 회사에서 사용할 수 있는 카테고리를 다시 선택해 주세요.")
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "신속답변 편집" if existing else "신속답변 등록",
-        "form": form, "back_url": "preferences:replies", "can_delete": bool(existing), "personal_tab": "replies",
+        "form": form, "back_url": "preferences:replies", "can_delete": bool(existing), "personal_tab": "replies", "missing_reply_categories": not categories,
     }, status=400 if saving else 200)
 
 
@@ -185,7 +193,7 @@ def messenger(request):
             )
         if saving and forms[destination].is_valid():
             repository.save_messenger_route(cursor, company, forms[destination].cleaned_data)
-            return redirect(f"{reverse('preferences:messenger')}?provider={provider}")
+            return redirect(f"{reverse('preferences:messenger')}?provider={provider}&saved=1")
     return render(request, "preferences/messenger.html", {
         "actor": actor, "active": "settings", "management_section": "work", "management_tab": "messenger", "provider": provider, "providers": PROVIDERS,
         "active_provider": active_provider, "forms": forms, "routes": routes,

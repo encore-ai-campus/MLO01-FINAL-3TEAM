@@ -11,6 +11,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from apps.accounts.presentation.views import session_token
 from apps.accounts.repository import company_staff
+from apps.accounts.roles import VOC_ROLES
 from apps.accounts.services import current_actor, require_settings_admin, settings_employee
 from apps.tickets.actions import require_assignee, require_conduct
 from config.database import read_snapshot
@@ -26,7 +27,7 @@ def assignment(request):
     with connection.cursor() as cursor:
         actor = current_actor(session_token(request), cursor)
         require_settings_admin(actor)
-        staff = company_staff(cursor, actor["company_id"])
+        staff = company_staff(cursor, actor["company_id"], roles=VOC_ROLES)
     return render(request, "assignment/employees.html", {
         "actor": actor, "active": "settings", "title": "자동 배정 설정", "staff": staff,
         "employee_url": "assignment:policy", "management_section": "work", "management_tab": "assignment",
@@ -44,7 +45,7 @@ def policy(request, staff_uuid):
         form = AssignmentPolicyForm(request.POST if saving else None, initial=get_policy(cursor, company, staff_uuid))
         if saving and form.is_valid():
             save_policy(cursor, company, staff_uuid, form.cleaned_data)
-            return redirect("assignment:policy", staff_uuid=staff_uuid)
+            return redirect(reverse("assignment:index") + "?saved=1")
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "자동 배정 설정", "subject": staff["name"],
         "form": form, "back_url": "assignment:index", "batch_sizes": (1, 5, 10),
@@ -66,7 +67,16 @@ def category_routes(request):
             if data["team_id"] and data["team_id"] not in {row["team_id"] for row in teams}:
                 raise DeskError(422, "INVALID_TEAM", "소속 회사의 부서를 선택해 주세요.")
             repo.save_route(cursor, company_id, **data)
-            return redirect("assignment:category-routes")
+            return redirect(reverse("assignment:category-routes") + "?saved=1")
+    selected = request.GET.get("category")
+    if selected:
+        category = next((row for row in categories if str(row["category_id"]) == selected), None)
+        if not category:
+            raise DeskError(404, "INVALID_CATEGORY", "회사 도메인의 카테고리를 선택해 주세요.")
+        return render(request, "assignment/category_route_form.html", {
+            "actor": actor, "active": "settings", "title": "담당 부서 수정", "category": category, "teams": teams,
+            "back_url": "assignment:category-routes", "management_section": "work", "management_tab": "assignment",
+        })
     return render(request, "assignment/category_routes.html", {
         "actor": actor, "active": "settings", "categories": categories, "teams": teams,
         "management_section": "work", "management_tab": "assignment",

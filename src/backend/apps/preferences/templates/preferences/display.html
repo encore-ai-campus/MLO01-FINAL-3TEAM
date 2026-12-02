@@ -2,7 +2,7 @@
 {% load static %}
 {% block title %}개인 설정 · 화면 설정{% endblock %}
 {% block personal_content %}
-<form class="settings-display" method="post" data-display-settings
+<form class="settings-display" method="post" data-display-settings data-settings-inplace
       {% if use_local_cards %}data-local-cards="voc.work-home.{{ actor.company_id }}:{{ actor.staff_user_id }}.v1"{% endif %}>
   {% csrf_token %}
   <input type="hidden" name="cards" value="{{ cards_json }}">

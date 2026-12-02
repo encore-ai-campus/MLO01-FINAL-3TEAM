@@ -233,7 +233,7 @@ class SettingsTests(TestCase):
         payload["current_password"] = old_password
         changed = client.post(path, payload, HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(changed["Location"], path + "?changed=1")
-        self.assertContains(client.get(changed["Location"]), "비밀번호를 변경했습니다.")
+        self.assertContains(client.get(changed["Location"]), "비밀번호 변경이 완료되었습니다")
         self.assertEqual(other_session.get("/api/auth/me").status_code, 401)
         self.assertEqual(self.client.get("/api/auth/me").status_code, 200)
         for password, expected_status in ((old_password, 401), (new_password, 200)):
@@ -245,7 +245,7 @@ class SettingsTests(TestCase):
     def test_team_reply_favorites_are_private_and_respect_reply_access(self):
         self.assertEqual(self.change_rights(self.agent, "quick_reply.team.edit").status_code, 302)
         reply = self.team_reply(self.session(self.agent))
-        reply_id = reply["Location"].rstrip("/").rsplit("/", 1)[1]
+        reply_id = reply["Location"].split("?", 1)[0].rstrip("/").rsplit("/", 1)[1]
         list_path = "/settings/replies/?scope=team"
         favorites = list_path + "&favorites=true"
         data = {"reply_id": reply_id, "favorite": "add"}
@@ -699,7 +699,7 @@ class SettingsTests(TestCase):
         cards = [{"id": "requests", "visible": False}, {"id": "tickets", "visible": True},
                  {"id": "performance", "visible": True}]
         response = agent.post("/settings/display/", {"sidebar": ["home", "analytics"], "cards": json.dumps(cards)})
-        self.assertEqual(response["Location"], "/settings/account/")
+        self.assertEqual(response["Location"], "/settings/display/?saved=1")
         self.assertEqual(agent.post("/settings/display/", {"sidebar": ["tickets"], "cards": "[]"}).status_code, 400)
         self.assertEqual(agent.post("/settings/display/cards/", {"cards": "[]"}).status_code, 400)
         reopened = self.session(self.agent).get("/home/")
@@ -711,7 +711,7 @@ class SettingsTests(TestCase):
         saved_from_home = agent.post("/settings/display/?from=home", {
             "sidebar": ["home", "analytics"], "cards": json.dumps(cards),
         })
-        self.assertEqual(saved_from_home["Location"], "/home/")
+        self.assertEqual(saved_from_home["Location"], "/settings/display/?from=home&saved=1")
 
     def test_messenger_settings_keep_provider_routes_and_scope_employee_and_team(self):
         self.assertEqual(self.session(self.agent).get("/settings/messenger/").status_code, 403)

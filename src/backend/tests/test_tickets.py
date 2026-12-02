@@ -1025,11 +1025,20 @@ class TicketTests(unittest.TestCase):
         history = reverse("policy:history", args=[old["document_id"]])
         back = library + "?q=OLD.docx"
         timeline = self.client.get(history, {"back": back})
-        self.assertNotIn("뒤로가기", timeline.text)
+        self.assertContainsHTML(timeline, "뒤로가기")
+        self.assertEqual(timeline.context["back_url"], back)
         self.assertEqual(timeline.context["items"][0]["uploader"], "시험 상담사")
         self.assertEqual([v["version_id"] for v in timeline.context["items"]], [new["version_id"], old["version_id"]])
-        preview = self.client.get(reverse("policy:preview", args=[old["version_id"]]), {"back": history})
-        self.assertEqual(preview.context["back_url"], history)
+        preview_url = reverse("policy:preview", args=[old["version_id"]])
+        preview = self.client.get(preview_url, {"back": timeline.wsgi_request.get_full_path()})
+        self.assertContainsHTML(preview, "뒤로가기")
+        history_url = preview.context["back_url"]
+        self.assertEqual(self.client.get(history_url).context["back_url"], back)
+        with patch("apps.chat.access.ACCESS_AGE", -1):
+            gated = self.client.get(preview_url, {"back": history_url})
+        next_url = self.client.get(gated.url).context["next"]
+        self.assertEqual(self.unlock_policy(next=next_url).url, next_url)
+        self.assertEqual(self.client.get(next_url).context["back_url"], history_url)
         with patch("apps.chat.views.PAGE_SIZE", 1):
             first = self.client.get(library, {"q": "서고"})
             second = self.client.get(library, {"q": "서고", "page": 2})
@@ -1086,7 +1095,8 @@ class TicketTests(unittest.TestCase):
         self.assertContainsHTML(self.client.get(v2.url), "v2")
         self.assertContainsHTML(self.client.get(delete), "[관리 검증] 정말 삭제하시겠습니까?")
         posted = self.client.post(v2.url + "publish/", {"back": revise}, follow=True)
-        self.assertEqual(posted.context["back_url"], revise)
+        self.assertEqual(posted.request["PATH_INFO"], documents)
+        self.assertContainsHTML(posted, "게시가 완료되었습니다")
         self.login(company=2)
         self.unlock_policy()
         self.assertEqual(self.client.post(catalog, {**category, "action": "delete"}).status_code, 404)

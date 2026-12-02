@@ -18,7 +18,7 @@ def local_page(path, views):
     if match.view_name not in views:
         return None
     url = reverse(match.view_name, kwargs=match.kwargs)
-    if not query or match.view_name not in PREVIEW_PARENTS:
+    if not query or match.view_name not in PREVIEW_PARENTS | {"policy:preview"}:
         return url
     values = parse_qs(query)
     params = {}
@@ -27,8 +27,9 @@ def local_page(path, views):
         params["page"] = page
     if match.view_name in DOCUMENT_FORMS and "q" in values:
         params["q"] = values["q"][-1][:200]
-    if match.view_name == "policy:history" and "back" in values:
-        parent = local_page(values["back"][-1], DOCUMENT_FORMS)
+    if match.view_name in {"policy:history", "policy:preview"} and "back" in values:
+        parents = PREVIEW_PARENTS if match.view_name == "policy:preview" else DOCUMENT_FORMS
+        parent = local_page(values["back"][-1], parents)
         if parent:
             params["back"] = parent
     return url + "?" + urlencode(params) if params else url

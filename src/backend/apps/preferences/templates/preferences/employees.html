@@ -5,22 +5,22 @@
   {% if management_tab %}<h2>{{ title }}</h2>{% else %}<h1>{{ title }}</h1>{% endif %}
   {% block employee_actions %}{% endblock %}
 </div>
-<section class="settings-table-wrap {% if management_tab == 'permissions' %}settings-directory-table{% else %}desk-card{% endif %}">
+<section class="settings-table-wrap settings-directory-table" data-settings-refresh="settings-employee-list">
   <table class="desk-table">
-    <thead><tr><th scope="col">이름</th><th scope="col">이메일</th><th scope="col">팀</th>{% if management_tab == "permissions" %}<th scope="col" class="settings-directory-action-cell">관리</th>{% endif %}</tr></thead>
+    <thead><tr><th scope="col">이름</th><th scope="col">이메일</th><th scope="col">팀</th><th scope="col" class="settings-directory-action-cell">관리</th></tr></thead>
     <tbody>
       {% for employee in staff %}
         <tr>
-          <th scope="row">{% if management_tab == "permissions" %}{{ employee.name }}{% else %}<a class="settings-inline-link" href="{% url employee_url employee.staff_user_id %}">{{ employee.name }}</a>{% endif %}</th>
+          <th scope="row">{{ employee.name }}</th>
           <td>{{ employee.email }}</td><td>{{ employee.team|default:"—" }}</td>
-          {% if management_tab == "permissions" %}
+
           <td class="settings-directory-action-cell"><div class="settings-directory-actions">
-            <a class="desk-button" href="{% url employee_url employee.staff_user_id %}" aria-label="{{ employee.name }} 수정">수정</a>
+            <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url employee_url employee.staff_user_id %}" aria-label="{{ employee.name }} 수정">수정</a>
           </div></td>
-          {% endif %}
+
         </tr>
       {% empty %}
-        <tr><td colspan="{% if management_tab == 'permissions' %}4{% else %}3{% endif %}">조회할 직원이 없습니다.</td></tr>
+        <tr><td colspan="4">조회할 직원이 없습니다.</td></tr>
       {% endfor %}
     </tbody>
   </table>

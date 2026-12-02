@@ -2,6 +2,7 @@
 {% block title %}{{ document.title }} · 버전 정보{% endblock %}
 {% block settings_page_class %} policy-documents-page{% endblock %}
 {% block policy_heading %}버전 정보{% endblock %}
+{% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
 {% block policy_content %}
   <section class="desk-card settings-account-card">
     <h2>{{ document.title }}</h2>

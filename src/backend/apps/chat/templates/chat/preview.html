@@ -2,6 +2,7 @@
 {% load static %}
 {% block title %}{{ item.title }} · 규정 미리보기{% endblock %}
 {% block policy_heading %}{{ item.title }} · v{{ item.version_no }}{% endblock %}
+{% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
 {% block policy_content %}
   <p>{{ item.category }} · {{ item.original_name }} · {{ item.effective_from|date:"Y-m-d" }} 시행{% if item.effective_to %} · {{ item.effective_to|date:"Y-m-d" }}부터 대체{% endif %}</p>
   {% if item.published_at %}<p>게시됨</p>{% else %}

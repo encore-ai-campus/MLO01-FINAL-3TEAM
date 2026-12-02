@@ -149,7 +149,7 @@ def account(request):
     return render(request, "accounts/account.html", {
         "actor": actor, "active": "settings", "personal_tab": "account",
         "team_name": team_name, "role_name": ROLE_NAMES.get(actor["role"], actor["role"]),
-        "password_form": form, "password_saved": not saving and request.GET.get("changed") == "1",
+        "password_form": form,
     }, status=400 if saving else 200)
 
 
@@ -189,7 +189,8 @@ def manage_department(request, team_id=None):
         form = DepartmentForm(request.POST if saving else None, initial={"name": name})
         if saving and form.is_valid():
             if repository.save_department(cursor, company, team_id, form.cleaned_data["name"]):
-                return redirect("accounts:departments")
+                result = "updated" if team_id is not None else "saved"
+                return redirect(reverse("accounts:departments") + f"?{result}=1")
             form.add_error("name", "같은 이름의 부서가 이미 등록되어 있습니다.")
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "departments",
@@ -209,7 +210,7 @@ def delete_department(request, team_id):
             if name is None:
                 raise DeskError(404, "DEPARTMENT_NOT_FOUND", "부서를 찾을 수 없습니다.")
             if saving and repository.delete_department(cursor, company, team_id):
-                return redirect("accounts:departments")
+                return redirect(reverse("accounts:departments") + "?deleted=1")
     except IntegrityError as exc:
         cause = exc.__cause__
         if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) != "23503":
@@ -233,8 +234,7 @@ def staff_directory(request):
     query_key = query.casefold()
     matching = [
         {**employee, "role_name": ROLE_NAMES.get(employee["role"], employee["role"]),
-         "can_edit": actor["role"] in (SUPER_ADMIN, ENGINEER_ADMIN)
-         and (employee["role"] or "agent") in roles,
+         "can_edit": (employee["role"] or "agent") in roles,
          "can_delete": may_delete_account(actor["role"], employee["role"] or "agent")}
         for employee in staff
         if (not selected_team or employee["team"] == selected_team)
@@ -257,8 +257,7 @@ def manage_staff(request, staff_uuid=None):
         target = None
         if staff_uuid is not None:
             target = repository.company_employee(cursor, company, staff_uuid, lock=saving)
-            if (not target or actor["role"] not in (SUPER_ADMIN, ENGINEER_ADMIN)
-                    or (target["role"] or "agent") not in roles):
+            if not target or (target["role"] or "agent") not in roles:
                 raise DeskError(404, "STAFF_NOT_FOUND", "직원을 찾을 수 없습니다.")
         domain, teams = repository.account_options(cursor, company)
         data = request.POST if saving else None
@@ -284,7 +283,8 @@ def manage_staff(request, staff_uuid=None):
                         raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "계정을 수정할 권한 설정이 준비되지 않았습니다.")
                 elif not repository.create_company_account(cursor, actor, values, services.hasher.hash(values["password"])):
                     raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "계정을 생성할 권한 설정이 준비되지 않았습니다.")
-                return redirect("accounts:staff-directory")
+                result = "updated" if target else "saved"
+                return redirect(reverse("accounts:staff-directory") + f"?{result}=1")
     return render(request, "preferences/form.html", {
         "actor": actor, "active": "settings", "title": "사원 수정" if target else "사원 등록",
         "form": form, "back_url": "accounts:staff-directory", "management_section": "hr", "management_tab": "staff",
@@ -304,7 +304,7 @@ def retire_staff(request, staff_uuid):
             if is_voc_role(target["role"]):
                 services.require_handover_complete(cursor, actor["company_id"], staff_uuid)
             repository.deactivate_company_account(cursor, actor["company_id"], staff_uuid)
-            return redirect("accounts:staff-directory")
+            return redirect(reverse("accounts:staff-directory") + "?deleted=1")
     return render(request, "accounts/retire_staff.html", {
         "actor": actor, "active": "settings", "staff": target, "management_section": "hr", "management_tab": "staff",
     })
@@ -340,7 +340,7 @@ def employee_permissions(request, staff_uuid):
         if saving and form.is_valid():
             if not repository.set_work_permissions(cursor, company, staff_uuid, codes, form.cleaned_data["permissions"]):
                 raise DeskError(503, "PERMISSIONS_UNAVAILABLE", "업무 권한을 저장할 수 없습니다. 설정 스키마 적용 상태를 확인해 주세요.")
-            return redirect("accounts:employee-permissions", staff_uuid=staff_uuid)
+            return redirect(reverse("accounts:permissions") + "?saved=1")
     return render(request, "accounts/work_permissions.html", {
         "actor": actor, "active": "settings", "title": "업무 권한 설정", "subject": staff["name"],
         "form": form, "back_url": "accounts:permissions", "management_section": "hr", "management_tab": "permissions",

@@ -2,21 +2,19 @@
 {% block title %}{{ title }}{% endblock %}
 {% block settings_content %}
 <div class="desk-heading">{% if management_tab %}<h2>{{ title }}</h2>{% else %}<h1>{{ title }}</h1>{% endif %}<a class="desk-button" href="{% url back_url %}">돌아가기</a></div>
-<section class="desk-card">
+<section class="desk-card" data-settings-modal-content>
   {% if subject %}<h2>{{ subject }}</h2>{% endif %}
   <form method="post" class="settings-form">
     {% csrf_token %}
+    {% if missing_reply_categories %}<p class="desk-sub">회사 도메인에 등록된 문의 카테고리가 없습니다. 분류 데이터 담당자에게 등록을 요청해 주세요.</p>{% endif %}
     {% block form_fields %}{{ form.as_p }}{% endblock %}
     {% if batch_sizes %}
       <datalist id="assignment-batch-sizes">{% for size in batch_sizes %}<option value="{{ size }}">{% endfor %}</datalist>
     {% endif %}
-    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit">저장</button></div>
+    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit"{% if missing_reply_categories %} disabled{% endif %}>저장</button></div>
   </form>
   {% if can_delete %}
-    <form method="post" class="settings-actions">
-      {% csrf_token %}
-      <button class="desk-button settings-danger" type="submit" name="action" value="delete">삭제</button>
-    </form>
+    <div class="settings-actions"><a class="desk-button settings-danger" href="?confirm=delete" data-settings-modal aria-haspopup="dialog">삭제</a></div>
   {% endif %}
 </section>
 {% endblock %}
