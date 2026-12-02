@@ -8,7 +8,7 @@ fetch() {
     dest="/flink-libs/$name.jar"
     for central in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
         if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-               --retry 2 --retry-all-errors --connect-timeout 8 --max-time 90 \
+               --retry 2 --retry-all-errors --retry-max-time 25 --connect-timeout 8 --max-time 90 \
                --output "$dest.part" "$central/$artifact" &&
            printf '%s  %s\n' "$expected" "$dest.part" | sha256sum --check --status; then
             chmod 0644 "$dest.part"
