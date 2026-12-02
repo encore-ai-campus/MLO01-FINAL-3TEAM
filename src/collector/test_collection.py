@@ -147,7 +147,6 @@ class CollectionTests(unittest.TestCase):
         client.http.logs_from = AsyncMock(return_value=[])
         client.http.upsert_guild_command = AsyncMock()
         tree = MagicMock()
-        tree.command.return_value = lambda fn: Mock()
 
         async def start(token):
             def frame(room, ident, author="2002"):
@@ -160,6 +159,11 @@ class CollectionTests(unittest.TestCase):
                 if client.http.logs_from.await_count:
                     break
                 await asyncio.sleep(0.002)
+            open_form = tree.command.return_value.call_args.args[0]
+            interaction = Mock(guild_id=guild, channel_id=parent, response=AsyncMock())
+            await open_form(interaction)
+            modal = interaction.response.send_modal.await_args.args[0]
+            self.assertEqual([field.text for field in modal.children], ["제목", "문의 내용"])
             await client.on_socket_raw_receive(frame(str(parent), 2))
             await client.on_socket_raw_receive(frame("12", 3))
             await client.on_socket_raw_receive(frame("11", 4, "other"))
@@ -171,7 +175,8 @@ class CollectionTests(unittest.TestCase):
               patch.object(sources.discord, "Client", return_value=client),
               patch("collector.discord_forms.app_commands.CommandTree", return_value=tree),
               patch.object(sources, "status"), patch("collector.discord_forms.status"),
-              patch.dict(os.environ, {"DISCORD_FORM_INTAKE": "0", "DISCORD_FORM_BRIDGE": "0"})):
+              patch.dict(os.environ, {"DISCORD_FORM_INTAKE": "0", "DISCORD_FORM_BRIDGE": "0",
+                                      "DISCORD_FORM_CATEGORIES": '{"테스트 유형":"11111111-1111-4111-8111-111111111111"}'})):
             asyncio.run(sources.run_discord())
         tree.command.assert_called_once()
         self.assertEqual(tree.command.call_args.kwargs["name"], "문의하기")
