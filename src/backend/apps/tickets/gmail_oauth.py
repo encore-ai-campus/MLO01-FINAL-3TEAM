@@ -1,5 +1,6 @@
 """Operator-only enrollment on localhost. Neither OAuth callbacks nor tokens enter the web UI."""
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -10,14 +11,41 @@ from uuid import UUID
 from . import gmail_reply as gmail
 
 
+class SendConsentError(ValueError):
+    """The reported grant does not meet the sending mailbox policy."""
+
+
+def send_scopes(reported):
+    try:
+        scopes = gmail.check_scopes(reported, "send")
+    except (TypeError, ValueError):
+        raise SendConsentError from None
+    if gmail.EMAIL_SCOPE not in scopes:
+        raise SendConsentError
+    return scopes
+
+
+def match_send_consent(session, response):
+    if response.status_code == 200:
+        token = response.json()
+        if "access_token" in token:
+            reported = token.get("scope")
+            send_scopes(reported)
+            # oauthlib compares the literal scope names before it returns credentials.
+            # Keep Google's spelling after checking its meaning and required permissions.
+            session.scope = reported.split() if isinstance(reported, str) else list(reported)
+    return response
+
+
 def verified_grant(company, mailbox, purpose, creds, scopes, profile, notices=False):
-    scopes = gmail.check_scopes(scopes, purpose)
     mailbox = gmail.mailbox_key(mailbox)
     if purpose == "send":
-        if profile.get("email_verified") is not True or gmail.EMAIL_SCOPE not in scopes:
+        scopes = send_scopes(scopes)
+        if profile.get("email_verified") is not True:
             raise ValueError("Unverified account")
         actual = profile["email"]
     else:
+        scopes = gmail.check_scopes(scopes, purpose)
         actual = profile["emailAddress"]
     if gmail.mailbox_key(actual) != mailbox:
         raise ValueError("Wrong mailbox")
@@ -52,6 +80,8 @@ def enroll(args):
     if args.purpose == "send":
         flow = InstalledAppFlow.from_client_secrets_file(
             str(args.client), [gmail.SCOPES["send"], "openid", gmail.EMAIL_SCOPE], autogenerate_code_verifier=True)
+        session = flow.oauth2session
+        session.register_compliance_hook("access_token_response", partial(match_send_consent, session))
         creds = flow.run_local_server(host="127.0.0.1", port=0, prompt="consent", access_type="offline",
                                       login_hint=args.mailbox, timeout_seconds=300)
         scopes = creds.granted_scopes or flow.oauth2session.token.get("scope")
@@ -85,6 +115,9 @@ def main():
     args = parser.parse_args()
     try:
         enroll(args)
+    except SendConsentError:
+        sys.exit("등록하지 않았습니다. 발송 전용 클라이언트에서 Gmail 메일 보내기와 계정 이메일 확인을 승인해 주세요. "
+                 "메일 읽기·수정 등 추가 권한이 포함되면 등록할 수 없습니다.")
     except Exception as exc:
         # Provider errors can contain account details or the authorization code.
         sys.exit(f"등록하지 않았습니다 ({type(exc).__name__}). 계정, 동의 권한, 파일 경로를 확인해 주세요.")
