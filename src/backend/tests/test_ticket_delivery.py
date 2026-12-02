@@ -15,9 +15,6 @@ class ChannelReplyTests(unittest.TestCase):
     def setUp(self):
         config = {
             'company-a': {
-                'gmail': {'mailbox@example.com': {
-                    'client_id': 'client', 'client_secret': 'secret', 'refresh_token': 'refresh',
-                }},
                 'discord': {'guild-a': {'bot_token': 'bot-placeholder'}},
             },
         }
@@ -28,9 +25,11 @@ class ChannelReplyTests(unittest.TestCase):
     def test_gmail_reply_uses_original_thread_subject_and_rfc_message_id(self):
         source = {'company_id': 'company-a', 'source_kind': 'gmail',
                   'connection_id': 'mailbox@example.com', 'source_conversation_id': 'thread-1',
-                  'rfc_message_id': '<original@example.com>', 'original_subject': '배송 문의',
+                  'rfc_message_id': '<original@example.com>', 'references': '<original@example.com>',
+                  'outbound_id': '00000000-0000-0000-0000-000000000001', 'original_subject': '배송 문의',
                   'reply_address': 'customer@example.com'}
-        with patch.object(delivery, 'request_json', side_effect=[
+        grant = dict(mailbox='mailbox@example.com', client_id='client', client_secret='secret', refresh_token='refresh')
+        with patch.object(delivery.gmail_reply, 'credentials', return_value=grant), patch.object(delivery, 'request_json', side_effect=[
             {'access_token': 'token-placeholder'}, {'id': 'reply-1', 'threadId': 'thread-1'},
         ]) as post:
             self.assertEqual(delivery.send_reply(source, '답변입니다 🙂'), 'reply-1')

@@ -75,14 +75,20 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         except ValueError:
             raise DeskError(422, "INVALID_REQUEST", "조회 조건의 형식과 범위를 확인해 주세요.") from None
         result = desk.detail(ticket_id, with_controls=not as_json)
-    if as_json:
-        return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
-    staff = desk.actor["staff_user_id"]
-    can_act = actions.can_act_on_ticket(desk.actor, result["ticket"])
-    last_reply = next((row for row in reversed(result["messages"])
-                       if row["message_type"] == "reply" and row["staff_user_id"] == staff), None)
-    uncertain = any(row["delivery_status"] in ("sending", "unknown") for row in result["messages"])
-    retry_message = last_reply if last_reply and last_reply["delivery_status"] == "failed" and not uncertain else None
+        if as_json:
+            return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
+        staff = desk.actor["staff_user_id"]
+        ticket = result["ticket"]
+        can_act = actions.can_act_on_ticket(desk.actor, ticket)
+        last_reply = next((row for row in reversed(result["messages"])
+                           if row["message_type"] == "reply" and row["staff_user_id"] == staff), None)
+        uncertain = any(row["delivery_status"] in ("sending", "unknown") for row in result["messages"])
+        retry_message = last_reply if last_reply and last_reply["delivery_status"] == "failed" and not uncertain else None
+        reply_available = (result["can_conduct"] and can_act and ticket["status"] != "해결"
+                          and not uncertain and not result["inquiry_pending"])
+        gmail_route = {}
+        if reply_available and ticket["channel"] == "gmail" and ticket["csv_import_kind"] != "migration":
+            gmail_route = desk.gmail_reply_preview(ticket_id, retry_message and retry_message["reply_source_event_id"])
     retry_draft = retry_message["body"] if retry_message else ""
     conversation = []
     no_customer = object()
@@ -98,13 +104,12 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         default_assignee = staff
     if followup_form is None:
         followup_form = TicketFollowUpForm(initial={"assignee_id": default_assignee})
-    ticket = result["ticket"]
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
         "can_self_assign": (result["can_conduct"] and not desk.actor["is_super_admin"]
                             and result["ticket"]["assignee_id"] is None and not uncertain),
-        "reply_available": can_act and not uncertain and not result["inquiry_pending"],
+        "reply_available": reply_available and not gmail_route.get("error"), "gmail_route": gmail_route,
         "show_duplicate_candidates": bool(ticket["csv_import_kind"]) or ticket["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
         "request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
@@ -154,8 +159,11 @@ def ticket_action(request, ticket_id, action, as_json=False):
     if action == "messages":
         message = action_forms.message_payload(data)
         retry = action_forms.identifier(data["retry_message"]) if data.get("retry_message") else None
+        expected = action_forms.identifier(data["gmail_source_event"]) if data.get("gmail_source_event") else None
         result = actions.store_message(token, ticket_id, *message, files=action_forms.uploaded_references(request),
                                        retry_message=retry,
+                                       expected_source=expected, expected_recipient=data.get("gmail_recipient"),
+                                       require_preview=not as_json,
                                        reuse_retry_files=data.get("reuse_retry_files", "1") == "1")
     elif action == "transfer":
         result = actions.transfer(token, ticket_id, action_forms.identifier(data.get("recipient_id")),

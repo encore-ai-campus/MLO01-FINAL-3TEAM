@@ -8,6 +8,7 @@ from urllib.request import Request, build_opener
 
 from config.http import DeskError
 
+from . import gmail_reply
 from .delivery import DeliveryError, NoRedirect, gmail_access_token, reply_credentials
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -65,7 +66,7 @@ def get(url, authorization=None, *, limit=MAX_BYTES):
 def gmail_content(source, file):
     data = file.get("data")
     if not data:
-        credentials = reply_credentials(source)
+        credentials = gmail_reply.credentials(source, "read")
         token = gmail_access_token(credentials)
         message = quote(source["source_message_id"], safe="")
         attachment = quote(file["provider_id"], safe="")

@@ -6,7 +6,7 @@ from apps.assignment.services import refill_team
 from config.database import fetch_rows
 from config.http import DeskError
 
-from . import action_repository as repo, delivery
+from . import action_repository as repo, delivery, gmail_reply
 from .actions import can_act_on_ticket, require_conduct
 from .status import PROCESSING_STATUS_SQL
 
@@ -124,6 +124,11 @@ def merge_into(token, destination_id, source_id):
         route = repo.reply_source(cursor, source_id)
         if not route:
             raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "고객 안내를 발송할 경로를 확인해 주세요.")
+        if route["source_kind"] == "gmail":
+            try:
+                gmail_reply.prepare(route, notice=True)
+            except ValueError as exc:
+                raise DeskError(409, "GMAIL_NOTICE_UNAVAILABLE", str(exc)) from None
         notice = f"이 문의는 #{destination['ticket_number']}에서 답변드리겠습니다."
         cursor.execute("""
             INSERT INTO ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,
@@ -134,7 +139,11 @@ def merge_into(token, destination_id, source_id):
         notice_id = cursor.fetchone()[0]
 
     try:
-        provider_id = delivery.send_reply(route, notice)
+        if route["source_kind"] == "gmail":
+            route["outbound_id"] = notice_id
+            provider_id = delivery.send_reply(route, notice, link_notice=True)
+        else:
+            provider_id = delivery.send_reply(route, notice)
         delivery_status = "sent"
     except delivery.DeliveryError as error:
         provider_id, delivery_status = None, error.status

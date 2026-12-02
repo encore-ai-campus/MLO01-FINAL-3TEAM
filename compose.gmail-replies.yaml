@@ -1,0 +1,10 @@
+# Optional local override. Create the private directory before enabling it.
+services:
+  ticket-desk:
+    volumes:
+      - type: bind
+        source: ./.local/gmail-replies
+        target: /run/secrets/gmail-replies
+        read_only: true
+        bind:
+          create_host_path: false

@@ -2,14 +2,16 @@ import base64
 import json
 import os
 import re
+from email import policy
 from email.message import EmailMessage
-from email.utils import parseaddr
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from . import gmail_reply
 
 
 TEAM_DISCORD_TOKEN = Path('/run/secrets/discord_token')
@@ -67,13 +69,19 @@ def reply_credentials(source):
 
 
 def gmail_access_token(credentials):
-    return request_json(
+    result = request_json(
         'https://oauth2.googleapis.com/token',
         urlencode({'grant_type': 'refresh_token', 'client_id': credentials['client_id'],
                    'client_secret': credentials['client_secret'],
                    'refresh_token': credentials['refresh_token']}).encode(),
         'application/x-www-form-urlencoded',
-    )['access_token']
+    )
+    if 'scope' in result:
+        gmail_reply.check_scopes(result['scope'], credentials['purpose'])
+    token = result['access_token']
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("Invalid Google token response")
+    return token
 
 
 def discord_bot_token(source):
@@ -94,23 +102,21 @@ def discord_bot_token(source):
     return token.strip()
 
 
-def send_reply(source, body, *, files=()):
+def send_reply(source, body, *, files=(), link_notice=False):
     kind = source['source_kind']
     try:
         if kind == 'gmail':
-            credentials = reply_credentials(source)
+            credentials = gmail_reply.prepare(source, notice=link_notice)
             mailbox = source['connection_id']
             address = source['reply_address']
             message_id = source['rfc_message_id']
-            if (parseaddr(address)[1] != address or '@' not in address or
-                    not re.fullmatch(r'<[^<>\s@]+@[^<>\s@]+>', message_id)):
-                raise DeliveryError('failed')
-            message = EmailMessage()
+            message = EmailMessage(policy=policy.SMTP)
             message['From'] = mailbox
             message['To'] = address
             message['Subject'] = source['original_subject']
             message['In-Reply-To'] = message_id
-            message['References'] = message_id
+            message['References'] = source['references']
+            message['Message-ID'] = f"<ticats.{UUID(str(source['outbound_id'])).hex}@{mailbox.rsplit('@', 1)[1]}>"
             message.set_content(body)
             for file in files:
                 maintype, subtype = file["content_type"].split("/", 1)
@@ -120,7 +126,7 @@ def send_reply(source, body, *, files=()):
             payload = {'threadId': source['source_conversation_id'],
                        'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}
             authorization = f'Bearer {token}'
-        else:
+        elif kind == 'discord':
             channel = source['source_channel_id']
             message_id = source['source_message_id']
             if not all(re.fullmatch(r'[0-9]{1,20}', value) for value in (channel, message_id)):
@@ -136,12 +142,14 @@ def send_reply(source, body, *, files=()):
                         or thread.get('guild_id') != source['connection_id']
                         or thread.get('parent_id') != source['intake_channel_id']):
                     raise DeliveryError('failed')
+        else:
+            raise DeliveryError('failed')
     except (AttributeError, KeyError, OSError, TypeError, ValueError, DeliveryError):
         raise DeliveryError('failed') from None
 
-    data, content_type = discord_payload(payload, files if kind == "discord" else ())
+    data, content_type = (json.dumps(payload).encode(), 'application/json') if kind == 'gmail' else discord_payload(payload, files)
     result = request_json(url, data, content_type, authorization)
-    if not isinstance(result.get('id'), str):
+    if not isinstance(result.get('id'), str) or not result['id'].strip():
         raise DeliveryError('unknown')
     if source.get('team_discord_route') and result.get('channel_id') != source['source_channel_id']:
         raise DeliveryError('unknown')

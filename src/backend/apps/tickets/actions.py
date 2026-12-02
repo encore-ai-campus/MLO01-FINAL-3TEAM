@@ -217,7 +217,8 @@ def request_attachment(token, action_uuid, attachment_id=None):
         return attachment
 
 
-def store_message(token, ticket_id, message_type, body, request_key, *, files=(), retry_message=None, reuse_retry_files=True):
+def store_message(token, ticket_id, message_type, body, request_key, *, files=(), retry_message=None,
+                  reuse_retry_files=True, expected_source=None, expected_recipient=None, require_preview=False):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         if message_type == "reply":
             require_assignee(actor, ticket)
@@ -259,6 +260,11 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                     message = ("Discord 회신 경로를 확인할 수 없습니다. 팀 문의는 접수된 스레드에서만 답변할 수 있습니다."
                                if ticket["channel"] == "discord" else "고객 회신 경로를 확인해 주세요.")
                     raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", message)
+                if source["source_kind"] == "gmail" and (
+                    ((require_preview or expected_source is not None) and str(expected_source) != str(source["source_event_id"]))
+                    or ((require_preview or expected_recipient is not None) and expected_recipient != source["reply_address"])
+                ):
+                    raise DeskError(409, "GMAIL_REPLY_CHANGED", "회신 대상이 변경되었습니다. 화면을 새로고침해 받는 주소를 확인해 주세요.")
                 if repo.has_unsettled_reply(cursor, ticket_id):
                     raise DeskError(409, "DELIVERY_UNCERTAIN", "기존 답변의 발송 결과를 확인해 주세요.")
                 status = "sending"
@@ -279,6 +285,8 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
         return {"message": message, "ticket_status": ticket["processing_status"]}
 
     provider_id = None
+    if source["source_kind"] == "gmail":
+        source["outbound_id"] = message["ticket_message_id"]
     try:
         provider_id = delivery.send_reply(source, body, files=files) if files else delivery.send_reply(source, body)
         status = "sent"
