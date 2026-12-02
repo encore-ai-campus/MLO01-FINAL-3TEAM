@@ -961,6 +961,34 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(reverse("tickets:summary", args=[self.tickets[-1]]),
                                           {"view": "handover"}).status_code, 404)
 
+    @patch("apps.skills.handover.scripts.summarize.run_skill")
+    def test_foreign_handover_summary_and_retry_message(self, model):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[1]
+        body = "Where is order AB-204?"
+        self.cur.execute("""INSERT INTO ticket_message(ticket_id,sender_type,message_type,body,created_at)
+                            VALUES (%s,'customer','inquiry',%s,now()) RETURNING ticket_message_id""", (ticket, body))
+        message_id, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", (message_id,))
+        endpoint = reverse("tickets:summary", args=[ticket])
+        model.side_effect = [
+            {"summary": body, "sources": [2]}, {"2": "AB-204 주문은 어디 있나요?"},
+            {"summary": "AB-204 주문의 위치를 문의했다.", "sources": [2]},
+        ]
+        response = self.client.post(endpoint, {"view": "handover"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["text"], "AB-204 주문의 위치를 문의했다.")
+        self.assertEqual(response.json()["evidence"], [str(message_id)])
+
+        model.side_effect = None
+        model.return_value = {"summary": body, "sources": [2]}
+        failure = self.client.post(endpoint, {"view": "handover"})
+        self.assertEqual(failure.status_code, 502)
+        self.assertEqual(failure.json()["detail"]["code"], "SUMMARY_INVALID")
+        self.assertIn("다시 시도", failure.json()["detail"]["message"])
+        self.assertNotIn(body, failure.json()["detail"]["message"])
+
     def unlock_policy(self, **fields):
         response = self.client.post(reverse("policy:entry"), {"current_password": "SamplePass1!", **fields})
         self.assertEqual(response.status_code, 302, response.text)
