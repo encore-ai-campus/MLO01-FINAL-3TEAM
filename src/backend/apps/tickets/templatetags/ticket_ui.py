@@ -5,13 +5,12 @@ from zoneinfo import ZoneInfo
 from django import template
 from django.utils import timezone
 
-from ..presentation.forms import DEFAULT_LIST_STATUSES, normalize_status_filters
+from ..presentation.forms import DEFAULT_LIST_SORT, DEFAULT_LIST_STATUSES, normalize_status_filters
 from ..status import PROCESSING_STATUSES
 
 register = template.Library()
 KST = ZoneInfo("Asia/Seoul")
 SORT_LABELS = {
-    "default": "접수 오래된순",
     "updated-desc": "업데이트 최신순",
     "updated-asc": "업데이트 오래된순",
     "received-desc": "접수일자 최신순",
@@ -72,15 +71,6 @@ def local_time(value):
 @register.filter
 def detail_time(value):
     return local_time(value).strftime("%Y/%m/%d %H:%M")
-
-
-@register.filter
-def received_label(value):
-    date = local_time(value)
-    today = timezone.now().astimezone(KST).date()
-    if date.date() == today:
-        return date.strftime("%H:%M")
-    return date.strftime("%m/%d" if date.year == today.year else "%Y/%m/%d")
 
 
 @register.filter
@@ -171,8 +161,9 @@ def list_controls(query, options, page, page_size, total):
     pages = (total + page_size - 1) // page_size
     first = 1 + (page - 1) // 10 * 10
     last = min(first + 9, pages)
-    sort = query.get("sort", "default")
-    selected_sort = "received-asc" if sort == "default" else sort
+    sort = query.get("sort", DEFAULT_LIST_SORT)
+    if sort == "default":
+        sort = DEFAULT_LIST_SORT
     return {
         "groups": groups, "labels": labels,
         "category_branches": category_tree(categories, selected_categories),
@@ -182,7 +173,7 @@ def list_controls(query, options, page, page_size, total):
         "next_group": last + 1 if last < pages else None,
         "offset": (page - 1) * page_size,
         "sort_label": SORT_LABELS[sort], "descending": sort.endswith("desc"),
-        "sort_options": [(key, label, key == selected_sort) for key, label in SORT_LABELS.items() if key != "default"],
+        "sort_options": [(key, label, key == sort) for key, label in SORT_LABELS.items()],
         "today": timezone.now().astimezone(KST).date().isoformat(),
         "default_statuses": DEFAULT_LIST_STATUSES,
     }

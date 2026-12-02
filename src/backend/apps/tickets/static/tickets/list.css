@@ -16,7 +16,19 @@
 .ticket-table-wrap { overflow: auto; border: 1px solid var(--desk-line); border-radius: 10px; background: var(--paper); }
 .ticket-table { width: 100%; min-width: 820px; border-collapse: collapse; text-align: left; table-layout: fixed; font-size: 13px; }
 .ticket-table th, .ticket-table td { padding: 0 clamp(6px, 0.8vw, 13px); border-bottom: 1px solid var(--desk-line); }
-.ticket-table thead th { height: 41px; background: var(--desk-soft); color: var(--desk-muted); font-size: 12px; }
+.ticket-table thead th { position: relative; height: 41px; background: var(--desk-soft); color: var(--desk-muted); font-size: 12px; }
+.ticket-column-grip {
+  position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 1;
+  width: 12px; display: grid; place-items: center; cursor: col-resize;
+  user-select: none; touch-action: none;
+}
+.ticket-column-grip::before {
+  content: ""; width: 1px; height: 16px; border-radius: 2px; background: #cfcfcf;
+}
+.ticket-column-grip:is(:hover, :focus-visible, [data-resizing])::before {
+  width: 2px; background: var(--desk-muted);
+}
+.ticket-column-grip:focus-visible { outline-offset: -2px; }
 .ticket-table thead .ticket-sort-column { padding-block: 3px; }
 .ticket-sort-trigger { position: relative; min-height: 36px; padding-block: 2px; }
 .ticket-sort-trigger:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -25,11 +37,9 @@
 .ticket-sort-label { display: block; }
 .ticket-sort-title { font-size: 12px; font-weight: 600; line-height: 16px; }
 .ticket-sort-title svg { width: 13px; height: 13px; }
-.ticket-sort-label { font-size: 11px; line-height: 15px; }
+.ticket-sort-label { font-size: 11px; line-height: 15px; overflow: hidden; text-overflow: ellipsis; }
 .ticket-row-number { color: var(--desk-muted); }
-.ticket-updated-cell time { display: block; line-height: 17px; }
-.ticket-updated-cell time:first-child { font-weight: 600; }
-.ticket-updated-cell .ticket-received-date { color: var(--desk-muted); font-size: 11px; }
+.ticket-updated-cell time { display: block; line-height: 17px; font-weight: 600; }
 .ticket-table tbody td, .ticket-table tbody th { height: 44px; }
 .ticket-table tbody tr { position: relative; }
 .ticket-table tbody tr:hover, .ticket-table tbody tr:focus-within { background: var(--desk-soft); }
@@ -79,8 +89,8 @@
   .ticket-tools { flex-wrap: wrap; margin-left: 0; }
 }
 .badge-blue { color: #245484; background: #e6f0fb; }
-.ticket-table td, .ticket-table th { overflow-wrap: anywhere; }
-.ticket-table thead th:first-child { white-space: nowrap; }
+.ticket-table th, .ticket-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ticket-table td .ticket-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .ticket-list h1 { scroll-margin-top: var(--bar); }
 
 .ticket-list [hidden] { display: none !important; }

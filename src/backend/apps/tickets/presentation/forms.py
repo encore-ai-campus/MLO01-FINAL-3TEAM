@@ -9,6 +9,7 @@ from config.http import DeskError
 from ..status import PROCESSING_STATUSES
 
 SORTS = ("default", "updated-desc", "updated-asc", "received-desc", "received-asc")
+DEFAULT_LIST_SORT = "received-desc"
 DEFAULT_LIST_STATUSES = ("신규", "재문의")
 LEGACY_LIST_VIEWS = {
     "all": (),
@@ -40,7 +41,7 @@ class TicketQuery:
     filters: dict[str, list[str]]
 
 
-def parse_query(data, *, default_statuses=()):
+def parse_query(data, *, default_statuses=(), default_sort="default"):
     try:
         scope = data.get("scope", "all")
         view = data.get("view", "all")
@@ -57,6 +58,8 @@ def parse_query(data, *, default_statuses=()):
     except (ValueError, OverflowError):
         raise DeskError(422, "INVALID_REQUEST", "조회 조건의 형식과 범위를 확인해 주세요.") from None
     sort = data.get("sort", "default")
+    if sort == "default":
+        sort = default_sort
     if sort not in SORTS or page_size not in (10, 20, 30, 50):
         raise DeskError(422, "INVALID_PAGE", "정렬 또는 페이지 크기를 확인해 주세요.")
     if (start is None) != (end is None) or (days is not None and start is not None):

@@ -3,7 +3,7 @@
   <summary><span>고객 문의 이력</span><small>{{ history_items|length }}건</small><svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
   <ul class="detail-history-items">
     {% for item in history_items %}
-      <li{% if item.current %} class="detail-current-ticket"{% endif %}>
+      <li>
         {% include "tickets/includes/history_row.html" with preview_prefix="history-preview-" %}
       </li>
     {% endfor %}

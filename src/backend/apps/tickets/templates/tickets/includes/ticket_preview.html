@@ -7,7 +7,8 @@
   </header>
   <div class="detail-ticket-preview-body">
     <p class="detail-caption">{{ preview_label }}</p>
-    <h3>#{{ item.ticket_number }} {{ item.title }}</h3>
+    <p class="detail-caption detail-ticket-number">#{{ item.ticket_number }}</p>
+    <h3>{{ item.title }}</h3>
     <p class="detail-caption">{{ item.channel|channel_label }} · {{ item|analysis_label:'category' }} · {{ item.source_received_at|detail_time }} 접수</p>
     {% if item.original_body %}
       <section><h4>고객 문의</h4><p>{{ item.original_body }}</p></section>
