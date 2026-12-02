@@ -69,6 +69,7 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
                to_jsonb(s)->>'role' AS role,
                to_jsonb(s)->>'display_preferences_json' AS display_preferences_json,
                to_jsonb(s)->>'team_id' AS team_id,
+               coalesce(to_jsonb(t)->>'restricted_menu_codes', '[]') AS restricted_menu_codes,
                {TICKET_READ} AS can_read,
                EXISTS (SELECT FROM staff_permission sp JOIN permission p USING(permission_id)
                        WHERE sp.staff_user_id=s.staff_user_id AND p.code IN ('ticket.handle','chat.handle'))
@@ -78,6 +79,7 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
                     ELSE dashboard_grant.staff_user_id IS NOT NULL END AS can_read_dashboard
         FROM staff_session ses JOIN staff_user s USING(staff_user_id)
         JOIN company c ON c.company_id=s.company_id
+        LEFT JOIN team t ON t.company_id=s.company_id AND t.team_id=(to_jsonb(s)->>'team_id')::uuid
         LEFT JOIN permission dashboard ON dashboard.code=%s
         LEFT JOIN staff_permission dashboard_grant ON dashboard_grant.permission_id=dashboard.permission_id
             AND dashboard_grant.staff_user_id=s.staff_user_id
@@ -88,6 +90,7 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
     actor = next(iter(fetch_rows(cursor)), None)
     if actor:
         actor["display_preferences_json"] = json.loads(actor["display_preferences_json"] or "{}")
+        actor["restricted_menu_codes"] = json.loads(actor["restricted_menu_codes"])
     return actor
 
 
@@ -158,6 +161,32 @@ def account_options(cursor, company_id):
     return domain, [(str(key), name) for key, name in company_teams(cursor, company_id)]
 
 
+def department_overview(cursor, company_id, *, team_id=None):
+    cursor.execute("""
+        SELECT t.team_id, t.name, count(s.staff_user_id) AS member_count
+        FROM team t
+        LEFT JOIN staff_user s ON s.company_id=t.company_id AND s.team_id=t.team_id
+        WHERE t.company_id=%s AND (%s::uuid IS NULL OR t.team_id=%s)
+        GROUP BY t.team_id, t.name
+        ORDER BY t.name, t.team_id
+    """, (company_id, team_id, team_id))
+    return list(fetch_rows(cursor))
+
+
+def department_restrictions(cursor, company_id, team_id):
+    cursor.execute("""
+        SELECT coalesce(to_jsonb(team)->>'restricted_menu_codes', '[]')
+        FROM team WHERE company_id=%s AND team_id=%s
+    """, (company_id, team_id))
+    return json.loads(cursor.fetchone()[0])
+
+
+def save_department_restrictions(cursor, company_id, team_id, codes):
+    cursor.execute("""
+        UPDATE team SET restricted_menu_codes=%s::jsonb WHERE company_id=%s AND team_id=%s
+    """, (json.dumps(sorted(codes)), company_id, team_id))
+
+
 def company_department(cursor, company_id, team_id, *, lock=False):
     query = "SELECT name FROM team WHERE company_id=%s AND team_id=%s"
     cursor.execute(query + (" FOR UPDATE" if lock else ""), (company_id, team_id))
@@ -182,6 +211,10 @@ def save_department(cursor, company_id, team_id, name):
 
 
 def delete_department(cursor, company_id, team_id):
+    cursor.execute("SELECT 1 FROM staff_user WHERE company_id=%s AND team_id=%s LIMIT 1",
+                   (company_id, team_id))
+    if cursor.fetchone():
+        return False
     # These company-owned records would otherwise be removed by cascading foreign keys.
     for table in ("ticket_category_team_route", "quick_reply", "messenger_destination"):
         cursor.execute("SELECT to_regclass(%s)", (table,))
