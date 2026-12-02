@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import discord_release
 
 REPO = "encore-ai-campus/MLO01-FINAL-3TEAM"
 WORKFLOW = ".github/workflows/develop-local.yml"
@@ -100,6 +101,16 @@ def poll():
         return
     if not verified_merge(sha, token):
         return
+    try:
+        applied = deploy(sha, previous, marker)
+    except Exception:
+        discord_release.record(STATE, sha, "failure")
+        raise
+    if applied:
+        discord_release.record(STATE, sha, "success")
+
+
+def deploy(sha, previous, marker):
     checkout = STATE / "checkout"
     if not checkout.exists():
         subprocess.run(["git", "clone", "--no-checkout", "--single-branch", "--branch", "develop",
@@ -116,11 +127,24 @@ def poll():
     command = [sys.executable]
     if network_mode.is_file():
         command.extend([network_mode, "--release"])
-    subprocess.run([*command, release, previous, sha], cwd=checkout, check=True)
+    try:
+        subprocess.run([*command, release, previous, sha], cwd=checkout, check=True)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 75:  # An active training/drain gate explicitly deferred this release.
+            return False
+        raise
     temp = marker.with_suffix(".tmp")
     temp.write_text(sha + "\n")
     os.replace(temp, marker)
     print(f"Deployed {sha}", flush=True)
+    return True
+
+
+def tick():
+    try:
+        poll()
+    finally:
+        discord_release.flush(STATE, REPO)
 
 
 if __name__ == "__main__":
@@ -137,4 +161,4 @@ if __name__ == "__main__":
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(0)
-        poll()
+        tick()

@@ -1,0 +1,29 @@
+# 필드 이름을 목록에서 빼면 해당 정보는 Discord에 전송되지 않습니다.
+labels:
+  pr: PR
+  title: 제목
+  author: 작성자
+  merger: 병합자
+  branches: 브랜치
+  workflow: 워크플로
+  trigger: 실행 계기
+  branch: 브랜치
+  commit: 커밋
+  attempt: 실행 회차
+  failed_jobs: 실패한 작업
+events:
+  opened:
+    title: PR 생성
+    fields: [pr, title, author, branches]
+  merged:
+    title: PR 병합
+    fields: [pr, title, merger, branches]
+  ci:
+    title: CI
+    fields: [workflow, trigger, pr, branch, commit, attempt, failed_jobs]
+  cd:
+    title: 시연 서버 배포
+    fields: [branch, commit]
+  test:
+    title: Discord 알림 연결 확인
+    fields: []
