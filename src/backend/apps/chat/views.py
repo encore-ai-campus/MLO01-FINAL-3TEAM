@@ -280,17 +280,10 @@ def answer_question(request):
         actor = counselor(request, cursor)
         company_now = actor["company_id"]
         today = timezone.localdate()
-        sources = []
-        if hits and company_now == company:
-            sources = repository.matched_chunks(cursor, company, hits, today, semantic.MODEL, semantic.query_revision())
-        method = "semantic" if sources else "keyword"
-        if sources:
-            items = [{key: value for key, value in row.items() if key not in ("body_text", "source_positions")}
-                     for row in sources]
-            sources = sources[:3]
-        else:
-            items = repository.search(cursor, company_now, question, today)
-            sources = [repository.active_section(cursor, company_now, item["section_id"], today) for item in items[:3]]
+        items, sources, candidate_method = repository.answer_candidates(
+            cursor, company_now, question, today, hits if company_now == company else [],
+            semantic.MODEL, semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+        )
     try:
         result = cited_answer(question, sources)
     except (OSError, HTTPException, ValueError):
@@ -302,6 +295,7 @@ def answer_question(request):
     if any(str(source["section_id"]) not in valid for source in sources):
         result = {"answer": "검색한 규정이 변경되었습니다. 다시 검색해 주세요.", "quotes": []}
     items = [item for item in items if str(item["section_id"]) in valid]
-    response = JsonResponse({**result, "items": items, "method": method})
+    method = "keyword" if candidate_method == "keyword" else "semantic"
+    response = JsonResponse({**result, "items": items, "method": method, "candidate_method": candidate_method})
     response.headers["Cache-Control"] = "private, no-store"
     return response

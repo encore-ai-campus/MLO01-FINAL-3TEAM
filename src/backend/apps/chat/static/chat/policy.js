@@ -89,8 +89,9 @@ if (widget) {
         body: new URLSearchParams({question}),
       });
       if (id !== requestId) return;
+      const methods = {hybrid: '의미와 키워드로 찾은 규정', semantic: '의미 검색으로 찾은 규정', keyword: '키워드로 찾은 규정'};
       status.textContent = data.items.length
-        ? (data.method === 'semantic' ? '의미 검색으로 찾은 규정' : '키워드로 찾은 규정')
+        ? (methods[data.candidate_method || data.method] || methods.keyword)
         : '현재 시행 중인 규정에서 근거를 찾지 못했습니다.';
       if (data.items.length) {
         response.append(element('h3', '답변'), element('p', data.answer));

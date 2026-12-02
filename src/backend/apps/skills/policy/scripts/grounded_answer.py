@@ -9,7 +9,8 @@ INSTRUCTIONS = Path(__file__).resolve().parents[1] / "retrieved_answer.md"
 NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 PRICE_QUESTION = re.compile(r"몇\s*원|(?:가격|금액|요금|비용|단가|배송비|수수료|운임|비율|할인율|부담금).*?(?:얼마|몇\s*퍼센트)")
 PRICE_FACT = re.compile(
-    r"(?:\d[\d,.]*|(?<![가-힣])[일이삼사오육칠팔구십백천만억]+)\s*(?:원|달러|유로|엔|%|퍼센트|KRW|USD)|"
+    # '같다는 이유로' uses the noun 이유. An explicit '이 유로' or '2유로' is an amount.
+    r"(?:\d[\d,.]*|(?<![가-힣])(?!이유로)[일이삼사오육칠팔구십백천만억]+)\s*(?:원|달러|유로|엔|%|퍼센트|KRW|USD)|"
     r"[₩$€¥]\s*\d|무료|무상|면제|전액|실비|착불|선불|정가|구매가|결제액|결제\s*금액|"
     r"별도\s*(?:책정|안내|협의)|부담(?:한다|합니다|입니다)|무(?:수수료|이자)", re.IGNORECASE
 )
@@ -60,6 +61,7 @@ def cited_answer(question, sources):
         return empty
     sentences = []
     quotes = {}
+    price_supported = False
     for claim in claims:
         if not isinstance(claim, dict):
             raise ValueError("invalid_policy_claim")
@@ -72,10 +74,12 @@ def cited_answer(question, sources):
         passages = "\n".join(evidence[i]["text"] for i in ids)
         if not numbers(text).issubset(numbers(passages)):
             return empty
+        if PRICE_FACT.search(text) and PRICE_FACT.search(passages):
+            price_supported = True
         sentences.append(text.strip() + " " + " ".join(f"[{i}]" for i in ids))
         for i in ids:
             quotes[i] = {"id": i, **evidence[i]}
     # A valid line ID alone cannot support an amount when the quoted text only states a deadline.
-    if PRICE_QUESTION.search(question) and not any(PRICE_FACT.search(row["text"]) for row in quotes.values()):
+    if PRICE_QUESTION.search(question) and not price_supported:
         return empty
     return {"answer": "\n".join(sentences), "quotes": list(quotes.values())}

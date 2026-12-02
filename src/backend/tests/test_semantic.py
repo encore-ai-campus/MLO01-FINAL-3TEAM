@@ -13,7 +13,9 @@ from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
 from apps.semantic import chunking, client
 from apps.skills.ollama import instructions
+from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
 from apps.skills.policy.scripts.grounded_answer import INSTRUCTIONS, cited_answer
+from apps.tickets import services as ticket_services
 
 
 def vector(axis):
@@ -148,6 +150,54 @@ class SemanticContractTests(TestCase):
                 "claims": [{"text": "주장", "lines": [99]}]}), self.assertRaises(ValueError):
             cited_answer("질문", [section])
 
+    def test_ticket_middle_is_searched_once_with_the_query_tokenizer(self):
+        with fixture_tokenizer() as tokenizer:
+            self.assertEqual(list(chunking.query_parts("짧은 문의", "ticket")), ["짧은 문의"])
+            for length in (300, 20000):
+                raw = "앞\n…\n" + "가" * length + "중간의 주문번호" + "나" * length + "마지막"
+                opening, middle = chunking.query_parts(raw, "ticket")
+                self.assertTrue(opening.startswith("앞\n…\n") and opening.endswith("마지막"))
+                self.assertNotIn("중간의 주문번호", opening)
+                self.assertIn("중간의 주문번호", middle)
+                self.assertIn(middle, raw)
+                for part in (opening, middle):
+                    self.assertLessEqual(len(tokenizer.encode(part).ids), 448)
+
+    def test_ticket_candidates_keep_highest_cosine_and_survive_partial_failure(self):
+        source = {"body": "원문의 앞과 끝 그리고 중간", "embedding_revision": 1}
+        first = [{"ticket_id": "a", "score": 0.5}, {"ticket_id": "b", "score": 0.3}]
+        second = [{"ticket_id": "b", "score": 0.8}, {"ticket_id": "c", "score": 0.6}]
+        with patch.object(ticket_services, "open_desk") as open_desk, \
+                patch.object(ticket_services, "query_parts", return_value=["앞뒤", "중간"]), \
+                patch.object(client, "encode", return_value=[vector(0)]), \
+                patch.object(client, "search_index") as search:
+            desk = open_desk.return_value.__enter__.return_value
+            desk.actor = {"company_id": "company"}
+            desk.chunk_source.return_value = source
+            desk.chunk_matches.side_effect = [first, second]
+            search.side_effect = [["h1"], ["h2"]]
+            results = ticket_services._chunk_matches("session", "current")
+            self.assertEqual(results, [second[0], second[1], first[0]])
+            self.assertTrue(all(call.kwargs["exclude"] == "current" for call in search.call_args_list))
+
+            desk.chunk_matches.side_effect = [first]
+            search.side_effect = [["h1"], client.Unavailable("timeout")]
+            self.assertEqual(ticket_services._chunk_matches("session", "current"), first)
+            search.side_effect = [["h1"], ["h2"]]
+            desk.chunk_source.side_effect = [source, {**source, "embedding_revision": 2}]
+            self.assertEqual(ticket_services._chunk_matches("session", "current"), [])
+
+    def test_bm25_groups_chunks_and_fusion_keeps_answer_sections_visible(self):
+        chunks = [("b1", "parts", "선반 연결핀 17개"), ("b2", "parts", "선반 연결핀 17개"),
+                  ("c1", "extension", "확장 선반 연결핀"), ("a1", "other", "배송 지연")]
+        self.assertEqual(bm25_chunks("연결핀 17", chunks, 2), ["b1", "c1"])
+        self.assertEqual(bm25_chunks("없는말", chunks, 2), [])
+        rows = {key: {"section_id": key} for key in "abcdefghijklxyz"}
+        dense = [rows[key] for key in "abcdefghijkl"]
+        lexical = [rows[key] for key in "defghijklxyz"]
+        results = hybrid_candidates(dense, lexical)
+        self.assertEqual([r["section_id"] for r in results], list("defabc"))
+
     def test_claims_without_the_requested_price_or_with_invented_numbers_are_withheld(self):
         self.assertIn("claims", instructions(INSTRUCTIONS))
         section = {"section_id": "s", "title": "규정", "version_no": 1, "heading_path": "제2조",
@@ -157,3 +207,19 @@ class SemanticContractTests(TestCase):
             with self.subTest(question=question), patch("apps.skills.policy.scripts.grounded_answer.run_skill",
                     return_value={"claims": [{"text": sentence, "lines": [1]}]}):
                 self.assertEqual(cited_answer(question, [section])["quotes"], [])
+
+    def test_fee_claim_and_its_own_citation_must_both_supply_a_price(self):
+        question = "배송비는 얼마인가요?"
+        section = {"section_id": "s", "title": "배송 규정", "version_no": 1, "heading_path": "제2조",
+                   "source_positions": ["1행"]}
+        for source, claim, valid in (
+                ("상품이 같다는 이유로 주문을 합치지 않는다.", "배송료는 이 유로입니다.", False),
+                ("일반 배송은 2유로다.", "배송 규정을 적용한다.", False),
+                ("일반 배송은 2유로다.", "배송료는 2유로입니다.", True),
+                ("일반 배송은 이 유로다.", "배송료는 이 유로입니다.", True),
+                ("반품 운임은 삼천원이다.", "반품 운임은 삼천원입니다.", True)):
+            with self.subTest(source=source, claim=claim), patch(
+                    "apps.skills.policy.scripts.grounded_answer.run_skill",
+                    return_value={"claims": [{"text": claim, "lines": [1]}]}):
+                result = cited_answer(question, [{**section, "body_text": source}])
+                self.assertEqual(bool(result["quotes"]), valid)

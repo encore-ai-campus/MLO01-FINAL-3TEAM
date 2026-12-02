@@ -723,7 +723,8 @@ class TicketTests(unittest.TestCase):
         self.assertEqual([r["ticket_id"] for r in result["tickets"]], peers[:5])
         from apps.semantic import Unavailable
         with patch("apps.tickets.services.semantic.enabled", return_value=True), \
-                patch("apps.tickets.services.semantic.query_embedding", side_effect=Unavailable("offline")):
+                patch("apps.tickets.services.query_parts", return_value=["문의"]), \
+                patch("apps.tickets.services.semantic.encode", side_effect=Unavailable("offline")):
             self.assertEqual(self.client.get(endpoint).json(), result)
         self.assertEqual(result["tickets"][0]["reply"], "전송된 답변")
         self.assertLess(result["tickets"][4]["score"], 0)
@@ -2356,6 +2357,9 @@ class TicketTests(unittest.TestCase):
         result = ask()
         self.assertEqual(result["method"], "semantic")
         self.assertEqual(result["quotes"][0]["title"], "합성 규정")
+        combined = self.client.post(api, {"question": "중복 승인"}).json()
+        self.assertEqual((combined["method"], combined["candidate_method"]), ("semantic", "hybrid"))
+        self.assertIn(combined["quotes"][0]["section_id"], [row["section_id"] for row in combined["items"]])
 
         # Simulate complete loss of the disposable index. Recover from PostgreSQL without inference.
         index.index_request("DELETE")
