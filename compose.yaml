@@ -140,6 +140,16 @@ services:
       - ./.local/collector/data/form-categories:/data/form-categories
     secrets: [postgres_password]
     depends_on: *initialized
+  ticket-embeddings:
+    build: ./src/workers/embedding
+    restart: unless-stopped
+    init: true
+    environment:
+      DATABASE_URL: postgresql://voc@postgres/voc
+    volumes:
+      - ${VOC_TICKET_MODELS_DIR:-./.local/ticket-models}:/models:ro
+    secrets: [postgres_password]
+    depends_on: *initialized
   ticket-desk:
     build:
       context: ./src
@@ -173,7 +183,9 @@ services:
       VOC_ASSIGNMENT_WORKER_TOKEN:
     secrets: [postgres_password, django_secret_key, discord_token]
     ports: ["127.0.0.1:18082:8000"]
-    depends_on: *initialized
+    depends_on:
+      <<: *initialized
+      ticket-embeddings: {condition: service_started}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3).close()"]
       interval: 15s

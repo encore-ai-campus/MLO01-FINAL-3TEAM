@@ -12,7 +12,9 @@
     {% if item.original_body %}
       <section><h4>고객 문의</h4><p>{{ item.original_body }}</p></section>
     {% endif %}
-    {% if item.recent_body and item.recent_body != item.original_body %}
+    {% if reply %}
+      <section><h4>최근 상담사 답변</h4><p>{{ reply }}</p></section>
+    {% elif item.recent_body and item.recent_body != item.original_body %}
       <section>
         <h4>{% if item.recent_type == 'reply' %}최근 상담사 답변{% else %}최근 고객 문의{% endif %}</h4>
         <p>{{ item.recent_body }}</p>

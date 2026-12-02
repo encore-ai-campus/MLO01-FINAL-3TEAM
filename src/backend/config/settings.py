@@ -20,6 +20,7 @@ SECRET_KEY = secret("DJANGO_SECRET_KEY", "django_secret_key")
 if not SECRET_KEY:
     raise ImproperlyConfigured("Set DJANGO_SECRET_KEY or mount /run/secrets/django_secret_key")
 DEBUG = False
+VOC_TICKET_EMBEDDING_URL = os.getenv("VOC_TICKET_EMBEDDING_URL", "http://ticket-embeddings:8080")
 VOC_POC_RANDOM_ASSIGNMENT = os.getenv("VOC_POC_RANDOM_ASSIGNMENT") == "1"
 VOC_ASSIGNMENT_WORKER_TOKEN = secret("VOC_ASSIGNMENT_WORKER_TOKEN", "voc_assignment_worker_token")
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "")

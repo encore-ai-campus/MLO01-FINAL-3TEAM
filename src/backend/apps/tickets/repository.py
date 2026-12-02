@@ -131,6 +131,53 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
     return result
 
 
+def similar_source(cursor, company_id, ticket_id):
+    cursor.execute("""
+        SELECT t.embedding_model,t.embedding_revision,t.embedding IS NOT NULL AS ready,
+               CASE WHEN left(t.embedding_model,6)='qwen3:' THEN voc.ticket_embedding_text(t.ticket_id) END AS body
+        FROM visible_ticket t WHERE t.company_id=%s AND t.ticket_id=%s
+    """, (company_id, ticket_id))
+    return next(iter(fetch_rows(cursor)), None)
+
+
+def similar_tickets(cursor, company_id, ticket_id, source, query_vector=None):
+    cursor.execute(f"""
+        WITH nearest AS MATERIALIZED (
+            SELECT peer.ticket_id,peer.ticket_number,peer.title,
+                   peer.embedding <=> coalesce(%s::vector,t.embedding) AS distance
+            FROM visible_ticket t JOIN visible_ticket peer
+              ON peer.company_id=t.company_id AND peer.domain_id=t.domain_id
+            WHERE t.company_id=%s AND t.ticket_id=%s AND t.embedding IS NOT NULL
+              AND t.embedding_model=%s AND t.embedding_revision=%s AND peer.embedding_model=t.embedding_model
+              AND peer.embedding IS NOT NULL AND peer.ticket_id<>t.ticket_id
+              AND (peer.created_at,peer.ticket_number)<(t.created_at,t.ticket_number)
+              AND (peer.inquiry_state IS DISTINCT FROM 'linked' OR EXISTS (
+                  SELECT FROM ticket_message msg WHERE msg.ticket_id=peer.ticket_id
+                    AND msg.sender_type='customer' AND msg.message_type='inquiry'))
+            ORDER BY distance,peer.ticket_id LIMIT 5
+        )
+        SELECT n.ticket_id,n.ticket_number,n.title,1-n.distance AS score,answer.body AS reply,
+               cat.name AS category,t.category_status,t.category_review_reason,ch.type AS channel,
+               {PROCESSING_STATUS_SQL} AS status,coalesce(s.occurred_at,s.received_at,t.created_at) AS source_received_at,
+               original.body AS original_body
+        FROM nearest n JOIN ticket t ON t.ticket_id=n.ticket_id
+        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
+        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
+        LEFT JOIN voc.silver_message s ON s.event_id=t.source_event_id AND s.schema_version=4
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body FROM ticket_message m
+            WHERE m.ticket_id=n.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+        ) original ON true LEFT JOIN LATERAL (
+            SELECT left(m.body,300) AS body FROM ticket_message m
+            WHERE m.ticket_id=n.ticket_id AND m.sender_type='staff' AND m.message_type='reply'
+              AND m.delivery_status='sent' AND m.linked_ticket_id IS NULL
+            ORDER BY coalesce(m.sent_at,m.created_at) DESC,m.ticket_message_id DESC LIMIT 1
+        ) answer ON true ORDER BY n.distance,n.ticket_id
+    """, (query_vector, company_id, ticket_id, source["embedding_model"], source["embedding_revision"]))
+    return fetch_rows(cursor)
+
+
 def summary_source(cursor, company_id, ticket_id):
     cursor.execute(f"""
         SELECT {PROCESSING_STATUS_SQL} AS status, ch.type AS channel, COALESCE(
@@ -245,49 +292,4 @@ def original_attachment_sources(cursor, company_id, ticket_id, event_id=None):
           AND (%s::uuid IS NULL OR s.event_id=%s)
         ORDER BY received_at,s.event_id
     """, (company_id, ticket_id, event_id, event_id))
-    return fetch_rows(cursor)
-
-
-def similar_tickets(cursor, company_id, ticket_id):
-    cursor.execute(f"""
-        WITH target AS (
-            SELECT t.title, original.body
-            FROM visible_ticket t
-            LEFT JOIN LATERAL (
-                SELECT m.body FROM ticket_message m
-                WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
-                ORDER BY m.created_at,m.ticket_message_id LIMIT 1
-            ) original ON true
-            WHERE t.company_id=%s AND t.ticket_id=%s
-        ), terms AS (
-            SELECT to_tsquery('simple',string_agg(quote_literal(term),' | ')) AS query
-            FROM target CROSS JOIN LATERAL unnest(
-                tsvector_to_array(to_tsvector('simple', left(title,200) || ' ' || left(coalesce(body,''),1200)))
-            ) AS term
-            WHERE length(term)>1 AND term !~ '^[0-9]+$'
-        )
-        SELECT t.ticket_id,t.ticket_number,t.title,cat.name AS category,t.category_status,
-               t.category_review_reason,ch.type AS channel,{PROCESSING_STATUS_SQL} AS status,
-               coalesce(source.occurred_at,source.received_at,t.created_at) AS source_received_at,
-               original.body AS original_body
-        FROM visible_ticket t
-        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
-        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
-        LEFT JOIN voc.silver_message source ON source.event_id=t.source_event_id AND source.schema_version=4
-        LEFT JOIN LATERAL (
-            SELECT left(m.body,1200) AS body FROM ticket_message m
-            WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
-            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
-        ) original ON true
-        CROSS JOIN terms
-        CROSS JOIN LATERAL (
-            SELECT setweight(to_tsvector('simple',left(t.title,200)),'A')
-                || setweight(to_tsvector('simple',coalesce(original.body,'')),'B') AS document
-        ) candidate
-        WHERE t.company_id=%s AND t.ticket_id<>%s
-          AND (t.inquiry_state IS DISTINCT FROM 'linked' OR original.body IS NOT NULL)
-          AND candidate.document @@ terms.query
-        ORDER BY ts_rank(candidate.document,terms.query,32) DESC, t.created_at DESC, t.ticket_number DESC
-        LIMIT 5
-    """, (company_id, ticket_id, company_id, ticket_id))
     return fetch_rows(cursor)

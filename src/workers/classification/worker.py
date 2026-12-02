@@ -185,6 +185,7 @@ def dispatch(cn, config):
         row = cn.execute("""
             SELECT company_id,event_id,preprocess_version,body_version,analysis_kind,queued_at
             FROM voc.ticket_analysis_outbox WHERE company_id=%s AND published_at IS NULL
+              AND analysis_kind IN ('sentiment','category')
             ORDER BY queued_at,event_id,analysis_kind LIMIT 1 FOR UPDATE SKIP LOCKED
         """, (config.company,)).fetchone()
         if row is None:
