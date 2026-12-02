@@ -5,6 +5,7 @@ if (widget) {
   const form = panel.querySelector('form');
   const input = form.elements.question;
   const status = panel.querySelector('[data-status]');
+  const alternatives = panel.querySelector('[data-alternatives]');
   const results = panel.querySelector('[data-results]');
   const response = panel.querySelector('[data-response]');
   const content = panel.querySelector('.policy-content');
@@ -26,6 +27,30 @@ if (widget) {
     return node;
   }
 
+  function showAnswer(data) {
+    const answer = element('p', data.answer);
+    answer.className = 'policy-answer';
+    response.append(answer);
+    if (!data.quotes.length) return;
+    response.append(element('h3', '관련 조항'));
+    const sections = new Map();
+    for (const quote of data.quotes) {
+      let details = sections.get(quote.section_id);
+      if (!details) {
+        details = document.createElement('details');
+        const headings = quote.heading_path.split(' › ');
+        const article = headings.findLast(heading => /^제\s*\d+\s*조/.test(heading)) || headings.at(-1);
+        const clause = article.replace(/^(제\s*\d+\s*조(?:의\s*\d+)?)\s*[（(](.+)[）)]$/, '$1 〈$2〉');
+        const label = clause === quote.title ? quote.title : quote.title + ' · ' + clause;
+        details.append(element('summary', label), element('small',
+          '등록 버전 v' + quote.version_no + (quote.effective_from ? ' · ' + quote.effective_from + ' 시행' : '')));
+        sections.set(quote.section_id, details);
+        response.append(details);
+      }
+      details.append(element('small', quote.location), element('blockquote', quote.text));
+    }
+  }
+
   async function request(url, options) {
     const res = await fetch(url, options);
     const data = await res.json();
@@ -43,7 +68,7 @@ if (widget) {
                                        body: new URLSearchParams({question})});
       if (id !== requestId) return;
       const source = data.source;
-      results.hidden = true;
+      alternatives.hidden = true;
       response.append(element('h3', '답변'), element('p', data.answer),
         element('h3', '근거'), element('p', source.title + ' · v' + source.version_no + ' · ' + source.effective_from + ' 시행'),
         element('small', source.heading_path + ' · ' + source.source_locator));
@@ -62,7 +87,8 @@ if (widget) {
       back.className = 'desk-button';
       back.addEventListener('click', () => {
         response.replaceChildren();
-        results.hidden = false;
+        alternatives.hidden = false;
+        alternatives.open = true;
         results.querySelector('button')?.focus();
         status.textContent = '답변을 받을 조항을 선택하세요.';
       });
@@ -81,7 +107,8 @@ if (widget) {
     const id = ++requestId;
     status.textContent = '시행 중인 규정을 검색하고 있습니다…';
     results.replaceChildren();
-    results.hidden = false;
+    alternatives.open = false;
+    alternatives.hidden = true;
     response.replaceChildren();
     try {
       const data = await request(widget.dataset.search, {
@@ -89,19 +116,11 @@ if (widget) {
         body: new URLSearchParams({question}),
       });
       if (id !== requestId) return;
-      const methods = {hybrid: '의미와 키워드로 찾은 규정', semantic: '의미 검색으로 찾은 규정', keyword: '키워드로 찾은 규정'};
-      status.textContent = data.items.length
-        ? (methods[data.candidate_method || data.method] || methods.keyword)
-        : '현재 시행 중인 규정에서 근거를 찾지 못했습니다.';
-      if (data.items.length) {
-        response.append(element('h3', '답변'), element('p', data.answer));
-        for (const quote of data.quotes) {
-          const details = element('details', '');
-          details.append(element('summary', '[' + quote.id + '] ' + quote.title + ' · v' + quote.version_no),
-                         element('small', quote.heading_path + ' · ' + quote.location), element('blockquote', quote.text));
-          response.append(details);
-        }
-      }
+      status.textContent = '';
+      showAnswer(data);
+      content.scrollTop = 0;
+      if (!data.unavailable || !data.items.length) return;
+      alternatives.hidden = false;
       for (const item of data.items) {
         const button = element('button', '');
         button.type = 'button';

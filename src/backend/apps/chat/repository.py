@@ -205,14 +205,20 @@ def search(cursor, company, question, today):
     return fetch_rows(cursor)
 
 
-def active_section(cursor, company, section, today):
+def active_sections(cursor, company, sections, today):
     cursor.execute("""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from,
                s.heading_path, s.source_locator, s.body_text, s.source_positions
-        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
-        JOIN knowledge.section s USING(version_id) WHERE d.company_id=%s AND s.section_id=%s
-    """ + ACTIVE, (company, section, today, today))
-    return next(iter(fetch_rows(cursor)), None)
+        FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id, rank)
+        JOIN knowledge.section s ON s.section_id=hit.id
+        JOIN knowledge.document_version v USING(version_id)
+        JOIN knowledge.document d USING(company_id,document_id) WHERE d.company_id=%s
+    """ + ACTIVE + " ORDER BY hit.rank", (sections, company, today, today))
+    return fetch_rows(cursor)
+
+
+def active_section(cursor, company, section, today):
+    return next(iter(active_sections(cursor, company, [section], today)), None)
 
 
 def active_versions(cursor, company, today):
@@ -242,8 +248,7 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit):
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6):
     cursor.execute("""
         SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
-               substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS body_text,
-               s.source_positions[c.start_line:c.end_line] AS source_positions
+               ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
         JOIN voc.embedding_chunk c ON c.chunk_id=hit.id
     """ + ACTIVE_CHUNKS + " ORDER BY hit.rank LIMIT %s", (hits, company, model, revision, today, today, limit))
@@ -252,17 +257,24 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6):
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit):
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit) if hits else []
-    if not dense:
+    spans = {}
+    if dense:
+        lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit)
+        lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit) if lexical_hits else []
+        ranked = hybrid_candidates(dense, lexical) if lexical else dense[:6]
+        for match in dense + lexical:
+            spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
+        items = [{k: v for k, v in row.items() if k != "hit_span"} for row in ranked]
+        method = "hybrid" if lexical else "semantic"
+    else:
         items = search(cursor, company, question, today)
-        sources = [active_section(cursor, company, item["section_id"], today) for item in items[:3]]
-        return items, sources, "keyword"
-
-    lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit)
-    lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit) if lexical_hits else []
-    candidates = hybrid_candidates(dense, lexical) if lexical else dense[:6]
-    items = [{key: value for key, value in row.items() if key not in ("body_text", "source_positions")}
-             for row in candidates]
-    return items, dense[:3], "hybrid" if lexical else "semantic"
+        method = "keyword"
+    # A matching chunk can end before the condition or exception in the same clause.
+    ids = [item["section_id"] for item in items[:6]]
+    sources = active_sections(cursor, company, ids, today) if ids else []
+    for source in sources:
+        source["hit_spans"] = sorted(spans.get(source["section_id"], ()))
+    return items, sources, method
 
 
 def active_ids(cursor, company, ids, today):

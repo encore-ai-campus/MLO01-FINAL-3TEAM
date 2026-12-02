@@ -1038,6 +1038,10 @@ class TicketTests(unittest.TestCase):
         def send(content, start):
             return self.client.post(upload, {"title": "이용권 정책", "category": "환불", "effective_from": start,
                                              "document": SimpleUploadedFile("규정.docx", content)})
+        def automatic():
+            with patch("apps.skills.policy.scripts.grounded_answer.run_skill", return_value={
+                    "claims": [{"text": "구매일부터 7일 이내에 환불을 신청할 수 있습니다.", "lines": [1]}]}):
+                return self.client.post(reverse("policy:answer_question"), {"question": "환불 신청은 언제까지 가능해요?"}).json()
         self.assertEqual(self.client.get(search, {"question": "환불"}).status_code, 403)
         self.assertEqual(send(b"bad", "2024-01-01").status_code, 403)
         self.grant_conduct()
@@ -1057,6 +1061,7 @@ class TicketTests(unittest.TestCase):
                          (draft.url.rstrip("/").split("/")[-1],))
         draft_section = self.cur.fetchone()[0]
         self.assertEqual(self.client.post(reverse("policy:ask", args=[draft_section]), {"question": "환불"}).status_code, 404)
+        self.assertEqual(automatic()["quotes"], [])
         self.client.post(draft.url + "publish/")
         first = self.client.get(search, {"question": "사용한 이용권도 환불돼?"}).json()["items"][0]
         endpoint = reverse("policy:ask", args=[first["section_id"]])
@@ -1069,11 +1074,13 @@ class TicketTests(unittest.TestCase):
         future = send(policy_file("새 규정"), "2099-01-01")
         self.client.post(future.url + "publish/")
         self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"][0]["version_no"], 1)
+        self.assertEqual({q["version_no"] for q in automatic()["quotes"]}, {1})
         current = send(policy_file("당일 개정 규정"), "2024-01-01")
         self.client.post(current.url + "publish/")
         self.assertEqual(self.client.post(endpoint, {"question": "환불"}).status_code, 404)
         active = self.client.get(search, {"question": "환불"}).json()["items"][0]
         self.assertEqual(active["version_no"], 3)
+        self.assertEqual(automatic()["quotes"], [])
         self.login(company=2)
         self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='chat.handle'",
                          (self.employees[1],))
@@ -1081,6 +1088,7 @@ class TicketTests(unittest.TestCase):
                         "staff_permission.permission_id=permission.permission_id AND code='chat.handle' AND staff_user_id=%s",
                         (self.employees[1],))
         self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
+        self.assertEqual(automatic()["items"], [])
         self.assertEqual(self.client.post(reverse("policy:ask", args=[active["section_id"]]),
                                           {"question": "환불"}).status_code, 404)
         model.assert_called_once()

@@ -187,7 +187,7 @@ class SemanticContractTests(TestCase):
             desk.chunk_source.side_effect = [source, {**source, "embedding_revision": 2}]
             self.assertEqual(ticket_services._chunk_matches("session", "current"), [])
 
-    def test_bm25_groups_chunks_and_fusion_keeps_answer_sections_visible(self):
+    def test_bm25_groups_chunks_and_ranks_all_six_by_fusion(self):
         chunks = [("b1", "parts", "선반 연결핀 17개"), ("b2", "parts", "선반 연결핀 17개"),
                   ("c1", "extension", "확장 선반 연결핀"), ("a1", "other", "배송 지연")]
         self.assertEqual(bm25_chunks("연결핀 17", chunks, 2), ["b1", "c1"])
@@ -196,7 +196,105 @@ class SemanticContractTests(TestCase):
         dense = [rows[key] for key in "abcdefghijkl"]
         lexical = [rows[key] for key in "defghijklxyz"]
         results = hybrid_candidates(dense, lexical)
-        self.assertEqual([r["section_id"] for r in results], list("defabc"))
+        self.assertEqual([r["section_id"] for r in results], list("defghi"))
+
+    def test_refund_application_and_ambiguous_period_do_not_use_posting_or_investigation_days(self):
+        source = {"section_id": "card", "title": "환불 운영규정", "version_no": 2, "heading_path": "제4조",
+                  "source_positions": ["문단 1", "문단 2", "문단 3"],
+                  "body_text": "환불 신청 후 2영업일 이내에 카드 명세에 반영됩니다.\n"
+                               "취소가 보이지 않으면 4영업일째에 미반영 조사를 요청한다.\n신청일은 따로 기록한다."}
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill") as generate:
+            missing = cited_answer("고객이 환불 신청은 몇일내 가능하냐고 물어보는데 어떻게해?", [source])
+            self.assertIn("환불 신청 기한을 확인하지 못했습니다", missing["answer"])
+            self.assertEqual(missing["quotes"], [])
+            clarify = cited_answer("환불 기간이 어떻게 되나요?", [source])
+            self.assertEqual(clarify["answer"].count("?"), 1)
+            self.assertEqual(clarify["quotes"], [])
+            generate.assert_not_called()
+
+    def test_informal_refund_deadline_labels_the_card_example_when_only_posting_is_supported(self):
+        source = {"section_id": "card", "title": "카드 결제 규정", "version_no": 2, "heading_path": "제4조",
+                  "source_positions": ["문단 1"], "body_text": "카드 명세에는 통상 2~4영업일 안에 반영됩니다."}
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill",
+                   return_value={"claims": [{"text": "구매일로부터 2~4영업일 안에 카드 명세에 반영됩니다.", "lines": [1]}]}) as generate:
+            result = cited_answer("고객이 환불 몇일내 가능하냐고 물어보는데 어떻게해?", [source])
+            self.assertIn("통상 2~4영업일", result["answer"])
+            self.assertNotIn("구매일", result["answer"])
+            self.assertIn("환불 신청 기한은 검색한 규정에서 확인되지 않습니다.", result["answer"])
+            self.assertEqual([q["section_id"] for q in result["quotes"]], ["card"])
+            self.assertEqual(cited_answer("계좌 환불 몇일내 가능한가요?", [source])["quotes"], [])
+            generate.assert_called_once()
+
+    def test_refund_timing_preserves_conditions_clock_and_units_from_the_current_text(self):
+        source = {"section_id": "s", "title": "결제 규정", "heading_path": "환불", "version_no": 3,
+                  "source_positions": ["4쪽 · 8행", "4쪽 · 9행"]}
+        examples = [
+            ("환불 신청은 언제까지 가능한가요?", "미개봉 상품은 수령 후 14일 이내에\n환불을 신청할 수 있습니다.",
+             "수령 후 14일 이내에 환불을 신청할 수 있습니다.", ["미개봉", "14일"], "4쪽 · 8행 ~ 4쪽 · 9행"),
+            ("카드 취소 후 명세에는 언제 반영돼요?", "대행사의 취소 완료 다음 영업일을 1일째로 센다.\n"
+             "카드 명세의 일반적인 반영 범위는 2~4영업일이다.", "카드 명세에 보통 2~4일 안에 반영됩니다.",
+             ["취소 완료 다음 영업일", "2~4영업일"], "4쪽 · 8행"),
+            ("카드 취소 후 언제 미반영 조사를 요청하나요?", "대행사의 취소 완료 다음 영업일을 1일째로 센다.\n"
+             "4영업일이 지나면 결제 담당에게 미반영 조사를 요청한다.", "취소 접수 후 4영업일에 미반영 조사를 요청합니다.",
+             ["취소 완료 다음 영업일", "4영업일"], "4쪽 · 8행"),
+            ("환불 신청 기한은 언제인가요?", "수령 후 7일 이내에 환불을 신청할 수 있습니다.\n"
+             "대행사의 취소 완료 다음 영업일을 1일째로 센다.", "수령 후 7일 이내에 환불을 신청할 수 있습니다.",
+             ["수령 후 7일"], "4쪽 · 8행"),
+        ]
+        for question, body, rewrite, expected, location in examples:
+            def generate(_, data, schema):
+                return {"claims": [{"text": rewrite, "lines": [r["번호"] for r in data["자료"]]}]}
+            with self.subTest(question=question), patch("apps.skills.policy.scripts.grounded_answer.run_skill", generate):
+                result = cited_answer(question, [{**source, "body_text": body}])
+                for fragment in expected:
+                    self.assertIn(fragment, result["answer"])
+                self.assertNotIn("취소 접수 후", result["answer"])
+                if "수령 후 7일" in expected:
+                    self.assertNotIn("취소 완료", result["answer"])
+                self.assertNotRegex(result["answer"], r"\[\d+\]")
+                self.assertIn(location, [q["location"] for q in result["quotes"]])
+
+    def test_semantic_evidence_uses_matching_long_line_and_skips_cover_metadata(self):
+        header = {"section_id": "cover", "title": "안내문", "heading_path": "안내문", "version_no": 1,
+                  "body_text": "안내문\nCS-01 제2판 2026년 12월 2일 시행", "source_positions": ["문단 1", "문단 2"]}
+        needle = "색상 변경은 고객지원 창구에 요청한다."
+        prefix = "포장 번호 " * 1200
+        section = {**header, "section_id": "rule", "heading_path": "제8조", "body_text": prefix + needle,
+                   "source_positions": ["문단 7"], "hit_spans": [(len(prefix), len(prefix + needle), 1, 1)]}
+        def generate(_, data, schema):
+            self.assertEqual([r["원문"] for r in data["자료"]], [needle])
+            return {"claims": [{"text": "고객지원 창구에 요청해 주세요. [1]", "lines": [1]}]}
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill", generate):
+            result = cited_answer("다른 색으로 바꾸려면?", [header, section])
+        self.assertEqual(result["answer"], "고객지원 창구에 요청해 주세요.")
+        self.assertEqual(result["quotes"][0]["location"], "문단 7")
+
+    def test_card_answer_uses_the_period_and_processing_origin_of_the_cited_edition(self):
+        source = {"section_id": "card", "title": "환불 규정", "heading_path": "카드 명세", "version_no": 3,
+                  "source_positions": ["문단 1"], "body_text": "결제대행사의 취소 완료 다음 영업일을 1일째로 센다. "
+                  "카드 명세의 일반적인 반영 범위는 4~8영업일이다."}
+        claim = "카드 명세는 결제대행사의 취소 완료 다음 영업일부터 4~8영업일 내에 반영됩니다."
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill",
+                   return_value={"claims": [{"text": claim, "lines": [1]}]}):
+            result = cited_answer("카드 환불이 명세에 반영되기까지 며칠인가요?", [source])
+        self.assertEqual(result["answer"], "우리 회사의 카드 환불은 결제대행사의 취소 완료 다음 영업일부터 계산해, "
+                         "보통 4~8영업일 안에 카드 명세에 반영됩니다.")
+
+    def test_card_questions_exclude_bank_deposits_and_delivery_investigations(self):
+        card = {"section_id": "card", "title": "환불 규정", "heading_path": "카드 명세", "version_no": 1,
+                "body_text": "카드 환불은 보통 2~4영업일 안에 명세에 반영됩니다.", "source_positions": ["문단 1"]}
+        bank = {**card, "section_id": "bank", "heading_path": "계좌 환급",
+                "body_text": "계좌 환불은 9영업일 이내에 통장에 입금됩니다."}
+        delivery = {**card, "section_id": "delivery", "title": "배송 운영규정", "heading_path": "조사와 회신",
+                    "body_text": "배송 조사를 요청한 날의 다음 영업일까지 회신한다.\n환불을 원하면 결제팀에 연결한다.",
+                    "source_positions": ["문단 3", "문단 4"]}
+        def generate(_, data, schema):
+            self.assertEqual([r["원문"] for r in data["자료"]], [card["body_text"]])
+            return {"claims": [{"text": card["body_text"], "lines": [1]}]}
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill", generate):
+            result = cited_answer("카드 환불은 며칠 뒤에 반영돼요?", [bank, card])
+            self.assertEqual(result["quotes"][0]["section_id"], "card")
+            self.assertEqual(cited_answer("카드 환불 지연 조사는 언제 요청하나요?", [delivery])["quotes"], [])
 
     def test_claims_without_the_requested_price_or_with_invented_numbers_are_withheld(self):
         self.assertIn("claims", instructions(INSTRUCTIONS))

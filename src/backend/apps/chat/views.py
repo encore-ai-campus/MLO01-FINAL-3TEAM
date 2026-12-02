@@ -287,7 +287,8 @@ def answer_question(request):
     try:
         result = cited_answer(question, sources)
     except (OSError, HTTPException, ValueError):
-        result = {"answer": "답변을 생성하지 못했습니다. 아래 규정 조항을 확인해 주세요.", "quotes": []}
+        result = {"answer": "지금은 답변을 생성하기 어렵습니다. 검색한 조항의 원문을 확인할 수 있습니다.",
+                  "quotes": [], "unavailable": True}
     # A document can be deleted or expire while Qwen is generating its answer.
     with read_snapshot() as cursor:
         company = counselor(request, cursor)["company_id"]
