@@ -248,8 +248,49 @@ def original_attachment_sources(cursor, company_id, ticket_id, event_id=None):
     return fetch_rows(cursor)
 
 
-def similar_tickets(cursor, company_id, ticket_id):
-    cursor.execute(f"""
+def similarity_query(cursor, company_id, ticket_id):
+    cursor.execute("""
+        SELECT t.title, (
+            SELECT m.body FROM ticket_message m
+            WHERE m.ticket_id=t.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry')
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1)
+        FROM visible_ticket t WHERE t.company_id=%s AND t.ticket_id=%s
+    """, (company_id, ticket_id))
+    row = cursor.fetchone()
+    return "\n".join(part for part in row if part) if row else None
+
+
+SIMILAR_ROWS = f"""
+        SELECT t.ticket_id,t.ticket_number,t.title,cat.name AS category,t.category_status,
+               t.category_review_reason,ch.type AS channel,{PROCESSING_STATUS_SQL} AS status,
+               coalesce(source.occurred_at,source.received_at,t.created_at) AS source_received_at,
+               original.body AS original_body
+        FROM visible_ticket t
+        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
+        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
+        LEFT JOIN voc.silver_message source ON source.event_id=t.source_event_id AND source.schema_version=4
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body FROM ticket_message m
+            WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+        ) original ON true
+"""
+
+
+def similar_tickets(cursor, company_id, ticket_id, *, chunks=(), model=None, revision=None):
+    if chunks:
+        cursor.execute(SIMILAR_ROWS + """
+            JOIN voc.embedding_item i ON i.ticket_id=t.ticket_id AND i.encoded_generation=i.generation
+            JOIN voc.embedding_chunk chunk ON chunk.item_id=i.item_id AND chunk.model_name=%s AND chunk.model_revision=%s
+            JOIN unnest(%s::uuid[]) WITH ORDINALITY AS hit(id,rank) ON hit.id=chunk.chunk_id
+            WHERE t.company_id=%s AND t.ticket_id<>%s
+              AND (t.inquiry_state IS DISTINCT FROM 'linked' OR original.body IS NOT NULL)
+            ORDER BY hit.rank LIMIT 5
+        """, (model, revision, chunks, company_id, ticket_id))
+        matches = fetch_rows(cursor)
+        if matches:
+            return matches
+    cursor.execute("""
         WITH target AS (
             SELECT t.title, original.body
             FROM visible_ticket t
@@ -266,19 +307,7 @@ def similar_tickets(cursor, company_id, ticket_id):
             ) AS term
             WHERE length(term)>1 AND term !~ '^[0-9]+$'
         )
-        SELECT t.ticket_id,t.ticket_number,t.title,cat.name AS category,t.category_status,
-               t.category_review_reason,ch.type AS channel,{PROCESSING_STATUS_SQL} AS status,
-               coalesce(source.occurred_at,source.received_at,t.created_at) AS source_received_at,
-               original.body AS original_body
-        FROM visible_ticket t
-        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
-        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
-        LEFT JOIN voc.silver_message source ON source.event_id=t.source_event_id AND source.schema_version=4
-        LEFT JOIN LATERAL (
-            SELECT left(m.body,1200) AS body FROM ticket_message m
-            WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
-            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
-        ) original ON true
+    """ + SIMILAR_ROWS + """
         CROSS JOIN terms
         CROSS JOIN LATERAL (
             SELECT setweight(to_tsvector('simple',left(t.title,200)),'A')

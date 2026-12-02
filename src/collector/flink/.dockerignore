@@ -5,3 +5,4 @@
 !StandardizeJob.java
 !test/
 !test/NormalizeMessageTest.java
+!fetch-jars.sh

@@ -31,6 +31,14 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 - 수집·Flink·모니터링 소스 변경 시 해당 Compose 서비스를 갱신한다. 기존 데이터 볼륨과 자격 증명을 쓴다. 호환되는 버전의 DB 변경은 트랜잭션으로 반영한다. 데이터 삭제나 비호환 마이그레이션은 별도 전환 절차가 필요하다.
 - Django 설정, LAN 로그인 응답, 티켓 DB, 시작 모델·고정 평가셋 조회, 인증된 Argo 목록, 수집기, 실행 중인 Flink 잡, Prometheus, Grafana, Argo CD 동기화 및 학습 서비스 준비 상태를 검사한다. 실패한 배포는 성공 SHA로 기록하지 않는다. 앱과 웹은 직전 설정으로 복구하고 다음 주기에 다시 확인한다.
 
+## 유사 티켓과 규정 검색
+
+배포하면 임베딩 워커와 내부 Qdrant가 시작되고 기존 티켓과 규정 조항이 PostgreSQL 대기열에 등록된다. 모델 담당자가 서빙 주소와 고정 리비전을 확정하면 `web.json` 옆의 `embedding.env`에 설정하고, 같은 체크포인트의 `tokenizer.json`을 `embedding-tokenizer/`에 둔다. 설정을 바꾼 후 해당 폴더에서 아래 명령으로 웹과 워커가 새 값을 읽게 한다. 검색용 Qdrant는 호스트 포트를 게시하지 않는다. 배포 검증에서 웹의 색인 접근과 PostgreSQL 구간 벡터 컬럼을 점검한다. [모델 API 계약·설정·색인 복구](../../contracts/qwen-dense-embeddings.md)
+
+```sh
+docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker
+```
+
 ## 감성 Canary 적용 순서
 
 격리 검증 후 팀 k3s 접근, KLUE v1·v2 이미지, Agent와 내부 Prometheus 수신기를 확인한다.

@@ -33,6 +33,19 @@ MLFLOW_UI_URL = os.getenv("MLFLOW_UI_URL", "")
 MINIO_CONSOLE_URL = os.getenv("MINIO_CONSOLE_URL", "")
 VOC_GRAFANA_URL = os.getenv("VOC_GRAFANA_URL", "")
 VOC_OLLAMA_URL = os.getenv("VOC_OLLAMA_URL", "http://127.0.0.1:11434")
+EMBEDDING_DOCUMENT_URL = os.getenv("VOC_EMBEDDING_DOCUMENT_URL", "")
+EMBEDDING_TICKET_QUERY_URL = os.getenv("VOC_EMBEDDING_TICKET_QUERY_URL", "")
+EMBEDDING_TICKET_QUERY_FORMAT = os.getenv("VOC_EMBEDDING_TICKET_QUERY_FORMAT", "common")
+EMBEDDING_POLICY_QUERY_URL = os.getenv("VOC_EMBEDDING_POLICY_QUERY_URL", "")
+EMBEDDING_REVISION = os.getenv("VOC_EMBEDDING_REVISION", "")
+EMBEDDING_QUERY_REVISION = os.getenv("VOC_EMBEDDING_QUERY_REVISION", "")
+EMBEDDING_INDEX_URL = os.getenv("VOC_EMBEDDING_INDEX_URL", "")
+EMBEDDING_TOKENIZER_FILE = os.getenv("VOC_EMBEDDING_TOKENIZER_FILE", "/config/embedding/tokenizer.json")
+EMBEDDING_QUERY_TOKENIZER_FILE = os.getenv("VOC_EMBEDDING_QUERY_TOKENIZER_FILE", "")
+EMBEDDING_API_TOKEN = secret("VOC_EMBEDDING_API_TOKEN", "embedding_api_token")
+EMBEDDING_DOCUMENT_BATCH = int(os.getenv("VOC_EMBEDDING_DOCUMENT_BATCH", "1"))
+if not 1 <= EMBEDDING_DOCUMENT_BATCH <= 4 or EMBEDDING_TICKET_QUERY_FORMAT not in ("common", "legacy"):
+    raise ImproperlyConfigured("Check VOC_EMBEDDING_DOCUMENT_BATCH (1..4) and TICKET_QUERY_FORMAT (common/legacy).")
 VOC_TRAINING_MODEL_NAME = os.getenv("VOC_TRAINING_MODEL_NAME", "voc-bert")
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
 ROOT_URLCONF = "config.urls"
@@ -51,7 +64,7 @@ DATABASE_ROUTERS = ["apps.platform_operators.router.OperatorDatabaseRouter"]
 
 INSTALLED_APPS = ["django.contrib.staticfiles", "apps.accounts", "apps.tickets", "apps.workspace",
                   "apps.collaboration", "apps.analytics", "apps.preferences", "apps.followup", "apps.assignment",
-                  "apps.chat", "apps.platform_operators"]
+                  "apps.chat", "apps.semantic", "apps.platform_operators"]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",

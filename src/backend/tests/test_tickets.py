@@ -13,7 +13,7 @@ from uuid import uuid4
 import psycopg2
 from argon2 import PasswordHasher
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client
+from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -1939,6 +1939,146 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (other, assigned))
         self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], assigned))
         self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned])).status_code, 409)
+
+    @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for the dense cosine integration")
+    def test_semantic_tickets_policies_and_index_rebuild(self):
+        from apps.semantic import client as index, worker
+        from tests.test_semantic import fixture_encoder
+
+        self.enterContext(patch.object(index, "COLLECTION", "test_" + uuid4().hex))
+        self.enterContext(override_settings(EMBEDDING_INDEX_URL=os.environ["VOC_TEST_INDEX_URL"]))
+        calls = self.enterContext(fixture_encoder())
+        index.prepare_index()
+        self.addCleanup(index.index_request, "DELETE", allow_missing=True)
+        current, related, unrelated = self.tickets[:3]
+        foreign = self.tickets[-1]
+        for ticket_id, new_title in ((current, "두 번 청구"), (related, "중복 승인"), (foreign, "중복 결제")):
+            self.cur.execute("SELECT title FROM ticket WHERE ticket_id=%s", (ticket_id,))
+            self.addCleanup(self.cur.execute, "UPDATE ticket SET title=%s WHERE ticket_id=%s",
+                            (self.cur.fetchone()[0], ticket_id))
+            self.cur.execute("UPDATE ticket SET title=%s WHERE ticket_id=%s", (new_title, ticket_id))
+
+        # Staff text and later customer follow-ups must never become the original inference input.
+        self.cur.execute("SELECT body FROM public.ticket_message WHERE ticket_id=%s AND sender_type='customer' "
+                         "AND message_type='inquiry' ORDER BY created_at,ticket_message_id LIMIT 1", (current,))
+        first_inquiry = self.cur.fetchone()[0]
+        self.cur.execute("""INSERT INTO public.ticket_message(ticket_id,body,sender_type,message_type,created_at)
+                           VALUES (%s,'메모 전용','staff','memo','2000-01-01'),
+                                  (%s,'후속 질문 전용','customer','inquiry','2099-01-01')
+                           RETURNING ticket_message_id""", (current, current))
+        additions = [row[0] for row in self.cur]
+        self.addCleanup(self.cur.execute, "DELETE FROM public.ticket_message WHERE ticket_message_id=ANY(%s::uuid[])", (additions,))
+        self.assertEqual(worker.source_text(current, None)[1:], ("두 번 청구", first_inquiry))
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "테스트 규정"})
+        upload = self.client.post(reverse("policy:documents"), {
+            "title": "합성 규정", "category": "테스트 규정", "effective_from": "2020-01-01",
+            "document": SimpleUploadedFile("규정.docx", policy_file("중복 승인 시 결제 내역을 확인한다.")),
+        })
+        self.assertEqual(upload.status_code, 302, upload.text)
+        preview = self.client.get(upload.url)
+        document = preview.context["item"]["document_id"]
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", (document,))
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", (document,))
+        # Seed existing data as well as subsequent inserts/changes.
+        self.cur.execute((SRC / "collector/embedding_schema.sql").read_text())
+
+        def drain():
+            while worker.encode_next():
+                pass
+            while worker.index_next():
+                pass
+
+        # Encoder and index failures stay in separate durable queues.
+        with patch.object(index, "encode", side_effect=index.Unavailable("http_503")):
+            self.assertTrue(worker.encode_next())
+        self.cur.execute("SELECT count(*) FROM voc.embedding_item WHERE attempts=1 AND last_error='http_503' "
+                         "AND lease_id IS NULL AND available_at>now()")
+        self.assertEqual(self.cur.fetchone()[0], 1)
+        self.cur.execute("UPDATE voc.embedding_item SET available_at=now() WHERE attempts=1")
+        while worker.encode_next():
+            pass
+        with patch.object(index, "index_request", side_effect=index.Unavailable("http_503")):
+            self.assertTrue(worker.index_next())
+        self.cur.execute("SELECT count(*) FROM voc.embedding_index_outbox WHERE attempts=1 AND available_at>now()")
+        self.assertEqual(self.cur.fetchone()[0], 1)
+        self.cur.execute("UPDATE voc.embedding_index_outbox SET available_at=now() WHERE attempts=1")
+        drain()
+        self.assertTrue(any(req["mode"] == "document" for req in calls))
+        result = self.client.get(reverse("tickets:similar", args=[current]))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertLess(result.text.index("similar-preview-" + related), result.text.index("similar-preview-" + unrelated))
+        self.assertNotIn("similar-preview-" + foreign, result.text)
+        self.assertNotIn("similar-preview-" + current, result.text)
+        self.assertEqual(calls[-1]["mode"], "query")
+        api = reverse("policy:answer_question")
+        self.enterContext(patch("apps.skills.policy.scripts.grounded_answer.run_skill",
+                                return_value={"claims": [{"text": "근거 문장을 확인하세요.", "lines": [1]}]}))
+        def ask():
+            result = self.client.post(api, {"question": "두 번"})
+            self.assertEqual(result.status_code, 200, result.text)
+            return result.json()
+
+        self.assertNotIn("합성 규정", [row["title"] for row in ask()["items"]])
+        self.unlock_policy()
+        published = self.client.post(upload.url + "publish/")
+        self.assertEqual((published.status_code, published.url), (302, reverse("policy:documents") + "?published=1"))
+        result = ask()
+        self.assertEqual(result["method"], "semantic")
+        self.assertEqual(result["quotes"][0]["title"], "합성 규정")
+
+        # Simulate complete loss of the disposable index. Recover from PostgreSQL without inference.
+        index.index_request("DELETE")
+        self.assertTrue(index.prepare_index(before_create=worker.queue_rebuild))
+        self.cur.execute("SELECT count(*) FROM voc.embedding_index_outbox WHERE operation='upsert'")
+        self.assertGreater(self.cur.fetchone()[0], 0)
+        with patch.object(index, "encode", side_effect=AssertionError("unexpected model call")):
+            while worker.index_next():
+                pass
+        self.assertIn("similar-preview-" + related, self.client.get(reverse("tickets:similar", args=[current])).text)
+        # Continue querying the previous encoder throughout a rolling re-encode.
+        with override_settings(EMBEDDING_REVISION="next", EMBEDDING_QUERY_REVISION="fixture"):
+            worker.queue_revision()
+            self.assertEqual(ask()["method"], "semantic")
+            drain()
+            self.cur.execute("SELECT DISTINCT model_revision FROM voc.embedding_chunk")
+            self.assertEqual({row[0] for row in self.cur}, {"fixture", "next"})
+            self.assertEqual(ask()["method"], "semantic")
+            self.assertEqual(calls[-1]["revision"], "fixture")
+            with override_settings(EMBEDDING_QUERY_REVISION="next"):
+                self.assertEqual(ask()["method"], "semantic")
+                self.assertEqual(calls[-1]["revision"], "next")
+
+        self.cur.execute("UPDATE ticket SET title='이전 요청' WHERE ticket_id=%s", (related,))
+        original_encode = index.encode
+        def edit_during_inference(mode, texts):
+            self.cur.execute("UPDATE ticket SET title='보통 문의' WHERE ticket_id=%s", (related,))
+            return original_encode(mode, texts)
+
+        with patch.object(index, "encode", side_effect=edit_during_inference):
+            self.assertTrue(worker.encode_next())
+        self.cur.execute("SELECT state,encoded_generation<generation FROM voc.embedding_item WHERE ticket_id=%s", (related,))
+        self.assertEqual(self.cur.fetchone(), ("pending", True))
+        drain()
+        self.cur.execute("SELECT DISTINCT c.model_revision FROM voc.embedding_chunk c "
+                         "JOIN voc.embedding_item i USING(item_id) WHERE i.ticket_id=%s", (related,))
+        self.assertEqual(self.cur.fetchall(), [("fixture",)])
+        self.assertTrue(any("보통 문의" in entry["text"] for req in calls for entry in req["items"]))
+        self.cur.execute("SELECT c.chunk_id::text FROM voc.embedding_chunk c JOIN voc.embedding_item i USING(item_id) "
+                         "JOIN knowledge.section s USING(section_id) JOIN knowledge.document_version v USING(version_id) "
+                         "WHERE v.document_id=%s", (document,))
+        removed = [row[0] for row in self.cur]
+        self.assertTrue(removed)
+        self.cur.execute("DELETE FROM knowledge.document_version WHERE document_id=%s", (document,))
+        while worker.index_next():
+            pass
+        self.assertNotIn("합성 규정", [row["title"] for row in ask()["items"]])
+        self.assertEqual(index.index_request("POST", "/points", {"ids": removed})["result"], [])
 
     def test_similar_tickets_return_same_company_matches_in_preview(self):
         self.login()

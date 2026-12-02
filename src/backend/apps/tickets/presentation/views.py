@@ -177,8 +177,7 @@ def self_assign(request, ticket_id):
 
 @require_GET
 def similar_tickets(request, ticket_id):
-    with services.open_desk(session_token(request)) as desk:
-        matches = desk.similar_tickets(ticket_id)
+    matches = services.find_similar_tickets(session_token(request), ticket_id)
     response = render(request, "tickets/includes/similar_results.html", {"similar_items": matches})
     response.headers["Cache-Control"] = "private, no-store"
     return response

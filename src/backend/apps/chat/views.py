@@ -12,7 +12,9 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor
+from apps.semantic import client as semantic
 from apps.skills.policy.scripts.answer import answer
+from apps.skills.policy.scripts.grounded_answer import cited_answer
 from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
@@ -262,3 +264,44 @@ def ask(request, section):
         # The selected, authorized source is useful even when local inference is unavailable.
         result = {"answer": "요약을 생성하지 못했습니다. 아래 규정 원문을 확인해 주세요.", "quotes": []}
     return JsonResponse({**result, "source": item})
+
+
+@require_POST
+def answer_question(request):
+    with read_snapshot() as cursor:
+        company = counselor(request, cursor)["company_id"]
+        question = validate_form(QuestionForm, request)["question"]
+        versions = repository.active_versions(cursor, company, timezone.localdate()) if semantic.enabled("policy") else []
+    try:
+        hits = semantic.search(question, company, "policy", versions=versions) if versions else []
+    except semantic.Unavailable:
+        hits = []
+    with read_snapshot() as cursor:
+        actor = counselor(request, cursor)
+        company_now = actor["company_id"]
+        today = timezone.localdate()
+        sources = []
+        if hits and company_now == company:
+            sources = repository.matched_chunks(cursor, company, hits, today, semantic.MODEL, semantic.query_revision())
+        method = "semantic" if sources else "keyword"
+        if sources:
+            items = [{key: value for key, value in row.items() if key not in ("body_text", "source_positions")}
+                     for row in sources]
+            sources = sources[:3]
+        else:
+            items = repository.search(cursor, company_now, question, today)
+            sources = [repository.active_section(cursor, company_now, item["section_id"], today) for item in items[:3]]
+    try:
+        result = cited_answer(question, sources)
+    except (OSError, HTTPException, ValueError):
+        result = {"answer": "답변을 생성하지 못했습니다. 아래 규정 조항을 확인해 주세요.", "quotes": []}
+    # A document can be deleted or expire while Qwen is generating its answer.
+    with read_snapshot() as cursor:
+        company = counselor(request, cursor)["company_id"]
+        valid = repository.active_ids(cursor, company, [item["section_id"] for item in items], timezone.localdate())
+    if any(str(source["section_id"]) not in valid for source in sources):
+        result = {"answer": "검색한 규정이 변경되었습니다. 다시 검색해 주세요.", "quotes": []}
+    items = [item for item in items if str(item["section_id"]) in valid]
+    response = JsonResponse({**result, "items": items, "method": method})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
