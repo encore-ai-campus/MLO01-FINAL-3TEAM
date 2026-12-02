@@ -12,7 +12,7 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Producer
 from confluent_kafka.admin import AdminClient, AlterConfigOpType, ConfigEntry, ConfigResource, NewTopic, ResourceType
 
 from .events import (
-    ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD,
+    DISCORD_FORM_THREAD_DELETE, ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD,
     archive_path, atomic_json, event_id, source_body_changed,
 )
 from .spool import CaptureStore
@@ -141,8 +141,16 @@ def store_bronze(cn, topic, event):
             or not isinstance(event["raw"], dict) or not isinstance(event["context"], dict)
             or not isinstance(event["origin"], str) or not isinstance(event["received_at"], str)):
         raise ValueError("invalid envelope")
+    is_deletion = channel == "discord" and event["origin"] == DISCORD_FORM_THREAD_DELETE
     values = (event["event_id"], *fields, event["origin"], event["received_at"],
               Jsonb(resolve_team_form_category(cn, event)), Jsonb(event["raw"]))
+    if is_deletion:
+        saved = cn.execute("""
+            INSERT INTO voc.bronze_message
+              (event_id,source_company_id,source_channel_type,source_connection_id,source_message_id,origin,received_at,context_json,raw_payload_json)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (event_id) DO NOTHING
+            """, values)
+        return bool(saved.rowcount)
     saved = cn.execute("""WITH saved AS (
         INSERT INTO voc.bronze_message
           (event_id,source_company_id,source_channel_type,source_connection_id,source_message_id,origin,received_at,context_json,raw_payload_json)

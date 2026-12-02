@@ -1,5 +1,5 @@
 const composer = document.querySelector(".detail-composer");
-if (composer) {
+if (composer && !composer.hasAttribute("data-compose-locked")) {
   const modeToggle = composer.querySelector("#detail-mode-toggle");
   const modeOptions = composer.querySelector("#detail-mode-options");
   const modeButtons = [...composer.querySelectorAll("[data-compose-mode]")];

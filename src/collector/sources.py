@@ -53,8 +53,10 @@ def save_discord_history(store, scope, checkpoint, page, thread, channel_name=No
 async def run_discord():
     channel_id = int(DISCORD_CHANNEL)
     token = Path("/run/secrets/discord_token").read_text().strip()
+    form_only = str(channel_id) == TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_INTAKE") == "1"
     intents = discord.Intents.none()
     intents.guilds = intents.guild_messages = intents.message_content = True
+    intents.moderation = form_only
     client = discord.Client(intents=intents, enable_debug_events=True, max_messages=None)
     fail = asyncio.get_running_loop().create_future()
     store = CaptureStore(ROOT)
@@ -63,7 +65,6 @@ async def run_discord():
     history_task = None
     form_task = None
     forms = None
-    form_only = str(channel_id) == TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_INTAKE") == "1"
 
     async def run_forms():
         while True:
@@ -73,6 +74,7 @@ async def run_discord():
             except discord.HTTPException as exc:
                 print(f"Discord form registration retry: HTTP {exc.status}", flush=True)
                 await asyncio.sleep(30)
+        await forms.recover_deletions()
         await forms.recover()
 
     async def history():
@@ -127,6 +129,8 @@ async def run_discord():
                                          command_name="문의하기" if native_team else "문의접수")
                     form_task = asyncio.create_task(run_forms())
                     form_task.add_done_callback(history_done)
+            elif forms and forms.guild_id:
+                await forms.recover_deletions()
         except Exception as exc:
             if not fail.done():
                 fail.set_exception(exc)
@@ -149,6 +153,8 @@ async def run_discord():
                     event = discord_event(msg, raw, "discord_gateway", scope, thread, getattr(channel, "name", None))
                     if event and await asyncio.to_thread(store.stage, event):
                         print(f"수집 discord event={event['event_id']} discord_gateway", flush=True)
+            elif forms and raw.get("op") == 0 and raw.get("t") == "GUILD_AUDIT_LOG_ENTRY_CREATE":
+                await forms.capture_deletion(raw["d"])
         except Exception as exc:
             if not fail.done():
                 fail.set_exception(exc)

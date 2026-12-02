@@ -135,6 +135,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS review_event_version_reason ON voc.review_even
     (event_id, schema_version, reason) WHERE event_id IS NOT NULL;
 DROP INDEX IF EXISTS voc.review_event_reason;
 
--- Queue every Bronze row, including old review-only events. Restarts preserve publish state and approvals.
+-- Queue captured messages, including old review-only events. Deletion notices are not messages.
 INSERT INTO voc.standardize_outbox (event_id, target_schema_version)
-    SELECT event_id, 4 FROM voc.bronze_message ON CONFLICT (event_id, target_schema_version) DO NOTHING;
+    SELECT event_id, 4 FROM voc.bronze_message WHERE origin <> 'discord_form_thread_delete'
+    ON CONFLICT (event_id, target_schema_version) DO NOTHING;

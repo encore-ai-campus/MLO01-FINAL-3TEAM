@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=22">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=24">{% endblock %}
 {% block content %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title">
   <div class="ticket-detail-body">
@@ -65,6 +65,9 @@
               </div>
             </li>
           {% empty %}<li class="detail-caption">등록된 메시지가 없습니다.</li>{% endfor %}
+          {% if customer_deleted_discord_thread %}
+            <li class="detail-thread-notice detail-caption">고객이 삭제한 문의입니다.</li>
+          {% endif %}
         </ol>
       </section>
       {% if ticket.inquiry_state == 'linked' %}
@@ -152,5 +155,5 @@
   </div>
 </section>
 <script src="{% static 'tickets/detail-actions.js' %}?v=17" defer></script>
-<script src="{% static 'tickets/detail-composer.js' %}?v=2" defer></script>
+<script src="{% static 'tickets/detail-composer.js' %}?v=3" defer></script>
 {% endblock %}

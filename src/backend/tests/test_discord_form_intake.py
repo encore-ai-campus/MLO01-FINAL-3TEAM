@@ -47,3 +47,11 @@ class DiscordFormIntakeTests(SimpleTestCase):
             with self.subTest(overrides=overrides):
                 self.assertEqual(self.submit(self.body(**overrides)).status_code, 422)
         self.queue.assert_not_called()
+
+    def test_signed_deletion_has_a_separate_payload(self):
+        notice = {"event": "thread_delete", "guild": intake.GUILD_ID, "parent": intake.CHANNEL_ID,
+                  "thread": "100", "root": "200", "actor": "300"}
+        self.assertEqual(self.submit(json.dumps(notice | {"actor": None}).encode()).status_code, 422)
+        self.queue.assert_not_called()
+        self.assertEqual(self.submit(json.dumps(notice).encode()).status_code, 202)
+        self.queue.assert_called_once_with(notice)

@@ -15,7 +15,7 @@ from apps.skills.handover.scripts.summarize import summarize as summarize_handov
 from config.database import read_snapshot
 from config.http import DeskError
 
-from . import action_repository, gmail_reply, original_attachments, recontact, repository, summary
+from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, summary
 
 
 def add_memo(token, ticket_id, body):
@@ -29,6 +29,7 @@ def add_memo(token, ticket_id, body):
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
         if ticket["inquiry_state"] == "linked" or ticket["status"] == "문의 종료":
             raise DeskError(409, "TICKET_CLOSED", "종료되었거나 기존 티켓에 연결된 문의입니다.")
+        actions.require_writable_conversation(cursor, actor, ticket)
         memo = repository.add_memo(cursor, actor["company_id"], actor["staff_user_id"], ticket_id, body)
         if memo is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
