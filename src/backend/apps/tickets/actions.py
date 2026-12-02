@@ -19,12 +19,12 @@ def require_conduct(actor, cursor):
     require_work_permission(cursor, actor, TICKET_HANDLE)
 
 
-def can_act_on_ticket(actor, ticket):
-    return actor.get("is_super_admin") or ticket["assignee_id"] == actor["staff_user_id"]
+def can_act_on_ticket(actor, ticket, *, allow_super_admin=True):
+    return ticket["assignee_id"] == actor["staff_user_id"] or (allow_super_admin and actor.get("is_super_admin"))
 
 
-def require_assignee(actor, ticket):
-    if not can_act_on_ticket(actor, ticket):
+def require_assignee(actor, ticket, *, allow_super_admin=True):
+    if not can_act_on_ticket(actor, ticket, allow_super_admin=allow_super_admin):
         raise DeskError(403, "TICKET_ASSIGNEE_REQUIRED", "현재 담당 상담사만 이 작업을 할 수 있습니다.")
 
 
@@ -72,11 +72,12 @@ def assign(token, ticket_id, recipient=None):
             require_assignee(actor, ticket)
         if repo.has_unsettled_reply(cursor, ticket_id):
             raise DeskError(409, "DELIVERY_UNCERTAIN", "답변 발송 결과를 확인한 뒤 담당자를 변경해 주세요.")
+        super_admin_self_assignment = actor.get("is_super_admin", False) and recipient == actor["staff_user_id"]
         cursor.execute(f"""
             SELECT s.team_id FROM staff_user s
-            WHERE s.staff_user_id=%s AND s.company_id=%s AND {repo.CONDUCT}
+            WHERE s.staff_user_id=%s AND s.company_id=%s AND (%s OR {repo.CONDUCT})
             FOR KEY SHARE OF s
-        """, (recipient, actor["company_id"]))
+        """, (recipient, actor["company_id"], super_admin_self_assignment))
         candidate = cursor.fetchone()
         if candidate is None:
             raise DeskError(422, "INVALID_RECIPIENT", "상담 권한이 있는 담당자를 선택해 주세요.")
@@ -221,7 +222,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                   reuse_retry_files=True, expected_source=None, expected_recipient=None, require_preview=False):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         if message_type == "reply":
-            require_assignee(actor, ticket)
+            require_assignee(actor, ticket, allow_super_admin=False)
             if ticket["inquiry_state"] in ("classifying", "review"):
                 raise DeskError(409, "INQUIRY_DECISION_REQUIRED", "연결 여부를 결정한 뒤 답변을 보내 주세요.")
         cursor.execute(f"SELECT {repo.MESSAGE_FIELDS} FROM ticket_message WHERE ticket_id=%s AND request_key=%s",

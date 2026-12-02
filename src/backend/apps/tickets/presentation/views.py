@@ -80,11 +80,12 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         staff = desk.actor["staff_user_id"]
         ticket = result["ticket"]
         can_act = actions.can_act_on_ticket(desk.actor, ticket)
+        is_assignee = actions.can_act_on_ticket(desk.actor, ticket, allow_super_admin=False)
         last_reply = next((row for row in reversed(result["messages"])
                            if row["message_type"] == "reply" and row["staff_user_id"] == staff), None)
         uncertain = any(row["delivery_status"] in ("sending", "unknown") for row in result["messages"])
         retry_message = last_reply if last_reply and last_reply["delivery_status"] == "failed" and not uncertain else None
-        reply_available = (result["can_conduct"] and can_act and ticket["status"] != "해결"
+        reply_available = (result["can_conduct"] and is_assignee and ticket["status"] != "해결"
                           and not uncertain and not result["inquiry_pending"])
         gmail_route = {}
         if reply_available and ticket["channel"] == "gmail" and ticket["csv_import_kind"] != "migration":
@@ -107,8 +108,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
-        "can_self_assign": (result["can_conduct"] and not desk.actor["is_super_admin"]
-                            and result["ticket"]["assignee_id"] is None and not uncertain),
+        "can_self_assign": result["can_conduct"] and ticket["assignee_id"] is None and not uncertain,
         "reply_available": reply_available and not gmail_route.get("error"), "gmail_route": gmail_route,
         "show_duplicate_candidates": bool(ticket["csv_import_kind"]) or ticket["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
