@@ -31,7 +31,8 @@ class ReleaseLanTest(TestCase):
         with TemporaryDirectory() as folder:
             dest = Path(folder)
             reads = [json.dumps(profile), "previous.yaml", "image-id", json.dumps(profile)]
-            with patch.object(release, "read", side_effect=reads), \
+            with patch.object(release, "pipeline_container_values", return_value={}), \
+                    patch.object(release, "read", side_effect=reads), \
                     patch.object(release, "run"), patch.object(release, "compose") as compose:
                 with ExitStack() as undo:
                     release.pipeline("a" * 40, lambda *paths: "src/infra/local-release/lan.py" in paths, dest, undo)

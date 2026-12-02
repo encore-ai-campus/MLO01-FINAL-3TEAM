@@ -65,6 +65,45 @@ VALUES (:'company_id'::uuid,lower(:'email'),:'staff_name',:'password_hash');
 
 `src/workers/classification/`은 Silver에서 파생된 분류 작업을 처리하고, `src/ml/serving/`은 실제 모델 추론 API를 제공한다. 고정 응답 모델은 카나리 시연의 fixture에서 실행한다. [VoC 데이터 계약](src/contracts/README.md) · [Mac에서 Kubernetes 카나리 시연하기](src/infra/canary-demo/README.md)
 
+### 유사 티켓 조회
+
+기본 Compose에서는 `docker compose up -d --build ticket-desk db-worker`로 티켓 데스크, 임베딩 워커와 스키마를 준비한다. **워커가 실행되는 서버**의 `.local/ticket-models/active/`에 운영할 **KURE-v1** 또는 **Qwen3-Embedding-0.6B**의 완전한 SentenceTransformer 체크포인트를 둔다. 이 폴더 바로 아래에 `config.json`, `modules.json`, 토크나이저, 풀링 설정과 safetensors 가중치가 있어야 한다. 다른 저장 위치는 `VOC_TICKET_MODELS_DIR`로 상위 폴더를 지정한다. 자동 릴리스 환경의 기본 위치는 서버의 운영 디렉터리 아래 `.local/ticket-models/active/`다.
+
+실행 중인 워커가 운영 폴더를 확인하고 새 문의를 우선 처리한 뒤 기존 티켓의 누락된 벡터도 채운다. 모델 변경 시에는 같은 상위 폴더에 완전한 체크포인트를 준비한 뒤 `active` 경로를 교체한다. 심볼릭 링크를 사용한다면 대상 파일도 컨테이너에 연결한 모델 폴더 안에서 읽을 수 있어야 한다. 서비스가 가중치와 설정을 식별해 같은 버전의 벡터끼리만 비교한다. 회사·도메인과 열람 권한 범위 안에서 현재 티켓보다 먼저 접수된 티켓을 코사인 유사도순으로 최대 5건 표시한다. 점수 하한은 없으며 검색 결과는 기존 상세의 **유사 티켓**을 펼쳐 확인한다. 조회 API는 `GET /api/tickets/{ticket_id}/similar`다.
+
+Qdrant 청크 검색을 활성화하면 같은 유사 티켓 API와 상세 화면에서 해당 결과를 먼저 사용한다. 청크 검색에서 후보를 찾지 못하면 기존 티켓 벡터를 조회한다. 벡터 준비 중에 상세 화면을 열면 키워드가 일치하는 이전 티켓을 미리 볼 수 있다. [청크 검색 설정](src/contracts/qwen-dense-embeddings.md)
+
+#### 상담사 질문·티켓·규정 임베딩
+
+같은 Compose 네트워크의 웹과 적재 워커는 `http://ticket-embeddings:8080`에 JSON으로 POST한다. 워커 프로세스 하나가 같은 체크포인트를 한 번 로딩해 모든 요청에 사용한다.
+
+| 작업 | 경로 또는 접수 방식 | 우선순위 | Qwen 입력 |
+|---|---|---:|---|
+| 상담사가 유사 티켓을 검색 | `/query` | 1 | 같은 문제와 조치가 필요한 티켓을 찾는 지시문 + 질문 |
+| 상담사가 사내 규정을 검색 | `/v1/query/policy` | 1 | 답변의 근거가 되는 규정 조항을 찾는 v1 지시문 + 질문 |
+| 신규·수정 티켓을 자동 벡터화 | DB 적재 워커 또는 `/v1/documents`에서 `document_type: "ticket"` | 2 | 접두어 없는 티켓 원문 |
+| 사내 규정 조각을 벡터화 | `/v1/documents`에서 `document_type: "policy"` | 3 | 접두어 없는 조항 원문 |
+
+시작한 추론은 끝까지 실행한다. 티켓 한 건 또는 문서 한 조각이 끝날 때마다 대기 중인 최상위 우선순위를 선택하며, 같은 순위는 접수 순서대로 처리한다. 여러 조각을 한 요청에 보내도 조각 사이에 질문을 처리한다. DB 적재 워커는 새 티켓이 커밋되면 알림을 받아 같은 대기열에 등록한다. 클라이언트의 6초 제한에는 실행 중인 조각과 앞선 질문을 기다리는 시간도 포함된다.
+
+질문은 한 요청당 1건, 문서는 1~4건을 받는다. 아래 예시의 `revision`에는 `docker compose logs ticket-embeddings`에서 `Active embedding revision`으로 기록된 키 전체를 넣는다. 세 경로 모두 `model`, `revision`, `items[{id, vector}]`를 반환한다. 각 벡터는 1,024차원이며 L2 정규화된다. 입력 상한은 지시문·특수 토큰을 포함해 512토큰이다. 규정 질문의 전처리는 `/v1/query/policy` 경로에 고정하고 기존 티켓·문서 벡터의 리비전을 유지한다.
+
+```json
+{"model":"Qwen/Qwen3-Embedding-0.6B","revision":"<활성 모델 키>","mode":"query","items":[{"id":"q1","text":"미사용 이용권의 환불 기한은 며칠인가요?"}]}
+```
+
+```json
+{"model":"Qwen/Qwen3-Embedding-0.6B","revision":"<활성 모델 키>","mode":"document","document_type":"ticket","items":[{"id":"T-42","text":"카드 대금이 두 번 청구됐습니다."}]}
+```
+
+```json
+{"model":"Qwen/Qwen3-Embedding-0.6B","revision":"<활성 모델 키>","mode":"document","document_type":"policy","items":[{"id":"제2조","text":"미사용 이용권은 결제일로부터 7일 이내에 환불을 신청할 수 있다."}]}
+```
+
+문서 요청은 최상위 `document_type`이 필수이며 값은 `ticket` 또는 `policy`다. 이 값은 한 배치의 모든 항목에 적용되므로 두 종류를 보낼 때는 각각 요청한다. 문서 유형을 누락하거나 다른 값을 보내거나 질문 요청에 이 필드를 넣으면 HTTP 400을 반환한다.
+
+기존 티켓 데스크의 단건 형식 `{"model":"<활성 모델 키>","text":"질문 원문"}`도 사용할 수 있다. 이 형식은 벡터 배열 하나를 반환한다. 입력·배치 오류는 HTTP 400, 활성 모델 또는 리비전 불일치는 409, 추론 실행 오류는 503으로 응답한다.
+
 업무 앱의 `presentation/`에서 요청과 폼을 검증하고, `services.py`에서 권한과 업무 규칙을, `repository.py`에서 데이터 조회를 담당한다. 앱별 `templates/`와 `static/`이 페이지와 브라우저 상호작용을 제공한다. 스키마는 기존 Compose 초기화 서비스가 관리한다.
 
 티켓 목록·상세는 PostgreSQL에서 조회한다. 업무 홈·수신함·분석 화면의 예시 데이터는 화면에 시연용으로 표시한다. [화면 설계](docs/화면설계.md)

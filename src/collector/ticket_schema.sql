@@ -90,6 +90,11 @@ ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_review_reason text
     CHECK (category_review_reason IN ('classification_abstained','no_team_mapping'));
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_applied_body_version integer;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_applied_preprocess_version integer;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS embedding_model text;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS embedding_revision bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS ticket_embedding_missing ON public.ticket(created_at DESC,ticket_id)
+    WHERE embedding_model IS NULL OR embedding IS NULL;
+CREATE INDEX IF NOT EXISTS ticket_embedding_model ON public.ticket(embedding_model);
 CREATE TABLE IF NOT EXISTS public.ticket_category_team_route (
     company_id uuid NOT NULL REFERENCES public.company ON DELETE CASCADE,
     domain_id uuid NOT NULL,
@@ -259,7 +264,7 @@ CREATE TABLE IF NOT EXISTS voc.ticket_projection_issue (
     event_id uuid PRIMARY KEY REFERENCES voc.bronze_message, reason text NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
--- Materialize the exact model input and its two pending jobs in the same transaction as the ticket.
+-- Materialize the input and enqueue the enabled analysis jobs with the ticket.
 CREATE TABLE IF NOT EXISTS voc.model_text_history (
     company_id uuid NOT NULL REFERENCES public.company, event_id uuid NOT NULL REFERENCES voc.bronze_message,
     preprocess_version integer NOT NULL, body_version integer NOT NULL, silver_schema_version integer NOT NULL,
@@ -268,11 +273,81 @@ CREATE TABLE IF NOT EXISTS voc.model_text_history (
 );
 CREATE TABLE IF NOT EXISTS voc.ticket_analysis_outbox (
     company_id uuid NOT NULL, event_id uuid NOT NULL, preprocess_version integer NOT NULL, body_version integer NOT NULL,
-    analysis_kind text NOT NULL CHECK(analysis_kind IN ('sentiment','category')),
+    analysis_kind text NOT NULL,
     queued_at timestamptz NOT NULL DEFAULT now(), published_at timestamptz,
     PRIMARY KEY(company_id,event_id,preprocess_version,body_version,analysis_kind),
     FOREIGN KEY(company_id,event_id,preprocess_version,body_version) REFERENCES voc.model_text_history
 );
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='voc.ticket_analysis_outbox'::regclass
+                   AND conname='ticket_analysis_kind_with_embedding') THEN
+        ALTER TABLE voc.ticket_analysis_outbox DROP CONSTRAINT IF EXISTS ticket_analysis_outbox_analysis_kind_check,
+            ADD CONSTRAINT ticket_analysis_kind_with_embedding CHECK(analysis_kind IN ('sentiment','category','embedding'));
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS ticket_embedding_pending ON voc.ticket_analysis_outbox(queued_at,event_id)
+    WHERE analysis_kind='embedding' AND published_at IS NULL;
+
+-- Wake the indexer at commit. The outbox and ticket revision remain the durable work records.
+CREATE OR REPLACE FUNCTION voc.notify_ticket_embedding_pending() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('voc_ticket_embedding_pending','');
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER wake_new_ticket_embedding AFTER INSERT ON voc.ticket_analysis_outbox
+    FOR EACH ROW WHEN (NEW.analysis_kind='embedding' AND NEW.published_at IS NULL)
+    EXECUTE FUNCTION voc.notify_ticket_embedding_pending();
+CREATE OR REPLACE TRIGGER wake_updated_ticket_embedding AFTER UPDATE ON public.ticket
+    FOR EACH ROW WHEN (OLD.embedding_revision IS DISTINCT FROM NEW.embedding_revision)
+    EXECUTE FUNCTION voc.notify_ticket_embedding_pending();
+
+CREATE OR REPLACE FUNCTION voc.ticket_embedding_text(target uuid) RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT left(concat_ws(E'\n', t.title, (
+        SELECT string_agg(CASE WHEN h.body_version > coalesce(m.body_version,0) OR
+                                (h.body_version=m.body_version AND h.preprocess_version>1) THEN h.model_text
+                          ELSE m.body END, E'\n' ORDER BY m.created_at,m.ticket_message_id)
+        FROM public.ticket_message m LEFT JOIN LATERAL (
+            SELECT model_text,body_version,preprocess_version FROM voc.model_text_history
+            WHERE company_id=t.company_id AND event_id=m.source_event_id
+            ORDER BY body_version DESC,preprocess_version DESC LIMIT 1
+        ) h ON true
+        WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+    )),16000) FROM public.ticket t WHERE t.ticket_id=target
+$$;
+
+CREATE OR REPLACE FUNCTION voc.invalidate_ticket_title_embedding() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.embedding := NULL;
+    NEW.embedding_model := NULL;
+    NEW.embedding_revision := OLD.embedding_revision + 1;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER invalidate_ticket_title_embedding BEFORE UPDATE OF title ON public.ticket
+    FOR EACH ROW WHEN (OLD.title IS DISTINCT FROM NEW.title) EXECUTE FUNCTION voc.invalidate_ticket_title_embedding();
+
+CREATE OR REPLACE FUNCTION voc.invalidate_ticket_message_embedding() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE prior uuid; current_ticket uuid;
+BEGIN
+    IF TG_OP <> 'INSERT' AND OLD.sender_type='customer' AND OLD.message_type='inquiry' THEN prior := OLD.ticket_id; END IF;
+    IF TG_OP <> 'DELETE' AND NEW.sender_type='customer' AND NEW.message_type='inquiry' THEN current_ticket := NEW.ticket_id; END IF;
+    UPDATE public.ticket SET embedding=NULL,embedding_model=NULL,embedding_revision=embedding_revision+1
+    WHERE ticket_id IN (prior,current_ticket);
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER invalidate_ticket_message_embedding
+    AFTER INSERT OR DELETE OR UPDATE OF body,body_version,ticket_id,sender_type,message_type,source_event_id,created_at
+    ON public.ticket_message FOR EACH ROW EXECUTE FUNCTION voc.invalidate_ticket_message_embedding();
+
+CREATE OR REPLACE FUNCTION voc.invalidate_ticket_history_embedding() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE public.ticket t SET embedding=NULL,embedding_model=NULL,embedding_revision=embedding_revision+1
+    FROM public.ticket_message m WHERE t.company_id=NEW.company_id AND m.ticket_id=t.ticket_id
+        AND m.source_event_id=NEW.event_id AND m.sender_type='customer' AND m.message_type='inquiry';
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER invalidate_ticket_history_embedding AFTER INSERT ON voc.model_text_history
+    FOR EACH ROW EXECUTE FUNCTION voc.invalidate_ticket_history_embedding();
 
 CREATE OR REPLACE FUNCTION voc.ticket_display_title(subject text, body text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
@@ -375,6 +450,10 @@ BEGIN
                     UPDATE public.ticket_message SET body=s.body_text,body_version=s.body_version
                     WHERE source_event_id=source_id AND body_version<s.body_version;
                 END IF;
+                INSERT INTO voc.model_text_history(company_id,event_id,preprocess_version,body_version,silver_schema_version,model_text)
+                VALUES(destination.company_id,source_id,1,s.body_version,s.schema_version,s.body_text) ON CONFLICT DO NOTHING;
+                INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)
+                VALUES(destination.company_id,source_id,1,s.body_version,'embedding') ON CONFLICT DO NOTHING;
                 DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
                 RETURN;
             END IF;
@@ -424,8 +503,8 @@ BEGIN
     VALUES(owner_id,source_id,1,s.body_version,s.schema_version,s.body_text) ON CONFLICT DO NOTHING;
     INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)
     SELECT owner_id,source_id,1,s.body_version,kind
-    FROM (VALUES ('sentiment'),('category')) AS analyses(kind)
-    WHERE kind='sentiment' OR NOT EXISTS (
+    FROM (VALUES ('sentiment'),('category'),('embedding')) AS analyses(kind)
+    WHERE kind<>'category' OR NOT EXISTS (
         SELECT FROM public.ticket WHERE ticket_id=projected_ticket_id AND is_category_manual
           AND s.source_channel_type='discord' AND intake_room <> s.source_channel_id
     )

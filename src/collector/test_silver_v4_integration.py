@@ -172,7 +172,7 @@ def check_automatic_intake(cn, submit, outputs, wait_worker_offsets):
           (SELECT count(*) FROM public.visible_ticket WHERE company_id=%s AND source_event_id=ANY(%s::uuid[])) AS tickets,
           (SELECT count(*) FROM voc.ticket_analysis_outbox WHERE company_id=%s AND event_id=ANY(%s::uuid[])) AS jobs""",
                         (company, ids, company, ids)).fetchone()
-    assert counts == {"tickets": 2, "jobs": 4}, counts
+    assert counts == {"tickets": 2, "jobs": 6}, counts
     print("PASS: ordinary Discord and labeled Gmail inputs -> Flink -> two visible tickets and four jobs.", flush=True)
 
 

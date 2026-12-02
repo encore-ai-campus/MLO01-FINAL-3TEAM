@@ -24,12 +24,18 @@ class SemanticReleaseTests(TestCase):
                 with patch.object(release, "LIVE", root):
                     for tag in ("first", "second"):
                         release.configure_training_services(profile, tag, root)
+                        release.configure_ticket_embeddings(profile, "model-" + tag)
                         release.configure_semantic_services(profile, tag)
                 web = profile["services"]["web"]
                 worker = profile["services"]["embedding-worker"]
                 policy_worker = profile["services"]["embedding-policy-worker"]
                 scheduler = profile["services"]["retraining-scheduler"]
                 index = profile["services"]["semantic-index"]
+                model = profile["services"]["ticket-embeddings"]
+                self.assertEqual(model["image"], "model-second")
+                self.assertEqual(set(model["networks"]), {"desk"})
+                self.assertEqual(model["secrets"], [{"source": "postgres_password"}])
+                self.assertNotIn("env_file", model)
                 self.assertEqual(web["env_file"], [training, config])
                 self.assertEqual(worker["env_file"], [config])
                 self.assertEqual(worker["volumes"], web["volumes"])
@@ -80,7 +86,7 @@ class SemanticReleaseTests(TestCase):
                 mocks.enter_context(patch.object(release, "verify", side_effect=None if success else RuntimeError("test")))
                 if success:
                     release.main("old", "new")
-                    for service in ("embedding-worker", "embedding-policy-worker"):
+                    for service in ("ticket-embeddings", "semantic-index", "embedding-worker", "embedding-policy-worker"):
                         self.assertIn(service, json.loads(profile.read_bytes())["services"])
                         self.assertIn(service, compose.call_args.args)
                     self.assertEqual(json.loads(profile.read_bytes()), json.loads(recovery.read_bytes()))

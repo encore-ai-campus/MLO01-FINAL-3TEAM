@@ -21,6 +21,7 @@ urlpatterns = [
     path("api/tickets", views.ticket_list, {"as_json": True}, name="list-api"),
     path("api/tickets/<uuid:ticket_id>/memos", views.add_memo, name="add-memo"),
     path("api/tickets/<uuid:ticket_id>/summary", views.ticket_summary, name="summary"),
+    path("api/tickets/<uuid:ticket_id>/similar", views.similar_tickets_api, name="similar-api"),
     path("api/tickets/<str:ticket_id>", views.detail, {"as_json": True}, name="detail-api"),
     path("api/ticket-requests", views.ticket_requests),
     path("api/ticket-requests/<uuid:action_uuid>/attachment", views.request_attachment, name="request-attachment"),

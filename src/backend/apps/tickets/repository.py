@@ -131,6 +131,124 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
     return result
 
 
+def similar_source(cursor, company_id, ticket_id):
+    cursor.execute("""
+        SELECT t.embedding_model,t.embedding_revision,t.embedding IS NOT NULL AS ready,
+               CASE WHEN left(t.embedding_model,6)='qwen3:' THEN voc.ticket_embedding_text(t.ticket_id) END AS body
+        FROM visible_ticket t WHERE t.company_id=%s AND t.ticket_id=%s
+    """, (company_id, ticket_id))
+    return next(iter(fetch_rows(cursor)), None)
+
+
+# Both vector stores and the keyword preview use the same eligibility and display rules.
+SIMILAR_PEERS = """
+    FROM visible_ticket t JOIN visible_ticket peer
+      ON peer.company_id=t.company_id AND peer.domain_id=t.domain_id
+"""
+SIMILAR_SCOPE = """
+    t.company_id=%(company)s AND t.ticket_id=%(ticket)s AND peer.ticket_id<>t.ticket_id
+    AND (peer.created_at,peer.ticket_number)<(t.created_at,t.ticket_number)
+    AND (peer.inquiry_state IS DISTINCT FROM 'linked' OR EXISTS (
+        SELECT FROM ticket_message msg WHERE msg.ticket_id=peer.ticket_id
+          AND msg.sender_type='customer' AND msg.message_type='inquiry'))
+"""
+
+
+def _similar_rows(cursor, nearest, params, *, cosine=True):
+    score = "1-n.distance" if cosine else "NULL::double precision"
+    tie_break = "n.ticket_id" if cosine else "t.created_at DESC,t.ticket_number DESC"
+    cursor.execute(f"""
+        WITH nearest AS MATERIALIZED ({nearest})
+        SELECT n.ticket_id,t.ticket_number,t.title,{score} AS score,answer.body AS reply,
+               cat.name AS category,t.category_status,t.category_review_reason,ch.type AS channel,
+               {PROCESSING_STATUS_SQL} AS status,coalesce(s.occurred_at,s.received_at,t.created_at) AS source_received_at,
+               original.body AS original_body
+        FROM nearest n JOIN ticket t ON t.ticket_id=n.ticket_id
+        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
+        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
+        LEFT JOIN voc.silver_message s ON s.event_id=t.source_event_id AND s.schema_version=4
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body FROM ticket_message m
+            WHERE m.ticket_id=n.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+        ) original ON true LEFT JOIN LATERAL (
+            SELECT left(m.body,300) AS body FROM ticket_message m
+            WHERE m.ticket_id=n.ticket_id AND m.sender_type='staff' AND m.message_type='reply'
+              AND m.delivery_status='sent' AND m.linked_ticket_id IS NULL
+            ORDER BY coalesce(m.sent_at,m.created_at) DESC,m.ticket_message_id DESC LIMIT 1
+        ) answer ON true ORDER BY n.distance,{tie_break}
+    """, params)
+    return fetch_rows(cursor)
+
+
+def similar_tickets(cursor, company_id, ticket_id, source, query_vector=None):
+    nearest = f"""
+        SELECT peer.ticket_id,peer.embedding <=> coalesce(%(vector)s::vector,t.embedding) AS distance
+        {SIMILAR_PEERS}
+        WHERE {SIMILAR_SCOPE}
+          AND t.embedding IS NOT NULL AND t.embedding_model=%(model)s AND t.embedding_revision=%(revision)s
+          AND peer.embedding_model=t.embedding_model AND peer.embedding IS NOT NULL
+        ORDER BY distance,peer.ticket_id LIMIT 5
+    """
+    return _similar_rows(cursor, nearest, {"company": company_id, "ticket": ticket_id, "vector": query_vector,
+                                          "model": source["embedding_model"], "revision": source["embedding_revision"]})
+
+
+def chunk_search_source(cursor, company_id, ticket_id):
+    cursor.execute(r"""
+        SELECT t.embedding_revision,concat_ws(E'\n',t.title,(
+            SELECT m.body FROM ticket_message m
+            WHERE m.ticket_id=t.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry')
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1)) AS body
+        FROM visible_ticket t WHERE t.company_id=%s AND t.ticket_id=%s
+    """, (company_id, ticket_id))
+    return next(iter(fetch_rows(cursor)), None)
+
+
+def similar_chunk_tickets(cursor, company_id, ticket_id, source_revision, hits, vector, model, revision, *, more_groups):
+    # Rank by exact cosine on the canonical chunk, with at most one row per eligible ticket.
+    nearest = f"""
+        SELECT peer.ticket_id,min(c.embedding <=> %(vector)s::vector) AS distance
+        {SIMILAR_PEERS}
+        JOIN voc.embedding_item i ON i.ticket_id=peer.ticket_id AND i.encoded_generation=i.generation
+        JOIN voc.embedding_chunk c ON c.item_id=i.item_id AND c.model_name=%(model)s AND c.model_revision=%(revision)s
+        WHERE {SIMILAR_SCOPE} AND t.embedding_revision=%(source_revision)s
+          AND (%(hits)s::uuid[] IS NULL OR c.chunk_id=ANY(%(hits)s::uuid[]))
+        GROUP BY peer.ticket_id ORDER BY distance,peer.ticket_id LIMIT 5
+    """
+    params = {"company": company_id, "ticket": ticket_id, "source_revision": source_revision,
+              "hits": hits, "vector": vector, "model": model, "revision": revision}
+    rows = _similar_rows(cursor, nearest, params)
+    if len(rows) < 5 and more_groups:
+        # Newer or stale Qdrant hits can fill the shortlist. Consider all eligible stored chunks.
+        return _similar_rows(cursor, nearest, {**params, "hits": None})
+    return rows
+
+
+def keyword_similar_tickets(cursor, company_id, ticket_id, text):
+    nearest = f"""
+        WITH terms AS (
+            SELECT to_tsquery('simple',string_agg(quote_literal(term),' | ')) AS query
+            FROM unnest(tsvector_to_array(to_tsvector('simple',left(%(body)s,1400)))) AS term
+            WHERE length(term)>1 AND term !~ '^[0-9]+$'
+        )
+        SELECT peer.ticket_id,-ts_rank(candidate.document,terms.query) AS distance
+        {SIMILAR_PEERS} CROSS JOIN terms
+        LEFT JOIN LATERAL (
+            SELECT left(m.body,1200) AS body FROM ticket_message m
+            WHERE m.ticket_id=peer.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry')
+            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
+        ) original ON true
+        CROSS JOIN LATERAL (
+            SELECT setweight(to_tsvector('simple',left(peer.title,200)),'A')
+                || setweight(to_tsvector('simple',coalesce(original.body,'')),'B') AS document
+        ) candidate
+        WHERE {SIMILAR_SCOPE} AND candidate.document @@ terms.query
+        ORDER BY distance,peer.created_at DESC,peer.ticket_number DESC LIMIT 5
+    """
+    return _similar_rows(cursor, nearest, {"company": company_id, "ticket": ticket_id, "body": text}, cosine=False)
+
+
 def summary_source(cursor, company_id, ticket_id):
     cursor.execute(f"""
         SELECT {PROCESSING_STATUS_SQL} AS status, ch.type AS channel, COALESCE(
@@ -245,78 +363,4 @@ def original_attachment_sources(cursor, company_id, ticket_id, event_id=None):
           AND (%s::uuid IS NULL OR s.event_id=%s)
         ORDER BY received_at,s.event_id
     """, (company_id, ticket_id, event_id, event_id))
-    return fetch_rows(cursor)
-
-
-def similarity_query(cursor, company_id, ticket_id):
-    cursor.execute("""
-        SELECT t.title, (
-            SELECT m.body FROM ticket_message m
-            WHERE m.ticket_id=t.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry')
-            ORDER BY m.created_at,m.ticket_message_id LIMIT 1)
-        FROM visible_ticket t WHERE t.company_id=%s AND t.ticket_id=%s
-    """, (company_id, ticket_id))
-    row = cursor.fetchone()
-    return "\n".join(part for part in row if part) if row else None
-
-
-SIMILAR_ROWS = f"""
-        SELECT t.ticket_id,t.ticket_number,t.title,cat.name AS category,t.category_status,
-               t.category_review_reason,ch.type AS channel,{PROCESSING_STATUS_SQL} AS status,
-               coalesce(source.occurred_at,source.received_at,t.created_at) AS source_received_at,
-               original.body AS original_body
-        FROM visible_ticket t
-        JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
-        LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
-        LEFT JOIN voc.silver_message source ON source.event_id=t.source_event_id AND source.schema_version=4
-        LEFT JOIN LATERAL (
-            SELECT left(m.body,1200) AS body FROM ticket_message m
-            WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
-            ORDER BY m.created_at,m.ticket_message_id LIMIT 1
-        ) original ON true
-"""
-
-
-def similar_tickets(cursor, company_id, ticket_id, *, chunks=(), model=None, revision=None):
-    if chunks:
-        cursor.execute(SIMILAR_ROWS + """
-            JOIN voc.embedding_item i ON i.ticket_id=t.ticket_id AND i.encoded_generation=i.generation
-            JOIN voc.embedding_chunk chunk ON chunk.item_id=i.item_id AND chunk.model_name=%s AND chunk.model_revision=%s
-            JOIN unnest(%s::uuid[]) WITH ORDINALITY AS hit(id,rank) ON hit.id=chunk.chunk_id
-            WHERE t.company_id=%s AND t.ticket_id<>%s
-              AND (t.inquiry_state IS DISTINCT FROM 'linked' OR original.body IS NOT NULL)
-            ORDER BY hit.rank LIMIT 5
-        """, (model, revision, chunks, company_id, ticket_id))
-        matches = fetch_rows(cursor)
-        if matches:
-            return matches
-    cursor.execute("""
-        WITH target AS (
-            SELECT t.title, original.body
-            FROM visible_ticket t
-            LEFT JOIN LATERAL (
-                SELECT m.body FROM ticket_message m
-                WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
-                ORDER BY m.created_at,m.ticket_message_id LIMIT 1
-            ) original ON true
-            WHERE t.company_id=%s AND t.ticket_id=%s
-        ), terms AS (
-            SELECT to_tsquery('simple',string_agg(quote_literal(term),' | ')) AS query
-            FROM target CROSS JOIN LATERAL unnest(
-                tsvector_to_array(to_tsvector('simple', left(title,200) || ' ' || left(coalesce(body,''),1200)))
-            ) AS term
-            WHERE length(term)>1 AND term !~ '^[0-9]+$'
-        )
-    """ + SIMILAR_ROWS + """
-        CROSS JOIN terms
-        CROSS JOIN LATERAL (
-            SELECT setweight(to_tsvector('simple',left(t.title,200)),'A')
-                || setweight(to_tsvector('simple',coalesce(original.body,'')),'B') AS document
-        ) candidate
-        WHERE t.company_id=%s AND t.ticket_id<>%s
-          AND (t.inquiry_state IS DISTINCT FROM 'linked' OR original.body IS NOT NULL)
-          AND candidate.document @@ terms.query
-        ORDER BY ts_rank(candidate.document,terms.query,32) DESC, t.created_at DESC, t.ticket_number DESC
-        LIMIT 5
-    """, (company_id, ticket_id, company_id, ticket_id))
     return fetch_rows(cursor)

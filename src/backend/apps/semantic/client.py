@@ -15,6 +15,7 @@ MODEL = "Qwen/Qwen3-Embedding-0.6B"
 COLLECTION = "voc_qwen3_dense_chunks"
 DIMENSION = 1024
 BATCH_SIZE = 4
+SEARCH_GROUP_LIMIT = 12
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -143,10 +144,18 @@ def prepare_index(*, before_create=None):
     return created
 
 
-def search(text, company, kind, *, exclude=None, versions=None, limit=12):
+def query_embedding(text, kind):
+    vector, = encode("query", [query_text(text, kind)], kind=kind)
+    return vector
+
+
+def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
     if not enabled(kind) or not text.strip() or versions == []:
         return []
-    query, = encode("query", [query_text(text, kind)], kind=kind)
+    return search_index(query_embedding(text, kind), company, kind, exclude=exclude, versions=versions, limit=limit)
+
+
+def search_index(query, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
     filters = {"must": [
         {"key": "company", "match": {"value": str(company)}},
         {"key": "kind", "match": {"value": kind}},

@@ -108,7 +108,7 @@ DISCORD_FORM_CATEGORIES='{"배송":"11111111-1111-4111-8111-111111111111","결�
 
 Silver는 **메시지 한 건당 한 행**이다. 전체 표준 JSON은 Kafka에서 전달하고, PostgreSQL에는 19개 필드와 DB 적재 시각 `standardized_at`을 둔다. Silver에서 JSONB를 사용하는 컬럼은 `source_metadata_json`이다. 원본은 Bronze의 `raw_payload_json`에서 조회한다. 부모 ID는 있지만 원글을 아직 확인하지 못한 Discord 답글은 `source_conversation_id = NULL`로 저장한다. 나중에 같은 회사·연결·채널에서 부모가 들어오면 후속 답글까지 연결한다.
 
-`customer_inquiry` 한 건이 업무 티켓 하나가 된다. 같은 Gmail 스레드에서 온 후속 문의에도 새 번호를 발급한다. `voc.model_text_history`에는 `body_text`를 그대로 `model_text`로 저장하고, `voc.ticket_analysis_outbox`에는 본문 버전별로 감성과 카테고리 요청을 한 건씩 남긴다. 화면은 분석 결과가 준비되기 전부터 원문을 제공한다.
+`customer_inquiry`에서 업무 티켓을 생성한다. 같은 Gmail 스레드에서 온 후속 문의에도 새 번호를 발급한다. `voc.model_text_history`에 `body_text`를 저장하고, `voc.ticket_analysis_outbox`에 본문 버전별 감성·카테고리·임베딩 작업을 기록한다. 세부유형이 이미 지정된 Discord 접수는 카테고리 분류를 생략하고, 같은 접수에 이어진 고객 메시지는 기존 티켓의 임베딩을 갱신한다. 화면에서는 분석이 끝나기 전부터 원문을 볼 수 있다.
 
 | 업무 테이블의 컬럼 | 티켓 생성 때 저장하는 값 |
 | --- | --- |

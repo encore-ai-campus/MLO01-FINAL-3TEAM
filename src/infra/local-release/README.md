@@ -33,7 +33,7 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 유사 티켓과 규정 검색
 
-배포하면 티켓 임베딩 워커(`embedding-worker`), 규정 임베딩 워커(`embedding-policy-worker`), 내부 Qdrant가 시작된다. 기존 티켓과 규정 조항은 PostgreSQL 대기열에 등록된다. 모델 담당자가 적재용 `document_type` 지원과 서빙 주소·고정 리비전을 확인하면 `web.json` 옆의 `embedding.env`에 설정하고, 같은 체크포인트의 `tokenizer.json`을 `embedding-tokenizer/`에 둔다. 설정을 바꾼 후 해당 폴더에서 아래 명령으로 웹과 두 워커가 새 값을 읽게 한다. 배포 검증에서 두 워커의 기동, 내부 색인 접근과 PostgreSQL 구간 벡터 컬럼을 점검한다. [모델 API 계약·설정·색인 복구](../../contracts/qwen-dense-embeddings.md)
+배포하면 모델 서버(`ticket-embeddings`), 티켓 임베딩 워커(`embedding-worker`), 규정 임베딩 워커(`embedding-policy-worker`), 내부 Qdrant가 시작된다. 기존 티켓과 규정 조항은 PostgreSQL 대기열에 등록된다. 운영 체크포인트가 로드되면 모델 서버의 경로와 고정 리비전을 `web.json` 옆의 `embedding.env`에 설정하고, 같은 체크포인트의 `tokenizer.json`을 `embedding-tokenizer/`에 둔다. 설정을 바꾼 후 해당 폴더에서 아래 명령으로 웹과 두 워커가 새 값을 읽게 한다. 배포 검증에서 두 워커의 기동, 내부 색인 접근과 PostgreSQL 구간 벡터 컬럼을 점검한다. [모델 API 계약·설정·색인 복구](../../contracts/qwen-dense-embeddings.md)
 
 ```sh
 docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker embedding-policy-worker
@@ -63,6 +63,14 @@ Stable HTTP 오류율이 5%를 넘으면 보류한다. Stable이 정상일 때 �
 재검사는 `kubectl argo rollouts abort`로 기존 Stable 100%를 확인한 뒤 `kubectl argo rollouts retry rollout`으로 시작한다.
 
 ## 상태 확인
+
+팀 Discord에서 `/문의하기`를 새로 열면 `제목`과 `문의 내용`만 표시된다. 문의유형이 다시 보이면 Discord 설정을 바꾸기 전에 실행 중인 수집기 이미지를 확인한다.
+
+```sh
+docker container inspect -f '{{.Name}} {{.Config.Image}}' encore-voc-collector-discord-1 encore-voc-collector-jobmanager-1 encore-voc-collector-taskmanager-1
+```
+
+`voc-release-prior/`로 시작하면 배포기가 보관한 이전 이미지로 실행 중이다. 다음 CI 검증을 통과한 develop 배포는 소스 변경이 없어도 해당 수집기 또는 Flink 그룹을 다시 적용하고 실행 중인 이미지 ID를 확인한다. 배포가 끝나면 기존 양식을 닫고 `/문의하기`를 다시 열어 확인한다.
 
 ```sh
 python3 ~/.local/share/voc-develop-cd/watch.py --check-auth

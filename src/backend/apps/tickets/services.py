@@ -1,5 +1,9 @@
+import json
+import math
 from contextlib import contextmanager
 from http.client import HTTPException
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -60,20 +64,34 @@ class TicketDesk:
                 return source, files[index]
         raise DeskError(404, "ORIGINAL_ATTACHMENT_NOT_FOUND", "원본 첨부파일을 찾을 수 없습니다.")
 
-    def similarity_query(self, ticket_id):
-        text = repository.similarity_query(self._cursor, self.actor["company_id"], ticket_id)
-        if text is None:
-            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        return text
-
-    def similar_tickets(self, ticket_id, chunks=()):
-        if recontact.visible_reference(self._cursor, self.actor["company_id"], ticket_id) is None:
-            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        return repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id,
-                                         chunks=chunks, model=semantic.MODEL, revision=semantic.query_revision())
-
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])
+
+    def similar_source(self, ticket_id):
+        source = repository.similar_source(self._cursor, self.actor["company_id"], ticket_id)
+        if source is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        return source
+
+    def similar_results(self, ticket_id, source, vector=None):
+        rows = repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source, vector)
+        return {"status": "ready", "tickets": rows}
+
+    def chunk_source(self, ticket_id):
+        source = repository.chunk_search_source(self._cursor, self.actor["company_id"], ticket_id)
+        if source is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        return source
+
+    def chunk_matches(self, ticket_id, source, hits, vector):
+        return repository.similar_chunk_tickets(
+            self._cursor, self.actor["company_id"], ticket_id, source["embedding_revision"], hits, json.dumps(vector),
+            semantic.MODEL, semantic.query_revision(), more_groups=len(hits) == semantic.SEARCH_GROUP_LIMIT,
+        )
+
+    def keyword_preview(self, ticket_id):
+        source = self.chunk_source(ticket_id)
+        return repository.keyword_similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source["body"])
 
     def summary_source(self, ticket_id, handover=False):
         require_work_permission(self._cursor, self.actor, TICKET_HANDLE)
@@ -144,18 +162,74 @@ def open_desk(token):
         yield TicketDesk(cursor, actor)
 
 
-def find_similar_tickets(token, ticket_id):
+def _chunk_matches(token, ticket_id):
     with open_desk(token) as desk:
-        if not semantic.enabled("ticket"):
-            return desk.similar_tickets(ticket_id)
         company = desk.actor["company_id"]
-        text = desk.similarity_query(ticket_id)
+        source = desk.chunk_source(ticket_id)
+    if not source["body"].strip():
+        return []
     try:
-        hits = semantic.search(text, company, "ticket", exclude=ticket_id)
+        vector = semantic.query_embedding(source["body"], "ticket")
+        hits = semantic.search_index(vector, company, "ticket", exclude=ticket_id, limit=semantic.SEARCH_GROUP_LIMIT)
     except semantic.Unavailable:
-        hits = []
+        return []
+    if not hits:
+        return []
     with open_desk(token) as desk:
-        return desk.similar_tickets(ticket_id, hits if desk.actor["company_id"] == company else ())
+        if desk.actor["company_id"] != company or desk.chunk_source(ticket_id) != source:
+            return []
+        return desk.chunk_matches(ticket_id, source, hits, vector)
+
+
+def find_similar_tickets(token, ticket_id, *, keyword_preview=False):
+    if semantic.enabled("ticket"):
+        rows = _chunk_matches(token, ticket_id)
+        if rows:
+            return {"status": "ready", "tickets": rows}
+    try:
+        result = _stored_similar_tickets(token, ticket_id)
+    except DeskError as error:
+        if not keyword_preview or error.code != "EMBEDDING_UNAVAILABLE":
+            raise
+        result = {"status": "preparing", "tickets": []}
+    if keyword_preview and result["status"] == "preparing":
+        with open_desk(token) as desk:
+            result["tickets"] = desk.keyword_preview(ticket_id)
+    return result
+
+
+def _stored_similar_tickets(token, ticket_id):
+    preparing = {"status": "preparing", "tickets": []}
+    with open_desk(token) as desk:
+        source = desk.similar_source(ticket_id)
+        if not source["ready"] or not source["embedding_model"]:
+            return preparing
+        if not source["embedding_model"].startswith("qwen3:"):
+            return desk.similar_results(ticket_id, source)
+
+    # Qwen's query has an instruction; the stored document does not. Keep one
+    # vector per ticket and release the read snapshot before CPU inference.
+    payload = json.dumps({"model": source["embedding_model"], "text": source["body"]}, ensure_ascii=False).encode()
+    request = Request(settings.VOC_TICKET_EMBEDDING_URL.rstrip("/") + "/query", data=payload,
+                      headers={"Content-Type": "application/json"})
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+            vector = json.loads(response.read(65537))
+        if not isinstance(vector, list) or len(vector) != 1024 or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in vector
+        ) or not any(vector):
+            raise ValueError("Invalid query embedding")
+    except HTTPError as error:
+        if error.code == 409:
+            return preparing
+        raise DeskError(503, "EMBEDDING_UNAVAILABLE", "유사 티켓을 조회할 수 없습니다.") from None
+    except (OSError, HTTPException, ValueError):
+        raise DeskError(503, "EMBEDDING_UNAVAILABLE", "유사 티켓을 조회할 수 없습니다.") from None
+    with open_desk(token) as desk:
+        current = desk.similar_source(ticket_id)
+        if (current["embedding_model"], current["embedding_revision"]) != (source["embedding_model"], source["embedding_revision"]):
+            return preparing
+        return desk.similar_results(ticket_id, current, json.dumps(vector))
 
 
 def summarize_ticket(token, ticket_id, *, handover=False):

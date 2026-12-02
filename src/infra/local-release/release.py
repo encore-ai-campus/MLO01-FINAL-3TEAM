@@ -30,6 +30,8 @@ EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "p
 CHART = "src/infra/helm/voc-classification"
 PROFILE = LIVE / "web.json"
 HTTP = build_opener(ProxyHandler({}))
+COLLECTOR_SERVICES = ("discord", "gmail", "publish", "db-worker")
+FLINK_SERVICES = ("jobmanager", "taskmanager")
 
 
 def run(*args, data=None):
@@ -291,15 +293,26 @@ def release_training(sha, changed, undo):
         run(*KUBE, "-n", TRAIN, "rollout", "status", "deployment/mlflow", "--timeout=180s")
 
 
+def pipeline_container_values(names, field):
+    containers = [f"encore-voc-collector-{name}-1" for name in names]
+    values = read("docker", "container", "inspect", "-f", field, *containers).splitlines()
+    return dict(zip(names, values, strict=True))
+
+
 def pipeline(sha, changed, directory, undo):
-    collector = changed("src/collector", "src/infra/channel_probe", "compose.yaml")
+    # A previous release may have recorded success after restoring these images.
+    images = pipeline_container_values(COLLECTOR_SERVICES + FLINK_SERVICES, "{{.Config.Image}}")
+    restored = {name for name, image in images.items() if image.startswith(f"voc-release-prior/{name}:")}
+    collector = (changed("src/collector", "src/infra/channel_probe", "compose.yaml")
+                 or not restored.isdisjoint(COLLECTOR_SERVICES))
+    flink = changed("src/collector/flink", "compose.yaml") or not restored.isdisjoint(FLINK_SERVICES)
     values_path = ROOT / CHART / "values-klue.json"
     sentiment_enabled = json.loads(values_path.read_text()).get("sentimentRollout", {}).get("enabled", False)
     monitoring = changed("src/monitoring", "compose.yaml") or (
         sentiment_enabled and changed(str(values_path.relative_to(ROOT)))
     )
     grafana = monitoring or changed("src/infra/local-release/lan.py")
-    if not (collector or grafana):
+    if not (collector or flink or grafana):
         return
     files = ["-f", ROOT / "compose.yaml"]
     if grafana:
@@ -310,6 +323,7 @@ def pipeline(sha, changed, directory, undo):
                               "--env-file", COLLECTOR / ".env", *files, "config", "--format", "json"))
     services = profile["services"]
     deploy = []
+    groups = {}
     if collector:
         manifest = "src/collector/schema-order.txt"
         schema_files = ["src/" + path for path in (ROOT / manifest).read_text().splitlines() if path]
@@ -317,15 +331,18 @@ def pipeline(sha, changed, directory, undo):
             migrate(schema_files)
         tag = f"voc-collector:develop-{sha[:12]}"
         build(tag, "src/collector/Dockerfile", "src")
-        for name in ("discord", "gmail", "publish", "db-worker"):
+        groups[tag] = COLLECTOR_SERVICES
+    if flink:
+        tag = f"voc-flink:develop-{sha[:12]}"
+        build(tag, "src/collector/flink/Dockerfile", "src/collector/flink")
+        groups[tag] = FLINK_SERVICES
+    expected_ids = {}
+    for tag, names in groups.items():
+        image_id = read("docker", "image", "inspect", "-f", "{{.Id}}", tag)
+        for name in names:
             services[name].update(image=tag)
             deploy.append(name)
-        if changed("src/collector/flink", "compose.yaml"):
-            tag = f"voc-flink:develop-{sha[:12]}"
-            build(tag, "src/collector/flink/Dockerfile", "src/collector/flink")
-            for name in ("jobmanager","taskmanager"):
-                services[name].update(image=tag)
-                deploy.append(name)
+            expected_ids[name] = image_id
     if monitoring:
         tag = f"voc-metrics:develop-{sha[:12]}"
         build(tag, "src/monitoring/Dockerfile", "src/monitoring")
@@ -371,6 +388,10 @@ def pipeline(sha, changed, directory, undo):
     if monitoring and changed("src/monitoring/schema.sql"):
         run("docker","compose","-f",file,"run","--rm","--no-deps","monitor-db")
     compose(file, *deploy)
+    if expected_ids:
+        for name, actual in pipeline_container_values(expected_ids, "{{.Image}}").items():
+            if actual != expected_ids[name]:
+                raise RuntimeError(f"{name} is running image {actual}, expected {expected_ids[name]}")
 
 
 def configure_discord_replies(profile):
@@ -493,6 +514,40 @@ def configure_semantic_services(profile, tag):
         }
 
 
+def configure_ticket_embeddings(profile, tag):
+    web = profile["services"]["web"]
+    folder = Path(os.getenv("VOC_TICKET_MODELS_DIR", LIVE / ".local/ticket-models")).resolve()
+    service = profile["services"].setdefault("ticket-embeddings", {})
+    service.update(image=tag, restart="unless-stopped", init=True,
+                   volumes=[{"type": "bind", "source": str(folder), "target": "/models", "read_only": True,
+                             "bind": {"create_host_path": True}}])
+    for key in ("networks", "extra_hosts"):
+        if key in web:
+            service[key] = copy.deepcopy(web[key])
+    # The model server uses the web/worker network. Only search clients need the Qdrant network.
+    networks = service.get("networks", [])
+    if isinstance(networks, dict):
+        networks.pop("semantic", None)
+    elif "semantic" in networks:
+        networks.remove("semantic")
+    web_env = web.get("environment", {})
+    service["environment"] = {k: web_env[k] for k in ("DATABASE_URL","PGPASSWORD","PGHOST","PGPORT","PGDATABASE","PGUSER")
+                              if web_env.get(k)}
+    service.pop("env_file", None)
+    if not service["environment"].get("DATABASE_URL") and web.get("env_file"):
+        service["env_file"] = [copy.deepcopy(entry) for entry in web["env_file"]
+                               if Path(entry if isinstance(entry,str) else entry["path"]).name
+                               not in ("training-read.env", "embedding.env")]
+    service.pop("secrets", None)
+    for secret in web.get("secrets", []):
+        target = secret if isinstance(secret, str) else secret.get("target", secret.get("source"))
+        if target in ("postgres_password", "/run/secrets/postgres_password"):
+            service["secrets"] = [copy.deepcopy(secret)]
+    for mount in web.get("volumes", []):
+        if isinstance(mount, dict) and mount.get("target") == "/run/secrets/postgres_password":
+            service["volumes"].append(dict(mount, read_only=True))
+
+
 def verify_lan():
     endpoints = (
         (WEB, "8000/tcp", lan.WEB_PORT, lan.WEB_URL + "/login/"),
@@ -551,7 +606,7 @@ for attempt in range(8):
 print('Dense embedding store and cosine index ready')"""
     run("docker", "exec", WEB, "python", "manage.py", "shell", "-v", "0", "-c", semantic_probe)
     running = read("docker","compose","-f",PROFILE,"ps","--status","running","--services").splitlines()
-    for service in ("retraining-scheduler", "semantic-index", *EMBEDDING_WORKERS):
+    for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS):
         if service not in running:
             raise RuntimeError(f"{service} is not running")
     # Check both live routes directly, using synthetic text without creating a ticket.
@@ -622,7 +677,7 @@ def main(previous, sha):
         release_models(previous, sha, changed, undo)
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
-        web_services = ("web", "assign", "retraining-scheduler", "semantic-index", *EMBEDDING_WORKERS)
+        web_services = ("web", "assign", "retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS)
         existing = [name for name in web_services if name in profile["services"]]
         lan.configure_web(profile["services"]["web"])
         # A previous release can have loopback bindings in web.json even when an
@@ -630,6 +685,11 @@ def main(previous, sha):
         previous_profile = copy.deepcopy(profile)
         configure_training_services(profile, tag, directory)
         configure_discord_replies(profile)
+        embedding_tag = profile["services"].get("ticket-embeddings", {}).get("image")
+        if not embedding_tag or changed("src/workers/embedding"):
+            embedding_tag = f"voc-ticket-embeddings:develop-{sha[:12]}"
+            build(embedding_tag, "src/workers/embedding/Dockerfile", "src/workers/embedding")
+        configure_ticket_embeddings(profile, embedding_tag)
         configure_semantic_services(profile, tag)
         profile["services"]["web"]["environment"].setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
         undo.callback(compose, PROFILE, *existing)
