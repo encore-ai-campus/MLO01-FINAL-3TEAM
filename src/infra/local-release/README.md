@@ -56,6 +56,14 @@ Stable HTTP 오류율이 5%를 넘으면 보류한다. Stable이 정상일 때 �
 
 ## 상태 확인
 
+팀 Discord에서 `/문의하기`를 새로 열면 `제목`과 `문의 내용`만 표시된다. 문의유형이 다시 보이면 Discord 설정을 바꾸기 전에 실행 중인 수집기 이미지를 확인한다.
+
+```sh
+docker container inspect -f '{{.Name}} {{.Config.Image}}' encore-voc-collector-discord-1 encore-voc-collector-jobmanager-1 encore-voc-collector-taskmanager-1
+```
+
+`voc-release-prior/`로 시작하면 배포기가 보관한 이전 이미지로 실행 중이다. 다음 CI 검증을 통과한 develop 배포는 소스 변경이 없어도 해당 수집기 또는 Flink 그룹을 다시 적용하고 실행 중인 이미지 ID를 확인한다. 배포가 끝나면 기존 양식을 닫고 `/문의하기`를 다시 열어 확인한다.
+
 ```sh
 python3 ~/.local/share/voc-develop-cd/watch.py --check-auth
 launchctl print "gui/$(id -u)/local.voc.develop-release"
