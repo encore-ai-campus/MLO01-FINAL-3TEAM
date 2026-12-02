@@ -2,15 +2,16 @@
 {% block title %}부서 삭제{% endblock %}
 {% block settings_content %}
 <div class="desk-heading"><h2>부서 삭제</h2></div>
-<section class="desk-card">
+<section class="desk-card" data-settings-modal-content data-settings-size="compact">
   {% if in_use %}
     <p role="alert">사원, 티켓 또는 업무 설정에서 사용 중인 부서는 삭제할 수 없습니다.</p>
-    <div class="settings-actions"><a class="desk-button" href="{% url 'accounts:departments' %}">돌아가기</a></div>
+    <div class="settings-actions"><a class="desk-button" data-settings-standalone href="{% url 'accounts:departments' %}">돌아가기</a><button type="button" class="desk-button" data-settings-close>닫기</button></div>
   {% else %}
     <p>{{ department }} 부서를 삭제하시겠습니까?</p>
     <form method="post" class="settings-actions">
       {% csrf_token %}
-      <a class="desk-button" href="{% url 'accounts:departments' %}">취소</a>
+      <a class="desk-button" data-settings-standalone href="{% url 'accounts:departments' %}">취소</a>
+      <button type="button" class="desk-button" data-settings-close>취소</button>
       <button type="submit" class="desk-button settings-danger">삭제</button>
     </form>
   {% endif %}

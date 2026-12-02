@@ -2,12 +2,13 @@
 {% load static %}
 {% block title %}규정 카테고리 편집{% endblock %}
 {% block policy_heading %}카테고리 편집{% endblock %}
+{% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
 {% block policy_content %}
+<div data-settings-modal-content data-settings-size="compact">
   <form method="post" class="desk-card settings-account-card settings-form policy-upload">
     {% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}"><label>{{ form.name.label }} {{ form.name }}</label> {{ form.name.errors }}
-    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit" name="action" value="add">카테고리 추가</button></div>
+    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit" name="action" value="add">저장</button></div>
   </form>
-  <p>삭제한 카테고리는 새 문서의 선택 목록에서 사라집니다. 이미 등록된 문서는 계속 조회하고 개정할 수 있습니다.</p>
   <ul class="desk-card settings-account-card policy-versions">
     {% for name in names %}
     <li><span>{{ name }}</span><form method="post">{% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}">
@@ -16,4 +17,5 @@
     </form></li>
     {% empty %}<li>카테고리를 추가하면 규정 등록 화면에서 선택할 수 있습니다.</li>{% endfor %}
   </ul>
+</div>
 {% endblock %}

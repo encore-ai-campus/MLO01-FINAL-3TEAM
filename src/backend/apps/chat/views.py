@@ -150,8 +150,7 @@ def history(request, actor, document):
     if not rows:
         raise missing()
     return render(request, "chat/history.html", {
-        **page_context(rows, page), "document": rows[0],
-
+        **page_context(rows, page), "document": rows[0], "back_url": navigation.previous(request),
         "actor": actor, "active": "settings", "management_section": "policy",
     })
 
@@ -174,7 +173,9 @@ def categories(request, actor):
                     raise missing()
             else:
                 raise DeskError(400, "INVALID_ACTION", "카테고리 작업을 선택해 주세요.")
-            return redirect(navigation.with_parent(reverse("policy:categories"), back))
+            result = "deleted" if request.POST["action"] == "delete" else "saved"
+            url = back if request.headers.get("X-Settings-Dialog") == "1" else navigation.with_parent(reverse("policy:categories"), back)
+            return redirect(url + ("&" if "?" in url else "?") + f"{result}=1")
         names = repository.categories(cursor, company)
     return render(request, "chat/categories.html", {"back_url": back, "form": form, "names": names, "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
@@ -208,7 +209,7 @@ def delete_document(request, actor, document):
                 else:
                     if not deleted:
                         raise missing()
-                    return redirect("policy:documents")
+                    return redirect(reverse("policy:documents") + "?deleted=1")
             status = 422
         if request.method == "POST" and not intent:
             error, status = "삭제할 문서와 최신 버전을 다시 확인해 주세요.", 409
@@ -235,7 +236,7 @@ def publish(request, actor, version):
         actor, _, _ = access.verified_identity(request, cursor, lock=True)
         if not repository.publish(cursor, actor["company_id"], version):
             raise missing()
-    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), navigation.previous(request, navigation.PREVIEW_PARENTS)))
+    return redirect(reverse("policy:documents") + "?published=1")
 
 
 @require_GET

@@ -1,0 +1,13 @@
+{% extends "preferences/base.html" %}
+{% block title %}신속답변 삭제{% endblock %}
+{% block settings_content %}
+<div class="desk-heading"><h1>신속답변 삭제</h1></div>
+<section class="desk-card" data-settings-modal-content data-settings-size="compact">
+  <p><strong>{{ reply.name }}</strong> 신속답변을 정말 삭제하시겠습니까?</p>
+  <form method="post" class="settings-actions" action="{% url 'preferences:reply-edit' reply_id %}">
+    {% csrf_token %}
+    <a class="desk-button" href="{% url 'preferences:reply-edit' reply_id %}" data-settings-modal aria-haspopup="dialog">취소</a>
+    <button type="submit" class="desk-button settings-danger" name="action" value="delete">삭제</button>
+  </form>
+</section>
+{% endblock %}

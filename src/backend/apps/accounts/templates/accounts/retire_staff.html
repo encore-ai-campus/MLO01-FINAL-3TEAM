@@ -2,11 +2,12 @@
 {% block title %}사원 삭제{% endblock %}
 {% block settings_content %}
 <div class="desk-heading"><h2>사원 삭제</h2></div>
-<section class="desk-card">
+<section class="desk-card" data-settings-modal-content data-settings-size="compact">
   <p>{{ staff.name }} ({{ staff.email }}) 계정을 삭제하시겠습니까? 기존 업무 이력은 유지됩니다.</p>
   <form method="post" class="settings-actions">
     {% csrf_token %}
-    <a class="desk-button" href="{% url 'accounts:staff-directory' %}">취소</a>
+    <a class="desk-button" data-settings-standalone href="{% url 'accounts:staff-directory' %}">취소</a>
+      <button type="button" class="desk-button" data-settings-close>취소</button>
     <button type="submit" class="desk-button settings-danger">삭제</button>
   </form>
 </section>

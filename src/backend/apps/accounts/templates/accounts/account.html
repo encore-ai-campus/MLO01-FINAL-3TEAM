@@ -17,7 +17,7 @@
     <button class="desk-button" type="button" aria-haspopup="dialog" aria-controls="settings-password-dialog"
             data-settings-dialog>변경</button>
   </div>
-  {% if password_saved %}<p role="status">비밀번호를 변경했습니다.</p>{% endif %}
+
 </section>
 <dialog class="settings-dialog settings-password-dialog" id="settings-password-dialog" aria-labelledby="password-change-title"
         {% if password_form.errors %}data-settings-reopen{% endif %}>
@@ -33,7 +33,7 @@
     {% endfor %}
     <div class="settings-actions">
       <button type="button" class="desk-button settings-dialog-cancel" data-settings-close>취소</button>
-      <button type="submit" class="desk-button desk-button-solid">변경</button>
+      <button type="submit" class="desk-button desk-button-solid">저장</button>
     </div>
   </form>
 </dialog>
