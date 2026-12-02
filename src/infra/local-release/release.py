@@ -26,6 +26,7 @@ SENTIMENT = APP + "-sentiment"
 TRAFFIC = "voc-sentiment-traefik"
 GIT_URL = "https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git"
 WEB = "voc-live-ticket-web"
+EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 CHART = "src/infra/helm/voc-classification"
 PROFILE = LIVE / "web.json"
 HTTP = build_opener(ProxyHandler({}))
@@ -447,6 +448,72 @@ def configure_training_services(profile, tag, directory):
         services[name]["image"] = tag
 
 
+def configure_semantic_services(profile, tag):
+    services = profile["services"]
+    web = services["web"]
+    profile.setdefault("networks", {})["semantic"] = {"internal": True}
+    profile.setdefault("volumes", {}).setdefault("semantic-index-data", {})
+    networks = web.setdefault("networks", ["default"])
+    if isinstance(networks, dict):
+        networks.setdefault("semantic", {})
+    elif "semantic" not in networks:
+        networks.append("semantic")
+
+    # Mount only tokenizer assets; files can be provisioned or rotated independently of a release.
+    target = "/config/embedding"
+    tokenizer = {"type": "bind", "source": str(LIVE / "embedding-tokenizer"), "target": target,
+                 "read_only": True, "bind": {"create_host_path": True}}
+    scheduler = services["retraining-scheduler"]
+    for service in (web, scheduler):
+        volumes = service.setdefault("volumes", [])
+        volumes[:] = [v for v in volumes if not (isinstance(v, dict) and v.get("target") == target)]
+    web["volumes"].append(tokenizer)
+    config = {"path": str(LIVE / "embedding.env"), "required": False}
+    env_files = web.setdefault("env_file", [])
+    env_files[:] = [f for f in env_files if (f if isinstance(f, str) else f["path"]) != config["path"]]
+    env_files.append(config)
+    env = web.setdefault("environment", {})
+    env["VOC_EMBEDDING_INDEX_URL"] = "http://semantic-index:6333"
+    # Only web and the encoder need the internal model configuration.
+    scheduler["env_file"] = [f for f in scheduler.get("env_file", [])
+                             if (f if isinstance(f, str) else f["path"]) != config["path"]]
+    scheduler_networks = scheduler.get("networks", [])
+    if isinstance(scheduler_networks, dict):
+        scheduler_networks.pop("semantic", None)
+    elif "semantic" in scheduler_networks:
+        scheduler_networks.remove("semantic")
+    if "secrets" in scheduler:
+        scheduler["secrets"] = [entry for entry in scheduler["secrets"]
+                                if (entry if isinstance(entry, str) else entry["source"]) != "embedding_api_token"]
+    for key in list(scheduler.get("environment", {})):
+        if key.startswith("VOC_EMBEDDING_"):
+            del scheduler["environment"][key]
+
+    services["semantic-index"] = {
+        "image": "qdrant/qdrant:v1.16.3@sha256:0425e3e03e7fd9b3dc95c4214546afe19de2eb2e28ca621441a56663ac6e1f46",
+        "restart": "unless-stopped", "networks": ["semantic"],
+        "environment": {"QDRANT__TELEMETRY_DISABLED": "true"},
+        "volumes": ["semantic-index-data:/qdrant/storage"],
+    }
+    worker = {
+        "image": tag,
+        "restart": "unless-stopped", "init": True, "networks": copy.deepcopy(networks),
+        "environment": {k: v for k, v in env.items()
+                        if k in ("DATABASE_URL", "DJANGO_SECRET_KEY", "PGPASSWORD") or k.startswith("VOC_EMBEDDING_")},
+        "env_file": [config], "volumes": [tokenizer],
+        "secrets": [entry for entry in web.get("secrets", [])
+                    if (entry if isinstance(entry, str) else entry["source"])
+                    in ("postgres_password", "django_secret_key", "embedding_api_token")],
+    }
+    if "extra_hosts" in web:
+        worker["extra_hosts"] = copy.deepcopy(web["extra_hosts"])
+    for service, document_type in EMBEDDING_WORKERS.items():
+        services[service] = {
+            **worker,
+            "command": ["python", "manage.py", "run_embedding_worker", "--document-type", document_type],
+        }
+
+
 def configure_ticket_embeddings(profile, tag):
     web = profile["services"]["web"]
     folder = Path(os.getenv("VOC_TICKET_MODELS_DIR", LIVE / ".local/ticket-models")).resolve()
@@ -457,13 +524,20 @@ def configure_ticket_embeddings(profile, tag):
     for key in ("networks", "extra_hosts"):
         if key in web:
             service[key] = copy.deepcopy(web[key])
+    # The model server uses the web/worker network. Only search clients need the Qdrant network.
+    networks = service.get("networks", [])
+    if isinstance(networks, dict):
+        networks.pop("semantic", None)
+    elif "semantic" in networks:
+        networks.remove("semantic")
     web_env = web.get("environment", {})
     service["environment"] = {k: web_env[k] for k in ("DATABASE_URL","PGPASSWORD","PGHOST","PGPORT","PGDATABASE","PGUSER")
                               if web_env.get(k)}
     service.pop("env_file", None)
     if not service["environment"].get("DATABASE_URL") and web.get("env_file"):
         service["env_file"] = [copy.deepcopy(entry) for entry in web["env_file"]
-                               if Path(entry if isinstance(entry,str) else entry["path"]).name != "training-read.env"]
+                               if Path(entry if isinstance(entry,str) else entry["path"]).name
+                               not in ("training-read.env", "embedding.env")]
     service.pop("secrets", None)
     for secret in web.get("secrets", []):
         target = secret if isinstance(secret, str) else secret.get("target", secret.get("source"))
@@ -510,11 +584,31 @@ for (company,) in companies:
     recent_workflows(company)
 print('MLflow, evaluation set and Argo API OK')"""
     run("docker","exec",WEB,"python","manage.py","shell","-v","0","-c",probe)
+    # The index must be reachable from web, including before the encoder is provisioned.
+    semantic_probe = """import time
+from urllib.request import ProxyHandler,build_opener
+from django.conf import settings
+from django.db import connection
+with connection.cursor() as cur:
+    cur.execute("SELECT format_type(atttypid,atttypmod) FROM pg_attribute "
+                "WHERE attrelid='voc.embedding_chunk'::regclass AND attname='embedding'")
+    assert cur.fetchone() == ('vector(1024)',), 'Missing dense chunk vector storage'
+http = build_opener(ProxyHandler({}))
+for attempt in range(8):
+    try:
+        with http.open(settings.EMBEDDING_INDEX_URL + '/readyz', timeout=2) as response:
+            assert response.status == 200
+        break
+    except OSError:
+        if attempt == 7:
+            raise
+        time.sleep(1)
+print('Dense embedding store and cosine index ready')"""
+    run("docker", "exec", WEB, "python", "manage.py", "shell", "-v", "0", "-c", semantic_probe)
     running = read("docker","compose","-f",PROFILE,"ps","--status","running","--services").splitlines()
-    if "retraining-scheduler" not in running:
-        raise RuntimeError("Retraining scheduler is not running")
-    if "ticket-embeddings" not in running:
-        raise RuntimeError("Ticket embedding worker is not running")
+    for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS):
+        if service not in running:
+            raise RuntimeError(f"{service} is not running")
     # Check both live routes directly, using synthetic text without creating a ticket.
     domain = read("docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt", "-U", "voc", "-d", "voc",
                   "-c", "SELECT c.domain_id FROM public.company c JOIN public.staff_user s USING(company_id) "
@@ -583,8 +677,8 @@ def main(previous, sha):
         release_models(previous, sha, changed, undo)
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
-        names = ("web", "assign", "retraining-scheduler", "ticket-embeddings")
-        existing = [name for name in names if name in profile["services"]]
+        web_services = ("web", "assign", "retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS)
+        existing = [name for name in web_services if name in profile["services"]]
         lan.configure_web(profile["services"]["web"])
         # A previous release can have loopback bindings in web.json even when an
         # override made its running container LAN-only. Keep LAN on rollback too.
@@ -596,14 +690,15 @@ def main(previous, sha):
             embedding_tag = f"voc-ticket-embeddings:develop-{sha[:12]}"
             build(embedding_tag, "src/workers/embedding/Dockerfile", "src/workers/embedding")
         configure_ticket_embeddings(profile, embedding_tag)
+        configure_semantic_services(profile, tag)
         profile["services"]["web"]["environment"].setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
         undo.callback(compose, PROFILE, *existing)
         undo.callback(put, PROFILE, previous_profile)
         put(PROFILE, profile)
-        for name in ("retraining-scheduler", "ticket-embeddings"):
-            if name not in existing:
-                undo.callback(run,"docker","compose","-f",PROFILE,"rm","--stop","--force",name)
-        compose(PROFILE, *names)
+        added = [s for s in web_services if s not in existing]
+        if added:
+            undo.callback(run,"docker","compose","-f",PROFILE,"rm","--stop","--force",*added)
+        compose(PROFILE, *web_services)
         verify()
         if read("docker","inspect","-f",'{{index .Config.Labels "org.opencontainers.image.revision"}}',WEB) != sha:
             raise RuntimeError("Unexpected running revision")

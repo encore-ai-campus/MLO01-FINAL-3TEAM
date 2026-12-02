@@ -29,3 +29,4 @@
 !collector/followup_schema.sql
 !collector/requirements.txt
 !collector/Dockerfile
+!collector/embedding_schema.sql

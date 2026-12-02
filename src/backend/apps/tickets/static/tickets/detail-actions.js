@@ -195,14 +195,19 @@ if (similar) {
       if (current.signal.aborted) return;
       const list = fragment.content.querySelector("[data-result-count]");
       if (!list) throw new Error("Invalid similar tickets response");
-      if (list.dataset.resultStatus === "preparing") {
-        status.textContent = "유사 티켓 검색을 준비하고 있습니다.";
+      if (results.querySelector("dialog[open]")) {
         poll = window.setTimeout(loadSimilar, 5000);
         return;
       }
       count.textContent = list.dataset.resultCount + "건";
-      count.hidden = false;
+      const preparing = list.dataset.resultStatus === "preparing";
+      count.hidden = preparing && list.dataset.resultCount === "0";
       results.replaceChildren(list);
+      if (preparing) {
+        status.textContent = count.hidden ? "유사 티켓 검색을 준비하고 있습니다." : "벡터 검색 준비 중입니다. 키워드가 일치하는 티켓을 표시합니다.";
+        poll = window.setTimeout(loadSimilar, 5000);
+        return;
+      }
       status.textContent = list.dataset.resultCount === "0" ? "유사 티켓이 없습니다." : "";
     } catch {
       if (current.signal.aborted) return;

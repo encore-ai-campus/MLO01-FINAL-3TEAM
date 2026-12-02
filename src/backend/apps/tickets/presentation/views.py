@@ -186,7 +186,7 @@ def self_assign(request, ticket_id):
 
 @require_GET
 def similar_tickets(request, ticket_id):
-    result = services.find_similar_tickets(session_token(request), ticket_id)
+    result = services.find_similar_tickets(session_token(request), ticket_id, keyword_preview=True)
     response = render(request, "tickets/includes/similar_results.html",
                       {"similar_items": result["tickets"], "similar_status": result["status"]})
     response.headers["Cache-Control"] = "private, no-store"

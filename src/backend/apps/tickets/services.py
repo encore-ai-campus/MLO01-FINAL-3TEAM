@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
+from apps.semantic import client as semantic
 from apps.skills.handover.scripts.summarize import summarize as summarize_handover
 from config.database import read_snapshot
 from config.http import DeskError
@@ -75,6 +76,22 @@ class TicketDesk:
     def similar_results(self, ticket_id, source, vector=None):
         rows = repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source, vector)
         return {"status": "ready", "tickets": rows}
+
+    def chunk_source(self, ticket_id):
+        source = repository.chunk_search_source(self._cursor, self.actor["company_id"], ticket_id)
+        if source is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        return source
+
+    def chunk_matches(self, ticket_id, source, hits, vector):
+        return repository.similar_chunk_tickets(
+            self._cursor, self.actor["company_id"], ticket_id, source["embedding_revision"], hits, json.dumps(vector),
+            semantic.MODEL, semantic.query_revision(), more_groups=len(hits) == semantic.SEARCH_GROUP_LIMIT,
+        )
+
+    def keyword_preview(self, ticket_id):
+        source = self.chunk_source(ticket_id)
+        return repository.keyword_similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source["body"])
 
     def summary_source(self, ticket_id, handover=False):
         require_work_permission(self._cursor, self.actor, TICKET_HANDLE)
@@ -145,7 +162,43 @@ def open_desk(token):
         yield TicketDesk(cursor, actor)
 
 
-def find_similar_tickets(token, ticket_id):
+def _chunk_matches(token, ticket_id):
+    with open_desk(token) as desk:
+        company = desk.actor["company_id"]
+        source = desk.chunk_source(ticket_id)
+    if not source["body"].strip():
+        return []
+    try:
+        vector = semantic.query_embedding(source["body"], "ticket")
+        hits = semantic.search_index(vector, company, "ticket", exclude=ticket_id, limit=semantic.SEARCH_GROUP_LIMIT)
+    except semantic.Unavailable:
+        return []
+    if not hits:
+        return []
+    with open_desk(token) as desk:
+        if desk.actor["company_id"] != company or desk.chunk_source(ticket_id) != source:
+            return []
+        return desk.chunk_matches(ticket_id, source, hits, vector)
+
+
+def find_similar_tickets(token, ticket_id, *, keyword_preview=False):
+    if semantic.enabled("ticket"):
+        rows = _chunk_matches(token, ticket_id)
+        if rows:
+            return {"status": "ready", "tickets": rows}
+    try:
+        result = _stored_similar_tickets(token, ticket_id)
+    except DeskError as error:
+        if not keyword_preview or error.code != "EMBEDDING_UNAVAILABLE":
+            raise
+        result = {"status": "preparing", "tickets": []}
+    if keyword_preview and result["status"] == "preparing":
+        with open_desk(token) as desk:
+            result["tickets"] = desk.keyword_preview(ticket_id)
+    return result
+
+
+def _stored_similar_tickets(token, ticket_id):
     preparing = {"status": "preparing", "tickets": []}
     with open_desk(token) as desk:
         source = desk.similar_source(ticket_id)

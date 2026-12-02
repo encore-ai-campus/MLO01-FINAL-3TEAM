@@ -21,10 +21,14 @@ class TrainingServicesTest(TestCase):
             self.assertEqual(worker["environment"], {"DATABASE_URL": "postgresql://voc@db/voc"})
             self.assertEqual(worker["networks"], ["desk"])
             self.assertEqual(worker["secrets"], ["postgres_password"])
-            self.assertEqual(worker["volumes"][0]["source"], str(folder))
+            self.assertEqual(worker["volumes"][0]["source"], str(folder.resolve()))
             self.assertTrue(worker["volumes"][0]["read_only"])
             self.assertNotIn("env_file", worker)
             self.assertNotIn("ports", worker)
+            del web["environment"]["DATABASE_URL"]
+            web["env_file"] = ["database.env", "training-read.env", {"path": "embedding.env", "required": False}]
+            release.configure_ticket_embeddings(profile, "embedding-test")
+            self.assertEqual(worker["env_file"], ["database.env"])
 
     def test_scheduler_shares_web_training_inputs_and_refreshes_domain_mapping(self):
         with TemporaryDirectory() as workdir:

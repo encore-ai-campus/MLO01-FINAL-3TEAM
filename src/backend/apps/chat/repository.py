@@ -212,3 +212,33 @@ def active_section(cursor, company, section, today):
         JOIN knowledge.section s USING(version_id) WHERE d.company_id=%s AND s.section_id=%s
     """ + ACTIVE, (company, section, today, today))
     return next(iter(fetch_rows(cursor)), None)
+
+
+def active_versions(cursor, company, today):
+    cursor.execute("SELECT version_id FROM knowledge.document_version v WHERE company_id=%s " + ACTIVE,
+                   (company, today, today))
+    return [row[0] for row in cursor]
+
+
+def matched_chunks(cursor, company, hits, today, model, revision):
+    cursor.execute("""
+        SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
+               substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS body_text,
+               s.source_positions[c.start_line:c.end_line] AS source_positions
+        FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
+        JOIN voc.embedding_chunk c ON c.chunk_id=hit.id
+        JOIN voc.embedding_item i USING(item_id)
+        JOIN knowledge.section s USING(section_id)
+        JOIN knowledge.document_version v USING(version_id)
+        JOIN knowledge.document d USING(company_id,document_id)
+        WHERE d.company_id=%s AND i.encoded_generation=i.generation AND c.model_name=%s AND c.model_revision=%s
+    """ + ACTIVE + " ORDER BY hit.rank LIMIT 6", (hits, company, model, revision, today, today))
+    return fetch_rows(cursor)
+
+
+def active_ids(cursor, company, ids, today):
+    cursor.execute("""
+        SELECT s.section_id FROM knowledge.section s JOIN knowledge.document_version v USING(version_id)
+        WHERE v.company_id=%s AND s.section_id=ANY(%s::uuid[])
+    """ + ACTIVE, (company, ids, today, today))
+    return {str(row[0]) for row in cursor}
