@@ -47,9 +47,9 @@
     .desk-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
     .desk h1 { margin: 0; font-size: 28px; line-height: 42px; }
     .desk-sub { margin-top: 0; color: var(--desk-muted); font-size: 14px; line-height: 22px; }
-    .desk-button, .settings-personal-tabs > a { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 0 14px; border: 1px solid var(--desk-line); border-radius: 8px; background: var(--paper); color: var(--heading); font-size: 13px; font-weight: 600; white-space: nowrap; }
+    .desk-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 0 14px; border: 1px solid var(--desk-line); border-radius: 8px; background: var(--paper); color: var(--heading); font-size: 13px; font-weight: 600; white-space: nowrap; }
     .desk-button svg { width: 17px; height: 17px; }
-    .desk-button-solid, .settings-personal-tabs > a[aria-current="page"] { min-width: 96px; color: var(--paper); background: var(--primary); border-color: var(--primary); }
+    .desk-button-solid { min-width: 96px; color: var(--paper); background: var(--primary); border-color: var(--primary); }
     .desk-stack { display: grid; gap: 16px; }
     .desk-card { padding: 14px 21px 16px; border: 1px solid var(--desk-line); border-radius: 12px; background: var(--paper); }
     .desk-card h2 { display: flex; align-items: center; gap: 12px; font-size: 18px; line-height: 27px; }

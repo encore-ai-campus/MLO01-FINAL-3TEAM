@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 목록{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=7">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=10">{% endblock %}
 {% block content %}
 {% list_controls request.GET options page page_size total as ui %}
 <section class="ticket-list" aria-labelledby="ticket-list-title">
@@ -44,8 +44,12 @@
   </div>
   {% include 'tickets/includes/filters.html' %}
   <div class="ticket-table-wrap" role="region" aria-label="티켓 목록 표" tabindex="0">
-    <table class="ticket-table">
-      <colgroup><col style="width:5%"><col style="width:10%"><col style="width:23%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:10%"><col style="width:9%"><col style="width:14%"></colgroup>
+    <table class="ticket-table" data-column-owner="{{ actor.staff_user_id }}">
+      <colgroup>
+        <col style="width:4.5%"><col style="width:7.4%"><col style="width:42%">
+        <col style="width:13.5%"><col style="width:7.2%"><col style="width:5.7%">
+        <col style="width:6.3%"><col style="width:6.6%"><col style="width:6.8%">
+      </colgroup>
       <thead><tr>
         <th scope="col">행 번호</th><th scope="col">티켓번호</th><th scope="col">제목</th><th scope="col">카테고리</th><th scope="col">담당 부서</th><th scope="col">담당자</th><th scope="col">처리 상태</th><th scope="col">감성</th>
         <th scope="col" class="ticket-sort-column" aria-sort="{% if ui.descending %}descending{% else %}ascending{% endif %}">
@@ -79,7 +83,6 @@
             <td>{% include 'tickets/includes/badge.html' with value=ticket|analysis_label:'sentiment' %}</td>
             <td class="ticket-updated-cell">
               <time data-relative datetime="{{ ticket.updated_at|timestamp }}">{{ ticket.updated_at|updated_label }}</time>
-              <time class="ticket-received-date" datetime="{{ ticket.created_at|timestamp }}">접수 {{ ticket.created_at|received_label }}</time>
             </td>
           </tr>
         {% endfor %}
@@ -102,5 +105,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="{% static 'tickets/category-filter.js' %}" defer></script>
-<script src="{% static 'tickets/list.js' %}?v=4" defer></script>
+<script src="{% static 'tickets/list.js' %}?v=7" defer></script>
 {% endblock %}

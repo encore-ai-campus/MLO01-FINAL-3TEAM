@@ -14,7 +14,7 @@ from config.http import DeskError, DeskJSONEncoder, record_input, record_output,
 from .. import actions, original_attachments, recontact, services
 from ..status import PROCESSING_STATUSES
 from . import action_forms
-from .forms import DEFAULT_LIST_STATUSES, MemoForm, parse_query
+from .forms import DEFAULT_LIST_SORT, DEFAULT_LIST_STATUSES, MemoForm, parse_query
 
 
 @require_GET
@@ -28,7 +28,10 @@ def ticket_list(request, as_json=False):
             for key in ("days", "start", "end"):
                 if key in params and not params[key]:
                     del params[key]
-        query = parse_query(params, default_statuses=() if as_json else DEFAULT_LIST_STATUSES)
+        query = parse_query(
+            params, default_statuses=() if as_json else DEFAULT_LIST_STATUSES,
+            default_sort="default" if as_json else DEFAULT_LIST_SORT,
+        )
         if not as_json and ("view" in params or removed_assignee):
             if "view" in params:
                 del params["view"]
@@ -95,14 +98,14 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         default_assignee = staff
     if followup_form is None:
         followup_form = TicketFollowUpForm(initial={"assignee_id": default_assignee})
+    ticket = result["ticket"]
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
         "can_self_assign": (result["can_conduct"] and not desk.actor["is_super_admin"]
                             and result["ticket"]["assignee_id"] is None and not uncertain),
         "reply_available": can_act and not uncertain and not result["inquiry_pending"],
-        "manual_completion_available": bool(result["ticket"]["csv_import_kind"])
-                                       or result["ticket"]["channel"] not in ("gmail", "discord"),
+        "show_duplicate_candidates": bool(ticket["csv_import_kind"]) or ticket["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
         "request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
         "followup_form": followup_form, "followup_error": followup_error,

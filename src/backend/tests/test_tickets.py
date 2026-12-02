@@ -659,7 +659,16 @@ class TicketTests(unittest.TestCase):
         self.assertIn('name="status" value="신규"', sort_form)
         self.assertIn('name="status" value="재문의"', sort_form)
         self.assertNotIn('name="page"', sort_form)
-        self.assertIn('value="received-asc" selected', sort_form)
+        self.assertIn('value="received-desc" selected', sort_form)
+        default = self.client.get("/tickets/")
+        self.assertContainsHTML(default, 'aria-sort="descending"')
+        self.assertContainsHTML(default, "접수일자 최신순")
+        dates = [item["created_at"] for item in default.context["items"]]
+        self.assertGreater(len(dates), 1)
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        oldest = self.client.get("/tickets/", {"sort": "received-asc"})
+        self.assertContainsHTML(oldest, 'value="received-asc" selected')
+        self.assertEqual([item["created_at"] for item in oldest.context["items"]], list(reversed(dates)))
         chosen = self.client.get("/tickets/", {"sort": "updated-desc"})
         self.assertEqual(chosen.status_code, 200, chosen.text)
         self.assertIn('value="updated-desc" selected', chosen.text)
@@ -1389,6 +1398,22 @@ class TicketTests(unittest.TestCase):
         self.grant_conduct()
         detail = self.client.get(href)
         self.assertContainsHTML(detail, "내부 메모 작성")
+        number = detail.context["ticket"]["ticket_number"]
+        self.assertContainsHTML(detail, f'class="detail-caption detail-ticket-number">#{number}</p>')
+        self.assertContainsHTML(detail, '<h1 id="ticket-detail-title">배송 요청 1</h1>')
+        for label in ("이모지", "이미지", "파일 첨부"):
+            self.assertContainsHTML(detail, f'class="detail-compose-icon" disabled aria-label="{label}"')
+        self.assertNotIn('id="detail-message-upload"', detail.text)
+        row = re.search(rf'data-detail-dialog="history-preview-{ticket}">(.*?)</button>', detail.text, re.S)[1]
+        self.assertNotIn(f"#{number}", row)
+        self.assertLess(row.index("detail-history-badge"), row.index("detail-history-title"))
+        self.assertNotIn("detail-current-ticket", detail.text)
+        self.assertContainsHTML(detail, 'aria-controls="ticket-detail-sidebar"')
+        preview = re.search(rf'<dialog class="detail-ticket-preview" id="history-preview-{ticket}".*?</dialog>', detail.text, re.S)[0]
+        self.assertIn(f'class="detail-caption detail-ticket-number">#{number}</p>', preview)
+        self.assertIn('<h3>배송 요청 1</h3>', preview)
+        self.assertContainsHTML(listing, '<time data-relative')
+        self.assertNotIn('ticket-received-date', listing.text)
         self.assertNotIn("고객에게 답변", detail.text)
         self.assertNotIn("분석·배정 수정", detail.text)
         with patch("apps.tickets.delivery.send_reply") as send:
@@ -1756,6 +1781,9 @@ class TicketTests(unittest.TestCase):
         self.addCleanup(self.cur.execute, "DELETE FROM ticket WHERE ticket_id=%s", (ticket,))
         self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_id=%s", (ticket,))
         self.assign_unassigned_ticket(ticket)
+        detail = self.client.get(reverse("tickets:detail", args=[ticket]))
+        self.assertContainsHTML(detail, "팔로업 등록")
+        self.assertNotIn(reverse("tickets:complete", args=[ticket]), detail.text)
         key = str(uuid4())
         with patch("apps.tickets.delivery.send_reply") as send:
             result = self.client.post(f"/api/tickets/{ticket}/messages",
@@ -2194,6 +2222,14 @@ class TicketTests(unittest.TestCase):
         response = self.client.get(results)
         self.assertContainsHTML(response, 'data-result-count="1"')
         self.assertContainsHTML(response, f'id="similar-preview-{match}"')
+        self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (match,))
+        number = self.cur.fetchone()[0]
+        row = re.search(rf'data-detail-dialog="similar-preview-{match}">(.*?)</button>', response.text, re.S)[1]
+        self.assertNotIn(f"#{number}", row)
+        self.assertLess(row.index("detail-history-badge"), row.index("detail-history-title"))
+        self.assertIn("유사도 1.000", row)
+        self.assertContainsHTML(response, f'class="detail-caption detail-ticket-number">#{number}</p>')
+        self.assertContainsHTML(response, "<h3>구독 환불 처리</h3>")
         self.assertContainsHTML(response, "티켓으로 이동")
         self.assertNotIn("티켓 연결", response.text)
         self.assertNotIn(f'similar-preview-{foreign}', response.text)

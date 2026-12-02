@@ -4,9 +4,9 @@
 {% block personal_content %}
 <div data-settings-refresh="replies">
 <div class="settings-replies-bar">
-  <nav class="settings-toolbar" aria-label="신속답변 사용 범위">
-    <a class="desk-button" href="?scope=personal"{% if reply_scope == "personal" %} aria-current="page"{% endif %}>내 신속답변</a>
-    <a class="desk-button" href="?scope=team"{% if reply_scope == "team" %} aria-current="page"{% endif %}>팀 신속답변</a>
+  <nav class="settings-tabs" aria-label="신속답변 사용 범위">
+    <a href="?scope=personal"{% if reply_scope == "personal" %} aria-current="page"{% endif %}>내 신속답변</a>
+    <a href="?scope=team"{% if reply_scope == "team" %} aria-current="page"{% endif %}>팀 신속답변</a>
   </nav>
   {% if reply_scope == "personal" or can_edit_team %}
     <a class="desk-button desk-button-solid settings-reply-create" data-settings-modal aria-haspopup="dialog" href="{% url 'preferences:reply-create' %}{% if reply_scope == 'team' %}?scope=team{% endif %}">신속답변 등록</a>

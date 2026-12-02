@@ -1,5 +1,5 @@
 /* Bump the settings.css version in preferences/base.html when the shared layout changes. */
-.settings-page:not(.settings-page-wide) { max-width: 1016px; margin-inline: auto; }
+.settings-page:not(.settings-page-wide, .settings-hr) { max-width: 1016px; }
 .settings-page > .settings-personal-body { max-width: none; }
 .settings-page .desk-heading { margin-bottom: 26px; }
 .settings-link-group { margin-block: 30px; }
@@ -58,10 +58,20 @@
 }
 
 .settings-personal-title { padding-bottom: 11px; }
-.settings-personal-tabs {
-  display: flex; flex-wrap: wrap; gap: 8px;
-  padding-bottom: 12px; border-bottom: 1px solid var(--desk-line);
+.settings-tabs {
+  display: flex; flex-wrap: wrap; gap: 0 8px; align-items: stretch;
+  border-bottom: 1px solid var(--desk-line);
 }
+.settings-tabs > a {
+  display: flex; align-items: center; min-height: 44px;
+  padding-inline: 12px; margin-bottom: -1px; border-bottom: 2px solid transparent;
+  color: var(--desk-muted); font-size: 14px; font-weight: 600;
+}
+.settings-tabs > a:hover { color: var(--heading); }
+.settings-tabs > a[aria-current="page"] {
+  color: var(--heading); font-weight: 700; border-bottom-color: var(--primary);
+}
+.settings-provider-tabs { margin-bottom: 12px; }
 .settings-personal-body { padding-top: 44px; }
 .settings-personal-account { display: grid; gap: 14px; max-width: 642px; padding-top: 19px; }
 .settings-account-card { padding: 17px 24px 14px; }
@@ -119,8 +129,6 @@
 .settings-dialog-cancel { background: var(--desk-soft); border-color: var(--desk-soft); }
 
 .settings-replies-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
-.settings-replies-bar .settings-toolbar { margin: 0; gap: 10px; }
-.settings-replies-bar .settings-toolbar .desk-button { min-width: 123px; }
 .settings-replies-bar .settings-reply-create { min-width: 145px; color: var(--paper); }
 .settings-reply-search { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
 .settings-reply-search > div:first-of-type { flex: 0 1 300px; }
@@ -187,13 +195,11 @@
 .settings-personal-display .settings-actions .desk-button-solid { min-width: 107px; }
 
 @media (max-width: 650px) {
-  .settings-personal-tabs { gap: 6px; }
-  .settings-personal-tabs > a, .settings-personal-tabs > a[aria-current="page"] { min-width: 0; padding-inline: 8px; }
+  .settings-tabs > a { padding-inline: 8px; }
   .settings-personal-body { padding-top: 24px; }
   .settings-personal-account { padding-top: 19px; }
   .settings-account-card { padding-inline: 14px; }
   .settings-account-card dl > div { grid-template-columns: 84px minmax(0, 1fr); gap: 8px; }
-  .settings-replies-bar .settings-toolbar .desk-button { min-width: 0; }
   .settings-reply-search .settings-favorites-filter { margin-left: 0; }
 }
 

@@ -17,22 +17,12 @@
     <textarea id="ticket-reply-body" aria-describedby="detail-character-count" name="body" required rows="4" maxlength="2000"
       aria-label="{% if reply_available %}답변 내용{% else %}내부 메모 내용{% endif %}"
       placeholder="{% if reply_available %}답변을 입력해 주세요.{% else %}내부 메모를 입력해 주세요.{% endif %}">{% if reply_available %}{{ retry_draft }}{% endif %}</textarea>
-    <ul id="detail-selected-files" class="detail-message-files" aria-label="선택한 첨부파일"></ul>
     {% if retry_draft and reply_available %}<p class="detail-send-error" role="status">이전 답변을 보내지 못했습니다. 내용을 확인한 뒤 다시 보내거나 이관할 수 있습니다.</p>{% endif %}
     <div class="detail-commit">
       <div class="detail-compose-tools">
-        <details class="detail-emoji-picker">
-          <summary class="detail-compose-icon" aria-label="이모지" title="이모지"><svg aria-hidden="true"><use href="#desk-smile"></use></svg></summary>
-          <div class="detail-emoji-options" aria-label="이모지 선택">
-            <button class="desk-button" type="button" data-emoji="🙂">🙂</button>
-            <button class="desk-button" type="button" data-emoji="😊">😊</button>
-            <button class="desk-button" type="button" data-emoji="🙏">🙏</button>
-            <button class="desk-button" type="button" data-emoji="👍">👍</button>
-          </div>
-        </details>
-        <button type="button" class="detail-compose-icon" data-upload="image" aria-label="이미지" title="이미지"><svg aria-hidden="true"><use href="#desk-image"></use></svg></button>
-        <button type="button" class="detail-compose-icon" data-upload="file" aria-label="파일 첨부" title="파일 첨부"><svg aria-hidden="true"><use href="#desk-clip"></use></svg></button>
-        <input type="file" id="detail-message-upload" name="reference_files" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf" hidden>
+        <button type="button" class="detail-compose-icon" disabled aria-label="이모지"><svg aria-hidden="true"><use href="#desk-smile"></use></svg></button>
+        <button type="button" class="detail-compose-icon" disabled aria-label="이미지"><svg aria-hidden="true"><use href="#desk-image"></use></svg></button>
+        <button type="button" class="detail-compose-icon" disabled aria-label="파일 첨부"><svg aria-hidden="true"><use href="#desk-clip"></use></svg></button>
         <span id="detail-character-count">0 / 2,000</span>
         {% if reply_available and quick_replies %}<label class="detail-quick-replies">
           <select id="ticket-quick-reply" aria-label="신속답변"><option value="">신속답변</option>

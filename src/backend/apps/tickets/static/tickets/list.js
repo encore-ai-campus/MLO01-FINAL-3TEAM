@@ -52,6 +52,105 @@ for (const select of document.querySelectorAll('#ticket-page-size, #ticket-sort'
   select.addEventListener('change', () => select.form.requestSubmit());
 }
 
+const ticketTable = document.querySelector('.ticket-table');
+const columns = [...ticketTable.querySelectorAll('col')];
+const headers = [...ticketTable.tHead.rows[0].cells];
+const grips = [];
+let activeResize;
+const minColumnShare = 4.5;
+const columnWidthsKey = 'ticats:ticket-list:column-widths:v1:' + ticketTable.dataset.columnOwner;
+
+function restoreColumnWidths() {
+  try {
+    const widths = JSON.parse(localStorage.getItem(columnWidthsKey));
+    if (Array.isArray(widths) && widths.length === columns.length
+        && widths.every(width => Number.isFinite(width) && width >= minColumnShare - 0.05)
+        && Math.abs(widths.reduce((total, width) => total + width, 0) - 100) < 0.1) {
+      columns.forEach((column, index) => { column.style.width = widths[index] + '%'; });
+    }
+  } catch {
+    // Keep the default widths if browser storage is unavailable or invalid.
+  }
+}
+
+function saveColumnWidths() {
+  try {
+    localStorage.setItem(columnWidthsKey, JSON.stringify(columns.map(column => parseFloat(column.style.width))));
+  } catch {
+    // Resizing still works when browser storage is unavailable.
+  }
+}
+
+restoreColumnWidths();
+
+function measureBoundary(index) {
+  const table = ticketTable.getBoundingClientRect().width;
+  const left = headers[index].getBoundingClientRect().width;
+  const right = headers[index + 1].getBoundingClientRect().width;
+  const min = table * minColumnShare / 100;
+  return {table, left, total: left + right, min, max: left + right - min};
+}
+
+function syncColumnGrips() {
+  grips.forEach((grip, index) => {
+    const {left, min, max} = measureBoundary(index);
+    grip.setAttribute('aria-valuemin', Math.round(min));
+    grip.setAttribute('aria-valuemax', Math.round(max));
+    grip.setAttribute('aria-valuenow', Math.round(left));
+    grip.setAttribute('aria-valuetext', Math.round(left) + '픽셀');
+  });
+}
+
+function moveBoundary(index, width, {table, total, min, max}) {
+  const left = Math.min(max, Math.max(min, width));
+  columns[index].style.width = left / table * 100 + '%';
+  columns[index + 1].style.width = (total - left) / table * 100 + '%';
+  syncColumnGrips();
+}
+
+headers.slice(0, -1).forEach((header, index) => {
+  const grip = document.createElement('span');
+  grip.className = 'ticket-column-grip';
+  grip.tabIndex = 0;
+  grip.setAttribute('role', 'separator');
+  grip.setAttribute('aria-orientation', 'vertical');
+  const next = headers[index + 1];
+  const nextLabel = next.querySelector('.ticket-sort-title') ? '업데이트' : next.textContent.trim();
+  grip.setAttribute('aria-label', header.textContent.trim() + ' / ' + nextLabel + ' 열 경계');
+  header.append(grip);
+  grips.push(grip);
+
+  grip.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || activeResize) return;
+    activeResize = {grip, id: event.pointerId, x: event.clientX, sizes: measureBoundary(index)};
+    grip.dataset.resizing = '';
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener('pointermove', event => {
+    if (activeResize?.grip !== grip || activeResize.id !== event.pointerId) return;
+    const {x, sizes} = activeResize;
+    if (event.clientX === x && !activeResize.changed) return;
+    activeResize.changed = true;
+    moveBoundary(index, sizes.left + event.clientX - x, sizes);
+  });
+  grip.addEventListener('lostpointercapture', () => {
+    if (activeResize?.grip !== grip) return;
+    delete grip.dataset.resizing;
+    if (activeResize.changed) saveColumnWidths();
+    activeResize = null;
+  });
+  grip.addEventListener('keydown', event => {
+    const sizes = measureBoundary(index);
+    const widths = {ArrowLeft: sizes.left - 16, ArrowRight: sizes.left + 16, Home: sizes.min, End: sizes.max};
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    moveBoundary(index, widths[event.key], sizes);
+    saveColumnWidths();
+  });
+});
+new ResizeObserver(syncColumnGrips).observe(ticketTable);
+syncColumnGrips();
+
 // Keep server-rendered relative dates current while the same page remains open.
 const kst = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -75,12 +174,6 @@ function refreshTimes() {
     else if (date.slice(5, 7) !== today.slice(5, 7)) text = '지난달';
     else text = '지난주';
     element.textContent = text;
-  }
-  for (const element of document.querySelectorAll('time.ticket-received-date')) {
-    const date = kst.format(new Date(element.dateTime));
-    const label = date.slice(0, 10) === today.slice(0, 10)
-      ? date.slice(11) : date.slice(date.slice(0, 4) === today.slice(0, 4) ? 5 : 0, 10).replaceAll('-', '/');
-    element.textContent = '접수 ' + label;
   }
 }
 setInterval(refreshTimes, 30000);

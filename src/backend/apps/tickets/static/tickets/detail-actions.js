@@ -24,50 +24,6 @@ if (composer) {
   }
   responseBody.addEventListener("input", updateCount);
   updateCount();
-  const upload = document.querySelector("#detail-message-upload");
-  const fileList = document.querySelector("#detail-selected-files");
-  const acceptedFiles = upload.accept;
-  const acceptedImages = acceptedFiles.split(",").filter(mime => mime.startsWith("image/")).join(",");
-  for (const trigger of composer.querySelectorAll("[data-upload]")) {
-    trigger.addEventListener("click", () => {
-      upload.accept = trigger.dataset.upload === "image" ? acceptedImages : acceptedFiles;
-      upload.click();
-    });
-  }
-  function showFiles() {
-    fileList.replaceChildren();
-    Array.from(upload.files).forEach((file, index) => {
-      const row = document.createElement("li");
-      row.append(document.createTextNode(file.name + " "));
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "제거";
-      remove.setAttribute("aria-label", file.name + " 제거");
-      remove.addEventListener("click", () => {
-        const remaining = new DataTransfer();
-        Array.from(upload.files).forEach((entry, position) => {
-          if (position !== index) remaining.items.add(entry);
-        });
-        upload.files = remaining.files;
-        showFiles();
-      });
-      row.append(remove);
-      fileList.append(row);
-    });
-  }
-  upload.addEventListener("change", showFiles);
-  composer.querySelectorAll("[data-emoji]").forEach(button => {
-    button.addEventListener("click", () => {
-      const emoji = button.dataset.emoji;
-      const start = responseBody.selectionStart;
-      const end = responseBody.selectionEnd;
-      if (responseBody.value.length - (end - start) + emoji.length > responseBody.maxLength) return;
-      responseBody.setRangeText(emoji, start, end, "end");
-      button.closest("details").open = false;
-      responseBody.focus();
-      updateCount();
-    });
-  });
   memoToggle?.addEventListener("click", () => setMemo(type.value !== "memo"));
   suggestion?.addEventListener("change", () => {
     if (!suggestion.value) return;
@@ -173,6 +129,59 @@ detail?.addEventListener("click", event => {
 });
 detail?.querySelector("dialog[data-reopen]")?.showModal();
 
+const sidebarGrip = detail?.querySelector(".detail-sidebar-resize");
+if (sidebarGrip) {
+  const layout = detail.querySelector(".ticket-detail-body");
+  const sidebar = sidebarGrip.parentElement;
+  const panel = sidebarGrip.nextElementSibling;
+  const styles = getComputedStyle(layout);
+  const minWidth = parseFloat(styles.getPropertyValue("--ticket-sidebar-min"));
+  const maxShare = parseFloat(styles.getPropertyValue("--ticket-sidebar-max")) / 100;
+  const maxWidth = () => Math.max(minWidth, Math.floor(layout.clientWidth * maxShare));
+  const sidebarWidth = () => Math.round(sidebar.getBoundingClientRect().width);
+
+  function updateGrip() {
+    if (!sidebarGrip.getClientRects().length) return;
+    const width = sidebarWidth();
+    sidebarGrip.setAttribute("aria-valuemin", minWidth);
+    sidebarGrip.setAttribute("aria-valuemax", maxWidth());
+    sidebarGrip.setAttribute("aria-valuenow", width);
+    sidebarGrip.setAttribute("aria-valuetext", width + "픽셀");
+  }
+
+  function setSidebarWidth(width) {
+    const clamped = Math.min(maxWidth(), Math.max(minWidth, width));
+    layout.style.setProperty("--ticket-sidebar-width", clamped + "px");
+    updateGrip();
+  }
+
+  let drag;
+  sidebarGrip.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || drag) return;
+    drag = {id: event.pointerId, x: event.clientX, width: sidebarWidth()};
+    sidebarGrip.setPointerCapture(event.pointerId);
+  });
+  sidebarGrip.addEventListener("pointermove", event => {
+    if (drag?.id === event.pointerId) setSidebarWidth(drag.width + drag.x - event.clientX);
+  });
+  sidebarGrip.addEventListener("lostpointercapture", () => { drag = null; });
+  sidebarGrip.addEventListener("keydown", event => {
+    const widths = {
+      ArrowLeft: sidebarWidth() + 16,
+      ArrowRight: sidebarWidth() - 16,
+      Home: minWidth,
+      End: maxWidth(),
+    };
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    setSidebarWidth(widths[event.key]);
+  });
+
+  new ResizeObserver(updateGrip).observe(layout);
+  panel.addEventListener("toggle", updateGrip);
+  updateGrip();
+}
+
 const similar = detail?.querySelector("[data-similar-url]");
 if (similar) {
   const status = similar.querySelector("[data-similar-status]");
@@ -181,14 +190,29 @@ if (similar) {
   const retry = similar.querySelector("[data-similar-retry]");
   let request;
   let poll;
+
+  function pollWhileOpen() {
+    if (similar.open) poll = window.setTimeout(loadSimilar, 5000);
+  }
+
   async function loadSimilar() {
-    if (!similar.open || request) return;
+    if (request) return;
+    if (results.querySelector("dialog[open]")) {
+      pollWhileOpen();
+      return;
+    }
     const current = new AbortController();
     request = current;
     retry.hidden = true;
-    status.textContent = "유사 티켓을 찾는 중…";
+    if (count.hidden) {
+      count.textContent = "조회 중";
+      count.hidden = false;
+    }
+    if (!results.firstElementChild) status.textContent = "유사 티켓을 찾는 중…";
     try {
-      const response = await fetch(similar.dataset.similarUrl, { credentials: "same-origin", signal: current.signal, cache: "no-store" });
+      const response = await fetch(similar.dataset.similarUrl, {
+        credentials: "same-origin", signal: current.signal, cache: "no-store",
+      });
       if (!response.ok || response.redirected) throw new Error("Similar tickets unavailable");
       const fragment = document.createElement("template");
       fragment.innerHTML = await response.text();
@@ -196,36 +220,40 @@ if (similar) {
       const list = fragment.content.querySelector("[data-result-count]");
       if (!list) throw new Error("Invalid similar tickets response");
       if (results.querySelector("dialog[open]")) {
-        poll = window.setTimeout(loadSimilar, 5000);
+        pollWhileOpen();
         return;
       }
-      count.textContent = list.dataset.resultCount + "건";
-      const preparing = list.dataset.resultStatus === "preparing";
-      count.hidden = preparing && list.dataset.resultCount === "0";
+      const { resultCount, resultStatus } = list.dataset;
+      count.textContent = resultCount + "건";
       results.replaceChildren(list);
-      if (preparing) {
-        status.textContent = count.hidden ? "유사 티켓 검색을 준비하고 있습니다." : "벡터 검색 준비 중입니다. 키워드가 일치하는 티켓을 표시합니다.";
-        poll = window.setTimeout(loadSimilar, 5000);
-        return;
+      if (resultStatus === "preparing") {
+        status.textContent = resultCount === "0" ? "유사 티켓 검색을 준비하고 있습니다."
+          : "벡터 검색 준비 중입니다. 키워드가 일치하는 티켓을 표시합니다.";
+        pollWhileOpen();
+      } else {
+        status.textContent = resultCount === "0" ? "유사 티켓이 없습니다." : "";
       }
-      status.textContent = list.dataset.resultCount === "0" ? "유사 티켓이 없습니다." : "";
     } catch {
       if (current.signal.aborted) return;
+      count.textContent = "조회 실패";
       status.textContent = "유사 티켓을 불러오지 못했습니다.";
       retry.hidden = false;
     } finally {
       if (request === current) request = null;
     }
   }
+
   similar.addEventListener("toggle", () => {
-    request?.abort();
-    request = null;
     window.clearTimeout(poll);
-    results.replaceChildren();
-    count.hidden = true;
-    if (similar.open) loadSimilar();
+    if (similar.open) {
+      loadSimilar();
+    } else {
+      request?.abort();
+      request = null;
+    }
   });
   retry.addEventListener("click", loadSimilar);
+  loadSimilar();
 }
 
 document.querySelectorAll("[data-recipient-search]").forEach(search => {
