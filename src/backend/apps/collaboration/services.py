@@ -100,7 +100,8 @@ def inbox_context(cursor, actor, params, request_id=None):
 
 
 def mark_read(cursor, actor, kind, item_id):
-    write_read = {"request": repository.mark_request_read, "reply": repository.mark_reply_read}.get(kind)
+    write_read = {"request": repository.mark_request_read, "reply": repository.mark_reply_read,
+                  "assignment": repository.mark_assignment_notice_read}.get(kind)
     row = write_read(cursor, _scope(actor), item_id) if write_read else None
     if row is None:
         missing()

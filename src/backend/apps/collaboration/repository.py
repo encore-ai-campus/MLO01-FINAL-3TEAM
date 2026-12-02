@@ -122,6 +122,18 @@ def mark_reply_read(cursor, scope, reply_id):
     return cursor.fetchone()
 
 
+def mark_assignment_notice_read(cursor, scope, event_id):
+    cursor.execute("""
+        UPDATE ticket_event e
+        SET detail_json=e.detail_json || jsonb_build_object('read_at', coalesce(e.detail_json->>'read_at', now()::text))
+        FROM event_type et, visible_ticket t
+        WHERE e.event_type_id=et.event_type_id AND et.code='ticket_self_assignment_notice'
+            AND e.ticket_id=t.ticket_id AND t.company_id=%s AND e.recipient_id=%s AND e.ticket_event_id=%s
+        RETURNING (e.detail_json->>'read_at')::timestamptz
+    """, (*scope, event_id))
+    return cursor.fetchone()
+
+
 def lock_review(cursor, scope, request_id):
     cursor.execute(f"""
         SELECT r.status {REQUEST_FROM}
@@ -162,4 +174,17 @@ def notification_rows(cursor, scope):
                e.created_at, false, coalesce(requester.name, requester.email), left(e.transfer_reason, 180)
         {LEGACY_FROM}
     """, scope * 3)
+    return fetch_rows(cursor)
+
+
+def assignment_notice_rows(cursor, scope):
+    cursor.execute("""
+        SELECT e.ticket_event_id AS id, t.ticket_id, t.ticket_number, t.title, e.created_at AS occurred_at,
+               e.detail_json->>'read_at' IS NULL AS unread, coalesce(author.name, author.email) AS author,
+               left(e.transfer_reason, 180) AS reason
+        FROM ticket_event e JOIN event_type et USING(event_type_id)
+        JOIN visible_ticket t USING(ticket_id)
+        JOIN staff_user author ON author.staff_user_id=e.actor_id AND author.company_id=t.company_id
+        WHERE t.company_id=%s AND e.recipient_id=%s AND et.code='ticket_self_assignment_notice'
+    """, scope)
     return fetch_rows(cursor)

@@ -72,7 +72,7 @@
   const message = notifications.querySelector('[data-alert-message]');
   const list = notifications.querySelector('[data-alert-list]');
   const followupBadge = document.querySelector('[data-followup-badge]');
-  const icons = { transfer: 'desk-transfer', review: 'desk-inbox', followup: 'desk-clock' };
+  const icons = { transfer: 'desk-transfer', review: 'desk-inbox', followup: 'desk-clock', assignment: 'desk-person' };
   const timeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul' });
   let items = null;
   let previous = '';
@@ -89,6 +89,12 @@
     const row = element('li');
     const link = element('a');
     link.href = item.url;
+    if (item.unread && item.read_url) {
+      link.addEventListener('click', () => {
+        const csrf = header.querySelector('[name="csrfmiddlewaretoken"]')?.value;
+        if (csrf) fetch(item.read_url, { method: 'POST', headers: { 'X-CSRFToken': csrf }, keepalive: true }).catch(() => {});
+      });
+    }
     const icon = element('span', 'desk-alert-icon');
     icon.setAttribute('aria-hidden', 'true');
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
