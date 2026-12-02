@@ -1426,13 +1426,19 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(endpoint, payload, content_type="application/json").status_code, 403)
         self.grant_conduct()
         detail = self.client.get(href)
-        self.assertContainsHTML(detail, "내부 메모 작성")
+        self.assertContainsHTML(detail, 'data-compose-mode="memo"')
+        self.assertNotIn("detail-memo-dialog", detail.text)
+        self.assertContainsHTML(detail, 'type="submit" disabled>전송</button>')
+        self.assertContainsHTML(detail, 'aria-controls="detail-quick-panel" aria-expanded="false" disabled')
+        memo = re.search(r'<fieldset[^>]+data-compose-draft="memo" hidden disabled>.*?</fieldset>', detail.text, re.S)[0]
+        self.assertIn('name="message_type" value="memo"', memo)
+        self.assertNotEqual(detail.context["request_key"], detail.context["memo_request_key"])
         number = detail.context["ticket"]["ticket_number"]
         self.assertContainsHTML(detail, f'class="detail-caption detail-ticket-number">#{number}</p>')
         self.assertContainsHTML(detail, '<h1 id="ticket-detail-title">배송 요청 1</h1>')
         for label in ("이모지", "이미지", "파일 첨부"):
-            self.assertContainsHTML(detail, f'class="detail-compose-icon" disabled aria-label="{label}"')
-        self.assertNotIn('id="detail-message-upload"', detail.text)
+            self.assertContainsHTML(detail, f'aria-label="{label}" disabled')
+        self.assertContainsHTML(detail, 'type="file" name="reference_files" aria-label="내부 메모 첨부파일"')
         row = re.search(rf'data-detail-dialog="history-preview-{ticket}">(.*?)</button>', detail.text, re.S)[1]
         self.assertNotIn(f"#{number}", row)
         self.assertLess(row.index("detail-history-badge"), row.index("detail-history-title"))
@@ -1443,7 +1449,6 @@ class TicketTests(unittest.TestCase):
         self.assertIn('<h3>배송 요청 1</h3>', preview)
         self.assertContainsHTML(listing, '<time data-relative')
         self.assertNotIn('ticket-received-date', listing.text)
-        self.assertNotIn("고객에게 답변", detail.text)
         self.assertNotIn("분석·배정 수정", detail.text)
         with patch("apps.tickets.delivery.send_reply") as send:
             denied = self.client.post(endpoint, {**payload, "message_type": "reply"},
@@ -1765,6 +1770,8 @@ class TicketTests(unittest.TestCase):
         page = self.client.get(path)
         self.assertContainsHTML(page, gmail_reply.NOT_CONNECTED)
         self.assertNotIn('name="message_type" value="reply"', page.text)
+        self.assertContainsHTML(page, 'data-compose-draft="reply" disabled')
+        self.assertContainsHTML(page, 'data-compose-mode="memo"')
         with patch.object(delivery, "request_json") as http:
             rejected = self.client.post(f"/api/tickets/{ticket}/messages", {**payload, "request_key": str(uuid4())},
                                         content_type="application/json")
@@ -1774,7 +1781,13 @@ class TicketTests(unittest.TestCase):
         gmail_oauth.save(root, grant)
         page = self.client.get(path)
         self.assertContainsHTML(page, f'받는 사람 <strong>{customer}</strong>')
-        self.assertContainsHTML(page, f'name="gmail_source_event" value="{event}"')
+        reply_fields = re.search(r'<fieldset[^>]+data-compose-draft="reply">.*?</fieldset>', page.text, re.S)[0]
+        memo_fields = re.search(r'<fieldset[^>]+data-compose-draft="memo" hidden disabled>.*?</fieldset>', page.text, re.S)[0]
+        self.assertNotIn("gmail_source_event", memo_fields)
+        self.assertNotIn("gmail_recipient", memo_fields)
+        payload = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', reply_fields))
+        self.assertEqual((payload["gmail_source_event"], payload["gmail_recipient"]), (event, customer))
+        payload["body"] = "웹에서 회신합니다."
         with patch.object(delivery, "request_json", side_effect=[{"access_token": "qa"},
                           {"id": "google-reply-1", "threadId": "qa-thread"}]) as http:
             for changed in ({"gmail_source_event": str(uuid4())}, {"gmail_recipient": "other@example.test"}):
@@ -1792,10 +1805,13 @@ class TicketTests(unittest.TestCase):
         self.assertTrue(self.cur.fetchone()[0])
         self.cur.execute("SELECT ticket_id::text FROM ticket_message WHERE source_event_id=%s", (next_event,))
         self.assertEqual(self.cur.fetchone()[0], ticket)
-        self.assertContainsHTML(self.client.get(path), f'name="gmail_source_event" value="{next_event}"')
+        followup_page = self.client.get(path)
+        fresh_fields = re.search(r'<fieldset[^>]+data-compose-draft="reply">.*?</fieldset>', followup_page.text, re.S)[0]
+        new_reply = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', fresh_fields))
+        self.assertEqual(new_reply["gmail_source_event"], next_event)
+        new_reply["body"] = payload["body"]
         with patch.object(delivery, "request_json", side_effect=[{"access_token": "qa"}, delivery.DeliveryError("unknown")]) as http:
-            self.assertEqual(self.client.post(action, {**payload, "request_key": str(uuid4())}).status_code, 409)
-            new_reply = {**payload, "request_key": str(uuid4()), "gmail_source_event": next_event}
+            self.assertEqual(self.client.post(action, {**new_reply, "gmail_source_event": event}).status_code, 409)
             self.assertEqual(self.client.post(action, new_reply).status_code, 302)
             self.assertEqual(self.client.post(action, {**new_reply, "request_key": str(uuid4())}).status_code, 409)
             self.assertEqual(http.call_count, 2)
@@ -2067,9 +2083,15 @@ class TicketTests(unittest.TestCase):
     def test_recommendations_follow_saved_category(self):
         self.login()
         self.grant_conduct()
-        ticket = self.tickets[0]
-        self.cur.execute("SELECT company_id,domain_id FROM ticket WHERE ticket_id=%s", (ticket,))
-        company, domain = self.cur.fetchone()
+        ticket = self.tickets[2]
+        self.cur.execute("SELECT company_id,domain_id,assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        company, domain, assignee = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (assignee, ticket))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        detail_url = reverse("tickets:detail", args=[ticket])
+        empty_detail = self.client.get(detail_url)
+        self.assertContainsHTML(empty_detail, 'id="detail-quick-search"')
+        self.assertContainsHTML(empty_detail, 'id="detail-quick-data" type="application/json">[]</script>')
         categories = []
         for name in ("제품 불량", "배송 지연"):
             self.cur.execute("INSERT INTO category(domain_id,name) VALUES (%s,%s) RETURNING category_id", (domain, name))
@@ -2087,6 +2109,9 @@ class TicketTests(unittest.TestCase):
             result = self.client.get(path)
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual([item["name"] for item in result.json()["items"]], [expected])
+            detail = self.client.get(detail_url)
+            self.assertContainsHTML(detail, 'id="detail-quick-search"')
+            self.assertEqual({item["name"] for item in detail.context["quick_replies"]}, {"제품 불량", "배송 지연"})
 
     def test_self_assignment_confirms_and_never_replaces_an_existing_owner(self):
         self.login()
@@ -2125,6 +2150,9 @@ class TicketTests(unittest.TestCase):
         self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (other,))
         self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (other, assigned))
         self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], assigned))
+        assigned_detail = self.client.get(reverse("tickets:detail", args=[assigned]))
+        self.assertRegex(assigned_detail.text, r'(?s)<dd class="detail-owner">\s*<span>다른 상담사</span>\s*<button[^>]+disabled>내게 할당</button>')
+        self.assertContainsHTML(assigned_detail, 'type="submit" disabled>전송</button>')
         self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned])).status_code, 409)
 
     @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for the dense cosine integration")

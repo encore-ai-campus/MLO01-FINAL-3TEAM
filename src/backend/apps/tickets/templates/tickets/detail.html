@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=14">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=20">{% endblock %}
 {% block content %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title">
   <div class="ticket-detail-body">
@@ -40,7 +40,7 @@
       <section class="detail-chat" aria-label="문의 대화">
         <ol class="detail-messages">
           {% for message in conversation %}
-            <li class="detail-message" data-sender="{{ message.sender_type }}" data-message-type="{{ message.message_type }}">
+            <li class="detail-message" data-sender="{{ message.sender_type }}" data-message-type="{{ message.message_type }}"{% if message.linked_ticket_id %} data-ticket-link{% endif %}>
               <span class="detail-avatar" aria-hidden="true">{% if message.show_avatar %}<svg><use href="#desk-person"></use></svg>{% endif %}</span>
               <div class="detail-message-content">
                 {% if message.sender_type != 'customer' %}
@@ -96,8 +96,9 @@
             <dt>담당자</dt>
             <dd class="detail-owner">
               <span>{{ ticket.assignee_name|default:'—' }}</span>
-              {% if can_self_assign and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
-                <button class="desk-button" type="button" aria-haspopup="dialog" data-detail-dialog="detail-self-assign">내게 할당</button>
+              {% if can_conduct and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
+                <button class="desk-button" type="button"{% if can_self_assign %} aria-haspopup="dialog" data-detail-dialog="detail-self-assign"{% else %} disabled{% endif %}>내게 할당</button>
+                {% if can_self_assign %}
                 <dialog id="detail-self-assign" class="desk-confirm-dialog" aria-labelledby="detail-self-assign-title">
                   <h2 id="detail-self-assign-title">내게 할당하시겠습니까?</h2>
                   <form method="post" action="{% url 'tickets:self-assign' ticket.ticket_id %}{% querystring %}">
@@ -106,6 +107,7 @@
                     <button class="desk-button" type="button" data-close-dialog autofocus>취소</button>
                   </form>
                 </dialog>
+                {% endif %}
               {% endif %}
             </dd>
             <dt>담당 팀</dt><dd>{{ ticket.team_name|default:'—' }}</dd>
@@ -142,5 +144,6 @@
     {% include "tickets/includes/history_previews.html" %}
   </div>
 </section>
-<script src="{% static 'tickets/detail-actions.js' %}?v=16" defer></script>
+<script src="{% static 'tickets/detail-actions.js' %}?v=17" defer></script>
+<script src="{% static 'tickets/detail-composer.js' %}?v=2" defer></script>
 {% endblock %}
