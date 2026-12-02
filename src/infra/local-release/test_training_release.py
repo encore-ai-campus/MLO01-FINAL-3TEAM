@@ -85,3 +85,29 @@ class TrainingServicesTest(TestCase):
         scheduler = profile["services"]["retraining-scheduler"]
         self.assertEqual(scheduler["secrets"], ["postgres_password"])
         self.assertNotIn("VOC_DISCORD_REPLY_SOURCE_COMPANY", scheduler["environment"])
+
+    def test_canary_kubernetes_token_stays_on_web_across_releases(self):
+        token_path = "/run/secrets/canary_kube_token"
+        for token_settings in (
+            {"environment": {"CANARY_KUBE_TOKEN": "test-token"}},
+            {"secrets": ["postgres_password", "canary_kube_token"]},
+            {"secrets": ["postgres_password", {"source": "web_token", "target": "canary_kube_token"}]},
+            {"volumes": ["/other:/config/shared:ro", "/local/token:" + token_path + ":ro"]},
+            {"volumes": ["/other:/config/shared:ro", {"source": "/local/token", "target": token_path}]},
+        ):
+            with self.subTest(token_settings=token_settings):
+                web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing"},
+                       "secrets": ["postgres_password"], "volumes": ["/other:/config/shared:ro"]}
+                for key, value in token_settings.items():
+                    if key == "environment":
+                        web[key].update(value)
+                    else:
+                        web[key] = value
+                profile = {"services": {"web": web, "assign": {}}}
+                with patch.object(release, "LIVE", Path("/unused")):
+                    for _ in range(2):
+                        release.configure_training_services(profile, "test", Path("/unused"))
+                scheduler = profile["services"]["retraining-scheduler"]
+                self.assertEqual(scheduler["environment"], {"VOC_TRAINING_DOMAINS_FILE": "/existing"})
+                self.assertEqual(scheduler["secrets"], ["postgres_password"])
+                self.assertEqual(scheduler["volumes"], ["/other:/config/shared:ro"])

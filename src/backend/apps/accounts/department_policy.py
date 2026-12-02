@@ -31,6 +31,8 @@ ROUTE_RULES = {
         "model-training": "training", "legacy-model-training": "training",
         "retraining-schedule": "training", "model-review": "training", "training-recent": "training",
         "training-detail": "training", "training-status": "training", "training-stop": "training",
+        "canary-deployment": "training", "canary-status": "training",
+        "canary-model": "training", "canary-policy": "training",
     },
     "workspace": {
         "analytics": "dashboard", "inbox": "inbox", "request": "inbox",

@@ -1,6 +1,7 @@
 """Apply the verified checkout to the existing VoC demo on Docker Desktop."""
 import contextlib
 import copy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -84,8 +85,11 @@ def migrate(files):
             "psql", "-qX", "-1", "-v", "ON_ERROR_STOP=1", "-U", "voc", "-d", "voc", "-f", "-", data=sql)
 
 
-def app_source(source):
-    app = kube("argocd", "application", APP)["spec"]
+def app_source(source, *, expected):
+    live = kube("argocd", "application", APP)
+    app = live["spec"]
+    if app["source"] != expected:
+        raise RuntimeError("Argo CD Application source changed during the release; retry from the latest source")
     ignored_fields = {
         ("", "Service", f"{SENTIMENT}-{lane}"): dict(jsonPointers=["/spec/selector/rollouts-pod-template-hash"])
         for lane in ("stable", "canary")
@@ -99,11 +103,17 @@ def app_source(source):
     sync = app.get("syncPolicy", {})
     sync["syncOptions"] = [option for option in sync.get("syncOptions", [])
                            if not option.startswith("RespectIgnoreDifferences=")] + ["RespectIgnoreDifferences=true"]
-    run(*KUBE, "-n", "argocd", "patch", "application", APP, "--type=json", "-p",
-        json.dumps([dict(op="replace", path="/spec/source", value=source),
-                    dict(op="add", path="/spec/ignoreDifferences", value=ignore),
-                    dict(op="add", path="/spec/syncPolicy", value=sync)]))
-    run(*KUBE, "-n", "argocd", "annotate", "application", APP, "argocd.argoproj.io/refresh=hard", "--overwrite")
+    annotations = dict(live["metadata"].get("annotations") or {})
+    annotations["argocd.argoproj.io/refresh"] = "hard"
+    patch = [
+        dict(op="test", path="/metadata/resourceVersion", value=live["metadata"]["resourceVersion"]),
+        dict(op="replace", path="/spec/source", value=source),
+        dict(op="add", path="/spec/ignoreDifferences", value=ignore),
+        dict(op="add", path="/spec/syncPolicy", value=sync),
+        dict(op="add", path="/metadata/annotations", value=annotations),
+    ]
+    return json.loads(read(*KUBE, "-n", "argocd", "patch", "application", APP, "--type=json", "-p",
+                           json.dumps(patch), "-o", "json"))["spec"]["source"]
 
 
 def service_ready(namespace, name):
@@ -205,44 +215,83 @@ def check_sentiment_transition(previous, options, company):
             raise RuntimeError("Existing sentiment jobs are still using their previous addresses; retry next poll")
 
 
+def model_version(model):
+    if uri := model.get("modelUri"):
+        return "mlflow-" + sha256(uri.encode()).hexdigest()[:24]
+    return model["version"]
+
+
 def release_models(previous, sha, changed, undo):
     old = kube("argocd", "application", APP)["spec"]["source"]
     source = copy.deepcopy(old)
     first = old["repoURL"] != GIT_URL
-    cfg = source["helm"]["valuesObject"]
+    cfg = source["helm"].setdefault("valuesObject", {})
     values = json.loads((ROOT / CHART / "values-klue.json").read_text())
     previous_values = json.loads(read("git", "show", f"{previous}:{CHART}/values-klue.json"))
+    lanes = ("stable", "canary")
+    models = cfg.setdefault("models", {})
     # Docker-only image tags, tenant and DB secret belong to this installation.
-    # Values explicitly changed in Git take precedence over its previous runtime overrides.
-    previous_rollout = {**previous_values.get("sentimentRollout", {}), **cfg.get("sentimentRollout", {})}
-    for key in ("routing", "resources", "imagePullPolicy", "sentimentRollout"):
+    # Git owns the chart defaults. The Canary page owns its requested model and policy.
+    overrides = cfg.setdefault("sentimentRollout", {})
+    previous_rollout = previous_values.get("sentimentRollout", {}) | overrides
+    for key in ("routing", "resources", "imagePullPolicy"):
         if previous_values.get(key) != values.get(key):
             cfg.pop(key, None)
-    for lane in ("stable", "canary"):
+    model_requested = bool(models.get("canary", {}).get("deploymentRequest"))
+    old_rollout, new_rollout = previous_values.get("sentimentRollout", {}), values.get("sentimentRollout", {})
+    for key in old_rollout.keys() | new_rollout.keys():
+        if key == "policy" or (key == "model" and model_requested):
+            continue
+        if old_rollout.get(key) != new_rollout.get(key):
+            overrides.pop(key, None)
+    for lane in lanes:
+        model = models.setdefault(lane, {})
         for key, val in values["models"][lane].items():
+            if lane == "canary" and model_requested and key in {"modelUri", "customerFeatures", "deploymentRequest"}:
+                continue
             if previous_values["models"][lane].get(key) != val:
-                cfg["models"][lane].pop(key, None)
+                model.pop(key, None)
+    effective = {lane: values["models"][lane] | models[lane] for lane in lanes}
+    model_init = values.get("modelInit", {}) | cfg.get("modelInit", {})
+    registry_enabled = model_init.get("secretName") or any(model.get("modelUri") for model in effective.values())
+    worker = cfg.setdefault("worker", {})
     if first or changed("src/workers/classification"):
         tag = "voc-classification-worker:develop-" + sha[:12]
         build(tag, "src/workers/classification/Dockerfile", "src/workers/classification")
         import_image(tag)
         migrate(["src/workers/classification/schema.sql"])
-        cfg["worker"]["image"] = {"repository": tag.split(":")[0], "tag": tag.split(":")[1]}
-    cfg["worker"]["schemaMode"] = "verify-schema"
-    if changed("src/ml/serving", "src/infra/canary-demo/klue/Dockerfile"):
-        server = "voc-klue-api:develop-" + sha[:12]
+        worker["image"] = {"repository": tag.split(":")[0], "tag": tag.split(":")[1]}
+    worker["schemaMode"] = "verify-schema"
+    serving_changed = changed("src/ml/serving/Dockerfile", "src/ml/serving/.dockerignore",
+                              "src/ml/serving/server.py", "src/ml/serving/requirements.txt", "src/ml/serving/voc_models")
+    build_serving = registry_enabled and (first or serving_changed or not model_init.get("servingImage"))
+    build_baked = serving_changed or changed("src/infra/canary-demo/klue/Dockerfile")
+    baked = {lane for lane, model in effective.items() if not model.get("modelUri")} if build_baked else set()
+    tag = "develop-" + sha[:12]
+    if build_serving or baked:
+        server = "voc-klue-api:" + tag
         build(server, "src/ml/serving/Dockerfile", "src/ml/serving")
+        if build_serving:
+            import_image(server)
+            cfg.setdefault("modelInit", {})["servingImage"] = {"repository": "voc-klue-api", "tag": tag}
         for lane, version, kinds in (("stable","v1","sentiment,category"), ("canary","v2","sentiment")):
+            if lane not in baked:
+                continue
             weights = Path(os.getenv("VOC_WEIGHTS_" + lane.upper(), Path.home() / f"Downloads/voc-klue-bert-multitask-{version}/model"))
-            tag = f"voc-klue-local:develop-{sha[:12]}-{version}"
-            build(tag, "src/infra/canary-demo/klue/Dockerfile", weights,
+            baked_tag = f"voc-klue-local:{tag}-{version}"
+            build(baked_tag, "src/infra/canary-demo/klue/Dockerfile", weights,
                   "--build-context", f"mapping={LIVE / 'klue/images'}", "--build-arg", f"SERVER_IMAGE={server}",
                   "--build-arg", f"ANALYSIS_KINDS={kinds}")
-            import_image(tag)
-            cfg["models"][lane]["image"] = {"repository": tag.split(":")[0], "tag": tag.split(":")[1]}
+            import_image(baked_tag)
+            models[lane]["image"] = {"repository": "voc-klue-local", "tag": tag + "-" + version}
+    if registry_enabled and (first or changed("src/ml/serving/model-init") or not model_init.get("image")):
+        image = "voc-model-init:" + tag
+        build(image, "src/ml/serving/model-init/Dockerfile", "src/ml/serving/model-init")
+        import_image(image)
+        cfg.setdefault("modelInit", {})["image"] = {"repository": "voc-model-init", "tag": tag}
     options = {**values.get("sentimentRollout", {}), **cfg.get("sentimentRollout", {})}
-    services = [(CLASSIFY, APP + "-" + cfg["models"][lane].get("version", model["version"]))
-                for lane, model in values["models"].items()]
+    services = [(CLASSIFY, APP + "-" + model_version(model)) for lane, model in effective.items()
+                if not (lane == "canary" and options.get("trafficEnabled") and model.get("modelUri"))]
     if options.get("enabled"):
         check_sentiment_transition(previous_rollout, options, cfg["worker"]["companyUUID"])
         if not previous_rollout.get("enabled") or changed("src/infra/argocd/voc-sentiment-controllers.yaml"):
@@ -254,8 +303,8 @@ def release_models(previous, sha, changed, undo):
         services.extend(((CLASSIFY, SENTIMENT + "-stable"), ("voc-traffic", TRAFFIC)))
     source.update(repoURL=GIT_URL, targetRevision=sha, path=CHART)
     source["helm"]["valueFiles"] = ["values-klue.json"]
-    undo.callback(app_source, old)
-    app_source(source)
+    applied = app_source(source, expected=old)
+    undo.callback(app_source, old, expected=applied)
     wait_app(sha, services)
 
 
@@ -436,12 +485,18 @@ def configure_training_services(profile, tag, directory):
     for key in ("environment", "env_file", "secrets", "volumes", "networks", "extra_hosts", "working_dir", "user"):
         if key in web:
             scheduler[key] = copy.deepcopy(web[key])
-    # The scheduler copies training inputs from the web profile on every release.
-    # It never sends Discord messages, including when upgrading an already configured web.
+    # The scheduler needs training inputs, but web-only credentials stay on the web.
+    token_mount = "/run/secrets/canary_kube_token"
+    web_secrets = {"discord_token", "canary_kube_token", token_mount}
     if "secrets" in scheduler:
         scheduler["secrets"] = [entry for entry in scheduler["secrets"]
-                                if (entry if isinstance(entry, str) else entry["source"]) != "discord_token"]
-    for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID"):
+                                if web_secrets.isdisjoint({entry} if isinstance(entry, str)
+                                                          else {entry["source"], entry.get("target")})]
+    if "volumes" in scheduler:
+        scheduler["volumes"] = [entry for entry in scheduler["volumes"]
+                                if (entry.split(":", 2)[:2][-1] if isinstance(entry, str)
+                                    else entry.get("target")) != token_mount]
+    for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID", "CANARY_KUBE_TOKEN"):
         scheduler["environment"].pop(name, None)
     scheduler.update(command=["python", "manage.py", "run_retraining_scheduler"], restart="unless-stopped", init=True)
     for name in ("web", "assign", "retraining-scheduler"):
@@ -567,6 +622,44 @@ def verify_lan():
         print(f"{container}: LAN binding and health OK ({url})", flush=True)
 
 
+def verify_classification(domain):
+    # Synthetic inputs exercise the serving routes without creating tickets.
+    probe = """import json
+import sys
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+from worker import Config, Release
+
+config = Config.load()
+rollout = config.rollout
+checks = [("stable", "sentiment", config.stable), ("stable", "category", config.stable)]
+if rollout and rollout.url:
+    _, features = rollout.first_request_features()
+    checks.append(("rollout", "sentiment", Release(None, rollout.url, features)))
+else:
+    checks.append(("canary", "sentiment", config.canary))
+for lane, kind, target in checks:
+    ref = str(uuid4())
+    body = dict(request_id=ref, domain_id=sys.argv[1], analysis_kind=kind, model_text="배송 예정일을 알려 주세요.")
+    if target.uses_customer_features:
+        body.update(title=None, customer_features=dict(unresolved_count=0, avg_first_reply_7d_seconds=None))
+    req = Request(target.url + "/v1/predict", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urlopen(req, timeout=15) as response:
+        data = json.load(response)
+        version = data["model_version"]
+        if target.version is None:
+            assert version == response.headers.get("X-Voc-Model-Version")
+            assert rollout.identify(version, response.headers["X-Voc-Replica-Set"])
+        else:
+            assert version == target.version
+    assert (data["request_id"], data["analysis_kind"]) == (ref, kind)
+    print(lane, kind, version)
+"""
+    run(*KUBE, "-n", CLASSIFY, "exec", "deployment/" + APP + "-worker", "-c", "worker", "--",
+        "python", "-c", probe, domain)
+
+
 def verify():
     run("docker","exec",WEB,"python","manage.py","check")
     # Call the same registry, tenant dataset query and authenticated Argo API as the web view.
@@ -609,25 +702,10 @@ print('Dense embedding store and cosine index ready')"""
     for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS):
         if service not in running:
             raise RuntimeError(f"{service} is not running")
-    # Check both live routes directly, using synthetic text without creating a ticket.
     domain = read("docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt", "-U", "voc", "-d", "voc",
                   "-c", "SELECT c.domain_id FROM public.company c JOIN public.staff_user s USING(company_id) "
                         "WHERE s.role='super_admin' ORDER BY c.company_id LIMIT 1")
-    probe_model = """import json,os,sys,uuid
-from urllib.request import Request,urlopen
-for lane,kind in [('STABLE','sentiment'),('STABLE','category'),('CANARY','sentiment')]:
-    ref=str(uuid.uuid4())
-    body=dict(request_id=ref,domain_id=sys.argv[1],analysis_kind=kind,model_text='배송 예정일을 알려 주세요.')
-    if os.environ.get(lane+'_CUSTOMER_FEATURES')=='1':
-        body.update(title=None, customer_features=dict(unresolved_count=0,avg_first_reply_7d_seconds=None))
-    req=Request(os.environ[lane+'_URL']+'/v1/predict',json.dumps(body).encode(),{'Content-Type':'application/json'})
-    with urlopen(req,timeout=15) as response:
-        data=json.load(response)
-    assert (data['request_id'],data['analysis_kind'],data['model_version'])==(ref,kind,os.environ[lane+'_MODEL_VERSION'])
-    print(lane, kind, data['model_version'])
-"""
-    run(*KUBE, "-n", "voc-live-ml", "exec", "deployment/" + APP + "-worker", "-c", "worker", "--",
-        "python", "-c", probe_model, domain)
+    verify_classification(domain)
     for name in ("discord","gmail","postgres","kafka","publish","db-worker","jobmanager","taskmanager","metrics"):
         state = json.loads(read("docker","inspect","-f","{{json .State}}",f"encore-voc-collector-{name}-1"))
         if not state["Running"] or state.get("Health",{}).get("Status","healthy") != "healthy":

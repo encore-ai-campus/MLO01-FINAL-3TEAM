@@ -16,6 +16,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-%s" (.root.Release.Name | trunc 30 | trimSuffix "-") .version -}}
 {{- end -}}
 
+{{- define "voc.modelVersion" -}}
+{{- if .modelUri -}}
+{{- printf "mlflow-%s" (sha256sum .modelUri | trunc 24) -}}
+{{- else -}}
+{{- .version -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "voc.workerName" -}}
 {{- printf "%s-worker" .Release.Name -}}
 {{- end -}}
@@ -48,16 +56,42 @@ seccompProfile:
 {{- end -}}
 
 {{- define "voc.modelPodSpec" -}}
+{{- $registry := not (empty .model.modelUri) -}}
+{{- $image := ternary .root.Values.modelInit.servingImage .model.image $registry -}}
 automountServiceAccountToken: false
 securityContext:
   {{- include "voc.podSecurity" .root | nindent 2 }}
+  {{- if $registry }}
+  fsGroup: 10001
+  {{- end }}
 {{- with .root.Values.imagePullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- if $registry }}
+initContainers:
+  - name: fetch-model
+    image: {{ include "voc.image" .root.Values.modelInit.image | quote }}
+    imagePullPolicy: {{ .root.Values.imagePullPolicy }}
+    securityContext:
+      {{- include "voc.security" .root | nindent 6 }}
+    envFrom:
+      - secretRef:
+          name: {{ required "modelInit.secretName is required for modelUri" .root.Values.modelInit.secretName | quote }}
+    env:
+      - name: MODEL_URI
+        value: {{ .model.modelUri | quote }}
+      - name: MODEL_CUSTOMER_FEATURES
+        value: {{ .model.customerFeatures | default false | quote }}
+    resources:
+      {{- toYaml .root.Values.resources.model | nindent 6 }}
+    volumeMounts:
+      - {name: model-files, mountPath: /model-volume}
+      - {name: tmp, mountPath: /tmp}
+{{- end }}
 containers:
   - name: model
-    image: {{ include "voc.image" .model.image | quote }}
+    image: {{ include "voc.image" $image | quote }}
     imagePullPolicy: {{ .root.Values.imagePullPolicy }}
     securityContext:
       {{- include "voc.security" .root | nindent 6 }}
@@ -65,10 +99,17 @@ containers:
       - {name: http, containerPort: 8080}
     env:
       - name: MODEL_VERSION
-        value: {{ .model.version | quote }}
-      {{- with .model.backend }}
+        value: {{ include "voc.modelVersion" .model | quote }}
+      {{- if $registry }}
+      - {name: MODEL_PATH, value: /opt/model}
+      - {name: MODEL_DOMAIN_MAP, value: /opt/model/domains.json}
+      - {name: OMP_NUM_THREADS, value: "2"}
+      - {name: MKL_NUM_THREADS, value: "2"}
+      - {name: TOKENIZERS_PARALLELISM, value: "false"}
+      - {name: HF_HOME, value: /tmp/huggingface}
+      {{- else if .model.backend }}
       - name: MODEL_BACKEND
-        value: {{ . | quote }}
+        value: {{ .model.backend | quote }}
       {{- end }}
       {{- if .rollout }}
       - name: MODEL_ANALYSIS_KINDS
@@ -91,6 +132,12 @@ containers:
       {{- toYaml .root.Values.resources.model | nindent 6 }}
     volumeMounts:
       - {name: tmp, mountPath: /tmp}
+      {{- if $registry }}
+      - {name: model-files, mountPath: /opt/model, subPath: checkpoint, readOnly: true}
+      {{- end }}
 volumes:
   - {name: tmp, emptyDir: {}}
+  {{- if $registry }}
+  - {name: model-files, emptyDir: {}}
+  {{- end }}
 {{- end -}}

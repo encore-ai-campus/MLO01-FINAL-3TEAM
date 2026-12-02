@@ -62,6 +62,16 @@ Stable HTTP 오류율이 5%를 넘으면 보류한다. Stable이 정상일 때 �
 
 재검사는 `kubectl argo rollouts abort`로 기존 Stable 100%를 확인한 뒤 `kubectl argo rollouts retry rollout`으로 시작한다.
 
+## Canary 배포 설정 화면
+
+감성 Rollout의 Traefik 경로와 Argo CD 자동 동기화를 활성화한다. 배포 대상의 `valuesObject.worker.companyUUID`는 웹에서 로그인한 회사와 일치해야 한다. `canary-web-access.yaml`은 팀 데모 Application과 네임스페이스에 맞춘 ServiceAccount 예시다.
+
+웹에 `CANARY_KUBE_API_URL`, `CANARY_KUBE_CA_FILE`, `ARGO_CD_APPLICATION`을 설정한다. 연결 URL의 호스트는 Kubernetes 인증서와 일치해야 한다. 해당 ServiceAccount 토큰은 웹에만 `/run/secrets/canary_kube_token`으로 마운트하거나 `CANARY_KUBE_TOKEN`으로 전달한다. Application 네임스페이스 기본값은 `argocd`이며 `ARGO_CD_APPLICATION_NAMESPACE`로 바꿀 수 있다.
+
+Application의 `valuesObject.modelInit.secretName`에 MLflow 읽기 Secret을 지정한다. 학습 모델을 사용하려면 `valuesObject.worker.feastSecret`도 지정한다. 릴리스 배포기가 MLflow 로더와 추론 이미지를 k3d 노드에 준비한다. 웹에는 모델 학습에서 쓰는 `MLFLOW_TRACKING_URI`를 제공한다.
+
+화면은 같은 Application에 모델과 승격 조건을 각각 저장한다. `sentimentRollout.policy`에는 트래픽 단계, 대기 시간, HTTP 오류율, 두 p95 배수와 최소 표본을 기록한다. 화면이 저장한 값은 정기 Git 배포에서도 유지한다.
+
 ## 상태 확인
 
 팀 Discord에서 `/문의하기`를 새로 열면 `제목`과 `문의 내용`만 표시된다. 문의유형이 다시 보이면 Discord 설정을 바꾸기 전에 실행 중인 수집기 이미지를 확인한다.

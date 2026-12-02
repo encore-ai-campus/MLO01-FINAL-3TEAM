@@ -16,6 +16,47 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_can_s08_feature_input_remains_required_after_promotion(self):
+        rollout = SentimentRollout("voc", "sentiment", "http://traefik", features_configured=True)
+        promoted = Target("stable", "trained-v2", "promoted-rs", "http://stable", uses_customer_features=True)
+        rollout_state = {"status": {"stableRS": promoted.replica_set, "abort": True},
+                         "spec": {"template": {"metadata": {}}}}
+        with (patch.object(SentimentRollout, "state", return_value=rollout_state),
+              patch.object(SentimentRollout, "target", return_value=promoted),
+              patch.object(worker, "urlopen") as send):
+            job = {"model_url": rollout.url, "request_id": uuid4(), "domain_id": str(uuid4()),
+                   "analysis_kind": "sentiment", "model_text": "원문", "attempt_count": 1}
+            with self.assertRaisesRegex(worker.PredictionError, "missing_feature_snapshot"):
+                worker.predict(job, rollout)
+            send.assert_not_called()
+
+    def test_can_s08_managed_sentiment_uses_features_or_falls_back_to_compatible_stable(self):
+        for snapshot in (None, {"feature_snapshot_id": uuid4()}):
+            with self.subTest(has_snapshot=bool(snapshot)):
+                rollout = SentimentRollout("voc", "sentiment", "http://traefik", features_configured=True)
+                stable = Target("stable", "v1", "stable-rs", "http://stable")
+                job = {"model_url": rollout.url, "request_id": uuid4(), "domain_id": str(uuid4()),
+                       "analysis_kind": "sentiment", "model_text": "원문", "attempt_count": 1, "snapshot": snapshot}
+                lane, version, replica = ("canary", "v2", "canary-rs") if snapshot else ("stable", "v1", "stable-rs")
+                response = BytesIO(worker.json.dumps({"request_id": str(job["request_id"]), "analysis_kind": "sentiment",
+                                                      "model_version": version, "label": "중립"}).encode())
+                response.headers = {"X-Voc-Model-Version": version, "X-Voc-Replica-Set": replica}
+                features = {"title": "제목", "body": "원문", "unresolved_count": 2, "avg_first_reply_7d_seconds": 1.5}
+                with (patch.object(rollout.__class__, "first_request_features", return_value=(stable, True)),
+                      patch.object(rollout.__class__, "identify", return_value=lane),
+                      patch("online_features.read_online", return_value=features) as online,
+                      patch.object(worker, "urlopen", return_value=response) as send):
+                    self.assertEqual(worker.predict(job, rollout), "중립")
+                path = "http://traefik/v1/predict" if snapshot else "http://stable/v1/predict"
+                self.assertEqual(send.call_args.args[0].full_url, path)
+                if snapshot:
+                    self.assertEqual(worker.json.loads(send.call_args.args[0].data)["customer_features"]["unresolved_count"], 2)
+                    self.assertEqual(job["used_feature_snapshot_id"], snapshot["feature_snapshot_id"])
+                    online.assert_called_once_with(snapshot)
+                else:
+                    online.assert_not_called()
+                    self.assertEqual(job["assigned_route"], "stable")
+
     def test_cost_is_recorded_only_when_the_endpoint_reports_a_valid_amount(self):
         self.assertIsNone(worker.billed_cost({}))
         for value in ("-1", "NaN", "Infinity", "bad"):

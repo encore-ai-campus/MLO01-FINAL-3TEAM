@@ -1,0 +1,230 @@
+import copy
+from io import BytesIO
+import json
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from django.test import SimpleTestCase, override_settings
+
+from apps.preferences import canary
+
+
+STATUS = "/api/canary-deployment/status/"
+MODEL = "/api/canary-deployment/model/"
+POLICY = "/api/canary-deployment/policy/"
+COMPANY = UUID(int=25)
+APP = "voc-test"
+ROLLOUT = APP + "-sentiment"
+URI = "models:/voc-trained/2"
+
+
+@override_settings(CANARY_KUBE_API_URL="http://127.0.0.1:18095", CANARY_KUBE_TOKEN="test",
+                   ARGO_CD_APPLICATION=APP, MLFLOW_TRACKING_URI="http://registry.test")
+class CanaryDeploymentTests(SimpleTestCase):
+    def setUp(self):
+        self.actor = {"company_id": COMPANY, "role": "engineer", "can_view_engineering": True,
+                      "can_read": False, "email": "ops@example.test", "restricted_menu_codes": []}
+        self.enterContext(patch("apps.preferences.presentation.canary.current_actor", return_value=self.actor))
+        self.enterContext(patch("apps.preferences.canary.urlopen", side_effect=self.cluster))
+        self.enterContext(patch("apps.preferences.canary.request_json", side_effect=self.registry))
+        self.app = {"metadata": {"resourceVersion": "1"}, "spec": {
+            "destination": {"namespace": "voc"}, "syncPolicy": {"automated": {}},
+            "source": {"helm": {"valuesObject": {"worker": {"companyUUID": str(COMPANY), "feastSecret": "feast"},
+                                               "modelInit": {"secretName": "registry"},
+                                               "sentimentRollout": {"enabled": True, "trafficEnabled": True}}}},
+        }, "status": {"sync": {"status": "Synced"}}}
+        self.rollout = {
+            "metadata": {"uid": "rollout", "generation": 1, "annotations": {}},
+            "spec": {"template": {"metadata": {"labels": {"voc.model/version": "stable-v1"}}}},
+            "status": {"stableRS": "original", "currentPodHash": "original", "observedGeneration": "1", "phase": "Healthy"},
+        }
+        self.analysis = {"metadata": {"annotations": {}}}
+        self.replicas = {"original": self.replica("original", self.rollout["spec"]["template"]["metadata"], True)}
+        self.apply_policy()
+        self.weights(0)
+        self.patches = []
+        self.failed_patch = False
+        self.pods = []
+
+    @property
+    def values(self):
+        return self.app["spec"]["source"]["helm"]["valuesObject"]
+
+    @staticmethod
+    def replica(revision, metadata, ready):
+        return {"metadata": {"uid": revision, "labels": {canary.HASH_LABEL: revision},
+                             "ownerReferences": [{"controller": True, "uid": "rollout"}]},
+                "spec": {"template": {"metadata": copy.deepcopy(metadata)}}, "status": {"readyReplicas": int(ready)}}
+
+    def weights(self, canary_weight):
+        self.traffic = {"spec": {"weighted": {"services": [
+            {"name": ROLLOUT + "-stable", "weight": 100 - canary_weight},
+            {"name": ROLLOUT + "-canary", "weight": canary_weight},
+        ]}}}
+
+    def apply_policy(self):
+        policy = canary.DEFAULT_POLICY | self.values["sentimentRollout"].get("policy", {})
+        for obj in (self.rollout, self.analysis):
+            obj["metadata"]["annotations"][canary.POLICY_ANNOTATION] = json.dumps(policy)
+        self.app["status"]["sync"]["status"] = "Synced"
+
+    def candidate(self, *, ready=False):
+        wanted = self.values["models"]["canary"]
+        metadata = {"labels": {"voc.model/version": "registered"}, "annotations": {
+            canary.ATTEMPT_ANNOTATION: wanted["deploymentRequest"], canary.URI_ANNOTATION: wanted["modelUri"],
+        }}
+        self.rollout["metadata"]["generation"] += 1
+        self.rollout["spec"]["template"]["metadata"] = metadata
+        self.rollout["status"].update(currentPodHash="candidate", phase="Progressing",
+                                      observedGeneration=str(self.rollout["metadata"]["generation"]))
+        self.replicas["candidate"] = self.replica("candidate", metadata, ready)
+        self.app["status"]["sync"]["status"] = "Synced"
+
+    def registry(self, url, token):
+        tags = {"company_uuid": str(COMPANY), "voc_training_input": "multitask",
+                "input_features": canary.TRAINED_INPUTS, "preprocess_version": "title-body-log1p-v1"}
+        version = {"name": "voc-trained", "version": "2", "status": "READY",
+                   "tags": [{"key": name, "value": value} for name, value in tags.items()]}
+        if urlsplit(url).path.endswith("/get"):
+            return {"model_version": version}
+        if "page_token" in url:
+            return {"model_versions": [{**version, "version": "1", "status": "PENDING_REGISTRATION"}]}
+        return {"model_versions": [version], "next_page_token": "page-2"}
+
+    def cluster(self, request, *, timeout, context):
+        *_, kind, name = urlsplit(request.full_url).path.rstrip("/").split("/")
+        if kind == "applications":
+            if request.get_method() == "PATCH":
+                self.assertEqual(request.get_header("Content-type"), "application/json-patch+json")
+                operations = json.loads(request.data)
+                self.assertEqual(operations[0], {"op": "test", "path": "/metadata/resourceVersion",
+                                                 "value": self.app["metadata"]["resourceVersion"]})
+                if self.failed_patch:
+                    raise HTTPError(request.full_url, 422, "resourceVersion changed", {}, BytesIO())
+                self.assertEqual(operations[1]["path"], "/spec/source/helm/valuesObject")
+                self.patches.append(operations)
+                self.app["spec"]["source"]["helm"]["valuesObject"] = operations[1]["value"]
+                self.app["metadata"]["resourceVersion"] = str(int(self.app["metadata"]["resourceVersion"]) + 1)
+                self.app["status"]["sync"]["status"] = "OutOfSync"
+            reply = self.app
+        elif kind == "rollouts":
+            reply = self.rollout
+        elif kind == "analysistemplates":
+            reply = self.analysis
+        elif kind == "traefikservices":
+            reply = self.traffic
+        elif kind == "services":
+            reply = {"spec": {"selector": {canary.HASH_LABEL: self.rollout["status"]["stableRS"]}}}
+        elif kind == "replicasets":
+            reply = self.replicas[name.removeprefix(ROLLOUT + "-")]
+        elif name == "pods":
+            reply = {"items": self.pods}
+        else:
+            self.fail(f"Unexpected cluster request: {request.full_url}")
+        return BytesIO(json.dumps(reply).encode())
+
+    def post(self, url, payload):
+        return self.client.post(url, payload, content_type="application/json")
+
+    def test_can_s09_each_save_preserves_the_other_and_waits_for_live_objects(self):
+        policy = canary.DEFAULT_POLICY | {"httpP95Ratio": 1.25, "modelP95Ratio": 2.75}
+        self.assertEqual(self.post(POLICY, policy).status_code, 202)
+        pending = self.client.get(STATUS).json()
+        self.assertEqual(pending["policy_progress"]["step"], 1)
+        self.assertEqual(pending["policy"], policy)
+        self.assertEqual(pending["applied_policy"], canary.DEFAULT_POLICY)
+        saved_policy = copy.deepcopy(self.values["sentimentRollout"]["policy"])
+        self.rollout["metadata"]["annotations"][canary.POLICY_ANNOTATION] = json.dumps(saved_policy)
+        self.assertIsNone(self.client.get(STATUS).json()["applied_policy"])
+        self.apply_policy()
+        applied = self.client.get(STATUS).json()
+        self.assertEqual(applied["policy_progress"]["step"], 3)
+        self.assertEqual(applied["applied_policy"], policy)
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.assertEqual(self.values["sentimentRollout"]["policy"], saved_policy)
+        self.assertEqual(self.client.get(STATUS).json()["model_progress"]["step"], 1)
+        self.candidate()
+        self.assertEqual(self.client.get(STATUS).json()["model_progress"]["step"], 2)
+        self.replicas["candidate"]["status"]["readyReplicas"] = 1
+        self.weights(50)
+        state = self.client.get(STATUS).json()
+        self.assertEqual(state["model_progress"]["step"], 3)
+        self.assertFalse(state["can_save_policy"])
+        self.assertEqual(state["canary"], "voc-trained · v2")
+        self.assertEqual(state["canary_uri"], URI)
+        self.assertEqual(state["stable"], "stable-v1")
+        self.rollout["status"].update(stableRS="candidate", phase="Healthy")
+        self.weights(0)
+        promoted = self.client.get(STATUS).json()
+        self.assertEqual(promoted["stable_uri"], URI)
+        self.assertEqual(promoted["canary_uri"], "")
+        saved_model = copy.deepcopy(self.values["models"])
+        self.assertEqual(self.post(POLICY, policy | {"minSamples": 35}).status_code, 202)
+        self.assertEqual(self.values["models"], saved_model)
+
+    def test_can_s10_model_and_policy_posts_lock_at_each_review_stage(self):
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.candidate(ready=True)
+        for weight, phase in ((10, "Progressing"), (50, "Progressing"), (50, "Paused")):
+            with self.subTest(weight=weight, phase=phase):
+                self.weights(weight)
+                self.rollout["status"]["phase"] = phase
+                self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 409)
+                self.assertEqual(self.post(POLICY, canary.DEFAULT_POLICY).status_code, 409)
+        self.assertEqual(len(self.patches), 1)
+        self.weights(0)
+        self.rollout["status"].update(abort=True, phase="Degraded")
+        self.assertTrue(self.client.get(STATUS).json()["can_save_policy"])
+
+    def test_can_s11_failed_download_leaves_stable_ready_and_retry_has_a_new_identity(self):
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        attempt = self.values["models"]["canary"]["deploymentRequest"]
+        self.candidate()
+        self.pods = [{"metadata": {"ownerReferences": [{"controller": True, "uid": "candidate"}]},
+                      "status": {"initContainerStatuses": [{"name": "fetch-model", "lastState": {
+                          "terminated": {"exitCode": 1},
+                      }}]}}]
+        self.rollout["status"].update(abort=True, phase="Degraded")
+        state = self.client.get(STATUS).json()
+        self.assertTrue(state["model_progress"]["failed"])
+        self.assertIn("MLflow", state["model_progress"]["message"])
+        self.assertEqual(state["stable"], "stable-v1")
+        self.assertEqual(state["canary_uri"], "")
+        self.assertTrue(state["can_save_model"])
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.assertNotEqual(self.values["models"]["canary"]["deploymentRequest"], attempt)
+        self.assertEqual(self.client.get(STATUS).json()["model_progress"]["step"], 1)
+
+    def test_can_s09_rejects_invalid_policy_and_preserves_values_on_version_conflict(self):
+        policy = canary.DEFAULT_POLICY | {"steps": list(reversed(canary.DEFAULT_POLICY["steps"]))}
+        self.assertEqual(self.post(POLICY, policy).status_code, 422)
+        self.failed_patch = True
+        before = copy.deepcopy(self.values)
+        result = self.post(POLICY, canary.DEFAULT_POLICY | {"minSamples": 35})
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.json()["detail"]["code"], "CANARY_UPDATE_CONFLICT")
+        self.assertEqual(self.values, before)
+        self.assertEqual(self.patches, [])
+
+    def test_page_uses_the_platform_sidebar_and_paginated_versions(self):
+        response = self.client.get("/canary-deployment/")
+        self.assertEqual(response.status_code, 200)
+        markup = response.content.decode()
+        self.assertLess(markup.index('href="/model-training/"'), markup.index('href="/canary-deployment/"'))
+        self.assertLess(markup.index('href="/canary-deployment/"'), markup.index('href="/lineage/"'))
+        self.assertLess(markup.index("현재 적용된 승격 조건"), markup.index('class="canary-policy-grid"'))
+        self.assertContains(response, "models:/voc-trained/2")
+        self.assertContains(response, "models:/voc-trained/1")
+        self.assertContains(response, "승격 조건")
+        self.assertContains(response, "Canary 배포 상태")
+
+    def test_department_training_restriction_also_blocks_canary_actions(self):
+        self.client.cookies["voc_desk_session"] = "session"
+        actor = self.actor | {"restricted_menu_codes": ["training"]}
+        with patch("apps.accounts.services.current_actor", return_value=actor):
+            self.assertEqual(self.client.get("/canary-deployment/").status_code, 403)
+            for response in (self.client.get(STATUS), self.client.post(MODEL), self.client.post(POLICY)):
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()["detail"]["code"], "DEPARTMENT_MENU_RESTRICTED")

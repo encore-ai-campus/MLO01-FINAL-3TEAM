@@ -15,6 +15,7 @@
   {% endwith %}
   {% if actor.can_view_engineering and "training" not in actor.restricted_menu_codes %}
   <a class="desk-nav-item" href="{% url 'preferences:model-training' %}" {% if active == "model_training" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-analytics"></use></svg>모델 학습</a>
+  <a class="desk-nav-item" href="{% url 'preferences:canary-deployment' %}" {% if active == "canary_deployment" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-lineage"></use></svg>Canary 배포 설정</a>
   {% endif %}
   {% if actor.can_view_engineering and "lineage" not in actor.restricted_menu_codes %}
   <a class="desk-nav-item" href="{% url 'preferences:lineage' %}" {% if active == "lineage" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-lineage"></use></svg>데이터 리니지</a>

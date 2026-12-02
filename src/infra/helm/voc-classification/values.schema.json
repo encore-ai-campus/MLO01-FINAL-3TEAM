@@ -8,6 +8,14 @@
       "type": "object", "required": ["stable", "canary"], "additionalProperties": false,
       "properties": {"stable": {"$ref": "#/definitions/model"}, "canary": {"$ref": "#/definitions/model"}}
     },
+    "modelInit": {
+      "type": "object", "required": ["servingImage", "image", "secretName"], "additionalProperties": false,
+      "properties": {
+        "servingImage": {"$ref": "#/definitions/image"},
+        "image": {"$ref": "#/definitions/image"},
+        "secretName": {"type": "string"}
+      }
+    },
     "routing": {
       "type": "object", "required": ["sentiment"], "additionalProperties": false,
       "properties": {
@@ -29,7 +37,8 @@
         "model": {"enum": ["stable", "canary"]},
         "includeReplays": {"type": "boolean"},
         "traefikURL": {"type": "string", "pattern": "^https?://[a-zA-Z0-9.:-]+$"},
-        "prometheusAddress": {"type": "string", "pattern": "^(|https?://[a-zA-Z0-9.:-]+)$"}
+        "prometheusAddress": {"type": "string", "pattern": "^(|https?://[a-zA-Z0-9.:-]+)$"},
+        "policy": {"$ref": "#/definitions/rolloutPolicy"}
       }
     },
     "worker": {
@@ -54,11 +63,34 @@
     "resources": {"type": "object", "required": ["model", "worker"], "properties": {"worker": {"type": "object"}, "model": {"type": "object"}}}
   },
   "definitions": {
+    "rolloutPolicy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["steps", "httpErrorPercent", "httpP95Ratio", "modelP95Ratio", "minSamples"],
+      "properties": {
+        "requestId": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+        "httpErrorPercent": {"type": "number", "minimum": 0, "maximum": 100},
+        "httpP95Ratio": {"type": "number", "exclusiveMinimum": 0},
+        "modelP95Ratio": {"type": "number", "exclusiveMinimum": 0},
+        "minSamples": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "steps": {
+          "type": "array", "minItems": 1, "maxItems": 99,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["weight", "waitSeconds"],
+            "properties": {
+              "weight": {"type": "integer", "minimum": 1, "maximum": 99},
+              "waitSeconds": {"type": "integer", "minimum": 1, "maximum": 2147483647}
+            }
+          }
+        }
+      }
+    },
     "model": {
       "type": "object", "required": ["version", "image"], "additionalProperties": false,
       "properties": {
         "customerFeatures": {"type": "boolean"},
         "backend": {"type": "string", "pattern": "^(|voc_models([.][A-Za-z][A-Za-z0-9_]*)+:[A-Za-z][A-Za-z0-9_]*)$"},
+        "modelUri": {"type": "string", "pattern": "^(|models:/[A-Za-z0-9_.-]+/[1-9][0-9]*)$"},
+        "deploymentRequest": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
         "version": {"type": "string", "maxLength": 32, "not": {"const": "worker"}, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "image": {"$ref": "#/definitions/image"}
       }

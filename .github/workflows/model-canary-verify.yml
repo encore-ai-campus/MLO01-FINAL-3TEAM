@@ -15,6 +15,10 @@ jobs:
           python -m pip install -r src/ml/serving/requirements-test.txt
           python -m unittest discover -s src/ml/serving -p 'test_*.py' -v
           python -m unittest discover -s src/infra/canary-demo/fixture -p 'test_*.py' -v
+      - name: Test MLflow model loading
+        run: |
+          python -m pip install -r src/ml/serving/model-init/requirements.txt
+          python -m unittest discover -s src/ml/serving/model-init -v
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with: {version: v4.3.2}
       - name: Validate Helm chart and both routing limits
@@ -33,6 +37,10 @@ jobs:
             helm template voc-classification "$CHART" --namespace voc-ml \
               -f "$CHART/values-local.yaml" --set routing.sentiment.canaryPercent="$percent" >/dev/null
           done
+          helm template voc-classification "$CHART" --namespace voc-ml -f "$CHART/values-local.yaml" \
+            --set sentimentRollout.enabled=true,sentimentRollout.trafficEnabled=true,sentimentRollout.model=canary \
+            --set-string sentimentRollout.prometheusAddress=http://canary-prometheus:9090,modelInit.secretName=mlflow-test,worker.feastSecret=feast-test,models.canary.modelUri=models:/voc-bert/2 \
+            --set models.canary.customerFeatures=true >/dev/null
           if helm template voc-classification "$CHART" --set routing.sentiment.canaryPercent=101 >/dev/null 2>&1; then
             echo "Helm accepted an invalid percentage" >&2
             exit 1

@@ -1,22 +1,60 @@
 import json
 import os
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import psycopg2
-from django.test import Client, override_settings
+from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
 from apps.accounts.repository import token_digest
 from apps.accounts.services import hasher
+from apps.preferences import training_inputs
 from tests.database import use_database
+
+
+@override_settings(MLFLOW_TRACKING_URI="https://mlflow.test", MLFLOW_TRACKING_TOKEN="registry-token")
+class TrainingArtifactTests(SimpleTestCase):
+    def test_registry_artifact_server_validates_start_model_without_downloading_weights(self):
+        manifest = {"flavors": {"python_function": {"artifacts": {"checkpoint": {"path": "model"}}}}}
+        features = {"features": ["title", "body", "unresolved_count", "avg_first_reply_7d_seconds"],
+                    "preprocess_version": "title-body-log1p-v1"}
+        config = {"architectures": ["VocMultitaskBert"], "voc_uses_customer_features": True,
+                  "voc_task_labels": {"sentiment": {"negative": 0, "neutral": 1, "positive": 2}}}
+        documents = {"MLmodel": manifest, "model/input_features.json": features, "model/config.json": config}
+        sizes = {name: "10" for name in ("model.safetensors", "tokenizer.json", "tokenizer_config.json",
+                                         "config.json", "input_features.json")}
+
+        def response(request, *, timeout):
+            url = urlsplit(request.full_url)
+            self.assertEqual((url.scheme, url.netloc), ("https", "mlflow.test"))
+            self.assertEqual(request.get_header("Authorization"), "Bearer registry-token")
+            endpoint = "/api/2.0/mlflow-artifacts/artifacts"
+            if url.path == endpoint:
+                self.assertEqual(parse_qs(url.query), {"path": ["run/checkpoint/model"]})
+                data = {"files": [{"path": name, "file_size": size, "is_dir": False} for name, size in sizes.items()]}
+            else:
+                data = documents[url.path.removeprefix(endpoint + "/run/checkpoint/")]
+            return BytesIO(json.dumps(data).encode())
+
+        with patch.object(training_inputs, "training_domains", return_value=None), patch.object(
+            training_inputs, "urlopen", side_effect=response,
+        ):
+            self.assertTrue(training_inputs.model_files_available("mlflow-artifacts:/run/checkpoint", "multitask"))
+            sizes.pop("model.safetensors")
+            self.assertFalse(training_inputs.model_files_available("mlflow-artifacts:/run/checkpoint", "multitask"))
+            self.assertFalse(training_inputs.model_files_available(
+                "mlflow-artifacts://foreign.test/run/checkpoint", "multitask",
+            ))
 
 
 @skipUnless(os.getenv("VOC_TASK9_TEST_DSN"), "Set VOC_TASK9_TEST_DSN for PostgreSQL settings tests")
