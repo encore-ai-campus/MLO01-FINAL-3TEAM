@@ -19,6 +19,7 @@ metadata:
   name: {{ $name }}
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: PruneLast=true
   labels:
     {{- include "voc.labels" $ | nindent 4 }}
     app.kubernetes.io/component: model
@@ -55,6 +56,7 @@ metadata:
   name: {{ $name }}
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: PruneLast=true
   labels:
     {{- include "voc.labels" $ | nindent 4 }}
     app.kubernetes.io/component: model

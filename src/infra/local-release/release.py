@@ -247,7 +247,7 @@ def release_models(previous, sha, changed, undo):
     for lane in lanes:
         model = models.setdefault(lane, {})
         for key, val in values["models"][lane].items():
-            if lane == "canary" and model_requested and key in {"modelUri", "customerFeatures", "deploymentRequest"}:
+            if model.get("deploymentRequest") and key in {"modelUri", "customerFeatures", "deploymentRequest"}:
                 continue
             if previous_values["models"][lane].get(key) != val:
                 model.pop(key, None)

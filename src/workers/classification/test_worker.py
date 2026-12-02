@@ -323,6 +323,24 @@ class WorkerTests(unittest.TestCase):
                                   (item["request_id"],)).fetchall()
         self.assertEqual([r["outcome"] for r in history], ["expired", "succeeded"])
 
+    def test_pending_category_uses_promoted_stable_and_keeps_prior_attempt(self):
+        previous = self.two_claims()["category"]
+        worker.finish(self.cn, previous, error=worker.PredictionError("http_503"))
+        self.cn.execute("UPDATE voc.classification_job SET ready_at=now() WHERE request_id=%s",
+                        (previous["request_id"],))
+        promoted = replace(self.config, stable=worker.Release("v2", "http://v2", uses_customer_features=True),
+                           rollout=SentimentRollout("voc", "sentiment", "http://traefik"))
+        _, retry = worker.claim(self.cn, promoted)
+        self.assertEqual((retry["request_id"], retry["model_url"], retry["model_version"]),
+                         (previous["request_id"], "http://v2", "v2"))
+        self.assertTrue(retry["uses_customer_features"])
+        worker.finish(self.cn, retry, "delivery")
+        history = self.cn.execute("""SELECT assigned_version, outcome FROM voc.classification_attempt
+            WHERE request_id=%s ORDER BY attempt_no""", (retry["request_id"],)).fetchall()
+        self.assertEqual(history, [{"assigned_version": "v1", "outcome": "failed"},
+                                   {"assigned_version": "v2", "outcome": "succeeded"}])
+        self.assertEqual(self.ticket()["category_id"], self.category)
+
     def test_manual_correction_and_new_revision_are_preserved(self):
         old = self.two_claims()
         self.cn.execute("UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s",

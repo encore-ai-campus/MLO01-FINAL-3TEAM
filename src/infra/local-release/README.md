@@ -72,6 +72,8 @@ Application의 `valuesObject.modelInit.secretName`에 MLflow 읽기 Secret을 �
 
 Stable도 MLflow에서 시작하려면 Application의 `valuesObject.models.stable.modelUri`에 `models:/등록이름/숫자버전`을 지정한다. 이 버전이 고객 피처를 사용하면 `models.stable.customerFeatures`를 `true`로 설정한다. 감성 Rollout은 Canary 승격 후에도 승격된 버전의 URI로 Stable Pod를 시작한다.
 
+웹 서버는 새 Registry 모델이 승격되고 Stable 트래픽 100%를 처리하면 모델 URI와 고객 피처 설정을 Stable에 기록한다. Argo CD는 카테고리용 Stable Pod와 워커를 새 모델에 맞춰 동기화한다. 이후 Git 배포도 기록된 버전을 보존한다.
+
 화면은 같은 Application에 모델과 승격 조건을 각각 저장한다. `sentimentRollout.policy`에는 트래픽 단계, 대기 시간, HTTP 오류율, 두 p95 배수와 최소 표본을 기록한다. 화면이 저장한 값은 정기 Git 배포에서도 유지한다.
 
 ## 상태 확인

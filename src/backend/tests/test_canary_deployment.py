@@ -75,6 +75,8 @@ class CanaryDeploymentTests(SimpleTestCase):
         metadata = {"labels": {"voc.model/version": "registered"}, "annotations": {
             canary.ATTEMPT_ANNOTATION: wanted["deploymentRequest"], canary.URI_ANNOTATION: wanted["modelUri"],
         }}
+        if wanted.get("customerFeatures"):
+            metadata["annotations"][canary.FEATURES_ANNOTATION] = "true"
         self.rollout["metadata"]["generation"] += 1
         self.rollout["spec"]["template"]["metadata"] = metadata
         self.rollout["status"].update(currentPodHash="candidate", phase="Progressing",
@@ -160,6 +162,20 @@ class CanaryDeploymentTests(SimpleTestCase):
         promoted = self.client.get(STATUS).json()
         self.assertEqual(promoted["stable_uri"], URI)
         self.assertEqual(promoted["canary_uri"], "")
+        self.assertFalse(promoted["can_save_policy"])
+        self.assertNotIn("stable", self.values["models"])
+        self.failed_patch = True
+        with self.assertRaisesMessage(canary.DeskError, "변경을 반영하지 못했습니다."):
+            canary.Deployment.record_promotion()
+        self.assertNotIn("stable", self.values["models"])
+        self.failed_patch = False
+        self.assertTrue(canary.Deployment.record_promotion())
+        self.assertEqual(self.values["models"]["stable"], self.values["models"]["canary"])
+        self.assertEqual(self.values["sentimentRollout"]["model"], "stable")
+        self.assertEqual(self.values["sentimentRollout"]["policy"], saved_policy)
+        self.assertFalse(self.client.get(STATUS).json()["can_save_model"])
+        self.apply_policy()
+        self.assertFalse(canary.Deployment.record_promotion())
         saved_model = copy.deepcopy(self.values["models"])
         self.assertEqual(self.post(POLICY, policy | {"minSamples": 35}).status_code, 202)
         self.assertEqual(self.values["models"], saved_model)
@@ -173,10 +189,30 @@ class CanaryDeploymentTests(SimpleTestCase):
                 self.rollout["status"]["phase"] = phase
                 self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 409)
                 self.assertEqual(self.post(POLICY, canary.DEFAULT_POLICY).status_code, 409)
+                self.assertFalse(canary.Deployment.record_promotion())
         self.assertEqual(len(self.patches), 1)
         self.weights(0)
         self.rollout["status"].update(abort=True, phase="Degraded")
         self.assertTrue(self.client.get(STATUS).json()["can_save_policy"])
+        self.assertFalse(canary.Deployment.record_promotion())
+
+    def test_promotion_matches_the_saved_candidate_and_new_stable_service(self):
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.candidate(ready=True)
+        self.weights(0)
+        self.rollout["status"].update(stableRS="candidate", phase="Healthy")
+        meta = self.replicas["candidate"]["spec"]["template"]["metadata"]["annotations"]
+        saved = meta[canary.ATTEMPT_ANNOTATION]
+        meta[canary.ATTEMPT_ANNOTATION] = "old-request"
+        self.assertFalse(canary.Deployment.record_promotion())
+        meta[canary.ATTEMPT_ANNOTATION] = saved
+        self.replicas["candidate"]["status"]["readyReplicas"] = 0
+        self.assertFalse(canary.Deployment.record_promotion())
+        self.replicas["candidate"]["status"]["readyReplicas"] = 1
+        self.app["status"]["sync"]["status"] = "OutOfSync"
+        self.assertFalse(canary.Deployment.record_promotion())
+        self.app["status"]["sync"]["status"] = "Synced"
+        self.assertTrue(canary.Deployment.record_promotion())
 
     def test_can_s11_failed_download_leaves_stable_ready_and_retry_has_a_new_identity(self):
         self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)

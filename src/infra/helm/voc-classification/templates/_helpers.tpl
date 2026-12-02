@@ -113,7 +113,7 @@ containers:
       {{- end }}
       {{- if .rollout }}
       - name: MODEL_ANALYSIS_KINDS
-        value: sentiment
+        value: {{ ternary "sentiment,category" "sentiment" $registry | quote }}
       - name: MODEL_REPLICA_SET
         valueFrom:
           fieldRef: {fieldPath: "metadata.labels['rollouts-pod-template-hash']"}

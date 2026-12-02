@@ -339,19 +339,24 @@ def claim(cn, config):
         if not project(cn, job, ticket, None, "running"):
             terminate(cn, job, "skipped")
             return True, None
+        move_to_stable = (
+            job["route"] == "stable" and config.rollout is not None and bool(config.rollout.url)
+            and job["model_version"] != config.stable.version
+        )
         if job["route"] == "canary":
             guard = cn.execute("""SELECT tripped_at FROM voc.classification_rollout
                 WHERE company_id=%s AND scope_key=%s AND candidate_version=%s FOR SHARE""",
                 (config.company,scope,job["model_version"])).fetchone()
-            if guard and guard["tripped_at"]:
-                # Old workers running during migration may have started attempts without a target snapshot.
-                cn.execute("""UPDATE voc.classification_attempt SET assigned_route=%(route)s,assigned_version=%(model_version)s
-                    WHERE request_id=%(request_id)s AND assigned_route IS NULL""",job)
-                job.update(route="stable", model_version=config.stable.version, model_url=config.stable.url,
-                           uses_customer_features=config.stable.uses_customer_features)
-                cn.execute("""UPDATE voc.classification_job SET route=%(route)s,model_version=%(model_version)s,
-                    model_url=%(model_url)s,uses_customer_features=%(uses_customer_features)s
-                    WHERE request_id=%(request_id)s""", job)
+            move_to_stable = bool(guard and guard["tripped_at"])
+        if move_to_stable:
+            # Existing attempts keep the release they used before Stable moved.
+            cn.execute("""UPDATE voc.classification_attempt SET assigned_route=%(route)s,assigned_version=%(model_version)s
+                WHERE request_id=%(request_id)s AND assigned_route IS NULL""",job)
+            job.update(route="stable", model_version=config.stable.version, model_url=config.stable.url,
+                       uses_customer_features=config.stable.uses_customer_features, feature_snapshot_id=None)
+            cn.execute("""UPDATE voc.classification_job SET route=%(route)s,model_version=%(model_version)s,
+                model_url=%(model_url)s,uses_customer_features=%(uses_customer_features)s,feature_snapshot_id=NULL
+                WHERE request_id=%(request_id)s""", job)
         if job["route"] == "traefik" and job["attempt_count"]:
             previous = cn.execute("""
                 SELECT served_version FROM voc.classification_attempt

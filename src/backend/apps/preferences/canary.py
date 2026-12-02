@@ -23,8 +23,10 @@ TRAINED_INPUTS = "title,body,unresolved_count,avg_first_reply_7d_seconds"
 POLICY_ANNOTATION = "voc.model/promotion-policy"
 ATTEMPT_ANNOTATION = "voc.model/deployment-request"
 URI_ANNOTATION = "voc.model/uri"
+FEATURES_ANNOTATION = "voc.model/customer-features"
 HASH_LABEL = "rollouts-pod-template-hash"
 FAILURE_PHASES = {"Error", "Failed"}
+_CONFIGURED_APPLICATION = object()
 
 
 def invalid_policy():
@@ -152,7 +154,8 @@ class Deployment:
         self.values = values_object(self.source)
         if not self.values.get("worker", {}).get("companyUUID"):
             raise DeskError(503, "CANARY_UNAVAILABLE", "Argo CD Application의 배포 회사를 설정해 주세요.")
-        if self.values["worker"]["companyUUID"].lower() != str(company).lower():
+        if (company is not _CONFIGURED_APPLICATION
+                and self.values["worker"]["companyUUID"].lower() != str(company).lower()):
             raise DeskError(403, "CANARY_FORBIDDEN", "현재 회사의 Canary 배포를 조회할 수 없습니다.")
         self.namespace = (spec.get("destination") or {}).get("namespace")
         release = (self.source.get("helm") or {}).get("releaseName") or settings.ARGO_CD_APPLICATION
@@ -225,16 +228,17 @@ class Deployment:
                 return "추론 서버가 선택한 모델을 로드하지 못했습니다."
         return ""
 
-    def status(self):
+    def application_sync(self):
         app_status = self.app.get("status") or {}
         operation = app_status.get("operationState") or {}
         syncing = bool(self.app.get("operation")) or operation.get("phase") in {"Running", "Terminating"}
         failure_source = ((operation.get("operation") or {}).get("sync") or {}).get("source")
         sync_failed = not syncing and operation.get("phase") in FAILURE_PHASES and failure_source == self.source
         synced = app_status.get("sync", {}).get("status") == "Synced"
+        return syncing, sync_failed, synced
 
+    def rollout_state(self):
         rollout = self.resource("argoproj.io", "v1alpha1", "rollouts", self.name)
-        analysis = self.resource("argoproj.io", "v1alpha1", "analysistemplates", self.name)
         traffic = self.resource("traefik.io", "v1alpha1", "traefikservices", "api-weighted")
         stable_service = self.resource("", "v1", "services", self.name + "-stable")
         rollout_status = rollout.get("status") or {}
@@ -254,6 +258,52 @@ class Deployment:
                    and not rollout_status.get("pauseConditions"))
         idle = (observed and stable_ready and stable_only and not rollout.get("spec", {}).get("paused")
                 and (aborted or healthy))
+        return rollout, stable, current, observed, aborted, idle
+
+    def promoted_release(self, rollout, stable, aborted, idle):
+        if not idle or aborted or self.options.get("model") != "canary":
+            return None
+        models = self.values.get("models") or {}
+        candidate = models.get("canary") or {}
+        uri = candidate.get("modelUri")
+        if not isinstance(uri, str) or not MODEL_URI.fullmatch(uri):
+            return None
+        request_id = candidate.get("deploymentRequest")
+        customer_features = candidate.get("customerFeatures", False)
+        for resource in (rollout, stable):
+            meta = template_metadata(resource).get("annotations") or {}
+            if (meta.get(URI_ANNOTATION) != uri or meta.get(ATTEMPT_ANNOTATION) != request_id
+                    or (meta.get(FEATURES_ANNOTATION) == "true") != customer_features):
+                return None
+        release = {"modelUri": uri, "customerFeatures": customer_features}
+        if request_id:
+            release["deploymentRequest"] = request_id
+        return release
+
+    @classmethod
+    def record_promotion(cls):
+        deployment = cls(_CONFIGURED_APPLICATION)
+        syncing, sync_failed, synced = deployment.application_sync()
+        if syncing or sync_failed or not synced:
+            return False
+        rollout, stable, _, _, aborted, idle = deployment.rollout_state()
+        promoted = deployment.promoted_release(rollout, stable, aborted, idle)
+        if not promoted:
+            return False
+        updated = copy.deepcopy(deployment.values)
+        stable_values = updated["models"].setdefault("stable", {})
+        stable_values.pop("deploymentRequest", None)
+        stable_values.update(promoted)
+        updated["sentimentRollout"]["model"] = "stable"
+        deployment.save(updated)
+        return True
+
+    def status(self):
+        syncing, sync_failed, synced = self.application_sync()
+        rollout, stable, current, observed, aborted, idle = self.rollout_state()
+        rollout_status = rollout.get("status") or {}
+        analysis = self.resource("argoproj.io", "v1alpha1", "analysistemplates", self.name)
+        promotion_pending = self.promoted_release(rollout, stable, aborted, idle) is not None
 
         policy = DEFAULT_POLICY | (self.options.get("policy") or {})
         try:
@@ -312,10 +362,10 @@ class Deployment:
 
         stable_meta = template_metadata(stable)
         stable_uri = (stable_meta.get("annotations") or {}).get(URI_ANNOTATION, "")
-        canary_meta = template_metadata(current) if not aborted and current_hash != stable_hash else {}
+        canary_meta = template_metadata(current) if not aborted and current is not stable else {}
         canary_uri = (canary_meta.get("annotations") or {}).get(URI_ANNOTATION, "")
         policy_sync_failed = sync_failed and not policy_applied
-        available = (idle and not syncing and (synced or sync_failed) and not model_pending
+        available = (idle and not syncing and (synced or sync_failed) and not model_pending and not promotion_pending
                      and (policy_applied or policy_sync_failed))
         can_policy = available and not model_sync_failed
         can_model = available and not policy_sync_failed and bool(self.values.get("modelInit", {}).get("secretName"))
@@ -327,7 +377,8 @@ class Deployment:
             "feature_store_ready": bool(self.values.get("worker", {}).get("feastSecret")),
             "canary": release_label(canary_meta), "canary_uri": canary_uri,
             "stable": release_label(stable_meta), "stable_uri": stable_uri, "requested_uri": uri or "",
-            "lock_message": "" if available else "Stable이 트래픽 100%를 처리하고 배포가 끝나면 저장할 수 있습니다.",
+            "lock_message": ("승격된 모델을 Stable 설정에 기록하고 있습니다." if promotion_pending else
+                             "" if available else "Stable이 트래픽 100%를 처리하고 배포가 끝나면 저장할 수 있습니다."),
         }
 
     def save(self, values):

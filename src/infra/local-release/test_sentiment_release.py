@@ -15,12 +15,14 @@ class SentimentReleaseTests(unittest.TestCase):
     def test_can_s09_scheduled_release_preserves_model_and_policy_overrides(self):
         policy = {"httpP95Ratio": 1.25, "modelP95Ratio": 2.75, "requestId": "b" * 32}
         model = {"modelUri": "models:/voc-trained/2", "customerFeatures": True, "deploymentRequest": "a" * 32}
-        before = {"models": {"stable": {"version": "s"}, "canary": {"version": "c", "customerFeatures": True}},
+        before = {"models": {"stable": {"version": "s", "customerFeatures": True},
+                             "canary": {"version": "c", "customerFeatures": True}},
                   "sentimentRollout": {"model": "canary"}}
-        after = {"models": {"stable": {"version": "s"}, "canary": {"version": "c", "customerFeatures": False}},
+        after = {"models": {"stable": {"version": "s", "customerFeatures": False},
+                            "canary": {"version": "c", "customerFeatures": False}},
                  "sentimentRollout": {"model": "stable", "policy": {"httpP95Ratio": 3}}}
         source = {"repoURL": release.GIT_URL, "helm": {"valuesObject": {
-            "models": {"canary": model},
+            "models": {"canary": model, "stable": model},
             "modelInit": {"servingImage": {"tag": "old"}, "image": {"tag": "old"}},
             "sentimentRollout": {"model": "canary", "policy": policy},
         }}}
@@ -33,6 +35,7 @@ class SentimentReleaseTests(unittest.TestCase):
             undo.pop_all()
         updated = update.call_args.args[0]["helm"]["valuesObject"]
         self.assertEqual(updated["models"]["canary"], model)
+        self.assertEqual(updated["models"]["stable"], model)
         self.assertEqual(updated["sentimentRollout"]["model"], "canary")
         self.assertEqual(updated["sentimentRollout"]["policy"], policy)
         self.assertEqual(update.call_args.kwargs["expected"], source)
