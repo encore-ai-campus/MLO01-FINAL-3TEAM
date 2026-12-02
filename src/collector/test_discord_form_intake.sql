@@ -61,7 +61,7 @@ BEGIN
         END IF;
         ASSERT (SELECT category_id=sample.category_id AND category_status='succeeded' AND is_category_manual
                 FROM public.ticket WHERE source_event_id=received);
-        ASSERT (SELECT array_agg(analysis_kind)=ARRAY['sentiment']
+        ASSERT (SELECT array_agg(analysis_kind ORDER BY analysis_kind)=ARRAY['embedding','sentiment']
                 FROM voc.ticket_analysis_outbox WHERE event_id=received);
         IF sample.message_id='300' THEN
             SELECT ticket_id INTO STRICT original FROM public.ticket WHERE source_event_id=received AND title='배송 문의';

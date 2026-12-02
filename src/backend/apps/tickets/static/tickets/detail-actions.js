@@ -179,33 +179,47 @@ if (similar) {
   const results = similar.querySelector("[data-similar-results]");
   const count = similar.querySelector("[data-similar-count]");
   const retry = similar.querySelector("[data-similar-retry]");
-  let loaded = false;
-  let loading = false;
+  let request;
+  let poll;
   async function loadSimilar() {
-    if (loading || loaded) return;
-    loading = true;
+    if (!similar.open || request) return;
+    const current = new AbortController();
+    request = current;
     retry.hidden = true;
     status.textContent = "유사 티켓을 찾는 중…";
     try {
-      const response = await fetch(similar.dataset.similarUrl, { credentials: "same-origin" });
+      const response = await fetch(similar.dataset.similarUrl, { credentials: "same-origin", signal: current.signal, cache: "no-store" });
       if (!response.ok || response.redirected) throw new Error("Similar tickets unavailable");
       const fragment = document.createElement("template");
       fragment.innerHTML = await response.text();
+      if (current.signal.aborted) return;
       const list = fragment.content.querySelector("[data-result-count]");
       if (!list) throw new Error("Invalid similar tickets response");
+      if (list.dataset.resultStatus === "preparing") {
+        status.textContent = "유사 티켓 검색을 준비하고 있습니다.";
+        poll = window.setTimeout(loadSimilar, 5000);
+        return;
+      }
       count.textContent = list.dataset.resultCount + "건";
       count.hidden = false;
       results.replaceChildren(list);
       status.textContent = list.dataset.resultCount === "0" ? "유사 티켓이 없습니다." : "";
-      loaded = true;
     } catch {
+      if (current.signal.aborted) return;
       status.textContent = "유사 티켓을 불러오지 못했습니다.";
       retry.hidden = false;
     } finally {
-      loading = false;
+      if (request === current) request = null;
     }
   }
-  similar.addEventListener("toggle", () => { if (similar.open) loadSimilar(); });
+  similar.addEventListener("toggle", () => {
+    request?.abort();
+    request = null;
+    window.clearTimeout(poll);
+    results.replaceChildren();
+    count.hidden = true;
+    if (similar.open) loadSimilar();
+  });
   retry.addEventListener("click", loadSimilar);
 }
 

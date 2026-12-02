@@ -1,5 +1,9 @@
+import json
+import math
 from contextlib import contextmanager
 from http.client import HTTPException
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -59,13 +63,18 @@ class TicketDesk:
                 return source, files[index]
         raise DeskError(404, "ORIGINAL_ATTACHMENT_NOT_FOUND", "원본 첨부파일을 찾을 수 없습니다.")
 
-    def similar_tickets(self, ticket_id):
-        if recontact.visible_reference(self._cursor, self.actor["company_id"], ticket_id) is None:
-            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        return repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id)
-
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])
+
+    def similar_source(self, ticket_id):
+        source = repository.similar_source(self._cursor, self.actor["company_id"], ticket_id)
+        if source is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        return source
+
+    def similar_results(self, ticket_id, source, vector=None):
+        rows = repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source, vector)
+        return {"status": "ready", "tickets": rows}
 
     def summary_source(self, ticket_id, handover=False):
         require_work_permission(self._cursor, self.actor, TICKET_HANDLE)
@@ -134,6 +143,40 @@ def open_desk(token):
         if not actor["can_read"]:
             raise DeskError(403, "TICKET_READ_FORBIDDEN", "티켓 조회 권한이 없습니다.")
         yield TicketDesk(cursor, actor)
+
+
+def find_similar_tickets(token, ticket_id):
+    preparing = {"status": "preparing", "tickets": []}
+    with open_desk(token) as desk:
+        source = desk.similar_source(ticket_id)
+        if not source["ready"] or not source["embedding_model"]:
+            return preparing
+        if not source["embedding_model"].startswith("qwen3:"):
+            return desk.similar_results(ticket_id, source)
+
+    # Qwen's query has an instruction; the stored document does not. Keep one
+    # vector per ticket and release the read snapshot before CPU inference.
+    payload = json.dumps({"model": source["embedding_model"], "text": source["body"]}, ensure_ascii=False).encode()
+    request = Request(settings.VOC_TICKET_EMBEDDING_URL.rstrip("/") + "/query", data=payload,
+                      headers={"Content-Type": "application/json"})
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+            vector = json.loads(response.read(65537))
+        if not isinstance(vector, list) or len(vector) != 1024 or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in vector
+        ) or not any(vector):
+            raise ValueError("Invalid query embedding")
+    except HTTPError as error:
+        if error.code == 409:
+            return preparing
+        raise DeskError(503, "EMBEDDING_UNAVAILABLE", "유사 티켓을 조회할 수 없습니다.") from None
+    except (OSError, HTTPException, ValueError):
+        raise DeskError(503, "EMBEDDING_UNAVAILABLE", "유사 티켓을 조회할 수 없습니다.") from None
+    with open_desk(token) as desk:
+        current = desk.similar_source(ticket_id)
+        if (current["embedding_model"], current["embedding_revision"]) != (source["embedding_model"], source["embedding_revision"]):
+            return preparing
+        return desk.similar_results(ticket_id, current, json.dumps(vector))
 
 
 def summarize_ticket(token, ticket_id, *, handover=False):

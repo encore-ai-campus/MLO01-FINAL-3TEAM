@@ -426,6 +426,33 @@ def configure_training_services(profile, tag, directory):
         services[name]["image"] = tag
 
 
+def configure_ticket_embeddings(profile, tag):
+    web = profile["services"]["web"]
+    folder = Path(os.getenv("VOC_TICKET_MODELS_DIR", LIVE / ".local/ticket-models")).resolve()
+    service = profile["services"].setdefault("ticket-embeddings", {})
+    service.update(image=tag, restart="unless-stopped", init=True,
+                   volumes=[{"type": "bind", "source": str(folder), "target": "/models", "read_only": True,
+                             "bind": {"create_host_path": True}}])
+    for key in ("networks", "extra_hosts"):
+        if key in web:
+            service[key] = copy.deepcopy(web[key])
+    web_env = web.get("environment", {})
+    service["environment"] = {k: web_env[k] for k in ("DATABASE_URL","PGPASSWORD","PGHOST","PGPORT","PGDATABASE","PGUSER")
+                              if web_env.get(k)}
+    service.pop("env_file", None)
+    if not service["environment"].get("DATABASE_URL") and web.get("env_file"):
+        service["env_file"] = [copy.deepcopy(entry) for entry in web["env_file"]
+                               if Path(entry if isinstance(entry,str) else entry["path"]).name != "training-read.env"]
+    service.pop("secrets", None)
+    for secret in web.get("secrets", []):
+        target = secret if isinstance(secret, str) else secret.get("target", secret.get("source"))
+        if target in ("postgres_password", "/run/secrets/postgres_password"):
+            service["secrets"] = [copy.deepcopy(secret)]
+    for mount in web.get("volumes", []):
+        if isinstance(mount, dict) and mount.get("target") == "/run/secrets/postgres_password":
+            service["volumes"].append(dict(mount, read_only=True))
+
+
 def verify_lan():
     endpoints = (
         (WEB, "8000/tcp", lan.WEB_PORT, lan.WEB_URL + "/login/"),
@@ -465,6 +492,8 @@ print('MLflow, evaluation set and Argo API OK')"""
     running = read("docker","compose","-f",PROFILE,"ps","--status","running","--services").splitlines()
     if "retraining-scheduler" not in running:
         raise RuntimeError("Retraining scheduler is not running")
+    if "ticket-embeddings" not in running:
+        raise RuntimeError("Ticket embedding worker is not running")
     # Check both live routes directly, using synthetic text without creating a ticket.
     domain = read("docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt", "-U", "voc", "-d", "voc",
                   "-c", "SELECT c.domain_id FROM public.company c JOIN public.staff_user s USING(company_id) "
@@ -533,20 +562,27 @@ def main(previous, sha):
         release_models(previous, sha, changed, undo)
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
-        existing = [name for name in ("web","assign","retraining-scheduler") if name in profile["services"]]
+        names = ("web", "assign", "retraining-scheduler", "ticket-embeddings")
+        existing = [name for name in names if name in profile["services"]]
         lan.configure_web(profile["services"]["web"])
         # A previous release can have loopback bindings in web.json even when an
         # override made its running container LAN-only. Keep LAN on rollback too.
         previous_profile = copy.deepcopy(profile)
         configure_training_services(profile, tag, directory)
         configure_discord_replies(profile)
+        embedding_tag = profile["services"].get("ticket-embeddings", {}).get("image")
+        if not embedding_tag or changed("src/workers/embedding"):
+            embedding_tag = f"voc-ticket-embeddings:develop-{sha[:12]}"
+            build(embedding_tag, "src/workers/embedding/Dockerfile", "src/workers/embedding")
+        configure_ticket_embeddings(profile, embedding_tag)
         profile["services"]["web"]["environment"].setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
         undo.callback(compose, PROFILE, *existing)
         undo.callback(put, PROFILE, previous_profile)
         put(PROFILE, profile)
-        if "retraining-scheduler" not in existing:
-            undo.callback(run,"docker","compose","-f",PROFILE,"rm","--stop","--force","retraining-scheduler")
-        compose(PROFILE, "web","assign","retraining-scheduler")
+        for name in ("retraining-scheduler", "ticket-embeddings"):
+            if name not in existing:
+                undo.callback(run,"docker","compose","-f",PROFILE,"rm","--stop","--force",name)
+        compose(PROFILE, *names)
         verify()
         if read("docker","inspect","-f",'{{index .Config.Labels "org.opencontainers.image.revision"}}',WEB) != sha:
             raise RuntimeError("Unexpected running revision")

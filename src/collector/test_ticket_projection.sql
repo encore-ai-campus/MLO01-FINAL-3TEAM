@@ -46,7 +46,8 @@ BEGIN
     ASSERT NOT EXISTS(SELECT FROM voc.ticket_projection_issue WHERE event_id=e1);
     ASSERT (SELECT body=E'\n  배송 문의!\n다음 줄' AND created_at=original.created_at
             FROM public.ticket_message WHERE source_event_id=e1);
-    ASSERT (SELECT count(*)=2 FROM voc.ticket_analysis_outbox WHERE event_id=e1);
+    ASSERT (SELECT array_agg(analysis_kind ORDER BY analysis_kind)=ARRAY['category','embedding','sentiment']
+            FROM voc.ticket_analysis_outbox WHERE event_id=e1);
 
     -- Replays and role corrections preserve independent staff workflow and the first number.
     UPDATE public.ticket SET status='보류' WHERE ticket_id=original.ticket_id;
@@ -58,13 +59,13 @@ BEGIN
     ASSERT (SELECT ticket_id=original.ticket_id AND ticket_number='00000001' AND status='보류'
             FROM public.visible_ticket WHERE source_event_id=e1);
     ASSERT (SELECT count(*)=1 FROM public.ticket_message WHERE source_event_id=e1);
-    ASSERT (SELECT count(*)=2 FROM voc.ticket_analysis_outbox WHERE event_id=e1);
+    ASSERT (SELECT count(*)=3 FROM voc.ticket_analysis_outbox WHERE event_id=e1);
 
     UPDATE voc.silver_message SET body_version=2, body_text='승인된 본문 정정' WHERE event_id=e1;
     ASSERT (SELECT body_version=2 AND body='승인된 본문 정정' FROM public.ticket_message WHERE source_event_id=e1);
     ASSERT (SELECT array_agg(model_text ORDER BY body_version)=ARRAY[E'\n  배송 문의!\n다음 줄','승인된 본문 정정']
             FROM voc.model_text_history WHERE event_id=e1);
-    ASSERT (SELECT count(*)=4 FROM voc.ticket_analysis_outbox WHERE event_id=e1);
+    ASSERT (SELECT count(*)=6 FROM voc.ticket_analysis_outbox WHERE event_id=e1);
 
     e2 := pg_temp.test_mail('fixture-a',registered_mailbox,'second','customer_inquiry',upper(customer_mail));
     ASSERT (SELECT customer_id=original.customer_id AND ticket_number='00000002' FROM public.visible_ticket WHERE source_event_id=e2);
@@ -110,5 +111,19 @@ BEGIN
     ASSERT length(voc.ticket_display_title(repeat('긴',70),'본문'))=50;
     ASSERT length(voc.ticket_display_title(NULL,repeat('긴',70)))=40;
     ASSERT voc.ticket_display_title(NULL,'!!!')='문의';
+    UPDATE public.ticket SET embedding='[1,0]'::vector,embedding_model='fixture'
+    WHERE ticket_id=original.ticket_id RETURNING * INTO original;
+    INSERT INTO public.ticket_message(ticket_id,body,sender_type,message_type,created_at)
+    VALUES(original.ticket_id,'사내 메모','staff','memo',now());
+    ASSERT (SELECT embedding_revision=original.embedding_revision AND embedding IS NOT NULL
+            FROM public.ticket WHERE ticket_id=original.ticket_id);
+    UPDATE public.ticket_message SET body='고객이 수정한 문의 원문' WHERE source_event_id=e1;
+    ASSERT (SELECT embedding IS NULL AND embedding_model IS NULL AND embedding_revision>original.embedding_revision
+            FROM public.ticket WHERE ticket_id=original.ticket_id);
+    ASSERT position('고객이 수정한 문의 원문' in voc.ticket_embedding_text(original.ticket_id))>0;
+    ASSERT position('사내 메모' in voc.ticket_embedding_text(original.ticket_id))=0;
+    UPDATE public.ticket SET embedding='[1,0]'::vector,embedding_model='fixture'
+    WHERE ticket_id=original.ticket_id AND embedding_revision=original.embedding_revision;
+    ASSERT NOT FOUND;
 END $$;
 ROLLBACK;

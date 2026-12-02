@@ -175,8 +175,8 @@ class AssignmentTests(unittest.TestCase):
         ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
         self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 1)
         self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s", ticket), 2)
-        self.assertEqual(self.insert("SELECT array_agg(analysis_kind) FROM voc.ticket_analysis_outbox WHERE event_id=%s",
-                                     root), ["sentiment"])
+        self.assertEqual(self.insert("SELECT array_agg(analysis_kind ORDER BY analysis_kind) FROM voc.ticket_analysis_outbox WHERE event_id=%s",
+                                     root), ["embedding", "sentiment"])
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
         self.assertTrue(assign_form_tickets(self.company))
         self.cursor.execute("SELECT assigned_team_id::text,assignee_id::text FROM ticket WHERE ticket_id=%s", (ticket,))
@@ -211,7 +211,7 @@ class AssignmentTests(unittest.TestCase):
             self.assertEqual(self.cursor.fetchone(), ("문의 제목", None, False, "pending", "standalone"))
             self.assertEqual(self.insert("""SELECT array_agg(analysis_kind ORDER BY analysis_kind)
                                             FROM voc.ticket_analysis_outbox WHERE event_id=%s""", event),
-                             ["category", "sentiment"])
+                             ["category", "embedding", "sentiment"])
         self.cursor.execute("SELECT voc.project_ticket(%s)", (reply,))
         self.assertEqual(self.insert("""SELECT count(*) FROM ticket_message m JOIN ticket t USING(ticket_id)
                                         WHERE t.source_event_id=%s AND m.source_event_id=%s""", first, reply), 1)

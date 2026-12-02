@@ -685,6 +685,41 @@ class TicketTests(unittest.TestCase):
         self.assertIn(f'name="category" value="{selected}" checked>배송 지연', response.text)
         self.assertIn("<summary>상위 분류 없음</summary>", response.text)
         self.assertEqual([str(row["ticket_id"]) for row in response.context["items"]], [self.tickets[0]])
+    def test_similar_tickets_scope_ranking_and_reply(self):
+        current, future = self.tickets[12:14]
+        peers = self.tickets[3:9]
+        other_model = self.tickets[11]
+        endpoint = f"/api/tickets/{current}/similar"
+        self.assertEqual(self.client.get(endpoint).status_code, 401)
+        self.login(company=2)
+        self.assertEqual(self.client.get(f"/api/tickets/{self.tickets[0]}/similar").status_code, 404)
+        self.assertEqual(self.client.get(endpoint).json(), {"status": "preparing", "tickets": []})
+        preview = reverse("tickets:similar", args=[current])
+        self.assertIn(f'data-similar-url="{preview}"', self.client.get(f"/tickets/{current}/").text)
+        rows = [(current,1,0), (future,1,0), (self.tickets[0],1,0), (other_model,1,0)]
+        rows.extend((ticket, 2-i, 1) for i,ticket in enumerate(peers))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET embedding=NULL,embedding_model=NULL WHERE ticket_id=ANY(%s::uuid[])",
+                        ([row[0] for row in rows],))
+        for ticket, x, y in rows:
+            self.cur.execute("UPDATE ticket SET embedding=%s::vector,embedding_model=%s WHERE ticket_id=%s",
+                             (json.dumps([x,y]+[0]*1022), "kure-v1:old" if ticket==other_model else "kure-v1:current", ticket))
+        for body, kind, state in (("전송된 답변", "reply", "sent"), ("내부 메모", "memo", None), ("실패한 답변", "reply", "failed")):
+            self.cur.execute("""INSERT INTO ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,created_at)
+                                VALUES (%s,%s,%s,'staff',%s,%s,clock_timestamp()) RETURNING ticket_message_id""",
+                             (peers[0], self.employees[1], body, kind, state))
+            self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
+        result = self.client.get(endpoint).json()
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual([r["ticket_id"] for r in result["tickets"]], peers[:5])
+        self.assertEqual(result["tickets"][0]["reply"], "전송된 답변")
+        self.assertLess(result["tickets"][4]["score"], 0)
+        self.assertEqual(result["tickets"][0]["url"], f"/tickets/{peers[0]}/")
+        self.cur.execute("UPDATE ticket SET embedding_model='kure-v1:old' WHERE ticket_id=ANY(%s::uuid[])", (peers[2:],))
+        self.assertEqual([r["ticket_id"] for r in self.client.get(endpoint).json()["tickets"]], peers[:2])
+        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s", (self.employees[1],))
+        self.addCleanup(self.cur.execute, "INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+                        (self.employees[1],))
+        self.assertEqual(self.client.get(endpoint).status_code, 403)
 
     def test_super_admin_can_send_a_reply_to_another_agents_ticket_without_a_grant(self):
         self.cur.execute("""
@@ -1942,7 +1977,7 @@ class TicketTests(unittest.TestCase):
 
     def test_similar_tickets_return_same_company_matches_in_preview(self):
         self.login()
-        current, match, unrelated = self.tickets[:3]
+        match, current, unrelated = self.tickets[:3]
         foreign = self.tickets[-1]
         identifiers = (current, match, unrelated, foreign)
         self.cur.execute("SELECT title,ticket_id FROM ticket WHERE ticket_id IN (%s,%s,%s,%s)", identifiers)
@@ -1954,6 +1989,9 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE ticket_message SET body='구독 환불 지연' WHERE ticket_id=%s AND sender_type='customer'", (current,))
         for ticket, title in zip(identifiers, ("구독 환불 지연", "구독 환불 처리", "오배송", "구독 환불 지연 외부 고객사")):
             self.cur.execute("UPDATE ticket SET title=%s WHERE ticket_id=%s", (title, ticket))
+        for ticket in (current, match, foreign):
+            self.cur.execute("UPDATE ticket SET embedding=%s::vector,embedding_model='kure-v1:preview' WHERE ticket_id=%s",
+                             (json.dumps([1] + [0]*1023), ticket))
         results = reverse("tickets:similar", args=[current])
         response = self.client.get(results)
         self.assertContainsHTML(response, 'data-result-count="1"')
@@ -1964,7 +2002,9 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.get(reverse("tickets:similar", args=[foreign])).status_code, 404)
         self.cur.execute("UPDATE ticket SET title='새어휘없음' WHERE ticket_id=%s", (current,))
         self.cur.execute("UPDATE ticket_message SET body='새어휘없음' WHERE ticket_id=%s", (current,))
-        self.assertContainsHTML(self.client.get(results), 'data-result-count="0"')
+        refreshed = self.client.get(results)
+        self.assertContainsHTML(refreshed, 'data-result-count="0"')
+        self.assertContainsHTML(refreshed, 'data-result-status="preparing"')
 
     def test_original_gmail_attachment_is_listed_and_ticket_scoped(self):
         self.login()

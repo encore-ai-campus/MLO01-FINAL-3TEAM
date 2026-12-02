@@ -52,6 +52,15 @@ def options(request):
 
 
 @require_GET
+def similar_tickets_api(request, ticket_id):
+    result = services.find_similar_tickets(session_token(request), ticket_id)
+    tickets = [{**{key: row[key] for key in ("ticket_id", "ticket_number", "title", "score", "reply")},
+                "url": reverse("tickets:detail", args=(row["ticket_id"],))} for row in result["tickets"]]
+    return JsonResponse({"status": result["status"], "tickets": tickets}, encoder=DeskJSONEncoder,
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@require_GET
 def detail(request, ticket_id, as_json=False):
     return render_detail(request, ticket_id, as_json=as_json)
 
@@ -177,9 +186,9 @@ def self_assign(request, ticket_id):
 
 @require_GET
 def similar_tickets(request, ticket_id):
-    with services.open_desk(session_token(request)) as desk:
-        matches = desk.similar_tickets(ticket_id)
-    response = render(request, "tickets/includes/similar_results.html", {"similar_items": matches})
+    result = services.find_similar_tickets(session_token(request), ticket_id)
+    response = render(request, "tickets/includes/similar_results.html",
+                      {"similar_items": result["tickets"], "similar_status": result["status"]})
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

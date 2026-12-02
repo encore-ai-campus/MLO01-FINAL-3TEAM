@@ -8,6 +8,24 @@ import release
 
 
 class TrainingServicesTest(TestCase):
+    def test_embedding_service_uses_live_model_directory_and_database_access(self):
+        with TemporaryDirectory() as workdir:
+            folder = Path(workdir) / "models"
+            web = {"environment": {"DATABASE_URL": "postgresql://voc@db/voc", "DJANGO_SECRET_KEY": "web-only"},
+                   "networks": ["desk"], "secrets": ["postgres_password", "django_secret_key"],
+                   "env_file": ["training-read.env"], "ports": ["8000:8000"]}
+            profile = {"services": {"web": web}}
+            with patch.dict(release.os.environ, VOC_TICKET_MODELS_DIR=str(folder)):
+                release.configure_ticket_embeddings(profile, "embedding-test")
+            worker = profile["services"]["ticket-embeddings"]
+            self.assertEqual(worker["environment"], {"DATABASE_URL": "postgresql://voc@db/voc"})
+            self.assertEqual(worker["networks"], ["desk"])
+            self.assertEqual(worker["secrets"], ["postgres_password"])
+            self.assertEqual(worker["volumes"][0]["source"], str(folder))
+            self.assertTrue(worker["volumes"][0]["read_only"])
+            self.assertNotIn("env_file", worker)
+            self.assertNotIn("ports", worker)
+
     def test_scheduler_shares_web_training_inputs_and_refreshes_domain_mapping(self):
         with TemporaryDirectory() as workdir:
             root = Path(workdir)
