@@ -8,6 +8,8 @@ module DiscordNotice
   extend self
   class Error < StandardError; end
   CONFIG = YAML.safe_load(File.read(File.join(__dir__, "events.yaml"))).freeze
+  TARGET = "develop"
+  RELEASE_WORKFLOW = ".github/workflows/develop-local.yml"
   RESULTS = {"success"=>"성공", "failure"=>"실패", "timed_out"=>"시간 초과", "cancelled"=>"취소",
              "action_required"=>"조치 필요", "startup_failure"=>"시작 실패", "stale"=>"만료",
              "neutral"=>"중립", "skipped"=>"건너뜀"}.freeze
@@ -51,12 +53,34 @@ module DiscordNotice
       "url"=>url, "color"=>COLORS.fetch(color), "fields"=>fields, "footer"=>{"text"=>repo}}]}
   end
 
-  def event(name, e, repo, jobs = nil)
+  def ci_pulls(run, repo, lookup)
+    listed = Array(run["pull_requests"])
+    case run["event"]
+    when "push"
+      return unless run["head_branch"] == TARGET && run.dig("head_repository","full_name") == repo
+      listed.select { |pr| pr.dig("base","ref") == TARGET }
+    when "pull_request"
+      # A completed (often already merged) run can omit the linked PR entirely.
+      if listed.empty?
+        origin = run.dig("head_repository","full_name")
+        return if origin.to_s.empty? || run["head_branch"].to_s.empty?
+        listed = lookup.call(repo, sha(run["head_sha"])).select do |pr|
+          pr.dig("base","repo","full_name") == repo && pr.dig("head","repo","full_name") == origin &&
+            pr.dig("head","ref") == run["head_branch"]
+        end
+      end
+      # Do not guess when the same source branch is associated with different targets.
+      listed if !listed.empty? && listed.all? { |pr| pr.dig("base","ref") == TARGET }
+    end
+  end
+
+  def event(name, e, repo, jobs = nil, pulls: method(:commit_pulls))
     base = github(repo)
     return unless e.dig("repository", "full_name") == repo
     case name
     when "pull_request_target"
       pr = e.fetch("pull_request")
+      return unless pr.dig("base", "ref") == TARGET
       kind = if e["action"] == "opened" then "opened"
              elsif e["action"] == "closed" && pr["merged"] == true then "merged" end
       return unless kind
@@ -66,10 +90,14 @@ module DiscordNotice
     when "workflow_run"
       run = e.fetch("workflow_run")
       return unless e["action"] == "completed" && run["status"] == "completed" && !run["conclusion"].to_s.empty?
+      return unless (run["path"] || e.dig("workflow","path")) == RELEASE_WORKFLOW
+      linked = ci_pulls(run, repo, pulls)
+      return unless linked
       id, attempt = number(run["id"]), number(run.fetch("run_attempt", 1))
       result = run["conclusion"]
-      prs = Array(run["pull_requests"]).first(4).map { |pr| "##{number(pr["number"])}" }.join(", ")
-      data = {"workflow"=>run["name"], "branch"=>run["head_branch"], "commit"=>sha(run["head_sha"])[0,12],
+      prs = linked.first(4).map { |pr| "##{number(pr["number"])}" }.join(", ")
+      branch = run["event"] == "pull_request" ? "#{run["head_branch"]} → #{TARGET}" : TARGET
+      data = {"workflow"=>run["name"], "branch"=>branch, "commit"=>sha(run["head_sha"])[0,12],
               "trigger"=>run["event"], "attempt"=>attempt, "pr"=>prs}
       if ERRORS.include?(result) && jobs && CONFIG["events"]["ci"]["fields"].include?("failed_jobs")
         data["failed_jobs"] = jobs.call(repo, id, attempt)
@@ -82,7 +110,7 @@ module DiscordNotice
 
   def cd(repo, revision, result)
     raise Error, "잘못된 배포 결과" unless %w[success failure].include?(result)
-    card("cd", repo, "#{github(repo)}/commit/#{sha(revision)}", {"branch"=>"develop","commit"=>revision[0,12]},result)
+    card("cd", repo, "#{github(repo)}/commit/#{sha(revision)}", {"branch"=>TARGET,"commit"=>revision[0,12]},result)
   end
 
   def http(uri, request)
@@ -90,14 +118,32 @@ module DiscordNotice
                     use_ssl: true, open_timeout: 4, read_timeout: 7) { |connection| connection.request(request) }
   end
 
-  def failed_jobs(repo, id, attempt)
-    return if ENV["GH_TOKEN"].to_s.empty?
-    uri = URI("https://api.github.com/repos/#{repo}/actions/runs/#{id}/attempts/#{attempt}/jobs?per_page=100")
+  def read_api(path)
+    uri = URI("https://api.github.com#{path}")
     req = Net::HTTP::Get.new(uri.request_uri, {"Authorization"=>"Bearer #{ENV.fetch("GH_TOKEN")}",
           "User-Agent"=>"TiCats-CI-notifications", "Accept"=>"application/vnd.github+json"})
     res = http(uri, req)
-    return unless res.code == "200"
-    JSON.parse(res.body).fetch("jobs").select { |j| ERRORS.include?(j["conclusion"]) }
+    raise Error, "GitHub 메타데이터 조회 실패 (HTTP #{res.code})" unless res.code == "200"
+    JSON.parse(res.body)
+  rescue Error
+    raise
+  rescue StandardError
+    raise Error, "GitHub 메타데이터를 조회할 수 없습니다."
+  end
+
+  def commit_pulls(repo, revision)
+    rows = []
+    1.upto(5) do |page|
+      batch = read_api("/repos/#{repo}/commits/#{revision}/pulls?per_page=100&page=#{page}")
+      rows.concat(batch)
+      return rows if batch.length < 100
+    end
+    raise Error, "연결된 PR이 너무 많아 대상을 확정할 수 없습니다."
+  end
+
+  def failed_jobs(repo, id, attempt)
+    read_api("/repos/#{repo}/actions/runs/#{id}/attempts/#{attempt}/jobs?per_page=100")
+        .fetch("jobs").select { |j| ERRORS.include?(j["conclusion"]) }
         .first(5).map { |j| j["name"] }.join(", ")
   rescue StandardError
     nil # The result and run link are still useful when the Jobs API is unavailable.

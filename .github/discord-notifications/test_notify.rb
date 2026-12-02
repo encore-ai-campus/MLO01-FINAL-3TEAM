@@ -17,7 +17,8 @@ class DiscordNoticeTest < Minitest::Test
   def run_event(status, conclusion)
     {"action"=>"completed", "repository"=>{"full_name"=>REPO}, "workflow_run"=>{"name"=>"Develop local release",
      "id"=>99, "run_attempt"=>2, "head_sha"=>SHA, "status"=>status, "conclusion"=>conclusion,
-     "event"=>"pull_request", "head_branch"=>"feature/test", "pull_requests"=>[{"number"=>25}]}}
+     "path"=>".github/workflows/develop-local.yml", "head_repository"=>{"full_name"=>REPO},
+     "event"=>"pull_request", "head_branch"=>"feature/test", "pull_requests"=>[{"number"=>25,"base"=>{"ref"=>"develop"}}]}}
   end
 
   def test_pr_selection_and_minimum_fields
@@ -31,6 +32,63 @@ class DiscordNoticeTest < Minitest::Test
     assert_nil D.event("pull_request_target", pr("closed", false), REPO)
     assert_nil D.event("pull_request_target", pr("synchronize", false), REPO)
     assert_nil D.event("pull_request_target", pr("opened", false), "other/repo")
+    [["opened",false],["closed",true]].each do |action,merged|
+      other = pr(action,merged)
+      other["pull_request"]["head"]["ref"] = "develop"
+      other["pull_request"]["base"]["ref"] = "main"
+      assert_nil D.event("pull_request_target",other,REPO)
+    end
+  end
+
+  def test_develop_push_and_feature_pr_only
+    e = run_event("completed","success")
+    run = e["workflow_run"]
+    assert_includes D.event("workflow_run",e,REPO)["embeds"][0]["fields"].map { |f| f[:value] }, "feature/test → develop"
+    run["pull_requests"][0]["base"]["ref"] = "main"
+    assert_nil D.event("workflow_run",e,REPO,pulls: ->(*) { flunk })
+    run.update("event"=>"push","head_branch"=>"develop","pull_requests"=>[])
+    assert D.event("workflow_run",e,REPO,pulls: ->(*) { flunk })
+    %w[main feature/test].each do |branch|
+      run["head_branch"] = branch
+      assert_nil D.event("workflow_run", e, REPO)
+    end
+    run["head_branch"] = "develop"
+    run["head_repository"]["full_name"] = "other/fork"
+    assert_nil D.event("workflow_run",e,REPO)
+    run["head_repository"]["full_name"] = REPO
+    run["path"] = ".github/workflows/model-canary.yml"
+    assert_nil D.event("workflow_run",e,REPO)
+    run["path"] = D::RELEASE_WORKFLOW
+    run["event"] = "workflow_dispatch"
+    assert_nil D.event("workflow_run",e,REPO)
+  end
+
+  def test_missing_pr_metadata_is_resolved_by_commit_source_repo_and_branch
+    e = run_event("completed","success")
+    run = e["workflow_run"]
+    run.update("pull_requests"=>[], "head_repository"=>{"full_name"=>"contributor/fork"})
+    target = {"number"=>25, "base"=>{"ref"=>"develop","repo"=>{"full_name"=>REPO}},
+              "head"=>{"ref"=>"feature/test","repo"=>{"full_name"=>"contributor/fork"}}}
+    other_source = target.merge("number"=>26, "head"=>{"ref"=>"another","repo"=>{"full_name"=>"contributor/fork"}})
+    other_fork = target.merge("number"=>27, "head"=>{"ref"=>"feature/test","repo"=>{"full_name"=>"other/fork"}})
+    negative = target.merge("base"=>{"ref"=>"main","repo"=>{"full_name"=>REPO}})
+    card = D.event("workflow_run",e,REPO,pulls: ->(repo,sha) {
+      assert_equal [REPO,SHA], [repo,sha]
+      [other_source,other_fork,target]
+    })
+    assert_equal "#25", card["embeds"][0]["fields"].find { |f| f[:name]=="PR" }[:value]
+    [[],[negative],[negative,target],[other_fork,other_source]].each do |results|
+      assert_nil D.event("workflow_run",e,REPO,pulls: ->(*) { results })
+    end
+    assert_raises(D::Error) { D.event("workflow_run",e,REPO,pulls: ->(*) { raise D::Error }) }
+  end
+
+  def test_commit_lookup_reads_the_next_page
+    paths = []
+    D.stub(:read_api, ->(path) { paths << path; paths.size == 1 ? Array.new(100, {}) : [{"number"=>3}] }) do
+      assert_equal 101, D.commit_pulls(REPO,SHA).size
+    end
+    assert_equal [1,2].map { |p| "/repos/#{REPO}/commits/#{SHA}/pulls?per_page=100&page=#{p}" }, paths
   end
 
   def test_ci_only_final_and_same_attempt
@@ -77,10 +135,16 @@ class DiscordNoticeTest < Minitest::Test
     workflow = YAML.safe_load(file)
     triggers = workflow["on"] || workflow.fetch(true)
     assert_equal %w[opened closed], triggers["pull_request_target"]["types"]
+    assert_equal ["develop"], triggers["pull_request_target"]["branches"]
     assert_equal ["completed"], triggers["workflow_run"]["types"]
-    assert_equal ["Develop local release", "Model canary", "Classification worker"], triggers["workflow_run"]["workflows"]
+    assert_equal ["Develop local release"], triggers["workflow_run"]["workflows"]
+    refute triggers["workflow_run"].key?("branches")
     refute_includes triggers["workflow_run"]["workflows"], workflow["name"]
-    assert_equal({"contents"=>"read","actions"=>"read"},workflow["permissions"])
+    assert_equal({"contents"=>"read","actions"=>"read","pull-requests"=>"read"},workflow["permissions"])
+    guard = workflow["jobs"]["notify"]["if"]
+    assert_includes guard, "github.event.workflow_run.head_branch == 'develop'"
+    assert_includes guard, "github.ref_type == 'branch'"
+    assert_includes guard, "github.ref_name == 'develop'"
     steps = workflow["jobs"]["notify"]["steps"]
     assert_equal '${{ github.event.repository.default_branch }}', steps[0]["with"]["ref"]
     assert_equal false, steps[0]["with"]["persist-credentials"]
