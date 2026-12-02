@@ -111,7 +111,7 @@ class TicketDesk:
                 source["messages"].insert(0, {"role": "customer", "source_id": str(ticket_id), "body": source["body"]})
         return source
 
-    def detail(self, ticket_id, with_controls=False):
+    def detail(self, ticket_id, with_controls=False, *, all_quick_replies=False):
         can_conduct = action_repository.can_conduct(self._cursor, self.actor)
         result = repository.detail(
             self._cursor, self.actor["company_id"], ticket_id, can_conduct, for_page=with_controls,
@@ -150,7 +150,9 @@ class TicketDesk:
             result["has_linkable_ticket"] = any(row.get("can_link") for row in result["history_items"])
         if with_controls and can_conduct:
             result.update(action_repository.options(self._cursor, self.actor, result["ticket"]))
-            result["quick_replies"] = action_repository.quick_replies(self._cursor, self.actor, ticket_id)
+            result["quick_replies"] = action_repository.quick_replies(
+                self._cursor, self.actor, ticket_id, same_category=not all_quick_replies,
+            )
         return result
 
 

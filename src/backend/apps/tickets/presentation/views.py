@@ -74,7 +74,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
             ticket_id = UUID(str(ticket_id))
         except ValueError:
             raise DeskError(422, "INVALID_REQUEST", "조회 조건의 형식과 범위를 확인해 주세요.") from None
-        result = desk.detail(ticket_id, with_controls=not as_json)
+        result = desk.detail(ticket_id, with_controls=not as_json, all_quick_replies=not as_json)
         if as_json:
             return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
         staff = desk.actor["staff_user_id"]
@@ -112,7 +112,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         "reply_available": reply_available and not gmail_route.get("error"), "gmail_route": gmail_route,
         "show_duplicate_candidates": bool(ticket["csv_import_kind"]) or ticket["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
-        "request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
+        "request_key": uuid4(), "memo_request_key": uuid4(), "retry_draft": retry_draft, "retry_message": retry_message, "delivery_uncertain": uncertain,
         "followup_form": followup_form, "followup_error": followup_error,
     }, status=status)
 

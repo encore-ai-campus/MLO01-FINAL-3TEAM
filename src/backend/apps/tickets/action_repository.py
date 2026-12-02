@@ -119,17 +119,18 @@ def options(cursor, actor, ticket):
     return {"assignment_recipients": staff, "transfer_recipients": recipients, "review_channels": fetch_rows(cursor)}
 
 
-def quick_replies(cursor, actor, ticket_id):
+def quick_replies(cursor, actor, ticket_id, *, same_category=True):
     cursor.execute("""
         SELECT q.reply_id AS quick_reply_uuid,q.name,q.body,
                CASE WHEN q.owner_id IS NOT NULL THEN 'personal' ELSE 'team' END AS scope
         FROM visible_ticket t
-        JOIN quick_reply q USING (company_id,domain_id,category_id)
+        JOIN quick_reply q USING (company_id,domain_id)
         JOIN staff_user s ON s.staff_user_id=%s AND s.company_id=t.company_id
         WHERE t.ticket_id=%s
+          AND (NOT %s OR q.category_id=t.category_id)
           AND (q.owner_id=s.staff_user_id OR q.team_id=s.team_id)
         ORDER BY q.name,q.reply_id
-    """, (actor["staff_user_id"], ticket_id))
+    """, (actor["staff_user_id"], ticket_id, same_category))
     return fetch_rows(cursor)
 
 
