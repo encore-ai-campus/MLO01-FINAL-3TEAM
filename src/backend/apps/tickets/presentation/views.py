@@ -108,7 +108,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
-        "can_self_assign": result["can_conduct"] and ticket["assignee_id"] is None and not uncertain,
+        "can_self_assign": result["can_conduct"] and not is_assignee and not uncertain,
         "reply_available": reply_available and not gmail_route.get("error"), "gmail_route": gmail_route,
         "show_duplicate_candidates": bool(ticket["csv_import_kind"]) or ticket["channel"] not in ("gmail", "discord"),
         "show_memos": request.GET.get("memos") == "1",
@@ -191,7 +191,11 @@ def ticket_action(request, ticket_id, action, as_json=False):
 
 @require_POST
 def self_assign(request, ticket_id):
-    actions.assign(session_token(request), ticket_id)
+    expected = request.POST.get("expected_assignee")
+    reason = action_forms.text(request.POST.get("assignment_reason", "").strip(), "할당 사유", limit=500)
+    actions.assign(session_token(request), ticket_id,
+                   expected_assignee=action_forms.identifier(expected) if expected else None,
+                   reason=reason)
     return redirect(reverse("tickets:detail", args=(ticket_id,), query=request.GET))
 
 

@@ -760,7 +760,7 @@ class TicketTests(unittest.TestCase):
         detail = self.client.get(detail_url)
         self.assertFalse(detail.context["reply_available"])
         self.assertNotIn('name="message_type" value="reply"', detail.text)
-        self.assertEqual(self.client.post(assign_url).status_code, 409)
+        self.assertEqual(self.client.post(assign_url, {"assignment_reason": "담당 확인"}).status_code, 409)
         request_key = str(uuid4())
         self.addCleanup(self.cur.execute, "DELETE FROM ticket_event WHERE ticket_id=%s AND actor_id=%s", (ticket, operator))
         self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE request_key=%s", (request_key,))
@@ -775,7 +775,7 @@ class TicketTests(unittest.TestCase):
 
             self.cur.execute("UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ticket,))
             self.assertContainsHTML(self.client.get(detail_url), "내게 할당하시겠습니까?")
-            self.assertEqual(self.client.post(assign_url).status_code, 302)
+            self.assertEqual(self.client.post(assign_url, {"assignment_reason": "고객 문의 대응"}).status_code, 302)
             self.assertContainsHTML(self.client.get(detail_url), 'name="message_type" value="reply"')
             response = self.client.post(endpoint, reply, content_type="application/json")
             self.assertEqual(response.status_code, 200, response.text)
@@ -2128,15 +2128,17 @@ class TicketTests(unittest.TestCase):
             self.assertContainsHTML(detail, 'id="detail-quick-search"')
             self.assertEqual({item["name"] for item in detail.context["quick_replies"]}, {"제품 불량", "배송 지연"})
 
-    def test_self_assignment_confirms_and_never_replaces_an_existing_owner(self):
+    def test_self_assignment_requires_confirming_the_current_owner(self):
         self.login()
         unassigned, assigned = self.tickets[:2]
         detail = reverse("tickets:detail", args=[unassigned])
         assign_url = reverse("tickets:self-assign", args=[unassigned])
-        self.assertEqual(self.client.post(assign_url).status_code, 403)
+        self.assertEqual(self.client.post(assign_url, {"assignment_reason": "문의 확인"}).status_code, 403)
         self.grant_conduct()
         page = self.client.get(detail)
         self.assertContainsHTML(page, "내게 할당하시겠습니까?")
+        self.assertContainsHTML(page, 'name="assignment_reason"')
+        self.assertContainsHTML(page, 'maxlength="500" required')
         self.assertContainsHTML(page, "로그아웃하시겠습니까?")
         self.assertNotIn("담당자 검색", page.text)
         self.assertEqual(self.client.get(assign_url).status_code, 405)
@@ -2149,26 +2151,74 @@ class TicketTests(unittest.TestCase):
                 SELECT event_type_id FROM event_type WHERE code='ticket_manually_assigned'
             )
         """, (unassigned,))
-        self.assertEqual(self.client.post(assign_url, {"recipient_id": self.employees[1]}).status_code, 302)
-        self.assertEqual(self.client.post(assign_url).status_code, 302)
+        for reason in ({}, {"assignment_reason": ""}, {"assignment_reason": " \t\n "}):
+            self.assertEqual(self.client.post(assign_url, reason).status_code, 422)
+        self.cur.execute("SELECT assignee_id FROM ticket WHERE ticket_id=%s", (unassigned,))
+        self.assertIsNone(self.cur.fetchone()[0])
+        self.assertEqual(self.client.post(assign_url, {"recipient_id": self.employees[1],
+                                                      "assignment_reason": "초기 문의 대응"}).status_code, 302)
+        self.assertEqual(self.client.post(assign_url, {"assignment_reason": "초기 문의 대응"}).status_code, 302)
         self.cur.execute("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", (unassigned,))
         self.assertEqual(self.cur.fetchone()[0], self.employees[0])
+        self.cur.execute("""
+            SELECT et.code,e.transfer_reason FROM ticket_event e JOIN event_type et USING(event_type_id)
+            WHERE e.ticket_id=%s AND et.code IN ('ticket_manually_assigned','ticket_self_assignment_notice')
+        """, (unassigned,))
+        self.assertEqual(self.cur.fetchall(), [("ticket_manually_assigned", "초기 문의 대응")])
         self.login(company=2)
-        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned]),
+                                          {"assignment_reason": "문의 확인"}).status_code, 403)
         self.login()
         self.cur.execute("""
             INSERT INTO staff_user(company_id,email,name,password_hash,role)
-            SELECT company_id,'other-assignee@qa1.test','다른 상담사',password_hash,'agent'
+            SELECT company_id,'otherassignee@qa1.test','다른 상담사',password_hash,'agent'
             FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
         """, (self.employees[0],))
         other = self.cur.fetchone()[0]
         self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (other,))
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'", (other,))
+        self.cur.execute("SELECT assignee_id,assigned_team_id,updated_at FROM ticket WHERE ticket_id=%s", (assigned,))
+        assigned_before = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,updated_at=%s WHERE ticket_id=%s",
+                        (*assigned_before, assigned))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s AND event_type_id IN (
+                SELECT event_type_id FROM event_type WHERE code IN ('ticket_manually_assigned','ticket_self_assignment_notice')
+            )
+        """, (assigned,))
         self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (other, assigned))
-        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], assigned))
-        assigned_detail = self.client.get(reverse("tickets:detail", args=[assigned]))
-        self.assertRegex(assigned_detail.text, r'(?s)<dd class="detail-owner">\s*<span>다른 상담사</span>\s*<button[^>]+disabled>내게 할당</button>')
+        assigned_url = reverse("tickets:detail", args=[assigned])
+        assigned_detail = self.client.get(assigned_url)
+        self.assertRegex(assigned_detail.text, r'(?s)<dd class="detail-owner">\s*<span>다른 상담사</span>\s*<button[^>]+data-detail-dialog="detail-self-assign">내게 할당</button>')
+        self.assertContainsHTML(assigned_detail, f'name="expected_assignee" value="{other}"')
         self.assertContainsHTML(assigned_detail, 'type="submit" disabled>전송</button>')
-        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned])).status_code, 409)
+        claim_url = reverse("tickets:self-assign", args=[assigned])
+        self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(other)}).status_code, 422)
+        self.assertEqual(self.client.post(claim_url, {"assignment_reason": "고객 문의 대응"}).status_code, 409)
+        self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(uuid4()),
+                                                      "assignment_reason": "고객 문의 대응"}).status_code, 409)
+        self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(other), "assignment_reason": "가" * 501}).status_code, 422)
+        for _ in range(2):
+            self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(other),
+                                                          "assignment_reason": "고객 상담을 이어서 진행"}).status_code, 302)
+        self.cur.execute("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", (assigned,))
+        self.assertEqual(self.cur.fetchone()[0], self.employees[0])
+        self.assertContainsHTML(self.client.get(assigned_url), 'type="button" disabled>내게 할당</button>')
+        alerts_url = reverse("workspace:notifications")
+        receiver = Client()
+        login = receiver.post("/api/auth/login", {"email": "otherassignee@qa1.test", "password": "SamplePass1!"},
+                              content_type="application/json")
+        self.assertEqual(login.status_code, 200, login.text)
+        alerts = [item for item in receiver.get(alerts_url).json()["items"] if item["kind"] == "assignment"]
+        self.assertEqual(len(alerts), 1)
+        notice = alerts[0]
+        self.assertEqual(notice["url"], assigned_url)
+        self.assertIn("고객 상담을 이어서 진행", notice["body"])
+        self.assertTrue(notice["unread"])
+        self.assertFalse(any(item["kind"] == "assignment" for item in self.client.get(alerts_url).json()["items"]))
+        self.assertEqual(self.client.post(notice["read_url"]).status_code, 404)
+        self.assertEqual(receiver.post(notice["read_url"]).status_code, 200)
+        self.assertFalse(next(item for item in receiver.get(alerts_url).json()["items"] if item["kind"] == "assignment")["unread"])
 
     @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for the dense cosine integration")
     def test_semantic_tickets_policies_and_index_rebuild(self):

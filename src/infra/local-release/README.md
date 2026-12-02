@@ -22,6 +22,18 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 설치 시 실행 중인 Django 이미지의 Git SHA를 최초 비교 기준으로 저장한다. Mac에 로그인한 상태에서 Docker Desktop이 실행되고 LAN 주소가 192.168.0.16이어야 한다. 절전 중에 병합된 변경은 다시 깨어난 뒤 최신 성공한 develop으로 따라간다.
 
+## Discord 결과 알림
+
+기존 배포기가 설치된 Mac에서 아래 명령을 한 번 실행한다. URL은 입력 시 숨겨지며, 같은 URL을 GitHub Actions Secret과 Mac의 소유자 전용 파일에 등록한다. 기존 GitHub 조회 토큰의 권한은 그대로 유지된다. 실행 중인 서비스와 LaunchAgent를 재시작하지 않으며 다음 점검부터 알림이 적용된다.
+
+```sh
+python3 src/infra/local-release/install.py --configure-discord --also-github
+```
+
+Mac에만 설정할 때는 `--also-github`를 생략한다. 배포기는 실제 릴리스 검증 및 배포 커밋 기록이 끝난 후 성공을 알린다. 검증을 통과한 커밋의 배포 시도가 실패하면 같은 SHA에 대해 실패를 한 번 알리고 이후 성공도 별도로 알린다. CI 대기, 활성 학습·기존 작업 종료 대기, 변경 없음은 알리지 않는다. Discord 오류가 발생하면 `discord-events`에 보관하고 다음 점검에서 재시도한다. Discord가 수신한 직후 Mac이 종료되면 같은 메시지가 다시 전달될 수 있다. Mac이 꺼져 있거나 배포기를 실행할 수 없을 때는 Mac 자체가 알림을 보낼 수 없다.
+
+[채널 생성, YAML 필드 설정 및 연결 확인](../../../docs/discord-notifications.md)
+
 ## 배포 범위
 
 - Django 웹과 배정 워커는 검증한 커밋으로 빌드한 이미지를 사용한다. 기존 Compose의 MLflow 주소, Argo 서비스 계정 토큰 마운트, DB·업무 채널 설정을 보존한다.

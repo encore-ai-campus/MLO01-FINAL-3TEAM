@@ -444,6 +444,10 @@
 .detail-owner > span { min-width: 0; overflow-wrap: anywhere; }
 .detail-owner > .desk-button { flex: none; min-height: 30px; padding-inline: 9px; }
 .detail-owner > .desk-button:disabled { opacity: .45; cursor: default; }
+.detail-assignment-reason { display: grid; flex-basis: 100%; gap: 6px; }
+.detail-assignment-reason textarea {
+  width: 100%; padding: 8px; border: 1px solid var(--desk-line); border-radius: 8px; resize: vertical;
+}
 
 .detail-compose-icon {
   display: grid; place-items: center; width: 24px; height: 32px;
@@ -454,7 +458,10 @@
 .detail-compose-icon svg { width: 20px; height: 20px; }
 .detail-compose-tools { gap: 18px; }
 .detail-compose-tools #detail-character-count { margin-inline-start: 36px; font-size: 11px; white-space: nowrap; }
-.detail-commit .detail-reply-submit { min-width: 82px; min-height: 36px; margin-inline-start: auto; padding-inline: 11px; }
+.detail-submit-actions { display: flex; align-items: center; gap: 8px; min-width: 0; margin-inline-start: auto; }
+.detail-reply-owner-notice { margin: 0; text-align: end; overflow-wrap: anywhere; }
+.detail-composer:has([data-compose-draft="reply"][hidden]) .detail-reply-owner-notice { display: none; }
+.detail-submit-actions .detail-reply-submit { flex: none; min-width: 82px; min-height: 36px; padding-inline: 11px; }
 .detail-mode-control { position: relative; justify-self: start; margin-inline-start: -4px; }
 .detail-mode-button,
 .detail-mode-options button {
