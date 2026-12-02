@@ -84,6 +84,7 @@ jobs:
           docker build -f src/backend/Dockerfile -t voc-web:ci src
       - name: Collector, observability and release controller
         run: |
+          ruby .github/discord-notifications/test_notify.rb
           pip install -r src/collector/requirements.txt -r src/infra/channel_probe/requirements.txt
           PYTHONPATH=src python -m unittest collector.test_collection infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql

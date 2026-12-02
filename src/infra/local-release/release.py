@@ -14,6 +14,10 @@ from uuid import UUID
 
 import lan
 
+
+class ReleaseDeferred(RuntimeError):
+    """Scheduled work still owns resources. The watcher should try again on its next poll."""
+
 ROOT = Path(__file__).resolve().parents[3]
 LIVE = Path(os.environ.get("VOC_LIVE", ".")).resolve()
 COLLECTOR = LIVE.parent.parent
@@ -213,7 +217,7 @@ def check_sentiment_transition(previous, options, company):
             )
         """)
         if remaining != "f":
-            raise RuntimeError("Existing sentiment jobs are still using their previous addresses; retry next poll")
+            raise ReleaseDeferred("Existing sentiment jobs are still using their previous addresses; retry next poll")
 
 
 def model_version(model):
@@ -759,7 +763,7 @@ def main(previous, sha):
             raise RuntimeError("Apply the PostgreSQL maintenance upgrade in src/collector/README.md before releasing")
     if any(w.get("status", {}).get("phase") not in ("Succeeded","Failed","Error")
            for w in kube(TRAIN, "workflows").get("items",[])):
-        raise RuntimeError("Training in progress; retry next poll")
+        raise ReleaseDeferred("Training in progress; retry next poll")
     directory = STATE / "releases" / sha
     directory.mkdir(parents=True, exist_ok=True)
     tag = f"voc-live-ticket-desk:develop-{sha[:12]}"
@@ -817,4 +821,8 @@ if __name__ == "__main__":
         import fcntl
         with (LIVE / ".deploy-web.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            main(*sys.argv[1:])
+            try:
+                main(*sys.argv[1:])
+            except ReleaseDeferred as error:
+                print(error, file=sys.stderr, flush=True)
+                sys.exit(75)
