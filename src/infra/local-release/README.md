@@ -70,6 +70,8 @@ Stable HTTP 오류율이 5%를 넘으면 보류한다. Stable이 정상일 때 �
 
 Application의 `valuesObject.modelInit.secretName`에 MLflow 읽기 Secret을 지정한다. 학습 모델을 사용하려면 `valuesObject.worker.feastSecret`도 지정한다. 릴리스 배포기가 MLflow 로더와 추론 이미지를 k3d 노드에 준비한다. 웹에는 모델 학습에서 쓰는 `MLFLOW_TRACKING_URI`를 제공한다.
 
+Stable도 MLflow에서 시작하려면 Application의 `valuesObject.models.stable.modelUri`에 `models:/등록이름/숫자버전`을 지정한다. 이 버전이 고객 피처를 사용하면 `models.stable.customerFeatures`를 `true`로 설정한다. 감성 Rollout은 Canary 승격 후에도 승격된 버전의 URI로 Stable Pod를 시작한다.
+
 화면은 같은 Application에 모델과 승격 조건을 각각 저장한다. `sentimentRollout.policy`에는 트래픽 단계, 대기 시간, HTTP 오류율, 두 p95 배수와 최소 표본을 기록한다. 화면이 저장한 값은 정기 Git 배포에서도 유지한다.
 
 ## 상태 확인

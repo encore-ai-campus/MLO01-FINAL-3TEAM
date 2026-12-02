@@ -37,10 +37,13 @@ jobs:
             helm template voc-classification "$CHART" --namespace voc-ml \
               -f "$CHART/values-local.yaml" --set routing.sentiment.canaryPercent="$percent" >/dev/null
           done
-          helm template voc-classification "$CHART" --namespace voc-ml -f "$CHART/values-local.yaml" \
-            --set sentimentRollout.enabled=true,sentimentRollout.trafficEnabled=true,sentimentRollout.model=canary \
-            --set-string sentimentRollout.prometheusAddress=http://canary-prometheus:9090,modelInit.secretName=mlflow-test,worker.feastSecret=feast-test,models.canary.modelUri=models:/voc-bert/2 \
-            --set models.canary.customerFeatures=true >/dev/null
+          for phase in stable canary; do
+            helm template voc-classification "$CHART" --namespace voc-ml -f "$CHART/values-local.yaml" \
+              --set sentimentRollout.enabled=true,sentimentRollout.trafficEnabled=true,sentimentRollout.model="$phase" \
+              --set-string sentimentRollout.prometheusAddress=http://canary-prometheus:9090,modelInit.secretName=mlflow-test,worker.feastSecret=feast-test \
+              --set-string models.stable.modelUri=models:/voc-bert/1,models.canary.modelUri=models:/voc-bert/2 \
+              --set models.canary.customerFeatures=true >/dev/null
+          done
           if helm template voc-classification "$CHART" --set routing.sentiment.canaryPercent=101 >/dev/null 2>&1; then
             echo "Helm accepted an invalid percentage" >&2
             exit 1
