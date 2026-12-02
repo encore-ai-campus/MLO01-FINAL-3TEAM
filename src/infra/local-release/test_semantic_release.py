@@ -27,6 +27,7 @@ class SemanticReleaseTests(TestCase):
                         release.configure_semantic_services(profile, tag)
                 web = profile["services"]["web"]
                 worker = profile["services"]["embedding-worker"]
+                policy_worker = profile["services"]["embedding-policy-worker"]
                 scheduler = profile["services"]["retraining-scheduler"]
                 index = profile["services"]["semantic-index"]
                 self.assertEqual(web["env_file"], [training, config])
@@ -37,6 +38,10 @@ class SemanticReleaseTests(TestCase):
                 self.assertTrue(worker["volumes"][0]["read_only"])
                 self.assertNotIn(worker["volumes"][0], scheduler["volumes"])
                 self.assertEqual(worker["image"], "second")
+                self.assertEqual(worker["command"], ["python", "manage.py", "run_embedding_worker",
+                                                     "--document-type", "ticket"])
+                self.assertEqual(policy_worker, {**worker, "command": ["python", "manage.py", "run_embedding_worker",
+                                                                       "--document-type", "policy"]})
                 self.assertEqual(worker["secrets"], ["django_secret_key", {"source": "postgres_password"}, "embedding_api_token"])
                 self.assertEqual(set(worker["networks"]), {"desk", "semantic"})
                 self.assertNotIn("VOC_TRAINING_MODEL_NAME", worker["environment"])
@@ -56,6 +61,8 @@ class SemanticReleaseTests(TestCase):
                 profile = root / "web.json"
                 original = {"services": {"web": {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing"}},
                                          "assign": {}}}
+                if not success:
+                    original["services"]["embedding-worker"] = {"command": ["python", "manage.py", "run_embedding_worker"]}
                 release.put(profile, original)
                 recovery = root / "klue/web-current.json"
                 release.put(recovery, original)
@@ -73,13 +80,17 @@ class SemanticReleaseTests(TestCase):
                 mocks.enter_context(patch.object(release, "verify", side_effect=None if success else RuntimeError("test")))
                 if success:
                     release.main("old", "new")
-                    self.assertIn("embedding-worker", json.loads(profile.read_bytes())["services"])
+                    for service in ("embedding-worker", "embedding-policy-worker"):
+                        self.assertIn(service, json.loads(profile.read_bytes())["services"])
+                        self.assertIn(service, compose.call_args.args)
                     self.assertEqual(json.loads(profile.read_bytes()), json.loads(recovery.read_bytes()))
                     self.assertEqual(compose.call_count, 1)
                     self.assertIn("syncPolicy", json.loads(saved.read_bytes())["spec"])
                 else:
                     with self.assertRaises(RuntimeError):
                         release.main("old", "new")
-                    self.assertEqual(set(json.loads(profile.read_bytes())["services"]), {"web", "assign"})
+                    self.assertEqual(json.loads(profile.read_bytes())["services"]["embedding-worker"],
+                                     original["services"]["embedding-worker"])
+                    self.assertNotIn("embedding-policy-worker", json.loads(profile.read_bytes())["services"])
                     self.assertEqual(json.loads(recovery.read_bytes()), original)
                     self.assertEqual(compose.call_count, 2)

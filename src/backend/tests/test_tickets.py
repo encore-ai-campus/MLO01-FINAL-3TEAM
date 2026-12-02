@@ -1942,12 +1942,16 @@ class TicketTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for the dense cosine integration")
     def test_semantic_tickets_policies_and_index_rebuild(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
         from apps.semantic import client as index, worker
         from tests.test_semantic import fixture_encoder
 
         self.enterContext(patch.object(index, "COLLECTION", "test_" + uuid4().hex))
         self.enterContext(override_settings(EMBEDDING_INDEX_URL=os.environ["VOC_TEST_INDEX_URL"]))
-        calls = self.enterContext(fixture_encoder())
+        policy_started, resume_policy = Event(), Event()
+        calls = self.enterContext(fixture_encoder((policy_started, resume_policy)))
         index.prepare_index()
         self.addCleanup(index.index_request, "DELETE", allow_missing=True)
         current, related, unrelated = self.tickets[:3]
@@ -2001,6 +2005,24 @@ class TicketTests(unittest.TestCase):
                          "AND lease_id IS NULL AND available_at>now()")
         self.assertEqual(self.cur.fetchone()[0], 1)
         self.cur.execute("UPDATE voc.embedding_item SET available_at=now() WHERE attempts=1")
+        # A policy HTTP request can stay in flight while a separate DB session claims and commits a ticket.
+        def encode_policy():
+            with use_database(self.dsn):
+                return worker.encode_next("policy")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            policy = pool.submit(encode_policy)
+            try:
+                self.assertTrue(policy_started.wait(5))
+                self.assertTrue(worker.encode_next("ticket"))
+                self.assertFalse(policy.done())
+                self.cur.execute("""SELECT count(ticket_id),count(section_id)
+                                    FROM voc.embedding_item WHERE state='ready'""")
+                self.assertEqual(self.cur.fetchone(), (1, 0))
+                self.assertEqual({call["document_type"] for call in calls}, {"ticket", "policy"})
+            finally:
+                resume_policy.set()
+            self.assertTrue(policy.result(timeout=5))
         while worker.encode_next():
             pass
         with patch.object(index, "index_request", side_effect=index.Unavailable("http_503")):
@@ -2016,6 +2038,7 @@ class TicketTests(unittest.TestCase):
         self.assertNotIn("similar-preview-" + foreign, result.text)
         self.assertNotIn("similar-preview-" + current, result.text)
         self.assertEqual(calls[-1]["mode"], "query")
+        self.assertNotIn("document_type", calls[-1])
         api = reverse("policy:answer_question")
         self.enterContext(patch("apps.skills.policy.scripts.grounded_answer.run_skill",
                                 return_value={"claims": [{"text": "근거 문장을 확인하세요.", "lines": [1]}]}))
@@ -2043,7 +2066,10 @@ class TicketTests(unittest.TestCase):
         self.assertIn("similar-preview-" + related, self.client.get(reverse("tickets:similar", args=[current])).text)
         # Continue querying the previous encoder throughout a rolling re-encode.
         with override_settings(EMBEDDING_REVISION="next", EMBEDDING_QUERY_REVISION="fixture"):
-            worker.queue_revision()
+            worker.queue_revision("ticket")
+            self.cur.execute("SELECT DISTINCT state FROM voc.embedding_item WHERE section_id IS NOT NULL")
+            self.assertEqual(self.cur.fetchall(), [("ready",)])
+            worker.queue_revision("policy")
             self.assertEqual(ask()["method"], "semantic")
             drain()
             self.cur.execute("SELECT DISTINCT model_revision FROM voc.embedding_chunk")
@@ -2056,9 +2082,9 @@ class TicketTests(unittest.TestCase):
 
         self.cur.execute("UPDATE ticket SET title='이전 요청' WHERE ticket_id=%s", (related,))
         original_encode = index.encode
-        def edit_during_inference(mode, texts):
+        def edit_during_inference(mode, texts, *, kind):
             self.cur.execute("UPDATE ticket SET title='보통 문의' WHERE ticket_id=%s", (related,))
-            return original_encode(mode, texts)
+            return original_encode(mode, texts, kind=kind)
 
         with patch.object(index, "encode", side_effect=edit_during_inference):
             self.assertTrue(worker.encode_next())

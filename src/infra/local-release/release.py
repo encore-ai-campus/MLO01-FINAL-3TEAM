@@ -26,6 +26,7 @@ SENTIMENT = APP + "-sentiment"
 TRAFFIC = "voc-sentiment-traefik"
 GIT_URL = "https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git"
 WEB = "voc-live-ticket-web"
+EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 CHART = "src/infra/helm/voc-classification"
 PROFILE = LIVE / "web.json"
 HTTP = build_opener(ProxyHandler({}))
@@ -474,7 +475,7 @@ def configure_semantic_services(profile, tag):
         "volumes": ["semantic-index-data:/qdrant/storage"],
     }
     worker = {
-        "image": tag, "command": ["python", "manage.py", "run_embedding_worker"],
+        "image": tag,
         "restart": "unless-stopped", "init": True, "networks": copy.deepcopy(networks),
         "environment": {k: v for k, v in env.items()
                         if k in ("DATABASE_URL", "DJANGO_SECRET_KEY", "PGPASSWORD") or k.startswith("VOC_EMBEDDING_")},
@@ -485,7 +486,11 @@ def configure_semantic_services(profile, tag):
     }
     if "extra_hosts" in web:
         worker["extra_hosts"] = copy.deepcopy(web["extra_hosts"])
-    services["embedding-worker"] = worker
+    for service, document_type in EMBEDDING_WORKERS.items():
+        services[service] = {
+            **worker,
+            "command": ["python", "manage.py", "run_embedding_worker", "--document-type", document_type],
+        }
 
 
 def verify_lan():
@@ -546,7 +551,7 @@ for attempt in range(8):
 print('Dense embedding store and cosine index ready')"""
     run("docker", "exec", WEB, "python", "manage.py", "shell", "-v", "0", "-c", semantic_probe)
     running = read("docker","compose","-f",PROFILE,"ps","--status","running","--services").splitlines()
-    for service in ("retraining-scheduler","semantic-index","embedding-worker"):
+    for service in ("retraining-scheduler", "semantic-index", *EMBEDDING_WORKERS):
         if service not in running:
             raise RuntimeError(f"{service} is not running")
     # Check both live routes directly, using synthetic text without creating a ticket.
@@ -617,7 +622,7 @@ def main(previous, sha):
         release_models(previous, sha, changed, undo)
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
-        web_services = ("web","assign","retraining-scheduler","semantic-index","embedding-worker")
+        web_services = ("web", "assign", "retraining-scheduler", "semantic-index", *EMBEDDING_WORKERS)
         existing = [name for name in web_services if name in profile["services"]]
         lan.configure_web(profile["services"]["web"])
         # A previous release can have loopback bindings in web.json even when an

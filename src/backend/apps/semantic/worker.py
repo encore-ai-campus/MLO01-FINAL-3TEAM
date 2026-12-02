@@ -11,11 +11,16 @@ from . import client
 from .chunking import chunks
 
 
-def claim_item():
+# These fixed predicates also support an unscoped, one-off worker.
+DOCUMENT_FILTER = {None: "TRUE", "ticket": "ticket_id IS NOT NULL", "policy": "section_id IS NOT NULL"}
+
+
+def claim_item(document_type=None):
     with transaction.atomic(), connection.cursor() as cur:
-        cur.execute("""
+        cur.execute(f"""
             WITH next AS (
-                SELECT item_id FROM voc.embedding_item WHERE state='pending' AND available_at<=now()
+                SELECT item_id FROM voc.embedding_item
+                WHERE state='pending' AND available_at<=now() AND {DOCUMENT_FILTER[document_type]}
                 ORDER BY available_at,item_id LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE voc.embedding_item i SET lease_id=gen_random_uuid(),available_at=now()+interval '3 minutes'
@@ -44,11 +49,12 @@ def source_text(ticket, section):
         return cur.fetchone()
 
 
-def encode_next():
-    claim = claim_item()
+def encode_next(document_type=None):
+    claim = claim_item(document_type)
     if claim is None:
         return False
     item, lease, ticket, section, old_hash, old_revision = claim
+    source_kind = "ticket" if ticket is not None else "policy"
     source = source_text(ticket, section)
     digest = hashlib.sha256(json.dumps(["qwen-dense-v1", source], ensure_ascii=False).encode()).hexdigest()
     changed = (old_hash, old_revision) != (digest, settings.EMBEDDING_REVISION)
@@ -62,7 +68,7 @@ def encode_next():
                                        WHERE item_id=%s AND lease_id=%s""", (item, lease))
                         if not cur.rowcount:
                             return True
-                    embeddings = client.encode("document", [text for _, text in batch])
+                    embeddings = client.encode("document", [text for _, text in batch], kind=source_kind)
                     for (bounds, _), vector in zip(batch, embeddings, strict=True):
                         spool.write(json.dumps([bounds, vector], separators=(",", ":")) + "\n")
             with transaction.atomic(), connection.cursor() as cur:
@@ -133,11 +139,12 @@ def index_next():
         return True
 
 
-def queue_revision():
+def queue_revision(document_type=None):
     with connection.cursor() as cur:
-        cur.execute("""UPDATE voc.embedding_item SET state='pending',available_at=now(),
+        cur.execute(f"""UPDATE voc.embedding_item SET state='pending',available_at=now(),
                        lease_id=NULL,attempts=0,last_error=NULL
-                       WHERE state='ready' AND model_revision IS DISTINCT FROM %s""", (settings.EMBEDDING_REVISION,))
+                       WHERE state='ready' AND model_revision IS DISTINCT FROM %s
+                         AND {DOCUMENT_FILTER[document_type]}""", (settings.EMBEDDING_REVISION,))
 
 
 def queue_rebuild():

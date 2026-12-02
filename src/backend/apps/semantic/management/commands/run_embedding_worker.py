@@ -16,6 +16,8 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true", help="Drain currently available jobs then exit")
+        parser.add_argument("--document-type", choices=("ticket", "policy"),
+                            help="Encode only this source in a dedicated worker")
         parser.add_argument("--index-only", action="store_true", help="Publish saved vectors without using the encoder")
         parser.add_argument("--rebuild-index", action="store_true", help="Replay all current chunks from PostgreSQL")
 
@@ -37,14 +39,14 @@ class Command(BaseCommand):
                 if encode and now >= next_revision_check:
                     try:
                         load_tokenizer(settings.EMBEDDING_TOKENIZER_FILE)
-                        worker.queue_revision()
+                        worker.queue_revision(options["document_type"])
                         tokenizer_ready = True
                         next_revision_check = now + 300
                     except client.Unavailable:
                         tokenizer_ready = False
                         next_revision_check = now + 30
                         log.warning("Document tokenizer unavailable; encoding jobs remain pending.")
-                encoded = encode and tokenizer_ready and worker.encode_next()
+                encoded = encode and tokenizer_ready and worker.encode_next(options["document_type"])
                 if now >= next_index_check:
                     try:
                         client.prepare_index(before_create=worker.queue_rebuild)

@@ -45,10 +45,10 @@ def fixture_encoder(document_gate=None):
             if self.path == "/query":
                 result = vector(0)
             else:
-                if document_gate and self.path == "/documents":
+                if document_gate and self.path == "/documents" and body.get("document_type") == "policy":
                     started, resume = document_gate
                     started.set()
-                    resume.wait(5)
+                    resume.wait(15)
                 rows = []
                 for item in reversed(body["items"]):
                     axis = 0 if any(word in item["text"] for word in ("두 번", "중복", "이중")) else 1
@@ -80,7 +80,7 @@ def fixture_encoder(document_gate=None):
 class SemanticContractTests(TestCase):
     def test_dense_contract_reorders_ids_and_rejects_bad_outputs(self):
         with fixture_encoder():
-            self.assertEqual(client.encode("document", ["중복", "일반"]), [vector(0), vector(1)])
+            self.assertEqual(client.encode("document", ["중복", "일반"], kind="ticket"), [vector(0), vector(1)])
             for revision, id_, values in (("old", "0", vector(0)), ("fixture", "x", vector(0)),
                                           ("fixture", "0", [vector(0)]), ("fixture", "0", [0.0]*128),
                                           ("fixture", "0", [0.0]*1024), ("fixture", "0", [float("nan")]*1024)):
@@ -97,22 +97,31 @@ class SemanticContractTests(TestCase):
                 self.assertEqual(calls[-1], {"model": "fixture", "text": "배송", "path": "/query"})
                 client.encode("query", ["조항"], kind="policy")
                 self.assertEqual((calls[-1]["path"], calls[-1]["mode"]), ("/policy", "query"))
+                self.assertNotIn("document_type", calls[-1])
+                for source in ("ticket", "policy"):
+                    with self.subTest(source=source):
+                        client.encode("document", ["배송"], kind=source)
+                        self.assertEqual(calls[-1], {"model": client.MODEL, "revision": "fixture", "mode": "document",
+                                                     "document_type": source, "items": [{"id": "0", "text": "배송"}],
+                                                     "path": "/documents"})
                 with override_settings(EMBEDDING_POLICY_QUERY_URL=""):
                     self.assertFalse(client.enabled("policy"))
                     self.assertEqual(client.search("조항", "a", "policy"), [])
 
-    def test_document_request_does_not_lock_the_query_route(self):
+    def test_policy_ingestion_does_not_block_ticket_ingestion_or_queries(self):
         started, release = Event(), Event()
         with fixture_encoder((started, release)) as calls, ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(client.encode, "document", ["규정"]*4)
+            pending = pool.submit(client.encode, "document", ["규정"]*4, kind="policy")
             try:
-                self.assertTrue(started.wait(2))
+                self.assertTrue(started.wait(5))
+                self.assertEqual(client.encode("document", ["티켓"], kind="ticket"), [vector(1)])
                 self.assertEqual(client.encode("query", ["질문"], kind="policy"), [vector(1)])
                 self.assertFalse(pending.done())
             finally:
                 release.set()
             self.assertEqual(pending.result(timeout=3), [vector(1)]*4)
-            self.assertEqual([call["path"] for call in calls], ["/documents", "/policy"])
+            self.assertEqual([(call["path"], call.get("document_type")) for call in calls],
+                             [("/documents", "policy"), ("/documents", "ticket"), ("/policy", None)])
 
     def test_long_table_row_preserves_exact_offsets_and_exception_within_token_budget(self):
         body = "처리 기준\n" + "조항🙂" * 1000 + "\n단, 사용한 이용권은 제외한다."

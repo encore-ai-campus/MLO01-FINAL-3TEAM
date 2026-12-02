@@ -33,10 +33,10 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 유사 티켓과 규정 검색
 
-배포하면 임베딩 워커와 내부 Qdrant가 시작되고 기존 티켓과 규정 조항이 PostgreSQL 대기열에 등록된다. 모델 담당자가 서빙 주소와 고정 리비전을 확정하면 `web.json` 옆의 `embedding.env`에 설정하고, 같은 체크포인트의 `tokenizer.json`을 `embedding-tokenizer/`에 둔다. 설정을 바꾼 후 해당 폴더에서 아래 명령으로 웹과 워커가 새 값을 읽게 한다. 검색용 Qdrant는 호스트 포트를 게시하지 않는다. 배포 검증에서 웹의 색인 접근과 PostgreSQL 구간 벡터 컬럼을 점검한다. [모델 API 계약·설정·색인 복구](../../contracts/qwen-dense-embeddings.md)
+배포하면 티켓 임베딩 워커(`embedding-worker`), 규정 임베딩 워커(`embedding-policy-worker`), 내부 Qdrant가 시작된다. 기존 티켓과 규정 조항은 PostgreSQL 대기열에 등록된다. 모델 담당자가 적재용 `document_type` 지원과 서빙 주소·고정 리비전을 확인하면 `web.json` 옆의 `embedding.env`에 설정하고, 같은 체크포인트의 `tokenizer.json`을 `embedding-tokenizer/`에 둔다. 설정을 바꾼 후 해당 폴더에서 아래 명령으로 웹과 두 워커가 새 값을 읽게 한다. 배포 검증에서 두 워커의 기동, 내부 색인 접근과 PostgreSQL 구간 벡터 컬럼을 점검한다. [모델 API 계약·설정·색인 복구](../../contracts/qwen-dense-embeddings.md)
 
 ```sh
-docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker
+docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker embedding-policy-worker
 ```
 
 ## 감성 Canary 적용 순서

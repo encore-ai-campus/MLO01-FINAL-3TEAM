@@ -71,12 +71,14 @@ def dense_vector(values):
     return values
 
 
-def encode(mode, texts, *, kind=None):
-    if mode == "query" and len(texts) == 1 and kind in ("ticket", "policy"):
+def encode(mode, texts, *, kind):
+    if kind not in ("ticket", "policy"):
+        raise ValueError("unknown embedding source")
+    if mode == "query" and len(texts) == 1:
         url = query_url(kind)
         revision = query_revision()
         timeout = 6
-    elif mode == "document" and 1 <= len(texts) <= BATCH_SIZE and kind is None:
+    elif mode == "document" and 1 <= len(texts) <= BATCH_SIZE:
         url = settings.EMBEDDING_DOCUMENT_URL
         revision = settings.EMBEDDING_REVISION
         timeout = 30
@@ -85,14 +87,16 @@ def encode(mode, texts, *, kind=None):
     if not url or not revision:
         raise Unavailable("encoder_unconfigured")
     headers = {"Authorization": "Bearer " + settings.EMBEDDING_API_TOKEN} if settings.EMBEDDING_API_TOKEN else {}
-    if kind == "ticket" and settings.EMBEDDING_TICKET_QUERY_FORMAT == "legacy":
+    if mode == "query" and kind == "ticket" and settings.EMBEDDING_TICKET_QUERY_FORMAT == "legacy":
         values = request(url, "POST", {"model": revision, "text": texts[0]},
                          headers=headers, timeout=timeout, response_type=list)
         return [dense_vector(values)]
 
     items = [{"id": str(i), "text": text} for i, text in enumerate(texts)]
-    result = request(url, "POST", {"model": MODEL, "revision": revision, "mode": mode, "items": items},
-                     headers=headers, timeout=timeout)
+    body = {"model": MODEL, "revision": revision, "mode": mode, "items": items}
+    if mode == "document":
+        body["document_type"] = kind
+    result = request(url, "POST", body, headers=headers, timeout=timeout)
     if (result.get("model"), result.get("revision")) != (MODEL, revision):
         raise Unavailable("model_revision_mismatch")
     rows = result.get("items")
