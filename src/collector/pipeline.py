@@ -2,6 +2,7 @@ import json
 import os
 import time
 from pathlib import Path
+from datetime import datetime, timezone
 from uuid import UUID
 
 import psycopg
@@ -25,17 +26,25 @@ REVIEW = "voc.standardize.review.v4"
 MAX_BYTES = 64 * 1024 * 1024
 
 
-def db():
-    return psycopg.connect(os.environ.get("DATABASE_URL", "postgresql://voc@postgres/voc"),
+def db(dsn=None):
+    return psycopg.connect(dsn or os.environ.get("DATABASE_URL", "postgresql://voc@postgres/voc"),
                            password=Path("/run/secrets/postgres_password").read_text().strip(),
                            row_factory=dict_row, autocommit=True)
 
 
-def init():
-    with db() as cn, cn.transaction():
+def init_schema(cn, *, only_if_empty=False):
+    with cn.transaction():
+        cn.execute("SELECT pg_advisory_xact_lock(710515404)")
+        if only_if_empty and cn.execute("SELECT to_regclass('public.staff_user') AS present").fetchone()["present"]:
+            return
         manifest = Path(__file__).with_name("schema-order.txt")
         for script in manifest.read_text(encoding="utf-8").splitlines():
             cn.execute((manifest.parent.parent / script).read_text(encoding="utf-8"))
+
+
+def init():
+    with db() as cn:
+        init_schema(cn)
     admin = AdminClient({"bootstrap.servers": BROKERS})
     topics = (*RAW, REQUEST, STANDARD, REVIEW)
     jobs = admin.create_topics([NewTopic(topic, 1, 1, config={"max.message.bytes": str(MAX_BYTES)})
@@ -155,7 +164,7 @@ def relay(cn, kafka):
         row["known_conversation_root"] = known_root(cn, row)
         row["received_at"] = row["received_at"].isoformat()
         send(kafka, REQUEST, row["event_id"], row)
-        cn.execute("UPDATE voc.standardize_outbox SET published_at=now() WHERE event_id=%s AND target_schema_version=%s",
+        cn.execute("UPDATE voc.standardize_outbox SET published_at=clock_timestamp() WHERE event_id=%s AND target_schema_version=%s",
                    (row["event_id"], VERSION))
         return True
 
@@ -168,6 +177,9 @@ def add_review(cn, msg, ident, reason):
 
 def store_message(cn, msg):
     ident = None
+    polled_at = datetime.now(timezone.utc)
+    timestamp_type, timestamp_ms = msg.timestamp()
+    broker_at = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc) if timestamp_type and timestamp_ms > 0 else None
     try:
         record = json.loads(msg.value())
         if not isinstance(record,dict):
@@ -193,18 +205,18 @@ def store_message(cn, msg):
                 version = record.get("body_version")
                 if ident and type(version) is int and 0 < version <= 2147483647:
                     cn.execute("""
-                        INSERT INTO voc.event_delivery(event_id,topic,partition_id,kafka_offset,body_version,duplicate)
-                        SELECT event_id,%s,%s,%s,%s,false FROM voc.standardize_outbox
+                        INSERT INTO voc.event_delivery(event_id,topic,partition_id,kafka_offset,body_version,duplicate,broker_at,polled_at)
+                        SELECT event_id,%s,%s,%s,%s,false,%s,%s FROM voc.standardize_outbox
                         WHERE event_id=%s AND target_schema_version=4 AND body_version >= %s
                         ON CONFLICT DO NOTHING
-                    """, (msg.topic(), msg.partition(), msg.offset(), version, ident, version))
+                    """, (msg.topic(), msg.partition(), msg.offset(), version, broker_at, polled_at, ident, version))
             else:
                 raise ValueError("unexpected topic")
             if stored is not None:
                 cn.execute("""
-                    INSERT INTO voc.event_delivery(event_id, topic, partition_id, kafka_offset, body_version, duplicate)
-                    VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
-                """, (record["event_id"], msg.topic(), msg.partition(), msg.offset(), body_version, not stored))
+                    INSERT INTO voc.event_delivery(event_id,topic,partition_id,kafka_offset,body_version,duplicate,broker_at,polled_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
+                """, (record["event_id"], msg.topic(), msg.partition(), msg.offset(), body_version, not stored, broker_at, polled_at))
     except (ValueError, KeyError, TypeError, psycopg.DataError, psycopg.IntegrityError) as error:
         # Malformed inputs are durably accounted for before the Kafka offset advances.
         # Never include the raw payload or driver diagnostics containing personal data.

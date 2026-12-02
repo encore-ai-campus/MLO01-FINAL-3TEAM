@@ -30,26 +30,6 @@ if (lineageSteps.length) {
   });
 }
 
-let qualityTab;
-for (const qualityLink of document.querySelectorAll('[data-lineage-quality]')) {
-  qualityLink.addEventListener('click', event => {
-    if (!ordinaryClick(event)) return;
-    if (!qualityTab || qualityTab.closed) {
-      qualityTab = window.open('', qualityLink.target);
-      if (qualityTab) {
-        try {
-          if (qualityTab.location.href === 'about:blank') qualityTab.location.replace(qualityLink.href);
-        } catch {
-          // An existing Grafana tab is cross-origin. Keep its dashboard and filters.
-        }
-      }
-    }
-    if (!qualityTab) return;
-    event.preventDefault();
-    qualityTab.focus();
-  });
-}
-
 for (const comparison of document.querySelectorAll('[data-lineage-fields]')) {
   const panels = [...comparison.querySelectorAll('.lineage-comparison pre code')];
   if (panels.length !== 2) continue;

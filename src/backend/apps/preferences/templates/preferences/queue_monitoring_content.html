@@ -1,0 +1,43 @@
+<nav class="queue-tabs" aria-label="수집·처리 검증">
+  {% for key, label in tabs %}<a class="desk-button" href="?view=validation&amp;tab={{ key }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+{% if tab == "processing" and enabled %}
+  {% include "preferences/queue_processing.html" %}
+{% elif tab != "compare" and enabled %}
+  {% include "preferences/queue_validation.html" %}
+{% else %}
+<div class="queue-monitor" data-monitoring data-url="{% url 'queue-monitoring-runs' %}"
+     data-stages-url="{% url 'queue-monitoring-stages' %}">
+  <header class="desk-heading"><div><h2>Kafka 사용·미사용 성능 비교</h2><p class="desk-sub">같은 합성 문의를 SQLite 등록부터 Silver 저장까지 비교합니다.</p></div></header>
+  {% if enabled %}
+  <section class="desk-card queue-run">
+    <h2>실험 실행</h2>
+    <form method="post" data-run-form>
+      {% csrf_token %}
+      <label>처리 경로
+        <select name="mode"><option value="kafka">Kafka 사용</option><option value="postgres">Kafka 비사용 · PostgreSQL 대기열</option></select>
+      </label>
+      <label>합성 문의
+        <select name="count">{% for value, label in sizes %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
+      </label>
+      <button class="desk-button desk-button-solid" type="submit">실행</button>
+    </form>
+    <div class="queue-progress">
+      <p data-progress-label role="status" aria-live="polite">실행 기록을 불러오는 중입니다.</p>
+      <progress data-progress max="100" value="0" aria-label="Silver 저장 진행률"></progress>
+      <p data-run-error role="alert" hidden></p>
+    </div>
+  </section>
+  {% include "preferences/queue_stage_comparison.html" %}
+  <section class="desk-card">
+    <h2>최근 실행</h2>
+    <div class="queue-table"><table>
+      <thead><tr><th scope="col">실행 ID</th><th scope="col">경로</th><th scope="col">입력</th><th scope="col">상태</th><th scope="col">Silver</th><th scope="col">검토</th><th scope="col">결과</th></tr></thead>
+      <tbody data-history></tbody>
+    </table></div>
+  </section>
+  {% else %}
+  <section class="desk-card"><p role="status">실험용 Compose로 플랫폼을 실행하면 이 페이지에서 비교할 수 있습니다.</p></section>
+  {% endif %}
+</div>
+{% endif %}
