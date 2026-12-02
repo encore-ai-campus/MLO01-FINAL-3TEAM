@@ -1,6 +1,6 @@
-.policy-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--desk-line); }
+.policy-heading { border-bottom: 1px solid var(--desk-line); }
 .policy-heading h1, .policy-preview h2, .policy-versions li { min-width: 0; overflow-wrap: anywhere; }
-.policy-back svg { transform: rotate(180deg); }
+
 .policy-body { grid-template-columns: minmax(0, 1fr); }
 .policy-documents-page .policy-body { max-width: none; container-type: inline-size; }
 .policy-body > h2 { margin: 8px 0 0; font-size: 17px; }

@@ -170,8 +170,8 @@ def departments(request):
 
 def department_actor(request, cursor, *, lock):
     actor = services.current_actor(session_token(request), cursor, lock=lock)
-    if not actor["is_super_admin"]:
-        raise DeskError(403, "DEPARTMENT_MANAGEMENT_FORBIDDEN", "슈퍼어드민만 부서를 변경할 수 있습니다.")
+    if not actor["is_company_admin"]:
+        raise DeskError(403, "DEPARTMENT_MANAGEMENT_FORBIDDEN", "회사 관리자만 부서를 변경할 수 있습니다.")
     return actor
 
 

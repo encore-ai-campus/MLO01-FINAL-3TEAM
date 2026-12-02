@@ -1,5 +1,6 @@
 /* Bump the settings.css version in preferences/base.html when the shared layout changes. */
-.settings-page { max-width: 1016px; }
+.settings-page:not(.settings-page-wide) { max-width: 1016px; margin-inline: auto; }
+.settings-page > .settings-personal-body { max-width: none; }
 .settings-page .desk-heading { margin-bottom: 26px; }
 .settings-link-group { margin-block: 30px; }
 .settings-link-group h2 { margin-bottom: 13px; font-size: 19px; }
@@ -56,26 +57,9 @@
 }
 
 .settings-personal-title { padding-bottom: 11px; }
-.settings-personal-tabs { display: flex; border-bottom: 1px solid var(--desk-line); }
-.settings-personal-tabs a {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-width: 100px;
-  min-height: 44px;
-  padding-inline: 12px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.settings-personal-tabs a:last-child { min-width: 108px; }
-.settings-personal-tabs a:hover { background: var(--desk-soft); }
-.settings-personal-tabs a[aria-current]::after {
-  content: "";
-  position: absolute;
-  inset: auto 10px -1px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--primary);
+.settings-personal-tabs {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  padding-bottom: 12px; border-bottom: 1px solid var(--desk-line);
 }
 .settings-personal-body { padding-top: 44px; }
 .settings-personal-account { display: grid; gap: 14px; max-width: 642px; padding-top: 19px; }
@@ -188,7 +172,8 @@
 .settings-personal-display .settings-actions .desk-button-solid { min-width: 107px; }
 
 @media (max-width: 650px) {
-  .settings-personal-tabs a, .settings-personal-tabs a:last-child { min-width: 0; padding-inline: 11px; }
+  .settings-personal-tabs { gap: 6px; }
+  .settings-personal-tabs > a, .settings-personal-tabs > a[aria-current="page"] { min-width: 0; padding-inline: 8px; }
   .settings-personal-body { padding-top: 24px; }
   .settings-personal-account { padding-top: 19px; }
   .settings-account-card { padding-inline: 14px; }
@@ -197,7 +182,7 @@
   .settings-reply-search .settings-favorites-filter { margin-left: 0; }
 }
 
-.settings-page.settings-hr { max-width: none; }
+
 .settings-hr .desk-table { min-width: 0; }
 .settings-hr .desk-table th { overflow-wrap: anywhere; }
 .settings-work-permissions { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -219,15 +204,16 @@
 .settings-directory-table { background: var(--paper); border: 1px solid var(--desk-line); border-radius: 10px; }
 .settings-directory-table .desk-table { margin: 0; }
 .settings-directory-table :is(td, th) { padding: 12px 16px; }
-.settings-directory-table .settings-directory-action-cell { width: clamp(4rem, 12vw, 8rem); text-align: right; }
-.settings-directory-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.settings-directory-actions .desk-button { white-space: nowrap; }
+.settings-directory-table .settings-directory-action-cell { width: 8rem; text-align: right; }
+.settings-directory-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.settings-directory-actions .desk-button { flex: none; white-space: nowrap; }
 .settings-directory-table tbody th { border-bottom: 1px solid var(--desk-line); }
 .settings-directory-table tbody tr:last-child th { border-bottom: 0; }
 
 @media (max-width: 650px) {
   .settings-management-directory { padding-top: 24px; }
   .settings-directory-table :is(td, th) { padding-inline: 6px; }
+  .settings-directory-table .settings-directory-action-cell { width: 1%; }
   .settings-directory-actions .desk-button { padding-inline: 6px; }
   .settings-messenger-targets { grid-template-columns: minmax(0, 1fr); }
 }

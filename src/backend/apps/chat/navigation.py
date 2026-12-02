@@ -4,10 +4,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from django.urls import Resolver404, resolve, reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 
-SETTINGS_PAGES = {
-    "preferences:index", "preferences:messenger", "assignment:index",
-    "accounts:account", "accounts:departments", "accounts:staff-directory", "accounts:permissions",
-}
+
 DOCUMENT_FORMS = {"policy:documents", "policy:revise"}
 PREVIEW_PARENTS = DOCUMENT_FORMS | {"policy:history"}
 

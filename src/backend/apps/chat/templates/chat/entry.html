@@ -5,7 +5,7 @@
     {% csrf_token %}
     <h2>계정 비밀번호 확인</h2>
     <p>{{ actor.email }} 계정의 비밀번호를 입력해 주세요.</p>
-    <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="back" value="{{ back_url }}">
+    <input type="hidden" name="next" value="{{ next }}">
     <label class="settings-password-field">{{ form.current_password.label }} {{ form.current_password }}</label>
     {{ form.current_password.errors }}
     <div class="settings-actions"><button type="submit" class="desk-button desk-button-solid">확인하고 입장</button></div>
