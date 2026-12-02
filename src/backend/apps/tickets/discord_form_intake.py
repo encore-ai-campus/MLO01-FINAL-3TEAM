@@ -45,6 +45,13 @@ def authenticate(request, body):
 def parse_submission(body):
     try:
         data = json.loads(body)
+        if isinstance(data, dict) and data.get("event") == "thread_delete":
+            if (set(data) != {"event", "guild", "parent", "thread", "root", "actor"}
+                    or data["guild"] != GUILD_ID or data["parent"] != CHANNEL_ID
+                    or data["thread"] == CHANNEL_ID
+                    or not all(valid_id(data[key]) for key in ("thread", "root", "actor"))):
+                raise ValueError
+            return data
         if not isinstance(data, dict) or set(data) != {
             "guild", "parent", "thread", "root", "message", "sender", "name",
             "category", "title", "content", "occurred_at",
@@ -81,9 +88,36 @@ def source_event_id(source_company, message):
     return str(uuid5(NAMESPACE_URL, identity))
 
 
+def record_deletion(cursor, source_company, data):
+    source_id = f"thread-delete-{data['thread']}"
+    event_id = source_event_id(source_company, source_id)
+    raw = {"target_id": data["thread"], "user_id": data["actor"], "action_type": 112}
+    cursor.execute("""
+        WITH root AS (
+            SELECT source_company_id,source_channel_type,source_connection_id,source_message_id,context_json
+            FROM voc.bronze_message
+            WHERE event_id=%s AND source_message_id=%s AND context_json->>'form_root'=source_message_id
+              AND context_json->>'channel_id'=%s AND context_json->>'form_parent'=%s
+              AND context_json->>'form_requester'=%s
+        ), saved AS (INSERT INTO voc.bronze_message (
+            event_id,source_company_id,source_channel_type,source_connection_id,source_message_id,
+            origin,received_at,context_json,raw_payload_json)
+        SELECT %s,source_company_id,source_channel_type,source_connection_id,%s,
+               'discord_form_thread_delete',clock_timestamp(),
+               jsonb_build_object('channel_id',context_json->>'channel_id',
+                                  'form_parent',context_json->>'form_parent',
+                                  'form_root',source_message_id),%s::jsonb
+        FROM root ON CONFLICT (event_id) DO NOTHING)
+        SELECT EXISTS(SELECT FROM root)
+        """, (source_event_id(source_company, data["root"]), data["root"], data["thread"], CHANNEL_ID,
+              data["actor"], event_id, source_id, Json(raw)))
+    if not cursor.fetchone()[0]:
+        raise DeskError(409, "FORM_THREAD_UNAVAILABLE", "최초 폼 접수와 문의 스레드를 확인해 주세요.")
+    return event_id
+
+
 @transaction.atomic
 def queue_submission(data):
-    initial = data["root"] == data["message"]
     with connection.cursor() as cursor:
         cursor.execute("""
             SELECT r.source_company_id, c.domain_id
@@ -96,6 +130,9 @@ def queue_submission(data):
         if len(routes) != 1:
             raise DeskError(409, "FORM_ROUTE_UNAVAILABLE", "팀 Discord 접수 경로를 확인해 주세요.")
         source_company, domain = routes[0]
+        if data.get("event") == "thread_delete":
+            return record_deletion(cursor, source_company, data)
+        initial = data["root"] == data["message"]
         if initial:
             cursor.execute("""
                 SELECT category_id::text FROM public.category

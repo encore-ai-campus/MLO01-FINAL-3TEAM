@@ -38,6 +38,29 @@ def filter_options(cursor, company_id):
     return {"teams": teams, "assignees": assignees, "categories": fetch_rows(cursor)}
 
 
+def customer_deleted_discord_thread(cursor, company_id, ticket_id):
+    cursor.execute("""
+        SELECT EXISTS (
+            SELECT FROM visible_ticket AS t
+            JOIN voc.bronze_message AS root ON root.event_id=t.source_event_id
+            JOIN voc.bronze_message AS deletion
+              ON deletion.source_company_id=root.source_company_id
+             AND deletion.source_connection_id=root.source_connection_id
+             AND deletion.source_channel_type='discord'
+             AND deletion.source_message_id='thread-delete-' || (root.context_json->>'channel_id')
+            WHERE t.ticket_id=%s AND t.company_id=%s AND root.source_channel_type='discord'
+              AND root.context_json->>'form_root'=root.source_message_id
+              AND deletion.origin='discord_form_thread_delete'
+              AND deletion.context_json->>'form_parent'=root.context_json->>'form_parent'
+              AND deletion.context_json->>'form_root'=root.source_message_id
+              AND deletion.raw_payload_json->>'user_id'=root.context_json->>'form_requester'
+              AND deletion.raw_payload_json->>'target_id'=root.context_json->>'channel_id'
+              AND deletion.raw_payload_json->>'action_type'='112'
+        )
+        """, (str(ticket_id), company_id))
+    return cursor.fetchone()[0]
+
+
 def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False):
     customer_fields = ", c.name AS customer_name, c.email AS customer_email" if for_page else ""
     cursor.execute("SELECT " + TICKET_COLUMNS + f""", t.customer_id AS internal_customer_id,t.channel_id,t.assignee_id,t.assigned_team_id,t.csv_import_kind,
@@ -105,6 +128,8 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
     result = {"ticket": ticket, "messages": messages, "memos": memos, "customer_tickets": related,
               "duplicate_candidates": fetch_rows(cursor)}
     if for_page:
+        if ticket["channel"] == "discord":
+            result["customer_deleted_discord_thread"] = customer_deleted_discord_thread(cursor, company_id, ticket_id)
         visible_messages = messages + memos
         cursor.execute("""
             SELECT ticket_message_id, attachment_id, filename

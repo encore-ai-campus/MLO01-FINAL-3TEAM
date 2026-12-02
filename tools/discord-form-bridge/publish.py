@@ -10,7 +10,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from collector.discord_forms import form_categories
-from collector.events import ROOT
+from collector.events import DISCORD_FORM_THREAD_DELETE, ROOT
 from collector.spool import CaptureStore
 
 
@@ -22,10 +22,15 @@ class NoRedirect(HTTPRedirectHandler):
 def submission(event, labels):
     context = event["context"]
     raw = event["raw"]
-    message = raw["d"] if raw.get("t") == "MESSAGE_CREATE" else raw
-    return {
+    thread = {
         "guild": event["connection_id"], "parent": context["form_parent"],
         "thread": context["channel_id"], "root": context["form_root"],
+    }
+    if event["origin"] == DISCORD_FORM_THREAD_DELETE:
+        return {**thread, "event": "thread_delete", "actor": raw["user_id"]}
+    message = raw["d"] if raw.get("t") == "MESSAGE_CREATE" else raw
+    return {
+        **thread,
         "message": event["source_message_id"], "sender": context["form_requester"],
         "name": (context.get("form_requester_name") or (message.get("member") or {}).get("nick")
                  or message["author"].get("global_name") or message["author"]["username"]),

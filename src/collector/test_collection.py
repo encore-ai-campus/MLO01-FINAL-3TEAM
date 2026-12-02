@@ -142,6 +142,7 @@ class CollectionTests(unittest.TestCase):
         client.event.side_effect = lambda handler: setattr(client, handler.__name__, handler) or handler
         channel = MagicMock(spec=sources.discord.TextChannel)
         channel.guild.id = guild
+        channel.guild.me.guild_permissions.view_audit_log = False
         channel.name = "문의"
         client.get_channel.return_value = channel
         client.http.logs_from = AsyncMock(return_value=[])
@@ -168,6 +169,10 @@ class CollectionTests(unittest.TestCase):
             await client.on_socket_raw_receive(frame("12", 3))
             await client.on_socket_raw_receive(frame("11", 4, "other"))
             await client.on_socket_raw_receive(frame("11", 1001))
+            audit = {"guild_id": str(guild), "target_id": "11", "action_type": 112}
+            for actor in ("999", "2002", "2002"):
+                await client.on_socket_raw_receive({"op": 0, "t": "GUILD_AUDIT_LOG_ENTRY_CREATE",
+                                                    "d": {**audit, "user_id": actor}})
 
         client.start = start
         with (patch.object(sources, "DISCORD_CHANNEL", str(parent)), patch.object(sources, "ROOT", self.root),
@@ -184,7 +189,37 @@ class CollectionTests(unittest.TestCase):
         pending = self.store.pending()
         self.assertEqual(pending["source_message_id"], "1001")
         self.store.published(pending["event_id"])
+        deletion = self.store.pending()
+        self.assertEqual(deletion["source_message_id"], "thread-delete-11")
+        self.assertEqual(deletion["context"]["form_root"], "1000")
+        self.assertEqual(deletion["raw"], {"target_id": "11", "user_id": "2002", "action_type": 112})
+        cn = Mock()
+        cn.execute.return_value.rowcount = 1
+        self.assertTrue(pipeline.store_bronze(cn, "voc.raw.discord", deletion))
+        cn.execute.assert_called_once()
+        self.assertNotIn("standardize_outbox", cn.execute.call_args.args[0])
+        self.store.published(deletion["event_id"])
         self.assertIsNone(self.store.pending())
+
+    def test_recovers_customer_deletions_from_recent_audit_log(self):
+        service = sources.DiscordForms(None, self.store, 10)
+        service.guild_id = "3003"
+        service.threads = {"11": ("1001", "2002", None), "12": ("1002", "2002", None)}
+        service.parent = Mock()
+        guild = service.parent.guild
+        guild.id = 3003
+        guild.me.guild_permissions.view_audit_log = True
+        action = sources.discord.AuditLogAction.thread_delete
+
+        async def entries():
+            yield Mock(action=action, target=Mock(id=11), user_id=999)
+            yield Mock(action=action, target=Mock(id=12), user_id=2002)
+
+        guild.audit_logs.return_value = entries()
+        asyncio.run(service.recover_deletions())
+        guild.audit_logs.assert_called_once_with(limit=100, action=action)
+        self.assertEqual(self.store.pending()["source_message_id"], "thread-delete-12")
+        self.assertEqual(set(service.threads), {"11"})
 
     def test_concurrent_receipt_and_publish_ack_crash(self):
         event = self.discord_event(1001)

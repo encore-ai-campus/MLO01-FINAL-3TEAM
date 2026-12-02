@@ -86,7 +86,8 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         uncertain = any(row["delivery_status"] in ("sending", "unknown") for row in result["messages"])
         retry_message = last_reply if last_reply and last_reply["delivery_status"] == "failed" and not uncertain else None
         reply_available = (result["can_conduct"] and is_assignee and ticket["status"] != "해결"
-                          and not uncertain and not result["inquiry_pending"])
+                          and not uncertain and not result["inquiry_pending"]
+                          and not result.get("customer_deleted_discord_thread"))
         gmail_route = {}
         if reply_available and ticket["channel"] == "gmail" and ticket["csv_import_kind"] != "migration":
             gmail_route = desk.gmail_reply_preview(ticket_id, retry_message and retry_message["reply_source_event_id"])

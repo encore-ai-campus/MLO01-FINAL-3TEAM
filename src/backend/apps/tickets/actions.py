@@ -10,7 +10,7 @@ from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
 
 from .status import PROCESSING_STATUS_SQL
-from . import action_repository as repo, delivery
+from . import action_repository as repo, delivery, repository
 
 
 def require_conduct(actor, cursor):
@@ -26,6 +26,13 @@ def can_act_on_ticket(actor, ticket, *, allow_super_admin=True):
 def require_assignee(actor, ticket, *, allow_super_admin=True):
     if not can_act_on_ticket(actor, ticket, allow_super_admin=allow_super_admin):
         raise DeskError(403, "TICKET_ASSIGNEE_REQUIRED", "현재 담당 상담사만 이 작업을 할 수 있습니다.")
+
+
+def require_writable_conversation(cursor, actor, ticket):
+    if ticket["channel"] == "discord" and repository.customer_deleted_discord_thread(
+        cursor, actor["company_id"], ticket["ticket_id"],
+    ):
+        raise DeskError(409, "CUSTOMER_DELETED_INQUIRY", "고객이 삭제한 문의입니다.")
 
 
 @contextmanager
@@ -243,6 +250,7 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                 raise DeskError(409, "REQUEST_KEY_REUSED", "요청 키가 이미 다른 메시지에 사용됐습니다.")
             return {"message": existing, "ticket_status": ticket["processing_status"]}
 
+        require_writable_conversation(cursor, actor, ticket)
         files = [dict(file, content=base64.b64decode(file["content"])) for file in files]
         pinned_source = None
         if retry_message and message_type == "reply":

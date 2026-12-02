@@ -6,7 +6,7 @@ from uuid import UUID
 import discord
 from discord import app_commands
 
-from .events import COMPANY, make_event, status
+from .events import COMPANY, DISCORD_FORM_THREAD_DELETE, make_event, status
 from .spool import Checkpoint, Scope
 
 
@@ -151,6 +151,36 @@ class DiscordForms:
             event = self.followup(message, raw, "discord_gateway", message.get("channel_id"))
             if event:
                 await asyncio.to_thread(self.store.stage, event)
+
+    async def capture_deletion(self, audit):
+        if (audit.get("guild_id") != self.guild_id
+                or audit.get("action_type") != discord.AuditLogAction.thread_delete.value):
+            return
+        room = audit.get("target_id")
+        binding = self.threads.get(room)
+        if not binding or audit.get("user_id") != binding[1]:
+            return
+        root, owner, _ = binding
+        raw = {key: audit[key] for key in ("target_id", "user_id", "action_type")}
+        event = make_event("discord", self.guild_id, f"thread-delete-{room}",
+                           DISCORD_FORM_THREAD_DELETE, raw, channel_id=room,
+                           form_parent=str(self.parent_id), form_root=root, form_requester=owner)
+        await asyncio.to_thread(self.store.stage, event)
+        self.threads.pop(room, None)
+
+    async def recover_deletions(self):
+        guild = self.parent.guild
+        if not guild.me or not guild.me.guild_permissions.view_audit_log:
+            return
+        try:
+            async for entry in guild.audit_logs(limit=100, action=discord.AuditLogAction.thread_delete):
+                await self.capture_deletion({
+                    "guild_id": str(guild.id), "action_type": entry.action.value,
+                    "target_id": str(getattr(entry.target, "id", None)),
+                    "user_id": str(entry.user_id),
+                })
+        except discord.HTTPException as exc:
+            print(f"Discord thread deletion audit unavailable: HTTP {exc.status}", flush=True)
 
     async def recover(self):
         while True:

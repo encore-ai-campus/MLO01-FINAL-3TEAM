@@ -18,6 +18,8 @@ from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.tickets import discord_form_intake
+from config.http import DeskError
 from tests.database import use_database
 from tests.test_counselor_skills import policy_file
 from tests.test_policy_formats import excel_file, hwpx_file, pptx_file, xlsm_file
@@ -1487,6 +1489,73 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/tickets/{ticket}").json()["memos"], [])
         self.assertEqual(self.client.get("/api/tickets").json()["total"], 3)
         self.cur.execute("DELETE FROM ticket_message WHERE request_key=%s", (payload["request_key"],))
+
+    def test_chat_locks_only_after_deletion_confirmed_for_the_inquiry_customer(self):
+        self.login()
+        self.grant_conduct()
+        gmail, _, discord, *_ = self.tickets
+        self.assign_unassigned_ticket(discord)
+        url = reverse("tickets:detail", args=[discord])
+        notice = '<li class="detail-thread-notice detail-caption">고객이 삭제한 문의입니다.</li>'
+        before = self.client.get(url)
+        self.assertNotIn(notice, before.text)
+        self.assertContainsHTML(before, 'data-reply-available="true"')
+        self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (discord,))
+        root = self.cur.fetchone()[0]
+        context = {"form_parent": "42", "channel_id": "101", "form_root": "1", "form_requester": "2002"}
+        self.cur.execute("UPDATE voc.bronze_message SET context_json=%s WHERE event_id=%s", (json.dumps(context), root))
+        self.addCleanup(self.cur.execute, "UPDATE voc.bronze_message SET context_json='{}' WHERE event_id=%s", (root,))
+        deletion = str(uuid4())
+        raw = {"target_id": "101", "user_id": "999", "action_type": 112}
+        self.cur.execute("""
+            INSERT INTO voc.bronze_message VALUES
+                (%s,'tenant-1','discord','account','thread-delete-101','discord_form_thread_delete',now(),%s,%s)
+            """, (deletion, json.dumps(context), json.dumps(raw)))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (deletion,))
+        other_actor = self.client.get(url)
+        self.assertNotIn(notice, other_actor.text)
+        self.assertContainsHTML(other_actor, 'data-reply-available="true"')
+        self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s",
+                         (json.dumps(raw | {"user_id": "2002"}), deletion))
+        deleted = self.client.get(url)
+        self.assertContainsHTML(deleted, notice)
+        self.assertContainsHTML(deleted, 'data-reply-available="false" data-compose-locked aria-disabled="true"')
+        self.assertRegex(deleted.text, r'<textarea id="ticket-reply-body"[^>]* disabled>')
+        for message_type in ("reply", "memo"):
+            response = self.client.post(f"/api/tickets/{discord}/messages",
+                                        {"message_type": message_type, "body": "미저장", "request_key": str(uuid4())},
+                                        content_type="application/json")
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["detail"]["code"], "CUSTOMER_DELETED_INQUIRY")
+        legacy_memo = self.client.post(reverse("tickets:add-memo", args=[discord]),
+                                       {"body": "미저장"}, content_type="application/json")
+        self.assertEqual(legacy_memo.status_code, 409)
+        self.assertEqual(legacy_memo.json()["detail"]["code"], "CUSTOMER_DELETED_INQUIRY")
+        self.assertNotIn(notice, self.client.get(reverse("tickets:detail", args=[gmail])).text)
+
+    def test_discord_bridge_records_deletion_once_without_queueing_a_message(self):
+        source_company = "deletion-test"
+        root = discord_form_intake.source_event_id(source_company, "1001")
+        room, customer = "101", "2002"
+        context = {"form_parent": discord_form_intake.CHANNEL_ID, "channel_id": room,
+                   "form_root": "1001", "form_requester": customer}
+        self.cur.execute("""
+            INSERT INTO voc.bronze_message VALUES
+                (%s,%s,'discord',%s,'1001','discord_form_bridge',now(),%s,'{}')
+            """, (root, source_company, discord_form_intake.GUILD_ID, json.dumps(context)))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (root,))
+        notice = {"thread": room, "root": "1001", "actor": customer}
+        with self.assertRaises(DeskError):
+            discord_form_intake.record_deletion(self.cur, source_company, notice | {"actor": "999"})
+        deletion = discord_form_intake.record_deletion(self.cur, source_company, notice)
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (deletion,))
+        self.assertEqual(discord_form_intake.record_deletion(self.cur, source_company, notice), deletion)
+        self.cur.execute("""
+            SELECT origin, raw_payload_json, EXISTS (SELECT FROM voc.standardize_outbox o WHERE o.event_id=b.event_id)
+            FROM voc.bronze_message b WHERE b.event_id=%s
+            """, (deletion,))
+        self.assertEqual(self.cur.fetchone(), ("discord_form_thread_delete",
+                          {"target_id": room, "user_id": customer, "action_type": 112}, False))
 
     def test_reply_uses_collected_discord_route_and_completes_only_sent_ticket(self):
         self.login()

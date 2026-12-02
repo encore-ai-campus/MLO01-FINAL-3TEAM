@@ -37,6 +37,7 @@
 .ticket-conversation h2 { font-size: 17px; }
 .detail-column { min-width: 0; }
 .detail-messages { display: flex; flex-direction: column; gap: 10px; padding: 12px 0 0; list-style: none; margin: 0; }
+.detail-thread-notice { align-self: stretch; text-align: center; padding: 8px 0; }
 .detail-message { display: grid; justify-items: start; align-self: flex-start; max-width: min(82%, 700px); }
 .detail-message[data-sender="staff"] { justify-items: end; align-self: flex-end; }
 .detail-bubble { width: fit-content; max-width: 100%; padding: 8px 11px; border-radius: 8px; background: var(--desk-soft); }
@@ -156,6 +157,9 @@
   cursor: ns-resize; touch-action: none;
 }
 .detail-grip > span { width: 40px; height: 4px; border-radius: 4px; background: #aaa; }
+.detail-grip[aria-hidden="true"], .detail-composer[data-compose-locked] :disabled { cursor: default; }
+.detail-composer[data-compose-locked] textarea:disabled { background: var(--desk-soft); }
+.detail-composer[data-compose-locked] button:disabled { opacity: .45; }
 .detail-delivery-notice { margin-bottom: 8px; padding: 6px 9px; border-radius: 6px; background: #fff3dc; color: #78501d; font-size: 13px; }
 
 .ticket-detail .detail-header {
