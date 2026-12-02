@@ -42,14 +42,13 @@ def verified_identity(request, cursor, *, lock=False):
 
     grant = request.get_signed_cookie(COOKIE, default="", salt=ACCESS_SALT, max_age=ACCESS_AGE)
     fields = grant.split(".", 2)
-    if len(fields) != 3 or not constant_time_compare(fields[0], binding):
+    if len(fields) < 2 or not fields[1] or not constant_time_compare(fields[0], binding):
         raise ConfirmationRequired
-    request.policy_origin = fields[2]
     return actor, password_hash, fields[1]
 
 
-def set_grant(request, response, binding, origin):
-    response.set_signed_cookie(COOKIE, f"{binding}.{token_urlsafe(24)}.{origin}", salt=ACCESS_SALT, max_age=ACCESS_AGE,
+def set_grant(request, response, binding):
+    response.set_signed_cookie(COOKIE, f"{binding}.{token_urlsafe(24)}", salt=ACCESS_SALT, max_age=ACCESS_AGE,
                                httponly=True, secure=request.is_secure() or settings.SESSION_COOKIE_SECURE,
                                samesite="Strict")
     return response

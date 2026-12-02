@@ -52,13 +52,13 @@ class QuestionForm(forms.Form):
 @sensitive_post_parameters("current_password")
 def entry(request):
     target = access.destination(request.POST.get("next") or request.GET.get("next"))
-    origin = navigation.previous(request, navigation.SETTINGS_PAGES, "accounts:account")
+
     form = CurrentPasswordForm(request.POST if request.method == "POST" else None)
     with transaction.atomic(), connection.cursor() as cursor:
         actor, password_hash, binding = access.identity(request, cursor, lock=request.method == "POST")
         if request.method == "POST" and form.confirms(password_hash):
-            return access.set_grant(request, redirect(target), binding, origin)
-    response = render(request, "chat/entry.html", {"form": form, "next": target, "back_url": origin, "actor": actor, "active": "settings", "management_section": "policy"},
+            return access.set_grant(request, redirect(target), binding)
+    response = render(request, "chat/entry.html", {"form": form, "next": target, "actor": actor, "active": "settings", "management_section": "policy"},
                       status=422 if request.method == "POST" else 200)
     if access.COOKIE in request.COOKIES:
         response.delete_cookie(access.COOKIE, samesite="Strict")
@@ -134,7 +134,7 @@ def documents(request, actor, document=None):
     page = page_number(request)
     with connection.cursor() as cursor:
         rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
-    back = navigation.previous(request) if target else request.policy_origin
+    back = navigation.previous(request) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, **page_context(rows, page),
                   "query": query, "list_url": list_url, "target": target, "actor": actor, "active": "settings", "management_section": "policy"},
@@ -151,7 +151,7 @@ def history(request, actor, document):
         raise missing()
     return render(request, "chat/history.html", {
         **page_context(rows, page), "document": rows[0],
-        "back_url": f"{navigation.previous(request)}#policy-document-{document}",
+
         "actor": actor, "active": "settings", "management_section": "policy",
     })
 
@@ -212,8 +212,7 @@ def delete_document(request, actor, document):
             status = 422
         if request.method == "POST" and not intent:
             error, status = "삭제할 문서와 최신 버전을 다시 확인해 주세요.", 409
-    back = navigation.with_parent(reverse("policy:delete", args=[document]), parent) if intent else parent
-    return render(request, "chat/delete.html", {"back_url": back, "cancel_url": parent, "item": item, "actor": actor, "form": form, "intent": intent,
+    return render(request, "chat/delete.html", {"cancel_url": parent, "item": item, "actor": actor, "form": form, "intent": intent,
                   "error": error, "active": "settings", "management_section": "policy"}, status=status)
 
 

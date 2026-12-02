@@ -42,6 +42,12 @@ class LoginTests(unittest.TestCase):
             "/api/auth/login", data={"email": email, "password": password}, content_type="application/json"
         )
 
+    def test_login_shows_the_workspace_vip_logo(self):
+        response = self.client.get("/login/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("/static/shared/vip-logo.webp", response.text)
+        self.assertNotIn("ticats-logo.png", response.text)
+
     def test_accepts_registered_emails_at_both_length_limits(self):
         for email in ("USER1@EXAMPLE.COM", "abcdefghijklmno@example.com"):
             with self.subTest(email=email):

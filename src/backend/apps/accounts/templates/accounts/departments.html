@@ -3,7 +3,7 @@
 {% block settings_content %}
 <div class="desk-heading">
   <h2>부서 목록</h2>
-  {% if actor.is_super_admin %}<a class="desk-button" href="{% url 'accounts:department-create' %}">부서 등록</a>{% endif %}
+  {% if actor.is_company_admin %}<a class="desk-button" href="{% url 'accounts:department-create' %}">부서 등록</a>{% endif %}
 </div>
 <form class="settings-form settings-directory-search" method="get">
   <div><label for="department-query">부서 검색</label><input id="department-query" type="search" name="q" value="{{ query }}" placeholder="부서명 검색"></div>
@@ -17,7 +17,7 @@
         <tr>
           <th scope="row">{{ name }}</th>
           <td class="settings-directory-action-cell"><div class="settings-directory-actions">
-            {% if actor.is_super_admin %}
+            {% if actor.is_company_admin %}
             <a class="desk-button" href="{% url 'accounts:department-edit' team_id %}" aria-label="{{ name }} 수정">수정</a>
             <a class="desk-button settings-danger" href="{% url 'accounts:department-delete' team_id %}" aria-label="{{ name }} 삭제">삭제</a>
             {% endif %}

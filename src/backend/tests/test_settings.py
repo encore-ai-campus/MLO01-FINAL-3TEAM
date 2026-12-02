@@ -170,7 +170,15 @@ class SettingsTests(TestCase):
         self.assertLess(page.text.index(">부서 관리</a>"), page.text.index(">사원 관리</a>"))
         self.assertContains(page, f'href="{create}"')
 
-        self.assertEqual(self.client.post(create, {"name": "차단 부서"}).status_code, 403)
+        agent = self.session(self.agent)
+        self.assertEqual(agent.post(create, {"name": "차단 부서"}).status_code, 403)
+        self.assertContains(self.client.get(listing), f'href="{create}"')
+        self.assertEqual(self.client.post(create, {"name": "실채널 운영부"}).status_code, 302)
+        self.cursor.execute("SELECT team_id FROM team WHERE company_id=%s AND name='실채널 운영부'", (self.company,))
+        admin_team = self.cursor.fetchone()[0]
+        self.assertEqual(self.client.post(f"{listing}{admin_team}/edit/", {"name": "실채널 운영팀"}).status_code, 302)
+        self.assertEqual(self.client.post(f"{listing}{self.other_team}/edit/", {"name": "타사 운영팀"}).status_code, 404)
+        self.assertEqual(self.client.post(f"{listing}{admin_team}/delete/").status_code, 302)
         self.assertEqual(owner.post(create, {"name": "지원부"}).status_code, 302)
         self.assertEqual(owner.post(create, {"name": " 지원부 "}).status_code, 400)
         self.cursor.execute("SELECT team_id FROM team WHERE company_id=%s AND name='지원부'", (self.company,))
