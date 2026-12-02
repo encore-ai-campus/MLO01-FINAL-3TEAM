@@ -1,9 +1,8 @@
 from uuid import UUID
 
 from django import forms
-from django.conf import settings
 from django.db import DatabaseError
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET
 
 from apps.accounts.presentation.views import session_token
@@ -11,12 +10,13 @@ from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
-from .. import lineage, training
+from .. import lineage
+from .queue_monitoring import monitoring_context
 
 
 class LineageSearchForm(forms.Form):
     view = forms.ChoiceField(choices=(("flow", "데이터 흐름"), ("event", "이벤트 추적"),
-                                      ("replay", "재전송 검증"), ("model", "모델 학습 이력")))
+                                      ("replay", "재전송 검증"), ("quality", "데이터 품질"), ("model", "모델 학습 이력")))
     mode = forms.ChoiceField(choices=(("source", "원천 이벤트 재전송"), ("flink", "Flink 요청 재전송")))
     q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False,
                         widget=forms.TextInput(attrs={"placeholder": "예: #00000042"}))
@@ -40,13 +40,18 @@ def page(request):
     actor = current_actor(session_token(request))
     if not can_engineer(actor.get("role")):
         raise DeskError(403, "LINEAGE_FORBIDDEN", "데이터 리니지에 접근할 권한이 없습니다.")
+    context = {"actor": actor, "active": "lineage"}
+    if request.GET.get("view") == "monitor":
+        query = request.GET.copy()
+        query["view"] = "validation"
+        return redirect(f"{request.path}?{query.urlencode()}")
+    if request.GET.get("view") == "validation":
+        context.update(monitoring_context(request), view="validation")
+        return render(request, "preferences/lineage.html", context)
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
                               "mode": request.GET.get("mode", "source")})
-    context = {"actor": actor, "active": "lineage", "form": form}
-    grafana = training.browser_url(settings.VOC_GRAFANA_URL)
-    if grafana and "grafana" not in actor["restricted_menu_codes"]:
-        context["quality_url"] = grafana.rstrip("/") + "/d/voc-data-quality/data-quality"
+    context["form"] = form
     status = 200
     if form.is_valid():
         selection = form.cleaned_data
@@ -59,6 +64,9 @@ def page(request):
                 context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
             elif selection["view"] == "model":
                 context.update(lineage.model_history(company, selection["page"]))
+            elif selection["view"] == "quality":
+                context["days"] = "7" if request.GET.get("days") == "7" else "1"
+                context.update(lineage.quality_report(company, int(context["days"])))
         except DatabaseError:
             context["notice"] = "리니지 데이터를 조회할 수 없습니다. 데이터 연결 및 스키마 준비 상태를 확인해 주세요."
             status = 503
@@ -93,7 +101,4 @@ def page(request):
         for key, (title, layer, table, mappings) in lineage.FLOW.items()
     ]
     context["stage"] = next(stage for stage in context["steps"] if stage["key"] == step)
-    response = render(request, "preferences/lineage.html", context, status=status)
-    if context.get("quality_url"):
-        response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
-    return response
+    return render(request, "preferences/lineage.html", context, status=status)

@@ -11,4 +11,5 @@ COPY collector/retraining_schema.sql collector/model_policy_schema.sql /app/src/
 COPY collector/schema-order.txt collector/rename_schema.sql /app/src/collector/
 COPY collector/knowledge_schema.sql collector/embedding_schema.sql /app/src/collector/
 COPY workers/classification/schema.sql /app/src/workers/classification/
+COPY collector/experiment.py collector/experiment_data.py collector/experiment_stages.py collector/validation.py /app/src/collector/
 ENTRYPOINT ["python", "-m", "collector"]

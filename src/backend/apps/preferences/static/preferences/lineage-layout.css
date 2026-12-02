@@ -1,3 +1,4 @@
+.desk-content:has(.lineage-page) { padding-inline: clamp(10px, 1.4vw, 22px); }
 .settings-page.settings-page-wide { max-width: none; }
 
 .lineage-page {

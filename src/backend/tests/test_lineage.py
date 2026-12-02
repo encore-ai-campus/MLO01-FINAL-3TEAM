@@ -22,13 +22,22 @@ class LineageAccessTests(SimpleTestCase):
         self.assertContains(response, 'data-lineage-panel="silver"')
         self.assertNotContains(response, '#lineage-stage')
 
-    def test_grafana_link_uses_a_stable_secondary_tab(self):
-        self.actor["role"] = "engineer"
+    def test_quality_tab_keeps_the_session_company_and_uses_local_counts(self):
         with self.settings(VOC_GRAFANA_URL="https://grafana.example.test"):
-            response = self.client.get("/lineage/")
-        self.assertContains(response, 'target="ticats-lineage-quality"')
-        self.assertContains(response, 'data-lineage-quality')
-        self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin-allow-popups")
+            self.assertContains(self.client.get("/lineage/"), 'href="?view=quality"')
+        counts = {"captured": 1, "stored": 1, "review": 0, "pending": 0}
+        with patch.object(lineage, "quality_report", return_value={"quality": counts}) as report:
+            response = self.client.get("/lineage/", {"view": "quality", "days": "7", "company": str(uuid4())})
+        self.assertContains(response, "우리 회사 데이터 품질")
+        report.assert_called_once_with(self.actor["company_id"], 7)
+
+    def test_validation_defaults_to_compare_and_requires_an_experiment_service(self):
+        with patch.dict(os.environ, {"VOC_QUEUE_EXPERIMENT_URL": ""}):
+            response = self.client.get("/lineage/?view=validation")
+            self.assertContains(response, "Kafka 사용·미사용 성능 비교")
+            self.assertNotContains(response, "data-run-form")
+        with patch.dict(os.environ, {"VOC_QUEUE_EXPERIMENT_URL": "http://experiment-runner:8080"}):
+            self.assertContains(self.client.get("/lineage/?view=validation"), "data-run-form")
 
     def setUp(self):
         self.actor = {"role": "engineer", "can_view_engineering": True, "company_id": str(uuid4()), "visible_sidebar": ["analytics"], "name": "관리자",
@@ -41,7 +50,7 @@ class LineageAccessTests(SimpleTestCase):
             for role in (None, "agent", "admin"):
                 self.actor["role"] = role
                 self.actor["is_company_admin"] = False
-                for view in ("flow", "event", "replay", "model"):
+                for view in ("flow", "event", "replay", "model", "quality", "validation"):
                     self.assertEqual(self.client.get("/lineage/", {"view": view}).status_code, 403)
             events.assert_not_called()
             models.assert_not_called()
@@ -140,7 +149,7 @@ class LineageDatabaseTests(TestCase):
                 CREATE TABLE voc.standardize_outbox(event_id uuid, target_schema_version integer, body_version integer,
                     queued_at timestamptz, published_at timestamptz);
                 CREATE TABLE voc.review_event(event_id text, schema_version integer, topic text, reason text,
-                    recorded_at timestamptz);
+                    recorded_at timestamptz, partition_id integer DEFAULT 0, kafka_offset bigint DEFAULT 0);
                 CREATE TABLE voc.event_delivery(event_id uuid, topic text, body_version integer, duplicate boolean,
                     recorded_at timestamptz);
                 CREATE TABLE voc.ticket_source_connection(company_id uuid, source_company_id text, source_channel_type text,
@@ -210,6 +219,13 @@ class LineageDatabaseTests(TestCase):
 
     def setUp(self):
         self.enterContext(use_database(self.dsn))
+
+    def test_quality_counts_saved_and_unlinked_review_by_company(self):
+        result = lineage.quality_report(self.company, 1)
+        self.assertEqual(result["quality"], {"captured": 2, "stored": 1, "review": 1, "pending": 0})
+        self.assertEqual(result["quality_reasons"][0]["example"], self.raw_event)
+        self.assertNotIn("private@example.test", str(result))
+        self.assertEqual(lineage.quality_report(self.foreign, 1)["quality"]["captured"], 1)
 
     def test_number_collision_and_foreign_event_are_company_scoped(self):
         result = lineage.event_trace(self.company, "00000012", 1)

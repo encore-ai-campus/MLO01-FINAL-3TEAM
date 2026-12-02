@@ -90,6 +90,18 @@ def transformation_preview(event):
             json.dumps(silver, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2) if event["schema_version"] else "")
 
 
+EVENT_COMPANY_SCOPE = """
+    (t.ticket_id IS NOT NULL OR (NOT EXISTS (
+                  SELECT 1 FROM public.ticket owner WHERE owner.source_event_id=b.event_id
+              ) AND EXISTS (
+                  SELECT 1 FROM voc.ticket_source_connection r
+                  WHERE r.company_id=%s AND r.source_company_id=b.source_company_id
+                    AND r.source_channel_type=b.source_channel_type AND r.source_connection_id=b.source_connection_id
+                    AND r.source_channel_id=coalesce(s.source_channel_id,
+                        CASE WHEN b.source_channel_type='discord' THEN raw.message->>'channel_id' END,'')
+              )))
+"""
+
 def event_trace(company, query, page, *, include_titles=True):
     with read_snapshot() as cursor:
         if not query:
@@ -127,15 +139,7 @@ def event_trace(company, query, page, *, include_titles=True):
             LEFT JOIN public.ticket t ON t.source_event_id=b.event_id AND t.company_id=%s
             LEFT JOIN public.ticket_message m ON m.ticket_id=t.ticket_id AND m.source_event_id=b.event_id
             WHERE (b.event_id::text=%s OR t.ticket_number=%s)
-              AND (t.ticket_id IS NOT NULL OR (NOT EXISTS (
-                  SELECT 1 FROM public.ticket owner WHERE owner.source_event_id=b.event_id
-              ) AND EXISTS (
-                  SELECT 1 FROM voc.ticket_source_connection r
-                  WHERE r.company_id=%s AND r.source_company_id=b.source_company_id
-                    AND r.source_channel_type=b.source_channel_type AND r.source_connection_id=b.source_connection_id
-                    AND r.source_channel_id=coalesce(s.source_channel_id,
-                        CASE WHEN b.source_channel_type='discord' THEN raw.message->>'channel_id' END,'')
-              )))
+              AND """ + EVENT_COMPANY_SCOPE + """
             ORDER BY b.received_at DESC LIMIT 1
         """, (include_titles, include_titles, company, query, query.removeprefix("#").zfill(8), company))
         event = next(iter(fetch_rows(cursor)), None)
@@ -241,3 +245,40 @@ def model_history(company, page):
         """, (company, company, (page - 1) * 25))
         rows = fetch_rows(cursor)
         return {"runs": rows[:25], "has_next": len(rows) > 25}
+
+def quality_report(company, days):
+    with read_snapshot() as cursor:
+        cursor.execute("""
+            WITH observations AS (
+                SELECT b.event_id,b.source_channel_type AS channel,
+                       CASE WHEN s.event_id IS NOT NULL THEN 'stored'
+                            WHEN review.reason IS NOT NULL THEN 'review' ELSE 'pending' END AS status,
+                       review.reason
+                FROM voc.bronze_message b
+                CROSS JOIN LATERAL (
+                    SELECT CASE WHEN b.origin='discord_gateway' THEN b.raw_payload_json->'d'
+                                ELSE b.raw_payload_json END AS message
+                ) raw
+                LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
+                LEFT JOIN public.ticket t ON t.source_event_id=b.event_id AND t.company_id=%s
+                LEFT JOIN LATERAL (
+                    SELECT r.reason FROM voc.review_event r
+                    WHERE r.event_id=b.event_id::text AND r.schema_version=4
+                      AND r.topic IN ('voc.standardize.review.v4','voc.standardized.v4')
+                    ORDER BY r.recorded_at DESC,r.topic,r.partition_id,r.kafka_offset LIMIT 1
+                ) review ON s.event_id IS NULL
+                WHERE b.received_at>=now()-(%s*interval '1 day')
+                  AND """ + EVENT_COMPANY_SCOPE + """
+            )
+            SELECT channel,status,reason,count(*) AS count,min(event_id::text) AS example
+            FROM observations GROUP BY channel,status,reason ORDER BY count(*) DESC,channel,reason
+        """, (company,days,company))
+        rows = fetch_rows(cursor)
+    counts = dict.fromkeys(("stored","review","pending"), 0)
+    reasons = []
+    for row in rows:
+        counts[row["status"]] += row["count"]
+        if row["status"] == "review":
+            row["label"] = REVIEW_REASONS.get(row.pop("reason"), "입력 검토 필요")
+            reasons.append(row)
+    return {"quality":{"captured":sum(counts.values()), **counts}, "quality_reasons":reasons}

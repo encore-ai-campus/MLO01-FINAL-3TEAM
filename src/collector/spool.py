@@ -101,6 +101,11 @@ class CaptureStore:
         with self.connect() as db:
             return self._insert(db, event)
 
+    def stage_many(self, events):
+        with self.connect() as db:
+            for event in events:
+                self._insert(db, event)
+
     def stage_discord_form(self, event, parent_id, thread_id, requester_id, category_id):
         # Existing SQLite spools require a non-null category value.
         with self.connect() as db:

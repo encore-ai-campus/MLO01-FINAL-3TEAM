@@ -13,4 +13,4 @@ FROM flinkbase
 COPY --from=build /flink-libs/flink-sql-connector-kafka.jar /opt/flink/lib/
 RUN mkdir -p /opt/flink/usrlib /opt/flink/checkpoints && chown flink:flink /opt/flink/checkpoints
 COPY --from=build /app.jar /opt/flink/usrlib/voc-standardizer.jar
-COPY --from=build /flink-libs/jakarta-*.jar /opt/flink/lib/
+COPY --from=build /flink-libs/jakarta-*.jar /flink-libs/postgresql.jar /opt/flink/lib/

@@ -30,3 +30,7 @@
 !collector/requirements.txt
 !collector/Dockerfile
 !collector/embedding_schema.sql
+!collector/experiment.py
+!collector/experiment_data.py
+!collector/experiment_stages.py
+!collector/validation.py

@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS voc.event_delivery (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (topic, partition_id, kafka_offset)
 );
+ALTER TABLE voc.event_delivery
+    ADD COLUMN IF NOT EXISTS broker_at timestamptz,
+    ADD COLUMN IF NOT EXISTS polled_at timestamptz;
 CREATE INDEX IF NOT EXISTS event_delivery_trace ON voc.event_delivery(event_id);
 
 -- Retain the complete v1 state, including rows that previously went to review.

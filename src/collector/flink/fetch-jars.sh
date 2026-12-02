@@ -27,3 +27,5 @@ fetch jakarta-activation c9db52100ce6c8aac95cc39075f95720d2e561b11f8051b81c121ad
     jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar
 fetch flink-sql-connector-kafka 11cbbcd1163c4fae0d23f9e2c55b4ff57a719a39fe96fc780001cd21a4e5ba15 \
     org/apache/flink/flink-sql-connector-kafka/5.0.0-2.1/flink-sql-connector-kafka-5.0.0-2.1.jar
+fetch postgresql 69020b3bd20984543e817393f2e6c01a890ef2e37a77dd11d6d8508181d079ab \
+    org/postgresql/postgresql/42.7.5/postgresql-42.7.5.jar
