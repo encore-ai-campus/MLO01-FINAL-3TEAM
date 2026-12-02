@@ -31,7 +31,8 @@ class LineageAccessTests(SimpleTestCase):
         self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin-allow-popups")
 
     def setUp(self):
-        self.actor = {"role": "engineer", "can_view_engineering": True, "company_id": str(uuid4()), "visible_sidebar": ["analytics"], "name": "관리자"}
+        self.actor = {"role": "engineer", "can_view_engineering": True, "company_id": str(uuid4()),
+                      "visible_sidebar": ["analytics"], "restricted_menu_codes": [], "name": "관리자"}
         self.enterContext(patch("apps.preferences.presentation.lineage.current_actor", return_value=self.actor))
         self.client = Client()
 
