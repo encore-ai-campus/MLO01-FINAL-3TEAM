@@ -4,6 +4,9 @@
 .policy-panel { box-sizing: border-box; display: flex; flex-direction: column; width: min(400px, calc(100vw - 32px)); max-height: min(72dvh, 610px); background: var(--paper, white); border: 1px solid var(--desk-line, #ddd); box-shadow: 0 10px 36px #15213b26; border-radius: 14px; padding: 16px; font-size: 14px; line-height: 1.55; }
 .policy-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .policy-panel [data-status] { padding: 6px 0; color: var(--desk-muted); }
+.policy-panel [data-status]:empty, .policy-content [hidden] { display: none; }
+.policy-answer { margin: 14px 0 8px; }
+.policy-content details small { display: block; color: var(--desk-muted); }
 .policy-content details { margin: 5px 0; }
 .policy-content details:last-of-type { margin-bottom: 12px; }
 .policy-content summary { cursor: pointer; }

@@ -8,7 +8,10 @@
       <button type="submit">검색</button></div>
     </form>
     <p role="status" data-status></p>
-    <div class="policy-content"><div data-response></div><div data-results></div></div>
+    <div class="policy-content">
+      <div data-response aria-live="polite"></div>
+      <details data-alternatives hidden><summary>검색한 조항 보기</summary><div data-results></div></details>
+    </div>
   </section>
   <button type="button" class="policy-launch" aria-controls="policy-panel" aria-expanded="false">사내 규정 찾기</button>
 </aside>

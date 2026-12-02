@@ -11,9 +11,9 @@ NO_EVIDENCE = "선택한 조항에서 이 질문의 근거를 찾지 못했습�
 BUDGET = 5200
 
 
-def source_window(question, lines):
+def source_window(question, lines, budget=BUDGET):
     indexed = dict(enumerate(lines, 1))
-    if sum(len(line) + 20 for line in lines) <= BUDGET:
+    if sum(len(line) + 20 for line in lines) <= budget:
         return indexed, False
     terms = keywords(question)
     # Rank within the section the counselor already selected; retain neighbouring conditions.
@@ -22,7 +22,7 @@ def source_window(question, lines):
     for i in ranked:
         priority.extend((i, i - 1, i + 1))
     selected = {}
-    remaining = BUDGET
+    remaining = budget
     for i in dict.fromkeys(priority):
         if i in indexed and len(indexed[i]) + 20 <= remaining:
             selected[i] = indexed[i]

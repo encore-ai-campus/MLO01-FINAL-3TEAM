@@ -55,8 +55,4 @@ def hybrid_candidates(dense, lexical):
             sources.setdefault(section, source)
             scores[section] += 1 / (60 + rank)
     fused = sorted(scores, key=lambda section: (-scores[section], section))
-    # Keep the three best hybrid suggestions and every section used for the answer
-    # accessible in the widget's six results, including after the validity recheck.
-    evidence = [source["section_id"] for source in dense[:3]]
-    ordered = dict.fromkeys(fused[:3] + evidence + fused[3:])
-    return [sources[section] for section in list(ordered)[:6]]
+    return [sources[section] for section in fused[:6]]
