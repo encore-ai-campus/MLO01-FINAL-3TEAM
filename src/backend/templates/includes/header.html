@@ -40,7 +40,7 @@
           <button type="button" class="desk-menu-row" data-pick-status="offline" aria-pressed="false"><span class="desk-presence" data-status="offline"></span>오프라인</button>
         </div>
       </details>
-      <a class="desk-menu-row" href="{% url 'accounts:account' %}">계정 관리</a>
+      {% if "profile" not in actor.restricted_menu_codes %}<a class="desk-menu-row" href="{% url 'accounts:account' %}">계정 관리</a>{% endif %}
       <button type="button" id="desk-logout" class="desk-menu-row" aria-haspopup="dialog">로그아웃</button>
     </div>
   </details>

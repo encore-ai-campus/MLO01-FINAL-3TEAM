@@ -1,0 +1,55 @@
+{% extends "preferences/base.html" %}
+{% load static %}
+{% block title %}부서 권한 설정 · TiCats{% endblock %}
+{% block styles %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'accounts/hr.css' %}">
+{% endblock %}
+{% block settings_page_class %} hr-page{% endblock %}
+{% block settings_content %}
+<section class="hr-permissions" aria-labelledby="department-permissions-title">
+  <header class="hr-permissions-heading">
+    <a class="hr-secondary-link" href="{% url 'accounts:departments' %}"><span aria-hidden="true">‹</span> 부서 목록</a>
+    <h2 id="department-permissions-title">부서 권한 설정</h2>
+    <p>부서에서 제한할 메뉴를 설정합니다. 역할에서 허용된 메뉴에 적용됩니다.</p>
+  </header>
+  <div class="hr-permissions-layout">
+    <aside class="hr-permissions-target" aria-labelledby="department-target-title">
+      <h3 id="department-target-title">적용 대상</h3>
+      <p class="hr-target-name">{{ department.name }}</p>
+      <p>소속 사원 <strong>{{ department.member_count }}명</strong></p>
+      <a class="hr-secondary-link" href="{% url 'accounts:staff-directory' %}?team={{ department.name|urlencode }}">소속 사원 보기 <span aria-hidden="true">›</span></a>
+    </aside>
+    <form class="hr-permissions-form" method="post">
+      {% csrf_token %}
+      <input type="hidden" name="department_permissions" value="1">
+      {% for group, permissions in permission_groups %}
+        <fieldset class="hr-permission-group">
+          <legend>{{ group }}</legend>
+          <ul class="hr-permission-list">
+            {% for code, label, scope, allowed in permissions %}
+              <li class="hr-permission-row">
+                <div>
+                  <label for="permit-{{ code }}">{{ label }}</label>
+                  <p id="scope-{{ code }}">{{ scope }}</p>
+                </div>
+                <label class="role-switch">
+                  <input id="permit-{{ code }}" name="allow" value="{{ code }}" type="checkbox" role="switch"
+                         aria-describedby="scope-{{ code }}"{% if allowed %} checked{% endif %}>
+                  <span class="role-track" aria-hidden="true"></span>
+                  <span class="role-on" aria-hidden="true">유지</span>
+                  <span class="role-off" aria-hidden="true">제한</span>
+                </label>
+              </li>
+            {% endfor %}
+          </ul>
+        </fieldset>
+      {% endfor %}
+      <div class="hr-permission-actions">
+        <a class="desk-button" href="{% url 'accounts:departments' %}">취소</a>
+        <button type="submit" class="desk-button desk-button-solid">저장</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

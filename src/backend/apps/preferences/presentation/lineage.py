@@ -45,7 +45,7 @@ def page(request):
                               "mode": request.GET.get("mode", "source")})
     context = {"actor": actor, "active": "lineage", "form": form}
     grafana = training.browser_url(settings.VOC_GRAFANA_URL)
-    if grafana:
+    if grafana and "grafana" not in actor["restricted_menu_codes"]:
         context["quality_url"] = grafana.rstrip("/") + "/d/voc-data-quality/data-quality"
     status = 200
     if form.is_valid():

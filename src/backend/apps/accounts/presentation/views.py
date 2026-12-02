@@ -14,6 +14,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 
 from config.http import DeskError
 from .. import repository, services
+from ..department_policy import CODES as DEPARTMENT_CODES, PERMISSION_GROUPS
 from ..repository import SESSION_SECONDS
 from ..roles import (
     ROLE_NAMES, SUPER_ADMIN, VOC_ADMIN, is_voc_role, may_change_account_role, may_delete_account, may_edit_account,
@@ -98,7 +99,7 @@ def safe_destination(request):
 def entry(request):
     actor = services.current_actor(session_token(request))
     if actor["role"] == SUPER_ADMIN:
-        return redirect("accounts:departments")
+        return redirect("accounts:staff-directory")
     restricted = actor["restricted_menu_codes"]
     if actor["can_view_engineering"]:
         if "lineage" not in restricted:
@@ -171,11 +172,11 @@ def departments(request):
     with connection.cursor() as cursor:
         actor = services.current_actor(session_token(request), cursor)
         services.account_roles(actor)
-        teams = repository.company_teams(cursor, actor["company_id"])
+        teams = repository.department_overview(cursor, actor["company_id"])
     query_key = query.casefold()
     return render(request, "accounts/departments.html", {
         "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "departments",
-        "departments": [(key, name) for key, name in teams if query_key in name.casefold()],
+        "departments": [team for team in teams if query_key in team["name"].casefold()],
         "query": query,
     })
 
@@ -185,6 +186,36 @@ def department_actor(request, cursor, *, lock):
     if not actor["is_company_admin"]:
         raise DeskError(403, "DEPARTMENT_MANAGEMENT_FORBIDDEN", "회사 관리자만 부서를 변경할 수 있습니다.")
     return actor
+
+
+@require_http_methods(["GET", "POST"])
+def department_permissions(request, team_id):
+    saving = request.method == "POST"
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = department_actor(request, cursor, lock=saving)
+        if not actor["is_super_admin"]:
+            raise DeskError(403, "DEPARTMENT_PERMISSIONS_FORBIDDEN", "슈퍼 어드민만 부서 권한을 변경할 수 있습니다.")
+        company = actor["company_id"]
+        if saving:
+            if repository.company_department(cursor, company, team_id, lock=True) is None:
+                raise DeskError(404, "DEPARTMENT_NOT_FOUND", "부서를 찾을 수 없습니다.")
+            allowed = set(request.POST.getlist("allow"))
+            if request.POST.get("department_permissions") != "1" or not allowed <= DEPARTMENT_CODES:
+                raise DeskError(400, "DEPARTMENT_PERMISSIONS_INVALID", "부서 권한 항목을 확인해 주세요.")
+            repository.save_department_restrictions(cursor, company, team_id, DEPARTMENT_CODES - allowed)
+            return redirect("accounts:departments")
+        departments = repository.department_overview(cursor, company, team_id=team_id)
+        if not departments:
+            raise DeskError(404, "DEPARTMENT_NOT_FOUND", "부서를 찾을 수 없습니다.")
+        restricted = set(repository.department_restrictions(cursor, company, team_id))
+    return render(request, "accounts/department_permissions.html", {
+        "actor": actor, "active": "settings", "management_section": "hr", "management_tab": "departments",
+        "department": departments[0],
+        "permission_groups": [
+            (group, [(code, label, scope, code not in restricted) for code, label, scope in permissions])
+            for group, permissions in PERMISSION_GROUPS
+        ],
+    })
 
 
 @require_http_methods(["GET", "POST"])

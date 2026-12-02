@@ -45,7 +45,7 @@ def track_schedule(request):
 @require_GET
 def chat_page(request, chat_id):
     with open_desk(session_token(request)) as desk:
-        context = {"actor": desk.actor, "active": "followup", "chat": desk.chat(chat_id)}
+        context = {"actor": desk.actor, "active": "inbox", "chat": desk.chat(chat_id)}
     return render(request, "followup/chat.html", context)
 
 

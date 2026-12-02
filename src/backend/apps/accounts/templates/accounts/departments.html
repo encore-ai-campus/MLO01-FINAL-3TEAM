@@ -1,32 +1,41 @@
 {% extends "preferences/base.html" %}
+{% load static %}
 {% block title %}인사 관리 · 부서 관리{% endblock %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'accounts/hr.css' %}">{% endblock %}
+{% block settings_page_class %} hr-page{% endblock %}
 {% block settings_content %}
-<div class="desk-heading">
+<div class="desk-heading hr-heading">
   <h2>부서 목록</h2>
-  {% if actor.is_company_admin %}<a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:department-create' %}">부서 등록</a>{% endif %}
+  {% if actor.is_company_admin %}<a class="desk-button desk-button-solid" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:department-create' %}">부서 추가</a>{% endif %}
 </div>
-<form class="settings-form settings-directory-search" method="get" data-settings-refresh="directory-search">
+<form class="settings-form settings-directory-search hr-toolbar" method="get" data-settings-refresh="directory-search">
   <div><label for="department-query">부서 검색</label><input id="department-query" type="search" name="q" value="{{ query }}" placeholder="부서명 검색"></div>
   <button class="desk-button" type="submit">검색</button>
 </form>
-<div class="settings-table-wrap settings-directory-table" data-settings-refresh="directory-table">
-  <table class="desk-table">
-    <thead><tr><th scope="col">부서명</th><th scope="col" class="settings-directory-action-cell">관리</th></tr></thead>
-    <tbody>
-      {% for team_id, name in departments %}
-        <tr>
-          <th scope="row">{{ name }}</th>
-          <td class="settings-directory-action-cell"><div class="settings-directory-actions">
-            {% if actor.is_company_admin %}
-            <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:department-edit' team_id %}" aria-label="{{ name }} 수정">수정</a>
-            <a class="desk-button settings-danger" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:department-delete' team_id %}" aria-label="{{ name }} 삭제">삭제</a>
-            {% endif %}
-          </div></td>
-        </tr>
-      {% empty %}
-        <tr><td colspan="2">조회할 부서가 없습니다.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+<ul class="hr-departments" data-settings-refresh="directory-table">
+  {% for department in departments %}
+    <li class="hr-department">
+      <div class="hr-department-summary">
+        <strong>{{ department.name }}</strong>
+        <span>소속 사원 {{ department.member_count }}명</span>
+      </div>
+      {% if actor.is_company_admin %}
+        <div class="hr-department-actions">
+          <a class="hr-secondary-link" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:department-edit' department.team_id %}" aria-label="{{ department.name }} 부서명 수정">부서명 수정</a>
+          {% if department.member_count %}
+            <span class="hr-muted">소속 사원 이동 후 삭제 가능</span>
+          {% else %}
+            <a class="hr-secondary-link settings-danger" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:department-delete' department.team_id %}" aria-label="{{ department.name }} 삭제">삭제</a>
+          {% endif %}
+        </div>
+      {% endif %}
+      {% if actor.is_super_admin %}
+        <a class="hr-department-link" href="{% url 'accounts:department-permissions' department.team_id %}"
+           aria-label="{{ department.name }} 권한 설정">권한 설정 <span aria-hidden="true">›</span></a>
+      {% endif %}
+    </li>
+  {% empty %}
+    <li class="hr-department hr-muted">조회할 부서가 없습니다.</li>
+  {% endfor %}
+</ul>
 {% endblock %}

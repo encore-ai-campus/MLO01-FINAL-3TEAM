@@ -7,6 +7,7 @@ const custom = document.getElementById('custom-period');
 const dates = document.getElementById('custom-dates');
 const start = filters.elements.start;
 const end = filters.elements.end;
+const categoryPicker = createTicketCategoryPicker();
 
 function updatePeriod() {
   dates.hidden = !custom.checked;
@@ -25,14 +26,18 @@ if (typeof dialog.showModal === 'function') {
   opener.hidden = clear.hidden = cancel.hidden = false;
   opener.addEventListener('click', () => {
     filters.reset();
+    categoryPicker?.restore();
     updatePeriod();
     dialog.showModal();
   });
   cancel.addEventListener('click', () => dialog.close());
   clear.addEventListener('click', () => {
-    for (const checkbox of filters.querySelectorAll('input[type=checkbox]')) checkbox.checked = false;
+    for (const checkbox of filters.querySelectorAll('input[type=checkbox]')) {
+      checkbox.checked = checkbox.hasAttribute('data-default-filter');
+    }
     filters.querySelector('input[name="days"]').checked = true;
     start.value = end.value = '';
+    categoryPicker?.restore();
     updatePeriod();
   });
 }
@@ -43,7 +48,9 @@ filters.addEventListener('formdata', event => {
   }
 });
 updatePeriod();
-document.getElementById('ticket-page-size').addEventListener('change', event => event.target.form.requestSubmit());
+for (const select of document.querySelectorAll('#ticket-page-size, #ticket-sort')) {
+  select.addEventListener('change', () => select.form.requestSubmit());
+}
 
 // Keep server-rendered relative dates current while the same page remains open.
 const kst = new Intl.DateTimeFormat('sv-SE', {

@@ -7,19 +7,16 @@
   <a class="desk-nav-item" href="/tickets/" {% if active == "tickets" or active == "mine" or active == "detail" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-ticket"></use></svg>티켓 목록</a>
   {% endif %}
   {% if "inbox" in sidebar %}
-  <a class="desk-nav-item" href="/inbox/" {% if active == "inbox" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-inbox"></use></svg>받은 요청</a>
-  {% endif %}
-  {% if "followup" in sidebar %}
-  <a class="desk-nav-item" href="{% url 'followup:page' %}" {% if active == 'followup' %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-clock"></use></svg>팔로업{% if actor.can_read %}<span class="desk-count" data-followup-badge="{% url 'followup:notifications' %}?summary=1" hidden></span>{% endif %}</a>
+  <a class="desk-nav-item" href="{% if actor.can_read == False or "inbox" in actor.restricted_menu_codes %}{% url 'followup:page' %}{% else %}{% url 'workspace:inbox' %}{% endif %}" {% if active == "inbox" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-inbox"></use></svg>보관함</a>
   {% endif %}
   {% if "analytics" in sidebar %}
   <a class="desk-nav-item" href="/analytics/" {% if active == "analytics" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-analytics"></use></svg>분석 대시보드</a>
   {% endif %}
   {% endwith %}
-  {% if actor.can_view_engineering %}
+  {% if actor.can_view_engineering and "training" not in actor.restricted_menu_codes %}
   <a class="desk-nav-item" href="{% url 'preferences:model-training' %}" {% if active == "model_training" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-analytics"></use></svg>모델 학습</a>
   {% endif %}
-  {% if actor.can_view_engineering %}
+  {% if actor.can_view_engineering and "lineage" not in actor.restricted_menu_codes %}
   <a class="desk-nav-item" href="{% url 'preferences:lineage' %}" {% if active == "lineage" %}aria-current="page"{% endif %}><svg aria-hidden="true"><use href="#desk-lineage"></use></svg>데이터 리니지</a>
   {% endif %}
   <details class="desk-settings-menu"{% if active == "settings" %} open{% endif %}>
@@ -28,12 +25,14 @@
       <svg class="desk-settings-chevron" aria-hidden="true"><use href="#desk-down"></use></svg>
     </summary>
     <div class="desk-settings-links" role="group" aria-label="설정 메뉴">
-      <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:account' %}"{% if personal_tab %} aria-current="page"{% endif %}>개인 설정</a>
-      {% if actor.can_view_work_settings %}
+      {% if "personal" not in actor.restricted_menu_codes or "profile" not in actor.restricted_menu_codes %}
+        <a class="desk-nav-item desk-nav-subitem" href="{% if "profile" in actor.restricted_menu_codes %}{% url 'preferences:display' %}{% else %}{% url 'accounts:account' %}{% endif %}"{% if personal_tab %} aria-current="page"{% endif %}>개인 설정</a>
+      {% endif %}
+      {% if actor.can_view_work_settings and "operations" not in actor.restricted_menu_codes %}
         <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:messenger' %}"{% if management_section == 'work' %} aria-current="page"{% endif %}>업무 관리</a>
       {% endif %}
       {% if actor.can_manage_accounts %}
-        <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:departments' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:staff-directory' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
       {% endif %}
       {% if actor.is_company_admin %}
         <a class="desk-nav-item desk-nav-subitem" href="{% if management_section == 'policy' and request.resolver_match.url_name != 'entry' %}{% url 'policy:documents' %}{% else %}{% url 'policy:entry' %}{% endif %}"{% if management_section == 'policy' %} aria-current="page"{% endif %}>사내 규정 관리</a>

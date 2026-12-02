@@ -67,6 +67,7 @@
 .analytics-metric .analytics-metric-value { margin: 5px 0 9px; color: var(--heading); font-size: 30px; font-weight: 700; line-height: 38px; }
 .analytics-metric-value small { margin-left: 3px; font-size: 15px; font-weight: 600; }
 .analytics-detail-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; }
+.analytics-summary-charts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
 .analytics-trend, .analytics-backlog { min-height: 348px; }
 .analytics-card-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .analytics-legend, .analytics-backlog-items { list-style: none; padding: 0; margin: 0; }
@@ -75,7 +76,26 @@
 .analytics-legend span, .analytics-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 .desk .analytics-trend-svg { display: block; width: 100%; height: auto; margin-top: 9px; stroke: none; }
 .analytics-trend-svg text { fill: var(--desk-muted); font: 12px Pretendard, "Noto Sans KR", sans-serif; }
+.analytics-hover-plot { position: relative; }
+.analytics-hover-plot .analytics-trend-svg .analytics-hover-point { r: 5px; stroke: var(--paper); stroke-width: 1.5px; }
+.analytics-hover-plot .analytics-trend-svg .analytics-hover-point.is-overlap { r: 8px; }
+.analytics-chart-tooltip {
+  position: absolute; z-index: 1; max-width: 100%; padding: 8px 11px; border: 1px solid var(--desk-line);
+  border-radius: 7px; background: var(--paper); color: var(--heading); box-shadow: 0 3px 12px #0002;
+  font-size: 12px; line-height: 1.55; pointer-events: none;
+}
+.analytics-chart-tooltip strong { display: block; margin-bottom: 2px; }
 .analytics-donut { display: grid; place-items: center; width: 145px; height: 145px; margin: 12px auto 7px; border-radius: 50%; }
+.analytics-donut-plot .analytics-donut { position: relative; }
+.analytics-donut-plot .analytics-donut::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--donut-dim, transparent);
+  pointer-events: none;
+}
+.analytics-donut-plot .analytics-donut > div { position: relative; }
 .analytics-donut div {
   display: grid;
   place-content: center;

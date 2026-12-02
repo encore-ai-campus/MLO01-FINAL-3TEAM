@@ -1,0 +1,15 @@
+<dialog class="home-ticket-preview" aria-labelledby="home-ticket-preview-title" data-home-ticket-preview>
+  <header>
+    <h2 id="home-ticket-preview-title">티켓 미리보기</h2>
+    <form method="dialog"><button type="submit" class="desk-button">닫기</button></form>
+  </header>
+  <div class="home-ticket-preview-content">
+    <h3 data-home-preview-title></h3>
+    <p data-home-preview-status role="status"></p>
+    <section data-home-preview-inquiry hidden>
+      <h4>고객 문의</h4>
+      <p data-home-preview-body></p>
+    </section>
+    <a class="desk-button" data-home-preview-link data-detail-url="{{ detail_url }}" hidden>티켓으로 이동</a>
+  </div>
+</dialog>

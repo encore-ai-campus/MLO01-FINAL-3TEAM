@@ -1,0 +1,15 @@
+<ul class="ticket-category-branches">
+  {% for branch in branches %}
+    <li>
+      <details{% if branch.expanded %} open{% endif %}>
+        <summary>{{ branch.label }}</summary>
+        {% for key, label, checked in branch.choices %}
+          <label><input type="checkbox" name="category" value="{{ key }}"{% if checked %} checked{% endif %}>{{ label }}</label>
+        {% endfor %}
+        {% if branch.children %}
+          {% include "tickets/includes/category_filter_branches.html" with branches=branch.children only %}
+        {% endif %}
+      </details>
+    </li>
+  {% endfor %}
+</ul>

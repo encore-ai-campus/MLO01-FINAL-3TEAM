@@ -259,7 +259,7 @@ def review(request):
     grafana = training.browser_url(settings.VOC_GRAFANA_URL)
     grafana_params = urlencode({"var-company": actor["company_id"], "var-scope": data["scope_key"]})
     return render(request, "preferences/model_review.html", {
-        "grafana_url": f"{grafana}/d/voc-model-guard/model-guard?{grafana_params}" if grafana else "",
+        "grafana_url": f"{grafana}/d/voc-model-guard/model-guard?{grafana_params}" if grafana and "grafana" not in actor["restricted_menu_codes"] else "",
         "active": "model_training", "actor": actor, "data": data, "scope": scope, "labels": labels,
         "domain": domain, "pair": pair, "scope_tabs": scope_tabs,
         "original_url": original_url, "saved_url": saved_url, "current_url": original_url if pair == "original" else saved_url,

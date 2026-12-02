@@ -12,25 +12,35 @@ from apps.followup.presentation.page import page_url
 from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
 from .. import actions, original_attachments, recontact, services
+from ..status import PROCESSING_STATUSES
 from . import action_forms
-from .forms import MemoForm, parse_query
+from .forms import DEFAULT_LIST_STATUSES, MemoForm, parse_query
 
 
 @require_GET
 def ticket_list(request, as_json=False):
     with services.open_desk(session_token(request)) as desk:
         params = request.GET.copy()
+        removed_assignee = not as_json and "assignee" in params
         if not as_json:
+            if removed_assignee:
+                del params["assignee"]
             for key in ("days", "start", "end"):
                 if key in params and not params[key]:
                     del params[key]
-        query = parse_query(params)
+        query = parse_query(params, default_statuses=() if as_json else DEFAULT_LIST_STATUSES)
+        if not as_json and ("view" in params or removed_assignee):
+            if "view" in params:
+                del params["view"]
+                params.setlist("status", query.filters["status"] or PROCESSING_STATUSES)
+            return redirect(reverse("tickets:list", query=params))
         result = desk.list_tickets(query)
         if as_json:
             return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
         options = desk.filter_options()
     return render(request, "tickets/list.html", {
         **result, "actor": desk.actor, "options": options, "scope": query.scope,
+        "reset_url": reverse("tickets:list", query={"scope": query.scope}),
         "active": "mine" if query.scope == "mine" else "tickets",
     })
 

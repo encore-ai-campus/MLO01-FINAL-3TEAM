@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from django import template
 from django.utils import timezone
 
-from ..presentation.forms import normalize_status_filters
+from ..presentation.forms import DEFAULT_LIST_STATUSES, normalize_status_filters
 from ..status import PROCESSING_STATUSES
 
 register = template.Library()
@@ -114,6 +114,34 @@ def retained_fields(query, excluded):
     return [(name, value) for name, values in query.lists() if name not in excluded for value in values]
 
 
+def category_tree(rows, selected):
+    branches = {}
+    standalone = {"label": "상위 분류 없음", "choices": [], "children": [], "expanded": False}
+    for key, name in rows:
+        path = [part.strip() for part in name.replace("＞", ">").split(">")]
+        checked = key in selected
+        if len(path) == 1 or not all(path):
+            standalone["choices"].append((key, name, checked))
+            standalone["expanded"] |= checked
+            continue
+        children = branches
+        for segment in path[:-1]:
+            branch = children.setdefault(segment, {
+                "label": segment, "choices": [], "children": {}, "expanded": False,
+            })
+            branch["expanded"] |= checked
+            children = branch["children"]
+        branch["choices"].append((key, path[-1], checked))
+    def branch_list(items):
+        return [{**branch, "children": branch_list(branch["children"])} for branch in items.values()]
+
+    grouped = branch_list(branches)
+    if standalone["choices"]:
+        standalone["expanded"] |= not branches
+        grouped.append(standalone)
+    return grouped
+
+
 @register.simple_tag
 def list_controls(query, options, page, page_size, total):
     def option_rows(key):
@@ -121,17 +149,20 @@ def list_controls(query, options, page, page_size, total):
 
     definitions = [
         ("team", "담당 부서", [("unassigned", "미배정"), *option_rows("teams")]),
-        ("assignee", "담당자", [("unassigned", "미지정"), *option_rows("assignees")]),
-        ("status", "처리 상태", [(label, label) for label in PROCESSING_STATUSES]),
-        ("category", "카테고리", option_rows("categories")),
+        ("status", "처리 상태", [(label, list_status_label(label)) for label in PROCESSING_STATUSES]),
         ("sentiment", "감성", [(label, label) for label in ("긍정", "중립", "부정", "매우 부정")]),
     ]
     labels, groups = [], []
     for name, caption, choices in definitions:
         values = query.getlist(name)
         selected = set(normalize_status_filters(values) if name == "status" else values)
-        groups.append((name, caption, [(key, text, key in selected) for key, text in choices]))
         labels.extend(text for key, text in choices if key in selected)
+        if name == "status" and not values:
+            selected = set(DEFAULT_LIST_STATUSES)
+        groups.append((name, caption, [(key, text, key in selected) for key, text in choices]))
+    categories = option_rows("categories")
+    selected_categories = set(query.getlist("category"))
+    labels.extend(name for key, name in categories if key in selected_categories)
     if query.get("start") and query.get("end"):
         labels.append(f"{query['start']} ~ {query['end']}")
     elif query.get("days"):
@@ -141,18 +172,25 @@ def list_controls(query, options, page, page_size, total):
     first = 1 + (page - 1) // 10 * 10
     last = min(first + 9, pages)
     sort = query.get("sort", "default")
-    orders = list(SORT_LABELS)
+    selected_sort = "received-asc" if sort == "default" else sort
     return {
         "groups": groups, "labels": labels,
+        "category_branches": category_tree(categories, selected_categories),
         "page_sizes": (10, 20, 30, 50), "periods": ("1", "3", "7", "30"),
         "pages": pages, "numbers": range(first, last + 1),
         "previous_group": first - 10 if first > 1 else None,
         "next_group": last + 1 if last < pages else None,
         "offset": (page - 1) * page_size,
         "sort_label": SORT_LABELS[sort], "descending": sort.endswith("desc"),
-        "next_sort": orders[(orders.index(sort) + 1) % len(orders)],
+        "sort_options": [(key, label, key == selected_sort) for key, label in SORT_LABELS.items() if key != "default"],
         "today": timezone.now().astimezone(KST).date().isoformat(),
+        "default_statuses": DEFAULT_LIST_STATUSES,
     }
+
+
+@register.filter
+def list_status_label(status):
+    return {"재문의": "진행 중", "해결": "종료"}.get(status, status)
 
 
 @register.filter

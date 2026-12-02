@@ -29,7 +29,8 @@ class WorkspacePageTests(SimpleTestCase):
         self.assertContains(self.client.get("/home/"), "상담사님의 오늘 업무")
 
     @patch("apps.workspace.presentation.views.current_actor", return_value={
-        "name": "관리자", "email": "admin@example.org", "role": "admin", "visible_sidebar": ["followup", "analytics"],
+        "name": "관리자", "email": "admin@example.org", "role": "admin", "visible_sidebar": ["inbox", "analytics"],
+        "restricted_menu_codes": [],
     })
     def test_settings_navigation_follows_analytics_and_links_to_django(self, actor):
         response = self.client.get("/home/")
@@ -38,6 +39,7 @@ class WorkspacePageTests(SimpleTestCase):
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, "07-SettingsPage.html")
         html = response.content.decode()
-        followup_link = f'href="{reverse("followup:page")}"'
-        self.assertLess(html.index(followup_link), html.index('href="/analytics/"'))
+        archive_link = f'class="desk-nav-item" href="{reverse("workspace:inbox")}"'
+        self.assertLess(html.index(archive_link), html.index('href="/analytics/"'))
+        self.assertNotContains(response, f'href="{reverse("followup:page")}"')
         self.assertLess(html.index('href="/analytics/"'), html.index('<details class="desk-settings-menu">'))

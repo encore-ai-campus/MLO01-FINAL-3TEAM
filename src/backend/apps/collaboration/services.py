@@ -71,24 +71,21 @@ def inbox_context(cursor, actor, params, request_id=None):
         selected = next((item for item in items if item_id in (item["id"], item.get("reply_id"))), None)
         if selected is None:
             missing()
-    requested_tab = params.get("tab")
-    tab = selected["tab"] if selected else requested_tab
+    tab = selected["tab"] if selected else params.get("tab")
     if tab == "reply":
         tab = "sent_review"
     if tab not in TABS:
         tab = "transfer"
     is_sent = tab.startswith("sent_")
-    has_unread_filter = tab != "sent_transfer"
     search = params.get("q", "").strip()
     key = search.casefold()
-    scope = "unread" if has_unread_filter and requested_tab != "reply" and params.get("scope") == "unread" else "all"
     counts = dict.fromkeys(TABS, 0)
     attention = dict.fromkeys(TABS, 0)
     rows = []
     for item in items:
         counts[item["tab"]] += 1
         attention[item["tab"]] += item["unread"] or item["needs_action"]
-        if item["tab"] != tab or (scope == "unread" and not item["unread"]):
+        if item["tab"] != tab:
             continue
         if any(key in value.casefold() for value in (item["title"], "#" + item["ticket_number"], item["counterpart"] or "")):
             rows.append(item)
@@ -97,8 +94,7 @@ def inbox_context(cursor, actor, params, request_id=None):
     return {"tabs": [(kind, label, counts[kind], attention[kind]) for kind, label in TABS.items()], "tab": tab,
             "tab_label": TABS[tab], "column": "이관 메시지" if tab.endswith("transfer") else "검토 메모",
             "person_label": "받는 사람" if is_sent else "보낸 사람", "time_label": "보낸 시각" if is_sent else "받은 시각",
-            "has_unread_filter": has_unread_filter,
-            "scope": scope, "query": search, "selected": selected, "rows": rows, "transfer_history": history,
+            "query": search, "selected": selected, "rows": rows, "transfer_history": history,
             "download_files": download_files,
             "sentiment_class": SENTIMENTS.get(selected["sentiment"], "pending") if selected else ""}
 

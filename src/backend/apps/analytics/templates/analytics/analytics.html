@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% load static %}
 {% block title %}VoC 분석 대시보드{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'analytics/analytics.css' %}">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'analytics/analytics.css' %}?v=4">{% endblock %}
 {% block content %}
 <section class="analytics" aria-labelledby="analytics-title">
   {% if agent %}
@@ -31,4 +31,4 @@
   {% endif %}
 </section>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'analytics/analytics.js' %}"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'analytics/analytics.js' %}?v=3"></script>{% endblock %}
