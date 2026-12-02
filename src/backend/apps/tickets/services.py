@@ -245,4 +245,5 @@ def summarize_ticket(token, ticket_id, *, handover=False):
     except (OSError, HTTPException):
         raise DeskError(503, "SUMMARY_UNAVAILABLE", "요약 모델에 연결할 수 없습니다.") from None
     except ValueError:
-        raise DeskError(502, "SUMMARY_INVALID", "모델이 유효한 요약을 만들지 못했습니다.") from None
+        message = "한국어 요약을 생성하지 못했습니다. 다시 시도해 주세요." if handover else "모델이 유효한 요약을 만들지 못했습니다."
+        raise DeskError(502, "SUMMARY_INVALID", message) from None
