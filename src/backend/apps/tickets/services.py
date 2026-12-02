@@ -14,7 +14,7 @@ from apps.skills.handover.scripts.summarize import summarize as summarize_handov
 from config.database import read_snapshot
 from config.http import DeskError
 
-from . import action_repository, original_attachments, recontact, repository, summary
+from . import action_repository, gmail_reply, original_attachments, recontact, repository, summary
 
 
 def add_memo(token, ticket_id, body):
@@ -66,6 +66,9 @@ class TicketDesk:
 
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])
+
+    def gmail_reply_preview(self, ticket_id, pinned_event):
+        return gmail_reply.preview(action_repository.reply_source(self._cursor, ticket_id, pinned_event))
 
     def similar_source(self, ticket_id):
         source = repository.similar_source(self._cursor, self.actor["company_id"], ticket_id)

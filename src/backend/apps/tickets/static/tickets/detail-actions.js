@@ -13,6 +13,8 @@ if (composer) {
     type.value = enabled ? "memo" : "reply";
     responseBody.value = drafts[type.value];
     memoToggle.setAttribute("aria-pressed", String(enabled));
+    const recipient = composer.querySelector('[data-gmail-recipient]');
+    if (recipient) recipient.hidden = enabled;
     send.textContent = enabled ? '메모 저장' : send.hasAttribute('data-retry') ? '다시 보내기' : '전송';
     responseBody.setAttribute("aria-label", enabled ? "내부 메모 내용" : "답변 내용");
     responseBody.placeholder = enabled ? "내부 메모를 입력해 주세요." : "답변을 입력해 주세요.";

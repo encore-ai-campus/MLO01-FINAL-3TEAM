@@ -6,6 +6,7 @@ from apps.collaboration import repository as inbox_repository
 
 from config.database import fetch_rows
 
+from . import gmail_reply
 from .status import PROCESSING_STATUS_SQL, STATUS_SQL
 
 
@@ -79,25 +80,21 @@ def reply_source(cursor, ticket_id, source_event=None):
              route.company_id, route.channel_id) =
             (s.source_company_id, s.source_channel_type, s.source_connection_id, voc.source_intake_room(s.source_channel_id,b.context_json), t.company_id, t.channel_id)
         WHERE t.ticket_id=%s AND s.message_kind='customer_inquiry'
-          AND (route.company_id IS NOT NULL OR root.team_discord_ticket)
+          AND (s.source_channel_type='gmail' OR route.company_id IS NOT NULL OR root.team_discord_ticket)
           AND (%s::uuid IS NULL OR s.event_id=%s)
         ORDER BY coalesce(s.occurred_at,s.received_at) DESC, s.received_at DESC, s.event_id DESC LIMIT 1
     """, (ticket_id, source_event, source_event))
     source = next(iter(fetch_rows(cursor)), None)
     # Validate the selected message after ordering. A bad latest destination must not
     # turn a reply into a send to an older eligible conversation.
+    if source and source["intake_channel_id"] is None and not source["team_discord_ticket"]:
+        return None
     if source and (source["team_discord_ticket"] or source["team_discord_route"]):
         if not (source["team_discord_ticket"] and source["team_discord_route"] and source["matches_form_thread"]):
             return None
     if source and source["source_kind"] == "gmail":
         headers = json.loads(source.pop("headers") or "[]")
-        values = {
-            header["name"].casefold(): header["value"]
-            for header in (headers if isinstance(headers, list) else [])
-            if isinstance(header, dict)
-            and isinstance(header.get("name"), str) and isinstance(header.get("value"), str)
-        }
-        source["rfc_message_id"] = values.get("message-id", "").strip()
+        gmail_reply.apply_headers(source, headers if isinstance(headers, list) else [])
         source["original_subject"] = source["original_subject"] or ""
     return source
 

@@ -54,7 +54,7 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
                source.source_channel_type AS source_channel,
                linked.ticket_id AS linked_ticket_id,linked.ticket_number AS linked_ticket_number,
                coalesce(source.occurred_at,source.received_at) AS source_received_at,
-               {"m.staff_user_id,m.ticket_message_id," if for_page else ""}
+               {"m.staff_user_id,m.ticket_message_id,m.reply_source_event_id," if for_page else ""}
                CASE WHEN m.sender_type='customer' THEN c.name ELSE s.name END AS author_name
         FROM visible_ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id
         JOIN customer c ON c.customer_id=t.customer_id AND c.company_id=t.company_id

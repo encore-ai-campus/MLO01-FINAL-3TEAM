@@ -27,6 +27,7 @@ SENTIMENT = APP + "-sentiment"
 TRAFFIC = "voc-sentiment-traefik"
 GIT_URL = "https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git"
 WEB = "voc-live-ticket-web"
+GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 CHART = "src/infra/helm/voc-classification"
 PROFILE = LIVE / "web.json"
@@ -458,6 +459,19 @@ def configure_discord_replies(profile):
         secrets.append("discord_token")
 
 
+def volume_target(entry):
+    return entry.split(":", 2)[:2][-1] if isinstance(entry, str) else entry.get("target")
+
+
+def configure_gmail_replies(profile):
+    # An empty mount is safe. Enrollment and rotation then need no web restart.
+    source = COLLECTOR / ".local/gmail-replies"
+    source.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mounts = profile["services"]["web"].setdefault("volumes", [])
+    mounts[:] = [v for v in mounts if volume_target(v) != GMAIL_REPLY_MOUNT]
+    mounts.append({"type": "bind", "source": str(source), "target": GMAIL_REPLY_MOUNT, "read_only": True})
+
+
 def configure_training_services(profile, tag, directory):
     services = profile["services"]
     web = services["web"]
@@ -494,9 +508,9 @@ def configure_training_services(profile, tag, directory):
                                                           else {entry["source"], entry.get("target")})]
     if "volumes" in scheduler:
         scheduler["volumes"] = [entry for entry in scheduler["volumes"]
-                                if (entry.split(":", 2)[:2][-1] if isinstance(entry, str)
-                                    else entry.get("target")) != token_mount]
-    for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID", "CANARY_KUBE_TOKEN"):
+                                if volume_target(entry) not in (token_mount, GMAIL_REPLY_MOUNT)]
+    for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID", "TASK3_REPLY_CONNECTIONS",
+                 "CANARY_KUBE_TOKEN"):
         scheduler["environment"].pop(name, None)
     scheduler.update(command=["python", "manage.py", "run_retraining_scheduler"], restart="unless-stopped", init=True)
     for name in ("web", "assign", "retraining-scheduler"):
@@ -763,6 +777,7 @@ def main(previous, sha):
         previous_profile = copy.deepcopy(profile)
         configure_training_services(profile, tag, directory)
         configure_discord_replies(profile)
+        configure_gmail_replies(profile)
         embedding_tag = profile["services"].get("ticket-embeddings", {}).get("image")
         if not embedding_tag or changed("src/workers/embedding"):
             embedding_tag = f"voc-ticket-embeddings:develop-{sha[:12]}"

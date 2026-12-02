@@ -248,6 +248,8 @@ python src/backend/manage.py test tests apps.workspace
 
 일반 Discord 문의와 VOC 라벨 메일을 계속 수집해 PostgreSQL Bronze와 Silver에 적재한다. [실행·검증 가이드](src/collector/README.md)
 
+상담사가 티켓에서 고객의 원래 Gmail 대화에 답장하려면 [Gmail 회신 계정 등록 및 왕복 검증](docs/gmail-ticket-replies.md)을 따른다. 수집용 토큰은 그대로 유지한다.
+
 ## Discord·Gmail 채널 수신 테스트
 
 [실제 메시지 수신과 공통 분류 입력 검증](src/infra/channel_probe/README.md)

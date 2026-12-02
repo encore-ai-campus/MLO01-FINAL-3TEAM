@@ -8,6 +8,23 @@ import release
 
 
 class TrainingServicesTest(TestCase):
+    def test_mailbox_grants_stay_read_only_on_web_across_releases(self):
+        web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing", "TASK3_REPLY_CONNECTIONS": "fixture"},
+               "volumes": ["/else:/config/shared:ro"]}
+        profile = {"services": {"web": web, "assign": {}}}
+        with TemporaryDirectory() as directory, patch.object(release, "COLLECTOR", Path(directory)):
+            for _ in range(2):
+                release.configure_training_services(profile, "test", Path(directory))
+                release.configure_gmail_replies(profile)
+            source = Path(directory) / ".local/gmail-replies"
+            self.assertTrue(source.is_dir())
+            self.assertEqual(web["volumes"], ["/else:/config/shared:ro", {
+                "type": "bind", "source": str(source), "target": release.GMAIL_REPLY_MOUNT, "read_only": True}])
+            scheduler = profile["services"]["retraining-scheduler"]
+            self.assertEqual(scheduler["volumes"], ["/else:/config/shared:ro"])
+            self.assertNotIn("TASK3_REPLY_CONNECTIONS", scheduler["environment"])
+            self.assertNotIn("volumes", profile["services"]["assign"])
+
     def test_embedding_service_uses_live_model_directory_and_database_access(self):
         with TemporaryDirectory() as workdir:
             folder = Path(workdir) / "models"

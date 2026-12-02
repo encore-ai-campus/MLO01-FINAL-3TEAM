@@ -7,6 +7,7 @@ from base64 import b64decode
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -1546,20 +1547,26 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("INSERT INTO category(category_id,domain_id,name) VALUES (%s,%s,'재문의 검증')", (category, domain))
         sender = "customer-" + uuid4().hex
         now = timezone.now()
+        mailbox = "recontact@example.test"
+        root, grant = self.gmail_connection(company, mailbox)
 
         def receive(thread, when, *, kind="gmail", sender_id=sender):
             source = str(uuid4())
             room = "101" if kind == "discord" else None
             metadata = '{}' if room else '{"label_ids":[],"to_addresses":[]}'
+            account = "account" if room else mailbox
+            raw = {} if room else {"payload": {"headers": [
+                {"name": "Message-ID", "value": f"<{source}@example.test>"},
+                {"name": "Reply-To", "value": f"{sender_id}@example.test"}]}}
             self.cur.execute("""
-                INSERT INTO voc.bronze_message VALUES (%s,'tenant-1',%s,'account',%s,'test',clock_timestamp(),'{}','{}')
-            """, (source, kind, source))
+                INSERT INTO voc.bronze_message VALUES (%s,'tenant-1',%s,%s,%s,'test',clock_timestamp(),'{}',%s)
+            """, (source, kind, account, source, json.dumps(raw)))
             self.cur.execute("""
                 INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
                     source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,
                     body_version,occurred_at,received_at,source_metadata_json)
-                VALUES (4,%s,'tenant-1',%s,'account',%s,%s,%s,'customer_inquiry',%s,'고객 재문의',1,%s,clock_timestamp(),%s)
-            """, (source, kind, source, thread, room, sender_id, when, metadata))
+                VALUES (4,%s,'tenant-1',%s,%s,%s,%s,%s,'customer_inquiry',%s,'고객 재문의',1,%s,clock_timestamp(),%s)
+            """, (source, kind, account, source, thread, room, sender_id, when, metadata))
             self.cur.execute("""
                 UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s RETURNING ticket_id
             """, (category, source))
@@ -1664,6 +1671,13 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (other,))
         other_number = self.cur.fetchone()[0]
         expected_notice = f"이 문의는 #{destination_number}에서 답변드리겠습니다."
+        from apps.tickets import gmail_oauth
+        with patch("apps.tickets.delivery.send_reply") as provider:
+            disabled = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
+            self.assertEqual(disabled.status_code, 409)
+            self.assertEqual(disabled.json()["detail"]["code"], "GMAIL_NOTICE_UNAVAILABLE")
+            provider.assert_not_called()
+        gmail_oauth.save(root, {**grant, "allow_link_notices": True})
         with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")):
             failure = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
         self.assertEqual(failure.status_code, 502)
@@ -1711,6 +1725,82 @@ class TicketTests(unittest.TestCase):
         self.assertNotEqual(self.client.get(f"/api/tickets/{unsure}").json()["ticket"]["status"], "해결")
 
 
+    def test_gmail_counselor_round_trip_and_uncertain_delivery(self):
+        from apps.tickets import delivery, gmail_oauth, gmail_reply
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("SELECT company_id,domain_id FROM company WHERE email_domain='qa1.test'")
+        company, domain = self.cur.fetchone()
+        mailbox, customer = "qa-support@example.test", "qa-customer@example.test"
+        root, grant = self.gmail_connection(company, mailbox)
+        self.cur.execute("INSERT INTO category(domain_id,name) VALUES (%s,'회신 검증') RETURNING category_id", (domain,))
+        category = self.cur.fetchone()[0]
+
+        def receive():
+            event = str(uuid4())
+            raw = {"payload": {"headers": [{"name": "Message-ID", "value": f"<{event}@example.test>"},
+                                           {"name": "Reply-To", "value": customer}]}}
+            self.cur.execute("""INSERT INTO voc.bronze_message VALUES
+                (%s,'tenant-1','gmail',%s,%s,'gmail_api',clock_timestamp(),'{"label":"VOC"}',%s)""",
+                (event, mailbox, event, json.dumps(raw)))
+            self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,
+                source_connection_id,source_message_id,source_conversation_id,message_kind,sender_ref,title,body_text,
+                body_version,received_at,source_metadata_json) VALUES (4,%s,'tenant-1','gmail',%s,%s,'qa-thread',
+                'customer_inquiry','form@example.test','문의','테스트 문의',1,clock_timestamp(),'{"label_ids":["VOC"],"to_addresses":[]}')""",
+                (event, mailbox, event))
+            self.cur.execute("UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s RETURNING ticket_id",
+                             (category, event))
+            ident = str(self.cur.fetchone()[0])
+            self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s", (event,))
+            return ident, event
+
+        ticket, event = receive()
+        self.assign_unassigned_ticket(ticket)
+        path = reverse("tickets:detail", args=[ticket])
+        action = reverse("tickets:messages", args=[ticket])
+        payload = {"message_type": "reply", "body": "웹에서 회신합니다.", "request_key": str(uuid4()),
+                   "gmail_source_event": event, "gmail_recipient": customer}
+        gmail_reply.grant_path(root, company, mailbox, "send").unlink()
+        page = self.client.get(path)
+        self.assertContainsHTML(page, gmail_reply.NOT_CONNECTED)
+        self.assertNotIn('name="message_type" value="reply"', page.text)
+        with patch.object(delivery, "request_json") as http:
+            rejected = self.client.post(f"/api/tickets/{ticket}/messages", {**payload, "request_key": str(uuid4())},
+                                        content_type="application/json")
+            self.assertEqual(rejected.json()["message"]["delivery_status"], "failed")
+            self.assertEqual(self.client.post(action, {"message_type": "memo", "body": "내부 확인", "request_key": str(uuid4())}).status_code, 302)
+            http.assert_not_called()
+        gmail_oauth.save(root, grant)
+        page = self.client.get(path)
+        self.assertContainsHTML(page, f'받는 사람 <strong>{customer}</strong>')
+        self.assertContainsHTML(page, f'name="gmail_source_event" value="{event}"')
+        with patch.object(delivery, "request_json", side_effect=[{"access_token": "qa"},
+                          {"id": "google-reply-1", "threadId": "qa-thread"}]) as http:
+            for changed in ({"gmail_source_event": str(uuid4())}, {"gmail_recipient": "other@example.test"}):
+                self.assertEqual(self.client.post(action, {**payload, **changed}).status_code, 409)
+            http.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(self.client.post(action, payload).status_code, 302)
+            self.assertEqual(http.call_count, 2)  # One token exchange and one Gmail send.
+        self.cur.execute("SELECT delivery_status,provider_message_id,sent_at IS NOT NULL FROM ticket_message WHERE request_key=%s",
+                         (payload["request_key"],))
+        self.assertEqual(self.cur.fetchall(), [("sent", "google-reply-1", True)])
+
+        followup, next_event = receive()
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, followup))
+        self.assertTrue(self.cur.fetchone()[0])
+        self.cur.execute("SELECT ticket_id::text FROM ticket_message WHERE source_event_id=%s", (next_event,))
+        self.assertEqual(self.cur.fetchone()[0], ticket)
+        self.assertContainsHTML(self.client.get(path), f'name="gmail_source_event" value="{next_event}"')
+        with patch.object(delivery, "request_json", side_effect=[{"access_token": "qa"}, delivery.DeliveryError("unknown")]) as http:
+            self.assertEqual(self.client.post(action, {**payload, "request_key": str(uuid4())}).status_code, 409)
+            new_reply = {**payload, "request_key": str(uuid4()), "gmail_source_event": next_event}
+            self.assertEqual(self.client.post(action, new_reply).status_code, 302)
+            self.assertEqual(self.client.post(action, {**new_reply, "request_key": str(uuid4())}).status_code, 409)
+            self.assertEqual(http.call_count, 2)
+        self.assertContainsHTML(self.client.get(path), "전송 결과 확인 필요")
+
     def test_gmail_failure_preserves_status_and_uses_original_headers(self):
         from apps.tickets.delivery import DeliveryError
 
@@ -1721,6 +1811,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (ticket,))
         source = self.cur.fetchone()[0]
         raw = {"payload": {"headers": [{"name": "Message-ID", "value": " <original@example.com> "},
+                                      {"name": "Reply-To", "value": "customer@example.test"},
                                       {"name": "Subject", "value": "원래\r\n 제목"}]}}
         self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s", (json.dumps(raw), source))
         self.cur.execute("UPDATE voc.silver_message SET title='원래 제목' WHERE event_id=%s", (source,))
@@ -1926,7 +2017,8 @@ class TicketTests(unittest.TestCase):
 
         self.assertIn(ticket, [item["ticket_uuid"] for item in receiver.get("/api/tickets?scope=mine").json()["items"]])
         self.assertNotIn(ticket, [item["ticket_uuid"] for item in self.client.get("/api/tickets?scope=mine").json()["items"]])
-        self.assertContainsHTML(receiver.get(detail_url), "고객에게 답변")
+        self.assertContainsHTML(receiver.get(detail_url), "Gmail 발송 계정 미연결")
+        self.assertNotIn('name="message_type" value="reply"', receiver.get(detail_url).text)
         self.assertContainsHTML(receiver.get(detail_url), "분석·배정 수정")
         self.assertEqual(receiver.get(category_url).status_code, 200)
         self.assertEqual(self.client.post(category_url, {"category_id": str(uuid4())}).status_code, 403)
@@ -2312,6 +2404,22 @@ class TicketTests(unittest.TestCase):
         inference.assert_called_once()
         self.cur.execute("SELECT assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
         self.assertIsNone(self.cur.fetchone()[0])
+
+    def gmail_connection(self, company, mailbox):
+        from apps.tickets import gmail_oauth, gmail_reply
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(gmail_reply, "SECRET_DIR", root))
+        grant = dict(company_id=str(company), mailbox=mailbox, purpose="send", scopes=[gmail_reply.SCOPES["send"]],
+                     client_id="fixture", client_secret="fixture", refresh_token="send-fixture")
+        gmail_oauth.save(root, grant)
+        self.cur.execute("""
+            INSERT INTO voc.ticket_source_connection(source_company_id,source_channel_type,source_connection_id,
+                source_channel_id,company_id,channel_id)
+            SELECT 'tenant-1','gmail',%s,'',company_id,channel_id FROM channel WHERE company_id=%s AND type='gmail'
+        """, (mailbox, company))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.ticket_source_connection WHERE company_id=%s AND source_connection_id=%s",
+                        (company, mailbox))
+        return root, grant
 
     def grant_conduct(self):
         self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.handle' "
