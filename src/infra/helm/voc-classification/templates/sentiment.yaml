@@ -6,9 +6,6 @@
 {{- if and (eq $options.model "canary") (not $options.trafficEnabled) }}
 {{- fail "Turn on sentimentRollout.trafficEnabled before deploying the candidate" }}
 {{- end }}
-{{- if or .Values.models.stable.customerFeatures .Values.models.canary.customerFeatures }}
-{{- fail "The sentiment Rollout supports the KLUE request contract without customer features" }}
-{{- end }}
 {{- $name := include "voc.sentimentName" . }}
 {{- $model := index .Values.models $options.model }}
 {{- range $lane := list "stable" "canary" }}
@@ -70,8 +67,12 @@ apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata:
   name: {{ $name }}
+  annotations:
+    voc.model/promotion-policy: {{ $options.policy | toJson | quote }}
 spec:
   replicas: 1
+  progressDeadlineSeconds: 600
+  progressDeadlineAbort: true
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -81,7 +82,19 @@ spec:
       labels:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: sentiment-rollout
-        voc.model/version: {{ $model.version | quote }}
+        voc.model/version: {{ include "voc.modelVersion" $model | quote }}
+      {{- if or $model.modelUri $model.customerFeatures $model.deploymentRequest }}
+      annotations:
+        {{- if $model.modelUri }}
+        voc.model/uri: {{ $model.modelUri | quote }}
+        {{- end }}
+        {{- if $model.customerFeatures }}
+        voc.model/customer-features: "true"
+        {{- end }}
+        {{- with $model.deploymentRequest }}
+        voc.model/deployment-request: {{ . | quote }}
+        {{- end }}
+      {{- end }}
     spec:
       {{- include "voc.modelPodSpec" (dict "root" . "model" $model "rollout" true) | nindent 6 }}
   strategy:
@@ -94,9 +107,14 @@ spec:
         traefik:
           weightedTraefikServiceName: api-weighted
       steps:
-        {{- range $weight := list 10 50 }}
-        - setWeight: {{ $weight }}
-        - pause: {duration: 5m30s}
+        {{- $previousWeight := 0 }}
+        {{- range $step := $options.policy.steps }}
+        {{- if le (int $step.weight) $previousWeight }}
+        {{- fail "Canary step weights must increase" }}
+        {{- end }}
+        {{- $previousWeight = int $step.weight }}
+        - setWeight: {{ $step.weight }}
+        - pause: {duration: {{ printf "%ds" (int $step.waitSeconds) | quote }}}
         - analysis:
             templates: [{templateName: {{ $name }}}]
             args:

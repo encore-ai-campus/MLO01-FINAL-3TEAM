@@ -68,7 +68,10 @@ class Config:
             namespace = os.environ["POD_NAMESPACE"]
             if not DNS_LABEL.fullmatch(name) or not DNS_LABEL.fullmatch(namespace):
                 raise ValueError("Invalid sentiment Rollout name or namespace")
-            rollout = SentimentRollout(namespace, name, os.getenv("VOC_SENTIMENT_TRAEFIK_URL", "").rstrip("/"))
+            rollout = SentimentRollout(
+                namespace, name, os.getenv("VOC_SENTIMENT_TRAEFIK_URL", "").rstrip("/"),
+                features_configured=bool(os.getenv("FEAST_REGISTRY_URL") and os.getenv("FEAST_REDIS_CONNECTION")),
+            )
         return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, Release.load("STABLE"), Release.load("CANARY"),
                    category_percent, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout)
 
@@ -336,19 +339,24 @@ def claim(cn, config):
         if not project(cn, job, ticket, None, "running"):
             terminate(cn, job, "skipped")
             return True, None
+        move_to_stable = (
+            job["route"] == "stable" and config.rollout is not None and bool(config.rollout.url)
+            and job["model_version"] != config.stable.version
+        )
         if job["route"] == "canary":
             guard = cn.execute("""SELECT tripped_at FROM voc.classification_rollout
                 WHERE company_id=%s AND scope_key=%s AND candidate_version=%s FOR SHARE""",
                 (config.company,scope,job["model_version"])).fetchone()
-            if guard and guard["tripped_at"]:
-                # Old workers running during migration may have started attempts without a target snapshot.
-                cn.execute("""UPDATE voc.classification_attempt SET assigned_route=%(route)s,assigned_version=%(model_version)s
-                    WHERE request_id=%(request_id)s AND assigned_route IS NULL""",job)
-                job.update(route="stable", model_version=config.stable.version, model_url=config.stable.url,
-                           uses_customer_features=config.stable.uses_customer_features)
-                cn.execute("""UPDATE voc.classification_job SET route=%(route)s,model_version=%(model_version)s,
-                    model_url=%(model_url)s,uses_customer_features=%(uses_customer_features)s
-                    WHERE request_id=%(request_id)s""", job)
+            move_to_stable = bool(guard and guard["tripped_at"])
+        if move_to_stable:
+            # Existing attempts keep the release they used before Stable moved.
+            cn.execute("""UPDATE voc.classification_attempt SET assigned_route=%(route)s,assigned_version=%(model_version)s
+                WHERE request_id=%(request_id)s AND assigned_route IS NULL""",job)
+            job.update(route="stable", model_version=config.stable.version, model_url=config.stable.url,
+                       uses_customer_features=config.stable.uses_customer_features, feature_snapshot_id=None)
+            cn.execute("""UPDATE voc.classification_job SET route=%(route)s,model_version=%(model_version)s,
+                model_url=%(model_url)s,uses_customer_features=%(uses_customer_features)s,feature_snapshot_id=NULL
+                WHERE request_id=%(request_id)s""", job)
         if job["route"] == "traefik" and job["attempt_count"]:
             previous = cn.execute("""
                 SELECT served_version FROM voc.classification_attempt
@@ -369,7 +377,9 @@ def claim(cn, config):
               AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
         """, job).fetchone()
         job.update(domain_id=str(ticket["domain_id"]), model_text=feature["model_text"])
-        if job["uses_customer_features"]:
+        if job["uses_customer_features"] or (
+            job["route"] == "traefik" and config.rollout.features_configured
+        ):
             job["snapshot"] = cn.execute("""
                 SELECT feature_snapshot_id,title,body,unresolved_count,avg_first_reply_7d_ms / 1000 AS avg_first_reply_7d_seconds,available_at
                 FROM voc.feature_snapshot
@@ -377,7 +387,7 @@ def claim(cn, config):
                   AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
                   AND available_at<=clock_timestamp()
             """, job).fetchone()
-            if job["snapshot"]:
+            if job["snapshot"] and job["route"] != "traefik":
                 cn.execute("""
                     UPDATE voc.classification_job SET feature_snapshot_id=%s WHERE request_id=%s
                 """, (job["snapshot"]["feature_snapshot_id"],job["request_id"]))
@@ -418,29 +428,53 @@ def record_identity(job, rollout, headers):
             logging.warning("Unable to verify model identity request_id=%s", job["request_id"])
 
 
+def customer_input(snapshot):
+    from online_features import read_online
+
+    if not snapshot:
+        raise PredictionError("missing_feature_snapshot")
+    try:
+        online = read_online(snapshot)
+    except Exception:
+        raise PredictionError("feature_store_error") from None
+    return {"model_text": online.pop("body"), "title": online.pop("title"), "customer_features": online}
+
+
 def predict(job, rollout=None):
     request_id = str(job["request_id"])
     body = {"request_id": request_id, "analysis_kind": job["analysis_kind"],
             "model_text": job["model_text"], "domain_id": job["domain_id"]}
-    if job.get("uses_customer_features"):
-        from online_features import read_online
-
-        if not job["snapshot"]:
-            raise PredictionError("missing_feature_snapshot")
-        try:
-            online = read_online(job["snapshot"])
-        except Exception:
-            raise PredictionError("feature_store_error") from None
-        body.update(model_text=online.pop("body"),title=online.pop("title"),customer_features=online)
-    url = job["model_url"]
+    requires_features = job.get("uses_customer_features", False)
     target = None
-    if rollout and job["attempt_count"] > 1:
+    stable = None
+    if rollout:
         try:
-            target = rollout.retry(job.get("retry_version"))
+            if job["attempt_count"] > 1:
+                target = rollout.retry(job.get("retry_version"))
+                if target is None:
+                    raise PredictionError("rollout_unavailable")
+                requires_features = target.uses_customer_features
+            elif rollout.features_configured:
+                stable, requires_features = rollout.first_request_features()
         except (OSError, HTTPException, ValueError, KeyError) as exc:
             raise PredictionError("rollout_unavailable") from exc
-        if target is None:
-            raise PredictionError("rollout_unavailable")
+    if requires_features:
+        try:
+            body.update(customer_input(job.get("snapshot")))
+            job["used_feature_snapshot_id"] = job["snapshot"]["feature_snapshot_id"]
+        except PredictionError:
+            if not rollout:
+                raise
+            if stable is None and target is not None and target.route != "stable":
+                try:
+                    stable = rollout.retry(None)
+                except (OSError, HTTPException, ValueError, KeyError) as exc:
+                    raise PredictionError("rollout_unavailable") from exc
+            if stable is None or stable.uses_customer_features:
+                raise
+            target = stable
+    url = job["model_url"]
+    if target is not None:
         url = target.url
         job.update(assigned_route=target.route, assigned_version=target.version)
     request = Request(url + "/v1/predict", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -520,6 +554,9 @@ def finish(cn, job, label=None, error=None, *, config=None):
         if managed and job.get("served_route"):
             cn.execute("UPDATE voc.classification_job SET model_version=%s WHERE request_id=%s",
                        (served_version, job["request_id"]))
+        if managed and error is None and job.get("used_feature_snapshot_id"):
+            cn.execute("UPDATE voc.classification_job SET feature_snapshot_id=%s WHERE request_id=%s",
+                       (job["used_feature_snapshot_id"], job["request_id"]))
         if config and ticket:
             observe_canary(cn, job, scope_key(job["analysis_kind"], ticket["domain_id"]), error is not None, config)
         if ticket is None and pause_withdrawn(cn, job):

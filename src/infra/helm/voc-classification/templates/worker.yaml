@@ -1,5 +1,9 @@
 {{- if .Values.worker.enabled }}
 {{- $rollout := .Values.sentimentRollout }}
+{{- $stable := include "voc.modelVersion" .Values.models.stable }}
+{{- $canary := ternary .Values.models.canary.version (include "voc.modelVersion" .Values.models.canary) $rollout.trafficEnabled }}
+{{- $directCanaryFeatures := and (not $rollout.trafficEnabled) .Values.models.canary.customerFeatures }}
+{{- $rolloutFeatures := and $rollout.trafficEnabled (index .Values.models $rollout.model).customerFeatures }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,18 +64,20 @@ spec:
             - name: DEMO_COMPANY_UUID
               value: {{ required "worker.companyUUID is required when worker.enabled=true" .Values.worker.companyUUID | quote }}
             - name: STABLE_URL
-              value: http://{{ include "voc.modelName" (dict "root" . "version" .Values.models.stable.version) }}:8080
+              value: http://{{ include "voc.modelName" (dict "root" . "version" $stable) }}:8080
             - name: CANARY_URL
-              value: http://{{ include "voc.modelName" (dict "root" . "version" .Values.models.canary.version) }}:8080
+              value: http://{{ include "voc.modelName" (dict "root" . "version" $canary) }}:8080
             - name: STABLE_MODEL_VERSION
-              value: {{ .Values.models.stable.version | quote }}
+              value: {{ $stable | quote }}
             - name: CANARY_MODEL_VERSION
-              value: {{ .Values.models.canary.version | quote }}
-            {{- if or .Values.models.stable.customerFeatures .Values.models.canary.customerFeatures }}
+              value: {{ $canary | quote }}
+            {{- if or .Values.models.stable.customerFeatures $directCanaryFeatures }}
             - name: STABLE_CUSTOMER_FEATURES
               value: {{ ternary "1" "0" (.Values.models.stable.customerFeatures | default false) | quote }}
             - name: CANARY_CUSTOMER_FEATURES
-              value: {{ ternary "1" "0" (.Values.models.canary.customerFeatures | default false) | quote }}
+              value: {{ ternary "1" "0" ($directCanaryFeatures | default false) | quote }}
+            {{- end }}
+            {{- if or .Values.worker.feastSecret .Values.models.stable.customerFeatures $directCanaryFeatures $rolloutFeatures }}
             - name: FEAST_REGISTRY_URL
               valueFrom:
                 secretKeyRef: {name: {{ required "worker.feastSecret is required for customer features" .Values.worker.feastSecret | quote }}, key: FEAST_REGISTRY_URL}

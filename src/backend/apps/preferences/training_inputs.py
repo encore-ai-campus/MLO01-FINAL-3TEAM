@@ -5,7 +5,8 @@ import math
 import os
 import tempfile
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import Request, urlopen
 
 import boto3
 import yaml
@@ -125,14 +126,39 @@ def evaluation_sets(company, version=None):
             if evaluation_available(uri, digest, count)]
 
 
+def mlflow_artifact(suffix):
+    endpoint = settings.MLFLOW_TRACKING_URI.rstrip("/") + "/api/2.0/mlflow-artifacts/artifacts"
+    token = settings.MLFLOW_TRACKING_TOKEN
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    return urlopen(Request(endpoint + suffix, headers=headers), timeout=8)
+
+
 def model_files_available(uri, role):
     try:
-        bucket, prefix = location(uri)
-        s3 = storage()
-        prefix = prefix.rstrip("/") + "/"
-        response = s3.get_object(Bucket=bucket, Key=prefix + "MLmodel")
-        with response["Body"] as manifest:
-            flavors = yaml.safe_load(manifest.read(262144))["flavors"]
+        source = urlsplit(uri)
+        if source.scheme == "mlflow-artifacts":
+            tracking = urlsplit(settings.MLFLOW_TRACKING_URI)
+            prefix = source.path.strip("/")
+            if (tracking.scheme not in {"http", "https"} or not tracking.netloc
+                    or source.netloc not in {"", tracking.netloc} or source.query or source.fragment
+                    or not prefix or ".." in PurePosixPath(prefix).parts):
+                return False
+            s3 = None
+        else:
+            bucket, prefix = location(uri)
+            prefix = prefix.rstrip("/")
+            s3 = storage()
+
+        def read_file(name, size):
+            key = f"{prefix}/{name}"
+            if s3 is None:
+                body = mlflow_artifact("/" + quote(key, safe="/"))
+            else:
+                body = s3.get_object(Bucket=bucket, Key=key)["Body"]
+            with body:
+                return body.read(size)
+
+        flavors = yaml.safe_load(read_file("MLmodel", 262144))["flavors"]
         if role == "multitask":
             folder = flavors["python_function"]["artifacts"]["checkpoint"]["path"]
             files = ["model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json", "input_features.json"]
@@ -143,18 +169,24 @@ def model_files_available(uri, role):
         path = PurePosixPath(folder)
         if path.is_absolute() or ".." in path.parts:
             return False
-        root = prefix + (str(path) + "/" if folder else "")
-        for name in files:
-            if s3.head_object(Bucket=bucket, Key=root + name)["ContentLength"] <= 0:
+        required = [path / name for name in files]
+        if s3 is not None:
+            if any(s3.head_object(Bucket=bucket, Key=f"{prefix}/{name}")["ContentLength"] <= 0 for name in required):
                 return False
+        else:
+            for directory in sorted({name.parent for name in required}):
+                listing = prefix if directory == PurePosixPath(".") else f"{prefix}/{directory}"
+                with mlflow_artifact("?" + urlencode({"path": listing})) as response:
+                    sizes = {item["path"]: int(item.get("file_size") or 0)
+                             for item in json.load(response).get("files", []) if not item["is_dir"]}
+                if any(sizes.get(name.name, 0) <= 0 for name in required if name.parent == directory):
+                    return False
         if role == "multitask":
-            with s3.get_object(Bucket=bucket, Key=root + "input_features.json")["Body"] as f:
-                features = json.loads(f.read(65536))
+            features = json.loads(read_file(path / "input_features.json", 65536))
             if features != {"features": ["title","body","unresolved_count","avg_first_reply_7d_seconds"],
                             "preprocess_version": "title-body-log1p-v1"}:
                 return False
-            with s3.get_object(Bucket=bucket, Key=root + "config.json")["Body"] as f:
-                config = json.loads(f.read(262144))
+            config = json.loads(read_file(path / "config.json", 262144))
             if (config.get("architectures") != ["VocMultitaskBert"] or not config.get("voc_uses_customer_features")
                     or set(config["voc_task_labels"]["sentiment"]) != {"positive","negative","neutral"}):
                 return False

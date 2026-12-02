@@ -20,6 +20,7 @@ class Target:
     version: str
     replica_set: str
     url: str
+    uses_customer_features: bool = False
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class SentimentRollout:
     namespace: str
     name: str
     url: str
+    features_configured: bool = False
 
     @cached_property
     def api(self):
@@ -79,8 +81,19 @@ class SentimentRollout:
         replica = self.replica_set(state, replica_hash)
         if (service["spec"]["selector"].get(HASH_LABEL) == replica_hash and replica
                 and replica.get("status", {}).get("readyReplicas", 0) and self.version(replica)):
-            return Target(route, self.version(replica), replica_hash, f"http://{name}:8080")
+            annotations = replica["spec"]["template"]["metadata"].get("annotations", {})
+            return Target(route, self.version(replica), replica_hash, f"http://{name}:8080",
+                          annotations.get("voc.model/customer-features") == "true")
         return None
+
+    def first_request_features(self):
+        state = self.state()
+        status = state["status"]
+        stable = self.target(state, "stable", status.get("stableRS"))
+        annotations = state["spec"]["template"]["metadata"].get("annotations", {})
+        candidate_requires_features = (not status.get("abort")
+                                       and annotations.get("voc.model/customer-features") == "true")
+        return stable, candidate_requires_features or (stable is not None and stable.uses_customer_features)
 
     def retry(self, previous_version):
         state = self.state()

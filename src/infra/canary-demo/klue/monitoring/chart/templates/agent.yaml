@@ -20,12 +20,20 @@ data:
           - targets: ["voc-sentiment-traefik.voc-traffic.svc:9100"]
             labels: {namespace: {{ .Release.Namespace | quote }}}
       - job_name: voc-sentiment-model
-        # shortcut: each role has one replica, use per-pod discovery before scaling.
-        static_configs:
-        {{- range $lane := list "stable" "canary" }}
-          - targets: ["{{ $.Values.modelRelease | trunc 40 | trimSuffix "-" }}-sentiment-{{ $lane }}:8080"]
-            labels: {namespace: {{ $.Release.Namespace | quote }}, lane: {{ $lane | quote }}}
-        {{- end }}
+        # Scrape current Pods so a reused connection cannot keep reading the previous model.
+        kubernetes_sd_configs:
+          - role: endpointslice
+            namespaces:
+              names: [{{ .Release.Namespace | quote }}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpointslice_port_name, __meta_kubernetes_endpointslice_endpoint_conditions_ready]
+            regex: {{ printf "%s-sentiment-(stable|canary);http;true" (.Values.modelRelease | trunc 40 | trimSuffix "-" | regexQuoteMeta) | quote }}
+            action: keep
+          - source_labels: [__meta_kubernetes_service_name]
+            regex: '.*-sentiment-(stable|canary)'
+            target_label: lane
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
       {{- end }}
     remote_write:
       - url: {{ required "Set the private Prometheus remote write URL" .Values.remoteWriteUrl | quote }}
@@ -33,6 +41,33 @@ data:
           - source_labels: [__name__]
             regex: 'up|voc_model_.*|traefik_service_requests_total|traefik_service_request_duration_seconds_.*'
             action: keep
+{{- if .Values.sentimentRollout }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}
+rules:
+  - apiGroups: [""]
+    resources: [services, pods]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ .Release.Name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ .Release.Name }}, namespace: {{ .Release.Namespace | quote }}}
+{{- end }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -58,7 +93,10 @@ spec:
       annotations:
         config-hash: {{ .Values | toJson | sha256sum }}
     spec:
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ .Values.sentimentRollout }}
+      {{- if .Values.sentimentRollout }}
+      serviceAccountName: {{ .Release.Name }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

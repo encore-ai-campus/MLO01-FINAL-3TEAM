@@ -46,3 +46,10 @@ MODEL_DOMAIN_MAP의 최상위 키는 팀 DB의 도메인 UUID입니다. 각 값�
 - 실제 Stable·Canary 체크포인트를 제공받으면 같은 문의와 기대 라벨로 버전 및 응답을 먼저 확인합니다. M5에서 메모리·로딩 시간과 배치 1 워밍업 후 추론 p95를 측정합니다. 모델 추론 목표 3초와 워커 HTTP 타임아웃 10초를 따로 확인합니다.
 - HTTP 계약 테스트는 이 디렉터리에서 httpx==0.28.1과 requirements.txt를 설치한 뒤 python -m unittest -v test_server를 실행합니다. 테스트는 모델 로더를 대체해 HTTP 동작과 준비 상태를 검증합니다.
 
+## MLflow Registry 모델
+
+Helm의 `models.stable.modelUri` 또는 `models.canary.modelUri`에 `models:/등록이름/숫자버전`을 지정한다. URI가 없는 슬롯은 설정한 추론 이미지를 그대로 사용한다.
+
+`modelInit.image`는 `src/ml/serving/model-init`에서, `modelInit.servingImage`는 `src/ml/serving`에서 빌드한다. `modelInit.secretName`에는 해당 네임스페이스의 MLflow 읽기 Secret을 지정한다. Secret은 Registry 주소 `MLFLOW_TRACKING_URI`와 모델 스토리지 접속에 필요한 읽기 자격 증명을 제공한다. MinIO의 경우 `MLFLOW_S3_ENDPOINT_URL`도 제공한다.
+
+Pod가 시작할 때 `fetch-model`은 고정 버전의 체크포인트와 도메인 설정을 검증한다. 추론 서버는 공유 볼륨을 `/opt/model`에 읽기 전용으로 마운트하고, 모델 준비 후 `/readyz`에 응답한다. 감성 Rollout에서 새 모델 준비가 완료되기 전에는 기존 Stable이 요청을 처리한다.

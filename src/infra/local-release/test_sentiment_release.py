@@ -1,6 +1,9 @@
 import json
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import release
 
@@ -8,6 +11,78 @@ import release
 class SentimentReleaseTests(unittest.TestCase):
     crds = ["rollouts.argoproj.io", "analysisruns.argoproj.io", "analysistemplates.argoproj.io",
             "ingressroutes.traefik.io", "traefikservices.traefik.io", "middlewares.traefik.io"]
+
+    def test_can_s09_scheduled_release_preserves_model_and_policy_overrides(self):
+        policy = {"httpP95Ratio": 1.25, "modelP95Ratio": 2.75, "requestId": "b" * 32}
+        model = {"modelUri": "models:/voc-trained/2", "customerFeatures": True, "deploymentRequest": "a" * 32}
+        before = {"models": {"stable": {"version": "s", "customerFeatures": True},
+                             "canary": {"version": "c", "customerFeatures": True}},
+                  "sentimentRollout": {"model": "canary"}}
+        after = {"models": {"stable": {"version": "s", "customerFeatures": False},
+                            "canary": {"version": "c", "customerFeatures": False}},
+                 "sentimentRollout": {"model": "stable", "policy": {"httpP95Ratio": 3}}}
+        source = {"repoURL": release.GIT_URL, "helm": {"valuesObject": {
+            "models": {"canary": model, "stable": model},
+            "modelInit": {"servingImage": {"tag": "old"}, "image": {"tag": "old"}},
+            "sentimentRollout": {"model": "canary", "policy": policy},
+        }}}
+        with (patch.object(release, "kube", return_value={"spec": {"source": source}}),
+              patch.object(release.Path, "read_text", return_value=json.dumps(after)),
+              patch.object(release, "read", return_value=json.dumps(before)),
+              patch.object(release, "app_source") as update,
+              patch.object(release, "wait_app"), ExitStack() as undo):
+            release.release_models("prior", "next", lambda *_: False, undo)
+            undo.pop_all()
+        updated = update.call_args.args[0]["helm"]["valuesObject"]
+        self.assertEqual(updated["models"]["canary"], model)
+        self.assertEqual(updated["models"]["stable"], model)
+        self.assertEqual(updated["sentimentRollout"]["model"], "canary")
+        self.assertEqual(updated["sentimentRollout"]["policy"], policy)
+        self.assertEqual(update.call_args.kwargs["expected"], source)
+
+    def test_can_s09_application_patch_is_fenced_by_its_resource_version(self):
+        source = {"repoURL": "https://example.test/current"}
+        updated = {"repoURL": "https://example.test/next"}
+        live = {"metadata": {"resourceVersion": "84"}, "spec": {"source": source}}
+        with (patch.object(release, "kube", return_value=live),
+              patch.object(release, "read", return_value=json.dumps({"spec": {"source": updated}})) as call_api):
+            with self.assertRaisesRegex(RuntimeError, "source changed"):
+                release.app_source(updated, expected={"repoURL": "https://example.test/stale"})
+            call_api.assert_not_called()
+            self.assertEqual(release.app_source(updated, expected=source), updated)
+        args = call_api.call_args.args
+        patch_ops = json.loads(args[args.index("-p") + 1])
+        self.assertEqual(patch_ops[0], {"op": "test", "path": "/metadata/resourceVersion", "value": "84"})
+
+    def test_can_s09_successful_release_records_settings_without_running_rollback(self):
+        application = {"source": {"helm": {"valuesObject": {
+            "models": {"canary": {"modelUri": "models:/voc-trained/2"}},
+            "sentimentRollout": {"policy": {"minSamples": 35}},
+        }}}, "ignoreDifferences": [], "syncPolicy": {}}
+        rollback = Mock()
+
+        def release_models(previous, sha, changed, undo):
+            undo.callback(rollback)
+
+        with TemporaryDirectory() as directory:
+            live = Path(directory)
+            (live / "klue").mkdir()
+            profile = live / "web.json"
+            profile.write_text('{"services":{"web":{"environment":{}},"retraining-scheduler":{}}}')
+            (live / "klue/web-current.json").write_text("{}")
+            saved = live / "klue/application.json"
+            saved.write_text('{"spec":{}}')
+            with (patch.multiple(release, LIVE=live, PROFILE=profile, STATE=live),
+                  patch.object(release, "read", side_effect=["next", "", "next"]),
+                  patch.object(release, "kube", side_effect=[{"items": []}, {"spec": application}]),
+                  patch.object(release, "release_models", side_effect=release_models),
+                  patch.object(release, "release_training"), patch.object(release, "pipeline"),
+                  patch.object(release, "build"), patch.object(release, "compose"), patch.object(release, "verify"),
+                  patch.object(release, "configure_training_services"), patch.object(release, "configure_discord_replies"),
+                  patch.object(release.lan, "configure_web"), patch.object(release, "run")):
+                release.main("prior", "next")
+            self.assertEqual(json.loads(saved.read_text())["spec"], application)
+        rollback.assert_not_called()
 
     def test_controller_install_waits_for_every_crd_to_be_established(self):
         items = [{"metadata": {"name": name}, "status": {"conditions": [

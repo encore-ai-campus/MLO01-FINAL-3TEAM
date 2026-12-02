@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: voc-canary-settings
+  namespace: argocd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: voc-canary-settings
+  namespace: argocd
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames: [voc-live-classification]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: voc-canary-settings
+  namespace: argocd
+subjects:
+  - kind: ServiceAccount
+    name: voc-canary-settings
+    namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: voc-canary-settings
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: voc-canary-settings
+  namespace: voc-live-ml
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [rollouts, analysistemplates]
+    resourceNames: [voc-live-classification-sentiment]
+    verbs: [get]
+  - apiGroups: [traefik.io]
+    resources: [traefikservices]
+    resourceNames: [api-weighted]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [voc-live-classification-sentiment-stable]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: voc-canary-settings
+  namespace: voc-live-ml
+subjects:
+  - kind: ServiceAccount
+    name: voc-canary-settings
+    namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: voc-canary-settings
