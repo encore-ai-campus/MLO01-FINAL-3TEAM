@@ -75,7 +75,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
-          pip install -r src/backend/requirements.txt
+          pip install -r src/backend/requirements.txt -r src/infra/channel_probe/requirements.txt
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/collector/test_rename_schema.sql
           while IFS= read -r file; do
             psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "src/$file" >/dev/null
@@ -85,7 +85,7 @@ jobs:
       - name: Collector, observability and release controller
         run: |
           ruby .github/discord-notifications/test_notify.rb
-          pip install -r src/collector/requirements.txt -r src/infra/channel_probe/requirements.txt
+          pip install -r src/collector/requirements.txt
           PYTHONPATH=src python -m unittest collector.test_collection infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           (cd src/monitoring && python -m unittest discover)
