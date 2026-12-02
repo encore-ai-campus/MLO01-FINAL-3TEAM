@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS public.team (
     company_id uuid NOT NULL REFERENCES public.company, name text NOT NULL,
     UNIQUE (company_id, team_id)
 );
+ALTER TABLE public.team ADD COLUMN IF NOT EXISTS restricted_menu_codes jsonb NOT NULL DEFAULT '[]'::jsonb;
 CREATE TABLE IF NOT EXISTS public.staff_user (
     staff_user_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     company_id uuid NOT NULL REFERENCES public.company,

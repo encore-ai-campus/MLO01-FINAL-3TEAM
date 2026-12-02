@@ -6,6 +6,33 @@ from apps.tickets.status import RESOLVED_AT_SQL
 from config.database import fetch_rows
 
 
+COMPLETION_CODES = "('answer_completed', 'ticket_manually_completed', 'ticket_reply_completed')"
+COMPLETION_TRANSITION = """
+    e.to_status::text IN ('답변완료', 'answered')
+    AND COALESCE(e.from_status::text, '') NOT IN ('답변완료', 'answered')
+"""
+
+
+def staff_completed_days(cursor, company, staff, start, end):
+    cursor.execute(f"""
+        WITH first_completion AS (
+            SELECT DISTINCT ON (e.ticket_id) e.actor_id, e.created_at
+            FROM ticket_event AS e
+            JOIN event_type AS kind USING (event_type_id)
+            JOIN visible_ticket AS ticket USING (ticket_id)
+            JOIN staff_user AS actor ON actor.staff_user_id = e.actor_id AND actor.company_id = ticket.company_id
+            WHERE ticket.company_id = %s AND kind.code IN {COMPLETION_CODES}
+              AND ({COMPLETION_TRANSITION}) AND e.created_at < %s
+            ORDER BY e.ticket_id, e.created_at, e.ticket_event_id
+        )
+        SELECT (created_at AT TIME ZONE 'Asia/Seoul')::date AS day, count(*)
+        FROM first_completion
+        WHERE actor_id = %s AND created_at >= %s
+        GROUP BY day
+    """, (company, end, staff, start))
+    return cursor.fetchall()
+
+
 def teams(cursor, company):
     cursor.execute("""
         SELECT team_id::text AS id, name FROM team
@@ -122,7 +149,7 @@ def active_assignments(cursor, filters):
 
 
 def event_history(cursor, filters):
-    cursor.execute("""
+    cursor.execute(f"""
         WITH tickets AS (
             SELECT * FROM visible_ticket WHERE company_id = %(company)s AND created_at < %(now)s
         ),
@@ -142,8 +169,7 @@ def event_history(cursor, filters):
             SELECT DISTINCT ON (e.ticket_id) e.ticket_id, e.actor_id, e.created_at
             FROM ledger AS e
             JOIN staff_user AS actor ON actor.staff_user_id = e.actor_id AND actor.company_id = %(company)s
-            WHERE e.code IN ('answer_completed', 'ticket_manually_completed', 'ticket_reply_completed') AND e.to_status::text IN ('답변완료', 'answered')
-              AND COALESCE(e.from_status::text, '') NOT IN ('답변완료', 'answered')
+            WHERE e.code IN {COMPLETION_CODES} AND ({COMPLETION_TRANSITION})
             ORDER BY e.ticket_id, e.created_at, e.ticket_event_id
         ),
         scoped_completions AS (

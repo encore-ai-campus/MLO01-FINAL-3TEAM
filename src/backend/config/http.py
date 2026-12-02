@@ -85,6 +85,24 @@ def csrf_failure(request, reason=""):
 
 
 class DeskMiddleware(MiddlewareMixin):
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        from apps.accounts.department_policy import route_permission
+        from apps.accounts.presentation.views import session_token
+        from apps.accounts.services import current_actor
+
+        permission = route_permission(request.resolver_match)
+        token = session_token(request)
+        if permission and token:
+            try:
+                actor = current_actor(token)
+            except DeskError as error:
+                return error_response(request, error)
+            except DatabaseError:
+                return error_response(request, DeskError(503, "SERVICE_UNAVAILABLE", "데이터를 조회할 수 없습니다. 잠시 후 다시 시도해 주세요."))
+            if permission in actor["restricted_menu_codes"]:
+                return error_response(request, DeskError(403, "DEPARTMENT_MENU_RESTRICTED", "소속 부서에서 이 메뉴의 사용을 제한하고 있습니다."))
+        return None
+
     def process_exception(self, request, exception):
         if isinstance(exception, DeskError):
             return error_response(request, exception)

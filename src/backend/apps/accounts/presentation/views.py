@@ -15,7 +15,9 @@ from django.views.decorators.debug import sensitive_post_parameters
 from config.http import DeskError
 from .. import repository, services
 from ..repository import SESSION_SECONDS
-from ..roles import ENGINEER_ADMIN, ROLE_NAMES, SUPER_ADMIN, VOC_ADMIN, is_voc_role, may_delete_account
+from ..roles import (
+    ROLE_NAMES, SUPER_ADMIN, VOC_ADMIN, is_voc_role, may_change_account_role, may_delete_account, may_edit_account,
+)
 from .forms import (
     DepartmentForm, PasswordChangeForm, StaffCreationForm, StaffProfileForm, StaffRoleForm, WorkPermissionsForm, credentials,
 )
@@ -97,9 +99,19 @@ def entry(request):
     actor = services.current_actor(session_token(request))
     if actor["role"] == SUPER_ADMIN:
         return redirect("accounts:departments")
+    restricted = actor["restricted_menu_codes"]
     if actor["can_view_engineering"]:
-        return redirect("preferences:lineage")
-    return redirect("tickets:list" if actor["can_read"] else "accounts:account")
+        if "lineage" not in restricted:
+            return redirect("preferences:lineage")
+        if "training" not in restricted:
+            return redirect("preferences:model-training")
+    if actor["can_read"] and "tickets" not in restricted:
+        return redirect("tickets:list")
+    if "profile" not in restricted:
+        return redirect("accounts:account")
+    if "personal" not in restricted:
+        return redirect("preferences:display")
+    raise DeskError(403, "DEPARTMENT_MENU_RESTRICTED", "현재 부서에서 열 수 있는 메뉴가 없습니다.")
 
 
 @require_http_methods(["GET", "POST"])
@@ -225,7 +237,6 @@ def delete_department(request, team_id):
 def staff_directory(request):
     with connection.cursor() as cursor:
         actor = services.current_actor(session_token(request), cursor)
-        roles = services.account_roles(actor)
         staff = services.directory_staff(cursor, actor)
         teams = list(dict.fromkeys(name for _, name in repository.company_teams(cursor, actor["company_id"])))
     query = request.GET.get("q", "").strip()
@@ -234,7 +245,8 @@ def staff_directory(request):
     query_key = query.casefold()
     matching = [
         {**employee, "role_name": ROLE_NAMES.get(employee["role"], employee["role"]),
-         "can_edit": (employee["role"] or "agent") in roles,
+         "can_edit": may_edit_account(actor["role"], employee["role"]),
+         "can_change_role": may_change_account_role(actor["role"], employee["role"]),
          "can_delete": may_delete_account(actor["role"], employee["role"] or "agent")}
         for employee in staff
         if (not selected_team or employee["team"] == selected_team)
@@ -257,14 +269,14 @@ def manage_staff(request, staff_uuid=None):
         target = None
         if staff_uuid is not None:
             target = repository.company_employee(cursor, company, staff_uuid, lock=saving)
-            if not target or (target["role"] or "agent") not in roles:
+            if not target or not may_edit_account(actor["role"], target["role"]):
                 raise DeskError(404, "STAFF_NOT_FOUND", "직원을 찾을 수 없습니다.")
         domain, teams = repository.account_options(cursor, company)
         data = request.POST if saving else None
         if target:
             initial = {**target, "role": target["role"] or "agent",
                        "team_id": str(target["team_id"]) if target["team_id"] else ""}
-            if actor["role"] == SUPER_ADMIN:
+            if may_change_account_role(actor["role"], target["role"]):
                 form = StaffRoleForm(data, domain=domain, teams=teams, roles=roles, initial=initial)
             else:
                 form = StaffProfileForm(data, domain=domain, teams=teams, initial=initial)
