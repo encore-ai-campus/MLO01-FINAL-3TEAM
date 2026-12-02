@@ -59,12 +59,14 @@ def complete_ticket(token, ticket_id):
         transaction.on_commit(lambda: refill_after_completion(ticket_id), robust=True)
 
 
-def assign(token, ticket_id, recipient=None):
+def assign(token, ticket_id, recipient=None, *, expected_assignee=None, reason=None):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
-        if recipient is None:
+        self_assignment = recipient is None
+        previous_assignee = ticket["assignee_id"]
+        if self_assignment:
             recipient = actor["staff_user_id"]
-            if ticket["assignee_id"] not in (None, recipient):
-                raise DeskError(409, "TICKET_ALREADY_ASSIGNED", "다른 상담사에게 배정된 티켓입니다.")
+            if previous_assignee not in (expected_assignee, recipient):
+                raise DeskError(409, "TICKET_ASSIGNEE_CHANGED", "담당자가 변경되었습니다. 화면을 새로고침한 뒤 다시 확인해 주세요.")
         elif ticket["inquiry_state"] in ("classifying", "review"):
             if recipient != actor["staff_user_id"] or ticket["assignee_id"] not in (None, recipient):
                 raise DeskError(403, "INQUIRY_SELF_ASSIGN_ONLY", "검토 중인 미배정 문의는 내게 할당할 수 있습니다.")
@@ -81,7 +83,7 @@ def assign(token, ticket_id, recipient=None):
         candidate = cursor.fetchone()
         if candidate is None:
             raise DeskError(422, "INVALID_RECIPIENT", "상담 권한이 있는 담당자를 선택해 주세요.")
-        if ticket["assignee_id"] == recipient:
+        if previous_assignee == recipient:
             return
         cursor.execute("""
             UPDATE ticket SET assignee_id=%s, assigned_team_id=%s, updated_at=now()
@@ -90,7 +92,13 @@ def assign(token, ticket_id, recipient=None):
         cursor.execute("""
             INSERT INTO event_type(code) VALUES ('ticket_manually_assigned') ON CONFLICT (code) DO NOTHING
         """)
-        repo.add_event(cursor, ticket_id, actor, "ticket_manually_assigned", recipient=recipient)
+        repo.add_event(cursor, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason)
+        if self_assignment and previous_assignee is not None:
+            cursor.execute("""
+                INSERT INTO event_type(code) VALUES ('ticket_self_assignment_notice') ON CONFLICT (code) DO NOTHING
+            """)
+            repo.add_event(cursor, ticket_id, actor, "ticket_self_assignment_notice",
+                           recipient=previous_assignee, reason=reason)
 
 
 def transfer(token, ticket_id, recipient, reason, attached_reply, *, immediate=False, files=()):

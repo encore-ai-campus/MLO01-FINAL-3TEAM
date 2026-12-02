@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=20">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=22">{% endblock %}
 {% block content %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title">
   <div class="ticket-detail-body">
@@ -103,6 +103,13 @@
                   <h2 id="detail-self-assign-title">내게 할당하시겠습니까?</h2>
                   <form method="post" action="{% url 'tickets:self-assign' ticket.ticket_id %}{% querystring %}">
                     {% csrf_token %}
+                    {% if ticket.assignee_id %}
+                      <p>현재 담당자 {{ ticket.assignee_name|default:'미지정' }}에게 담당자 변경 알림을 보냅니다.</p>
+                      <input type="hidden" name="expected_assignee" value="{{ ticket.assignee_id }}">
+                    {% endif %}
+                    <label class="detail-assignment-reason">할당 사유 (필수)
+                      <textarea name="assignment_reason" rows="3" maxlength="500" required placeholder="할당 사유를 입력해 주세요."></textarea>
+                    </label>
                     <button class="desk-button desk-button-solid" type="submit">내게 할당</button>
                     <button class="desk-button" type="button" data-close-dialog autofocus>취소</button>
                   </form>
