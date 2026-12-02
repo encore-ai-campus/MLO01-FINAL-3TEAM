@@ -1,14 +1,20 @@
 {% extends "followup/base.html" %}
 {% load static %}
-{% block title %}팔로업{% endblock %}
+{% block title %}보관함 · 팔로업{% endblock %}
 {% block content %}
 <section class="follow-page{% if detail %} follow-page-with-drawer{% endif %}" aria-labelledby="follow-title">
-  <h1 id="follow-title">팔로업</h1>
-  <p class="follow-muted">추적 중인 문의와 연락 일정을 확인합니다.</p>
+  <h1 id="follow-title">보관함</h1>
+  <form class="archive-search" method="get" action="{% url 'followup:page' %}">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <input type="search" name="q" value="{{ query }}" maxlength="100" aria-label="티켓번호 또는 제목 검색" placeholder="티켓번호 또는 제목으로 검색">
+    <button class="desk-button desk-button-solid" type="submit">검색</button>
+    <a class="desk-button" href="{{ reset_search_url }}">초기화</a>
+  </form>
+  {% include "includes/archive_sections.html" %}
   <div class="follow-top">
-    <nav class="follow-actions" aria-label="팔로업 보기">
+    <nav class="archive-tabs archive-tabs--secondary" aria-label="팔로업 보기">
       {% for key, label, url in tabs %}
-        <a class="desk-button{% if tab == key %} desk-button-solid{% endif %}" href="{{ url }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
+        <a href="{{ url }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
     </nav>
     {% if tab == "tracked" %}
@@ -20,11 +26,6 @@
   {% if error and action == "complete" and not detail %}<p class="follow-error" role="alert">{{ error }}</p>{% endif %}
   <div class="follow-grid">
     <div class="follow-list">
-      <form class="follow-filter" method="get" action="{% url 'followup:page' %}">
-        <input type="hidden" name="tab" value="{{ tab }}">
-        <input type="search" name="q" value="{{ query }}" maxlength="100" aria-label="티켓번호 또는 제목 검색" placeholder="티켓번호 또는 제목으로 검색">
-        <button class="desk-button" type="submit">검색</button>
-      </form>
       <p class="follow-count">조회 결과 {{ rows|length }}건</p>
       <div class="follow-table-wrap">
         <table class="follow-table" aria-label="{{ tab_name }} 목록">

@@ -12,7 +12,7 @@ from apps.accounts.services import TEAM_REPLY_EDIT, current_actor, require_setti
 from config.http import DeskError
 
 from .. import repository
-from ..navigation import SIDEBAR_ITEMS, available_sidebar_items
+from ..navigation import SIDEBAR_ITEMS, available_sidebar_items, normalize_sidebar
 from .forms import (
     HOME_CARD_LABELS, PROVIDERS, DisplayForm, HomeCardsForm, MessengerForm, QuickReplyForm,
     ReplyFavoriteForm, ReplySearchForm,
@@ -35,7 +35,7 @@ def display(request):
         defaults = [{"id": key, "visible": True} for key in HOME_CARD_LABELS]
         saved = actor["display_preferences_json"]
         cards = saved.get("cards", defaults)
-        sidebar = saved.get("sidebar", [key for key, _ in SIDEBAR_ITEMS])
+        sidebar = normalize_sidebar(saved.get("sidebar", [key for key, _ in SIDEBAR_ITEMS]))
         sidebar_items = available_sidebar_items(actor)
         form = DisplayForm(request.POST if saving else None, initial={"cards": cards, "sidebar": sidebar})
         if saving and form.is_valid():

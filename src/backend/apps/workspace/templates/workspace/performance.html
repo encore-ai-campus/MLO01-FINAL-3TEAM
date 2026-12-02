@@ -1,0 +1,6 @@
+<div class="home-performance" data-performance-url="{% url 'workspace:performance' %}" data-today="{{ performance_today }}">
+  <span class="home-performance-month">{{ performance_today|slice:":7" }}</span>
+  <div class="home-performance-chart" data-performance-chart role="img" aria-label="일별 처리 건수"></div>
+  <div class="home-performance-axis" data-performance-axis aria-hidden="true"></div>
+  <p class="home-performance-status" data-performance-status role="status">실적을 불러오는 중입니다.</p>
+</div>

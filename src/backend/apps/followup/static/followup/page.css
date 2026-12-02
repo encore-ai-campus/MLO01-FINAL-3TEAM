@@ -2,11 +2,10 @@
 .follow-muted { color: var(--desk-muted); font-size: 14px; }
 .follow-page > .follow-muted { margin-top: 6px; }
 .follow-top, .follow-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.follow-top { justify-content: space-between; padding: 24px 0 14px; border-bottom: 1px solid var(--desk-line); }
+.follow-top { justify-content: space-between; padding: 4px 0 0; }
 .follow-top .desk-button-solid { color: var(--paper); }
 .follow-grid { margin-top: 16px; }
-.follow-filter { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.follow-filter > input, .follow-dialog :is(input, select, textarea) {
+.follow-dialog :is(input, select, textarea) {
   min-height: 38px;
   padding: 8px 12px;
   border: 1px solid var(--desk-line);
@@ -15,7 +14,6 @@
   color: var(--heading);
   font: inherit;
 }
-.follow-filter > input { flex: 1 1 225px; min-width: 0; }
 .follow-count { margin: 17px 0 10px; font-size: 13px; font-weight: 600; }
 .follow-table-wrap { overflow: auto; border: 1px solid var(--desk-line); border-radius: 12px; background: var(--paper); }
 .follow-table { width: 100%; min-width: 460px; border-collapse: collapse; }

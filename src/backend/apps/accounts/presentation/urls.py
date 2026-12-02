@@ -11,6 +11,7 @@ urlpatterns = [
     path("api/auth/logout", views.api_logout),
     path("settings/account/", views.account, name="account"),
     path("settings/departments/", views.departments, name="departments"),
+    path("settings/departments/<uuid:team_id>/permissions/", views.department_permissions, name="department-permissions"),
     path("settings/departments/new/", views.manage_department, name="department-create"),
     path("settings/departments/<uuid:team_id>/edit/", views.manage_department, name="department-edit"),
     path("settings/departments/<uuid:team_id>/delete/", views.delete_department, name="department-delete"),

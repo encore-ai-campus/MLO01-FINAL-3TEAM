@@ -8,8 +8,7 @@
 {% else %}
   <h1 class="settings-personal-title">인사 관리</h1>
   <nav class="settings-personal-tabs settings-management-tabs" aria-label="인사 관리 메뉴">
-    <a href="{% url 'accounts:departments' %}"{% if management_tab == "departments" %} aria-current="page"{% endif %}>부서 관리</a>
     <a href="{% url 'accounts:staff-directory' %}"{% if management_tab == "staff" %} aria-current="page"{% endif %}>사원 관리</a>
-    {% if actor.can_manage_permissions %}<a href="{% url 'accounts:permissions' %}"{% if management_tab == "permissions" %} aria-current="page"{% endif %}>권한 관리</a>{% endif %}
+    <a href="{% url 'accounts:departments' %}"{% if management_tab == "departments" %} aria-current="page"{% endif %}>부서 관리</a>
   </nav>
 {% endif %}

@@ -9,6 +9,13 @@ from config.http import DeskError
 from ..status import PROCESSING_STATUSES
 
 SORTS = ("default", "updated-desc", "updated-asc", "received-desc", "received-asc")
+DEFAULT_LIST_STATUSES = ("신규", "재문의")
+LEGACY_LIST_VIEWS = {
+    "all": (),
+    "active": DEFAULT_LIST_STATUSES,
+    "answered": ("답변완료",),
+    "closed": ("해결",),
+}
 LEGACY_STATUS_FILTERS = {"미처리": ("신규", "재문의"), "보류": ("신규",), "문의 종료": ("해결",)}
 
 
@@ -33,9 +40,10 @@ class TicketQuery:
     filters: dict[str, list[str]]
 
 
-def parse_query(data):
+def parse_query(data, *, default_statuses=()):
     try:
         scope = data.get("scope", "all")
+        view = data.get("view", "all")
         search_by = data.get("search_by", "title")
         q = data.get("q", "")
         page = int(data.get("page", 1))
@@ -43,7 +51,8 @@ def parse_query(data):
         days = int(data["days"]) if "days" in data else None
         start = date.fromisoformat(data["start"]) if "start" in data else None
         end = date.fromisoformat(data["end"]) if "end" in data else None
-        if scope not in ("all", "mine") or search_by not in ("title", "customer", "id") or len(q) > 50 or page < 1:
+        if (scope not in ("all", "mine") or view not in LEGACY_LIST_VIEWS
+                or search_by not in ("title", "customer", "id") or len(q) > 50 or page < 1):
             raise ValueError
     except (ValueError, OverflowError):
         raise DeskError(422, "INVALID_REQUEST", "조회 조건의 형식과 범위를 확인해 주세요.") from None
@@ -57,7 +66,10 @@ def parse_query(data):
         for key in ("team", "assignee", "category"):
             filters[key] = [value if value == "unassigned" and key != "category" else str(UUID(value))
                             for value in filters[key]]
-        filters["status"] = normalize_status_filters(filters["status"])
+        view_statuses = LEGACY_LIST_VIEWS[view]
+        filters["status"] = list(view_statuses) if view_statuses else normalize_status_filters(filters["status"])
+        if not filters["status"] and "view" not in data:
+            filters["status"] = list(default_statuses)
         if not set(filters["status"]).issubset(PROCESSING_STATUSES) or not set(filters["sentiment"]).issubset(SENTIMENTS):
             raise ValueError
     except ValueError:

@@ -4,35 +4,36 @@
 {% block content %}
 <section id="desk-home-view" data-owner="{{ actor.company_id }}:{{ actor.staff_user_id }}" aria-labelledby="desk-home-title">
   <div class="desk-heading">
-    <div><h1 id="desk-home-title">업무 홈</h1><p class="desk-sub">{{ actor.name|default:actor.email }}님의 오늘 업무를 확인하세요. · 예시 데이터</p></div>
+    <div><h1 id="desk-home-title">업무 홈</h1><p class="desk-sub">{{ actor.name|default:actor.email }}님의 오늘 업무를 확인하세요.</p></div>
     <a id="desk-display-link" class="desk-button" href="{% url 'preferences:display' %}?from=home"><svg aria-hidden="true"><use href="#desk-settings"/></svg>화면 설정</a>
   </div>
   <div id="desk-cards" class="desk-stack">
-    <section class="desk-card" data-card="tickets">
-      <h2>내게 할당된 티켓 <span class="desk-count">3건</span></h2>
-      <p>오늘 배정되었거나 아직 처리가 남은 티켓</p>
-      <a class="desk-ticket-list-link" href="/tickets/?scope=mine">전체 보기</a>
-      <table class="desk-table">
-        <thead><tr><th scope="col">티켓</th><th scope="col">상태</th><th scope="col">배정</th></tr></thead>
-        <tbody>
-          <tr><td><span class="desk-ticket-id">#1048</span><strong>환불 진행 상황을 알고 싶어요</strong></td><td><span class="desk-badge desk-badge-needed">답변 필요</span></td><td class="desk-time">오늘 10:42 <svg aria-hidden="true"><use href="#desk-right"/></svg></td></tr>
-          <tr><td><span class="desk-ticket-id">#1046</span><strong>예약 확인서를 다시 보내 주세요</strong></td><td><span class="desk-badge desk-badge-active">처리 중</span></td><td class="desk-time">오늘 09:20 <svg aria-hidden="true"><use href="#desk-right"/></svg></td></tr>
-          <tr><td><span class="desk-ticket-id">#1031</span><strong>결제 취소 내역을 확인해 주세요</strong></td><td><span class="desk-badge desk-badge-needed">답변 필요</span></td><td class="desk-time">전날 16:35 <svg aria-hidden="true"><use href="#desk-right"/></svg></td></tr>
-        </tbody>
-      </table>
+    <section class="desk-card" data-card="performance">
+      <h2>내 실적</h2>
+      {% include "workspace/performance.html" %}
+    </section>
+    <section class="desk-card" data-card="tickets" data-home-tickets-url="{% url 'tickets:list-api' %}"
+             data-detail-api="{% url 'tickets:detail-api' ticket_id='TICKET_UUID' %}">
+      <div class="home-card-heading">
+        <h2>내게 할당된 티켓 <span class="desk-count" data-home-ticket-count hidden></span></h2>
+        <a class="home-card-link" href="{% url 'tickets:list' %}?scope=mine">전체 보기</a>
+      </div>
+      <p data-home-ticket-status role="status">티켓을 불러오는 중입니다.</p>
+      <ul class="home-assigned-tickets" data-home-ticket-list></ul>
+      {% url 'tickets:detail' ticket_id='00000000-0000-0000-0000-000000000000' as detail_url %}
+      {% include "workspace/ticket_preview.html" with detail_url=detail_url %}
     </section>
     <section class="desk-card" data-card="requests">
-      <h2>받은 요청</h2>
+      <h2>보관함</h2>
       <p>나에게 들어온 검토 요청</p>
       <a class="desk-ticket-list-link" href="{% url 'workspace:inbox' %}?tab=review">전체 보기</a>
-    </section>
-    <section class="desk-card" data-card="performance">
-      <h2>내 실적</h2><p>처리 건수</p>
-      <div class="desk-metrics"><div class="desk-metric">오늘<strong>12건</strong></div><div class="desk-metric">전날<strong>15건</strong></div></div>
     </section>
   </div>
   <p id="desk-empty" class="desk-card" hidden>표시할 카드가 없습니다. 화면 설정에서 카드를 추가할 수 있습니다.</p>
 </section>
 {{ actor.display_preferences_json.cards|json_script:"desk-saved-cards" }}
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'workspace/home.js' %}"></script>{% endblock %}
+{% block scripts %}
+<script defer src="{% static 'workspace/home.js' %}"></script>
+<script defer src="{% static 'workspace/performance.js' %}"></script>
+{% endblock %}

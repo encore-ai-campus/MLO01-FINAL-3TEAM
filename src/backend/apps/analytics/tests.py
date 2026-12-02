@@ -13,6 +13,8 @@ from psycopg2.extensions import make_dsn
 
 from tests.database import use_database
 
+from .repository import staff_completed_days
+
 
 NOW = datetime(2026, 11, 24, 6, tzinfo=timezone.utc)
 PASSWORD = "AnalyticsFixture1!"
@@ -157,6 +159,18 @@ class AnalyticsPageTests(TestCase):
         self.assertNotIn("분석 실패", response.content.decode())
         previous = self.client.get("/analytics/", {"period": "previous"})
         self.assertEqual(previous.context["metrics"][0][1], 1)
+
+    def test_home_counts_only_first_completion_by_current_staff_on_korean_dates(self):
+        self.events()
+        start = datetime.fromisoformat("2026-11-01T00:00:00+09:00")
+        end = datetime.fromisoformat("2026-12-01T00:00:00+09:00")
+        counts = staff_completed_days(self.cur, self.company, self.agent, start, end)
+        self.assertEqual({day.isoformat(): count for day, count in counts}, {
+            "2026-11-17": 1,
+            "2026-11-24": 1,
+        })
+        self.assertEqual(staff_completed_days(self.cur, self.company, self.admin, start, end), [])
+        self.assertEqual(staff_completed_days(self.cur, self.other, self.agent, start, end), [])
 
     def test_resolved_counts_timed_closures_and_links_separately_from_answers(self):
         self.events()

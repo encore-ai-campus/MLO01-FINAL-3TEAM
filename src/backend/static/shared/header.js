@@ -71,7 +71,7 @@
   const counter = notifications.querySelector('[data-alert-heading-count]');
   const message = notifications.querySelector('[data-alert-message]');
   const list = notifications.querySelector('[data-alert-list]');
-  const sidebarBadge = document.querySelector('[data-followup-badge]');
+  const followupBadge = document.querySelector('[data-followup-badge]');
   const icons = { transfer: 'desk-transfer', review: 'desk-inbox', followup: 'desk-clock' };
   const timeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul' });
   let items = null;
@@ -129,11 +129,11 @@
     badge.hidden = counter.hidden = !count;
     badge.textContent = count > 99 ? '99+' : String(count);
     counter.textContent = '새 알림 ' + count + '건';
-    if (sidebarBadge) {
+    if (followupBadge) {
       const total = new Set(unread.map(item => item.tracked_ticket).filter(Boolean)).size;
-      sidebarBadge.textContent = String(total);
-      sidebarBadge.hidden = !total;
-      sidebarBadge.setAttribute('aria-label', '업데이트가 있는 추적 티켓 ' + total + '건');
+      followupBadge.textContent = String(total);
+      followupBadge.hidden = !total;
+      followupBadge.setAttribute('aria-label', '업데이트가 있는 추적 티켓 ' + total + '건');
     }
   }
 

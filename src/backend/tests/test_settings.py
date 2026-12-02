@@ -112,10 +112,10 @@ class SettingsTests(TestCase):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertContains(response, "/static/preferences/settings.css")
-                self.assertContains(response, 'class="desk-nav-item desk-nav-subitem" href="/settings/departments/"')
+                self.assertContains(response, 'class="desk-nav-item desk-nav-subitem" href="/settings/staff/"')
         employee = self.session(self.agent).get("/settings/account/")
         self.assertContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/account/"')
-        self.assertNotContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/departments/"')
+        self.assertNotContains(employee, 'class="desk-nav-item desk-nav-subitem" href="/settings/staff/"')
         self.assertNotContains(employee, 'href="/settings/assignment/"')
         self.assertNotContains(self.client.get("/home/"), "/static/preferences/settings.css")
 
@@ -134,7 +134,6 @@ class SettingsTests(TestCase):
             ("/settings/assignment/", "업무 관리", "자동 배정"),
             ("/settings/departments/", "인사 관리", "부서 관리"),
             ("/settings/staff/", "인사 관리", "사원 관리"),
-            ("/settings/permissions/", "인사 관리", "권한 관리"),
         )
         agent = self.session(self.agent)
         for path, group, label in pages:
@@ -146,7 +145,7 @@ class SettingsTests(TestCase):
         work_page = self.client.get("/settings/messenger/")
         sidebar = work_page.text.split('<nav class="desk-nav"', 1)[1].split("</nav>", 1)[0]
         tabs = work_page.text.split('aria-label="업무 관리 메뉴"', 1)[1].split("</nav>", 1)[0]
-        self.assertLess(sidebar.index('href="/settings/departments/"'), sidebar.index('href="/settings/policies/"'))
+        self.assertLess(sidebar.index('href="/settings/staff/"'), sidebar.index('href="/settings/policies/"'))
         self.assertNotIn('href="/settings/policies/"', tabs)
         entry = self.client.get("/settings/policies/")
         self.assertContains(entry, 'href="/settings/policies/" aria-current="page"')
@@ -163,22 +162,36 @@ class SettingsTests(TestCase):
         owner = self.session(self.make_staff("Owner", "inside.test", self.company, None, "super_admin"))
         listing = "/settings/departments/"
         create = listing + "new/"
-        self.assertEqual(owner.get("/").url, listing)
+        self.assertEqual(owner.get("/").url, "/settings/staff/")
         page = owner.get(listing)
         self.assertContains(page, "inside.test")
         self.assertNotContains(page, "outside.test")
-        self.assertLess(page.text.index(">부서 관리</a>"), page.text.index(">사원 관리</a>"))
+        self.assertLess(page.text.index(">사원 관리</a>"), page.text.index(">부서 관리</a>"))
         self.assertContains(page, f'href="{create}"')
 
         agent = self.session(self.agent)
         self.assertEqual(agent.post(create, {"name": "차단 부서"}).status_code, 403)
-        self.assertContains(self.client.get(listing), f'href="{create}"')
-        self.assertEqual(self.client.post(create, {"name": "실채널 운영부"}).status_code, 302)
+        admin_list = self.client.get(listing)
+        self.assertContains(admin_list, f'data-settings-modal aria-haspopup="dialog" href="{create}"')
+        self.assertContains(admin_list, 'data-settings-refresh="directory-table"')
+        created = self.client.post(create, {"name": "실채널 운영부"}, follow=True)
+        self.assertEqual(created.redirect_chain, [(listing + "?saved=1", 302)])
+        self.assertContains(created, "실채널 운영부")
+        self.assertContains(created, "data-settings-notice")
         self.cursor.execute("SELECT team_id FROM team WHERE company_id=%s AND name='실채널 운영부'", (self.company,))
         admin_team = self.cursor.fetchone()[0]
-        self.assertEqual(self.client.post(f"{listing}{admin_team}/edit/", {"name": "실채널 운영팀"}).status_code, 302)
+        admin_permissions = f"{listing}{admin_team}/permissions/"
+        self.assertNotContains(created, f'href="{admin_permissions}"')
+        self.assertEqual(self.client.get(admin_permissions).status_code, 403)
+        self.assertEqual(self.client.post(admin_permissions, {"department_permissions": "1"}).status_code, 403)
+        updated = self.client.post(f"{listing}{admin_team}/edit/", {"name": "실채널 운영팀"}, follow=True)
+        self.assertEqual(updated.redirect_chain, [(listing + "?updated=1", 302)])
+        self.assertContains(updated, "실채널 운영팀")
+        self.assertNotContains(updated, "실채널 운영부")
         self.assertEqual(self.client.post(f"{listing}{self.other_team}/edit/", {"name": "타사 운영팀"}).status_code, 404)
-        self.assertEqual(self.client.post(f"{listing}{admin_team}/delete/").status_code, 302)
+        deleted = self.client.post(f"{listing}{admin_team}/delete/", follow=True)
+        self.assertEqual(deleted.redirect_chain, [(listing + "?deleted=1", 302)])
+        self.assertNotContains(deleted, "실채널 운영팀")
         self.assertEqual(owner.post(create, {"name": "지원부"}).status_code, 302)
         self.assertEqual(owner.post(create, {"name": " 지원부 "}).status_code, 400)
         self.cursor.execute("SELECT team_id FROM team WHERE company_id=%s AND name='지원부'", (self.company,))
@@ -186,6 +199,16 @@ class SettingsTests(TestCase):
         edit, delete = (f"{listing}{team}/{action}/" for action in ("edit", "delete"))
         page = owner.get(listing)
         self.assertContains(page, f'href="{edit}"')
+        permissions = f"{listing}{team}/permissions/"
+        self.assertContains(page, f'href="{permissions}"')
+        detail = owner.get(permissions)
+        self.assertContains(detail, f'href="{listing}" aria-current="page">부서 관리</a>')
+        self.assertContains(detail, "소속 사원 <strong>0명</strong>")
+        allowed = [code for _, group in detail.context["permission_groups"] for code, _, _, _ in group
+                   if code != "tickets"]
+        self.assertEqual(owner.post(permissions, {"department_permissions": "1", "allow": allowed}).url, listing)
+        updated = owner.get(permissions).context["permission_groups"]
+        self.assertEqual({code for _, group in updated for code, _, _, enabled in group if not enabled}, {"tickets"})
         self.assertContains(page, f'href="{delete}"')
         self.assertEqual(owner.post(edit, {"name": "고객지원부"}).status_code, 302)
         self.assertEqual(owner.post(f"{listing}{self.other_team}/edit/", {"name": "타사"}).status_code, 404)
@@ -202,6 +225,10 @@ class SettingsTests(TestCase):
         self.cursor.execute("SELECT staff_user_id,team_id FROM staff_user WHERE email=%s", (payload["email"],))
         staff_id, assigned_team = self.cursor.fetchone()
         self.assertEqual(str(assigned_team), team)
+        staff = self.session(str(staff_id))
+        self.assertEqual(staff.get("/tickets/").status_code, 403)
+        self.assertEqual(staff.get("/settings/account/").status_code, 200)
+        self.assertContains(owner.get(permissions), "소속 사원 <strong>1명</strong>")
         page = owner.get("/settings/staff/")
         self.assertContains(page, f'href="/settings/staff/{staff_id}/edit/"')
         self.assertContains(page, f'href="/settings/staff/{staff_id}/delete/"')
@@ -280,8 +307,8 @@ class SettingsTests(TestCase):
             with self.subTest(path=path):
                 self.assertEqual(owner.get(path).status_code, 200)
         sidebar = owner.get("/home/")
-        for path in ("/home/", "/tickets/", "/inbox/", "/follow-up/", "/analytics/", "/lineage/",
-                     "/model-training/", "/settings/messenger/", "/settings/departments/"):
+        for path in ("/home/", "/tickets/", "/inbox/", "/analytics/", "/lineage/",
+                     "/model-training/", "/settings/messenger/", "/settings/staff/"):
             self.assertContains(sidebar, f'href="{path}"')
         self.assertEqual(owner.post("/settings/messenger/", {
             "provider": "slack", "channel": "#transfer", "destination": "default",
@@ -310,6 +337,27 @@ class SettingsTests(TestCase):
         self.assertEqual(super_admin.post(path, {**payload, "role": "engineer_admin",
                                                 "email": "englead@inside.test", "team_id": ""}).status_code, 302)
         self.assertEqual(super_admin.post(path, {**payload, "role": "super_admin"}).status_code, 400)
+
+    def test_company_admin_edits_and_deactivates_a_delegated_agent_via_directory(self):
+        directory = "/settings/staff/"
+        staff = self.make_staff("Delegated", "inside.test", self.company, self.team, "agent")
+        edit, delete = (f"{directory}{staff}/{action}/" for action in ("edit", "delete"))
+        page = self.client.get(directory)
+        self.assertContains(page, 'data-settings-refresh="directory-table"')
+        for action in (edit, delete):
+            self.assertContains(page, f'data-settings-modal aria-haspopup="dialog" href="{action}"')
+            self.assertContains(self.client.get(action), "data-settings-modal-content")
+        self.assertNotIn("role", self.client.get(edit).context["form"].fields)
+        updated = self.client.post(edit, {
+            "name": "변경 상담사", "email": "delegated@inside.test", "team_id": self.team, "role": "admin",
+        }, follow=True)
+        self.assertEqual(updated.redirect_chain, [(directory + "?updated=1", 302)])
+        self.assertContains(updated, "변경 상담사")
+        self.cursor.execute("SELECT role FROM staff_user WHERE staff_user_id=%s", (staff,))
+        self.assertEqual(self.cursor.fetchone()[0], "agent")
+        deleted = self.client.post(delete, follow=True)
+        self.assertEqual(deleted.redirect_chain, [(directory + "?deleted=1", 302)])
+        self.assertNotContains(deleted, "delegated@inside.test")
 
     def test_engineer_admin_edits_and_deactivates_only_same_company_engineers(self):
         manager = self.make_staff("EngLead", "inside.test", self.company, None, "engineer_admin")
@@ -370,11 +418,33 @@ class SettingsTests(TestCase):
             self.assertEqual(response.content, missing.content)
         self.assertEqual(owner.get(path).status_code, 404)
 
+    def test_super_admin_can_edit_legacy_staff_profiles_without_changing_roles_or_permissions(self):
+        owner = self.session(self.make_staff("Owner", "inside.test", self.company, None, "super_admin"))
+        for role in ("leader", "team_lead", "counselor"):
+            with self.subTest(role=role):
+                staff = self.make_staff(role.replace("_", ""), "inside.test", self.company, self.team, role)
+                edit = f"/settings/staff/{staff}/edit/"
+                permissions = f"/settings/permissions/{staff}/"
+                self.assertEqual(owner.post(permissions, {"permissions": ["ticket.handle"]}).status_code, 302)
+                self.assertContains(owner.get("/settings/staff/"), f'href="{edit}"')
+                form = owner.get(edit)
+                self.assertEqual(form.status_code, 200)
+                self.assertNotIn("role", form.context["form"].fields)
+                profile = {"name": "변경 이름", "email": f"{role.replace('_', '')}2@inside.test", "team_id": "",
+                           "role": "engineer"}
+                self.assertEqual(self.client.post(edit, profile).status_code, 404)
+                self.assertEqual(owner.post(edit, profile).status_code, 302)
+                self.cursor.execute("SELECT name, email, team_id, role FROM staff_user WHERE staff_user_id=%s", (staff,))
+                self.assertEqual(self.cursor.fetchone(), (profile["name"], profile["email"], None, role))
+                self.assertEqual(owner.get(permissions).context["form"].initial["permissions"], ["ticket.handle"])
+        self.assertEqual(owner.post("/settings/staff/new/", {**profile, "role": "leader",
+                                                            "password": "new-demo-password"}).status_code, 400)
+
     def test_super_admin_can_edit_ticket_staff_permissions_and_manage_engineering_roles(self):
         operator = self.make_staff("Operator", "inside.test", self.company, None, "super_admin")
         peer = self.make_staff("Peer", "inside.test", self.company, None, "super_admin")
         owner = self.session(operator)
-        self.assertContains(owner.get("/settings/staff/"), 'href="/settings/permissions/"')
+        self.assertNotContains(owner.get("/settings/staff/"), 'href="/settings/permissions/"')
         listing = owner.get("/settings/permissions/")
         grants = ["analytics.read", "chat.handle", "quick_reply.team.edit", "ticket.handle"]
         self.assertNotContains(listing, f"/settings/permissions/{peer}/")

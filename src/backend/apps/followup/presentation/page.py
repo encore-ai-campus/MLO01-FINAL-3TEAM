@@ -87,7 +87,8 @@ def page_context(desk, request):
         row["url"] = page_url(tab, selected=row["id"], query=query)
     detail = next((row for row in rows if str(row["id"]) == selected), None)
     choices = desk.track_options() if tab == "tracked" else []
-    return {"actor": desk.actor, "active": "followup", "tab": tab, "tab_name": tabs[tab], "query": query,
+    return {"actor": desk.actor, "active": "inbox", "archive_section": "followup", "archive_can_read": desk.can_read,
+            "tab": tab, "tab_name": tabs[tab], "query": query, "reset_search_url": page_url(tab),
             "tabs": [(key, label, page_url(key)) for key, label in tabs.items()],
             "rows": rows, "detail": detail, "now": now, "track_options": choices,
             "close_detail_url": page_url(tab, query=query),

@@ -16,7 +16,11 @@ class ReviewReplyForm(forms.Form):
 def inbox(request, request_id=None):
     with services.open_inbox(session_token(request)) as (cursor, actor):
         context = services.inbox_context(cursor, actor, request.GET, request_id)
-    return render(request, "collaboration/inbox.html", {"actor": actor, "active": "inbox", **context})
+    section = "transfer" if context["tab"].endswith("transfer") else "review"
+    return render(request, "collaboration/inbox.html", {
+        "actor": actor, "active": "inbox", "archive_section": section, "archive_can_read": True,
+        "archive_tabs": [tab for tab in context["tabs"] if tab[0].endswith(section)], **context,
+    })
 
 
 @require_POST

@@ -1,7 +1,7 @@
 {% include "analytics/metrics.html" %}
-<div class="analytics-detail-grid">
-  {% include "analytics/chart.html" with chart_title=chart_title table_title="일별 건수 보기" %}
-  {% include "analytics/pending.html" with pending_title="현재 미처리 상태별 구성" %}
+<div class="analytics-detail-grid analytics-summary-charts">
+  {% include "analytics/pending.html" with pending_title="현재 미처리 상태별 구성" hover_backlog=True %}
+  {% include "analytics/chart.html" with chart_title=chart_title table_title="일별 건수 보기" hover_counts="daily" %}
 </div>
 <section class="analytics-card analytics-distribution">
   <h2>감성별 접수 비율</h2><p class="analytics-muted">선택 기간에 접수된 티켓 중 감성값이 있는 건을 기준으로 집계합니다.</p>
@@ -31,7 +31,7 @@
   </section>
 </div>
 <div class="analytics-distribution">
-  {% include "analytics/chart.html" with chart=hourly chart_title="시간별 접수량 비교 (한국시간)" table_title="시간별 건수 보기" %}
+  {% include "analytics/chart.html" with chart=hourly chart_title="시간별 접수량 비교 (한국시간)" table_title="시간별 건수 보기" hover_counts="hourly" %}
 </div>
 <section class="analytics-card analytics-latency analytics-distribution">
   <h2>고객 대기 시간</h2><p class="analytics-muted">선택 기간 중앙값</p>

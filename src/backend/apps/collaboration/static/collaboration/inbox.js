@@ -57,10 +57,6 @@ if (drawer) {
       if (!row) return;
       row.removeAttribute('data-unread');
       row.querySelector('.inbox-unread-label')?.remove();
-      if (document.getElementById('inbox').dataset.scope === 'unread') {
-        row.remove();
-        document.getElementById('inbox-empty').hidden = Boolean(document.querySelector('#inbox-rows tr'));
-      }
     }).catch(() => {
       status.textContent = '확인 상태를 저장하지 못했습니다. 요청을 다시 열어 주세요.';
     });

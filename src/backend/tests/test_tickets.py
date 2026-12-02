@@ -190,12 +190,13 @@ class TicketTests(unittest.TestCase):
         payload["assignee_id"] = assignee
         registered = csrf_client.post(register, payload, **headers)
         self.assertEqual(registered.status_code, 302, registered.text)
-        self.assertEqual(registered["Location"], "/follow-up/?tab=tracked&notice=registered")
+        followup_url = reverse("followup:page")
+        self.assertEqual(registered["Location"], f"{followup_url}?tab=tracked&notice=registered")
         repeated = csrf_client.post(register, payload, **headers)
         self.assertEqual(repeated.status_code, 302)
         self.assertEqual(repeated["Location"], registered["Location"].replace("notice=registered", "notice=existing"))
         listing = csrf_client.get(registered["Location"])
-        row_url = f"/follow-up/?tab=tracked&selected={ticket}"
+        row_url = f"{followup_url}?tab=tracked&selected={ticket}"
         self.assertContainsHTML(listing, f'href="{row_url.replace("&", "&amp;")}#follow-detail"')
         self.assertNotIn('id="follow-detail"', listing.text)
         self.assertNotIn("follow-page-with-drawer", listing.text)
@@ -376,7 +377,7 @@ class TicketTests(unittest.TestCase):
         page_url = reverse("followup:page")
         self.assertEqual(self.client.get(page_url).status_code, 302)
         self.login()
-        self.assertContainsHTML(self.client.get(reverse("tickets:list")), f'href="{page_url}"')
+        self.assertContainsHTML(self.client.get(reverse("workspace:inbox")), f'href="{page_url}"')
         page = self.client.get(page_url)
         for value in ('id="follow-title"', 'id="follow-register"', "followup/page.css", "followup/page.js", "shared/vip-logo.webp"):
             self.assertContainsHTML(page, value)
@@ -512,7 +513,7 @@ class TicketTests(unittest.TestCase):
         first = csrf_client.post(read, HTTP_X_CSRFTOKEN=csrf_client.cookies["csrftoken"].value)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(self.client.post(read).json()["read_at"], first.json()["read_at"])
-        self.assertNotIn("응대 문구 검토", self.client.get("/inbox/", {"tab": "review", "scope": "unread"}).text)
+        self.assertIn("응대 문구 검토", self.client.get("/inbox/", {"tab": "review", "scope": "unread"}).text)
         read_page = self.client.get("/inbox/", {"tab": "review"})
         self.assertContainsHTML(read_page, "검토 대기")
         self.assertEqual(read_page.context["tabs"][1][2:], (1, 1))
@@ -544,9 +545,9 @@ class TicketTests(unittest.TestCase):
         self.assertTrue(reply_alert["unread"])
         self.assertEqual(self.client.post(reverse("workspace:inbox-read", args=["reply", reply_id])).status_code, 200)
         self.assertFalse(next(item for item in self.client.get(url).json()["items"] if item["kind"] == "review")["unread"])
-        unread = self.client.get("/inbox/", {"tab": "sent_review", "scope": "unread"})
-        self.assertNotIn("확인했습니다.", unread.text)
-        self.assertEqual(unread.context["tabs"][3][2:], (2, 0))
+        sent_review = self.client.get("/inbox/", {"tab": "sent_review", "scope": "unread"})
+        self.assertIn("확인했습니다.", sent_review.text)
+        self.assertEqual(sent_review.context["tabs"][3][2:], (2, 0))
         self.assertContainsHTML(self.client.get("/inbox/", {"tab": "reply", "scope": "unread"}), "확인했습니다.")
 
     def delete_inbox_fixture(self, sender):
@@ -563,6 +564,127 @@ class TicketTests(unittest.TestCase):
         response = self.client.post("/api/auth/login", data={"email": f"agent1@qa{company}.test", "password": "SamplePass1!"}, content_type="application/json")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.cookies["voc_session"]["httponly"])
+
+    def test_archive_groups_requests_and_followup_below_search(self):
+        self.login()
+        for tab, labels, excluded in (
+            ("sent_transfer", ("받은 이관 요청", "보낸 이관 요청"), "받은 검토 요청"),
+            ("sent_review", ("받은 검토 요청", "보낸 검토 요청"), "받은 이관 요청"),
+        ):
+            with self.subTest(tab=tab):
+                response = self.client.get("/inbox/", {"tab": tab, "q": "배송"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn('<h1 id="inbox-title">보관함</h1>', response.text)
+                self.assertLess(response.text.index('class="archive-search"'), response.text.index('class="archive-sections archive-tabs"'))
+                self.assertIn('name="tab" value="' + tab + '"', response.text)
+                self.assertIn('name="q" type="search" value="배송"', response.text)
+                for label in labels:
+                    self.assertIn(label, response.text)
+                self.assertNotIn(excluded, response.text)
+        transfer = self.client.get("/inbox/", {"tab": "transfer", "scope": "unread"})
+        self.assertNotIn('aria-label="요청 확인 상태"', transfer.text)
+        inbox = self.client.get("/inbox/", {"tab": "review", "scope": "unread"}).text
+        self.assertNotIn('aria-label="요청 확인 상태"', inbox)
+        for label in ("보관함 분류", "요청 방향"):
+            navigation = inbox.split(f'aria-label="{label}"', 1)[1].split("</nav>", 1)[0]
+            self.assertEqual(navigation.count('aria-current="page"'), 1)
+            self.assertNotIn("desk-button", navigation)
+        url = reverse("followup:page")
+        self.assertEqual(url, "/inbox/follow-up/")
+        response = self.client.get(url, {"tab": "scheduled", "q": "배송"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn('<h1 id="follow-title">보관함</h1>', response.text)
+        self.assertLess(response.text.index('class="archive-search"'), response.text.index('class="archive-sections archive-tabs"'))
+        for label in ("추적 티켓", "연락 예정", "연락 완료"):
+            self.assertIn(label, response.text)
+        self.assertIn(f'href="{url}" aria-current="page">팔로업', response.text)
+        self.assertIn('aria-current="page">연락 예정</a>', response.text)
+        self.assertEqual(self.client.get("/follow-up/").status_code, 200)
+
+    def test_ticket_views_separate_answered_from_automatically_closed(self):
+        self.login()
+        answered, closed = self.tickets[:2]
+        staff = self.employees[0]
+        for ticket, age in ((answered, 2), (closed, 80)):
+            self.cur.execute("SELECT status, assignee_id, updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+            original = self.cur.fetchone()
+            self.addCleanup(self.cur.execute, "UPDATE ticket SET status=%s, assignee_id=%s, updated_at=%s WHERE ticket_id=%s",
+                            (*original, ticket))
+            self.cur.execute("UPDATE ticket SET status='답변완료', assignee_id=%s WHERE ticket_id=%s", (staff, ticket))
+            message = str(uuid4())
+            sent_at = timezone.now() - timedelta(hours=age)
+            self.cur.execute("""
+                INSERT INTO ticket_message(ticket_message_id, ticket_id, staff_user_id, sender_type,
+                                           message_type, body, delivery_status, sent_at, created_at)
+                VALUES (%s, %s, %s, 'staff', 'reply', '테스트 답변', 'sent', %s, %s)
+            """, (message, ticket, staff, sent_at, sent_at))
+            self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", (message,))
+
+        for view, expected, status in (("answered", answered, "답변완료"), ("closed", closed, "해결")):
+            with self.subTest(view=view):
+                response = self.client.get("/api/tickets", {"scope": "mine", "view": view, "status": "신규"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([(str(row["ticket_uuid"]), row["status"]) for row in response.json()["items"]],
+                                 [(expected, status)])
+        self.assertEqual(self.client.get("/api/tickets", {"scope": "mine", "view": "active"}).json()["total"], 0)
+        self.assertEqual(self.client.get("/api/tickets", {"view": "unknown"}).status_code, 422)
+        default_list = self.client.get("/tickets/", {"scope": "mine"})
+        self.assertEqual(default_list.status_code, 200, default_list.text)
+        self.assertEqual(default_list.context["items"], [])
+        self.assertNotIn('aria-label="티켓 상태"', default_list.text)
+        self.assertRegex(default_list.text, r'검색</button>\s*<button[^>]*id="open-filters"')
+        for status in ("신규", "재문의"):
+            self.assertIn(f'value="{status}" data-default-filter checked', default_list.text)
+        self.assertIn('value="답변완료">답변완료', default_list.text)
+        self.assertIn('value="해결">종료', default_list.text)
+        for status, expected in (("답변완료", answered), ("해결", closed)):
+            listing = self.client.get("/tickets/", {"scope": "mine", "status": status})
+            self.assertEqual(listing.status_code, 200, listing.text)
+            self.assertEqual([str(row["ticket_id"]) for row in listing.context["items"]], [expected])
+        legacy = self.client.get("/tickets/", {"scope": "mine", "view": "answered"})
+        self.assertEqual(legacy.url, "/tickets/?scope=mine&status=%EB%8B%B5%EB%B3%80%EC%99%84%EB%A3%8C")
+        detail = self.client.get(reverse("tickets:detail", args=[answered]), {"scope": "mine", "status": "답변완료", "page": 2})
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertIn('href="/tickets/?scope=mine&amp;status=%EB%8B%B5%EB%B3%80%EC%99%84%EB%A3%8C&amp;page=2"', detail.text)
+
+    def test_ticket_filters_and_sort_menu_preserve_other_query_fields(self):
+        self.login()
+        response = self.client.get("/tickets/", {"scope": "mine", "q": "배송", "status": ["신규", "재문의"], "page": 2})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn('name="assignee"', response.text)
+        self.assertRegex(response.text, r'id="open-filters" aria-label="필터 설정"[^>]*>\s*<svg')
+        sort_form = response.text.split('<form class="ticket-sort"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('name="scope" value="mine"', sort_form)
+        self.assertIn('name="q" value="배송"', sort_form)
+        self.assertIn('name="status" value="신규"', sort_form)
+        self.assertIn('name="status" value="재문의"', sort_form)
+        self.assertNotIn('name="page"', sort_form)
+        self.assertIn('value="received-asc" selected', sort_form)
+        chosen = self.client.get("/tickets/", {"sort": "updated-desc"})
+        self.assertEqual(chosen.status_code, 200, chosen.text)
+        self.assertIn('value="updated-desc" selected', chosen.text)
+        legacy = self.client.get("/tickets/", {"assignee": self.employees[0], "sort": "updated-desc"})
+        self.assertEqual(legacy.url, "/tickets/?sort=updated-desc")
+
+    def test_category_filter_is_last_and_expands_selected_category_path(self):
+        self.login()
+        self.cur.execute("SELECT domain_id, category_id FROM ticket WHERE ticket_id=%s", (self.tickets[0],))
+        domain, original = self.cur.fetchone()
+        selected = str(uuid4())
+        for key, title in ((selected, "배송 > 국내 배송 > 배송 지연"), (str(uuid4()), "주문·환불")):
+            self.cur.execute("INSERT INTO category (category_id, domain_id, name) VALUES (%s, %s, %s)",
+                             (key, domain, title))
+            self.addCleanup(self.cur.execute, "DELETE FROM category WHERE category_id=%s", (key,))
+        self.cur.execute("UPDATE ticket SET category_id=%s WHERE ticket_id=%s", (selected, self.tickets[0]))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET category_id=%s WHERE ticket_id=%s", (original, self.tickets[0]))
+        response = self.client.get("/tickets/", {"category": selected, "view": "all"}, follow=True)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertLess(response.text.index("<legend>접수 기간</legend>"), response.text.index("<legend>카테고리</legend>"))
+        self.assertRegex(response.text, r"<details open>\s*<summary>배송</summary>")
+        self.assertRegex(response.text, r"<details open>\s*<summary>국내 배송</summary>")
+        self.assertIn(f'name="category" value="{selected}" checked>배송 지연', response.text)
+        self.assertIn("<summary>상위 분류 없음</summary>", response.text)
+        self.assertEqual([str(row["ticket_id"]) for row in response.context["items"]], [self.tickets[0]])
 
     def test_super_admin_can_send_a_reply_to_another_agents_ticket_without_a_grant(self):
         self.cur.execute("""

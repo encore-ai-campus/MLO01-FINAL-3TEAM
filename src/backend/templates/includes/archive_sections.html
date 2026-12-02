@@ -1,0 +1,9 @@
+<nav class="archive-sections archive-tabs" aria-label="보관함 분류">
+  {% if archive_can_read and "inbox" not in actor.restricted_menu_codes %}
+    <a href="{% url 'workspace:inbox' %}?tab=transfer"{% if archive_section == 'transfer' %} aria-current="page"{% endif %}>이관</a>
+    <a href="{% url 'workspace:inbox' %}?tab=review"{% if archive_section == 'review' %} aria-current="page"{% endif %}>검토</a>
+  {% endif %}
+  {% if "followup" not in actor.restricted_menu_codes %}<a href="{% url 'followup:page' %}"{% if archive_section == 'followup' %} aria-current="page"{% endif %}>팔로업
+    {% if archive_can_read %}<span class="desk-count" data-followup-badge="{% url 'followup:notifications' %}?summary=1" hidden></span>{% endif %}
+  </a>{% endif %}
+</nav>

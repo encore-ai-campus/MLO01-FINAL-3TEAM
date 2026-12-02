@@ -1,28 +1,23 @@
 {% extends "base.html" %}{% load static ticket_ui %}
-{% block title %}받은 요청{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'collaboration/inbox.css' %}">{% endblock %}
+{% block title %}보관함{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'shared/archive.css' %}?v=2"><link rel="stylesheet" href="{% static 'collaboration/inbox.css' %}?v=underline">{% endblock %}
 {% block content %}
-<section class="inbox-page" aria-labelledby="inbox-title" id="inbox" data-scope="{{ scope }}">
-  <h1 id="inbox-title">받은 요청</h1>
-  <nav class="inbox-tabs" aria-label="요청 유형">
-    {% for id,label,count,attention in tabs %}
-      <a class="desk-button" data-tab="{{ id }}" data-attention-count="{{ attention }}" href="{% url 'workspace:inbox' %}{% querystring tab=id request=None q=None scope=None %}" {% if id == tab %}aria-current="page"{% endif %}>
+<section class="inbox-page" aria-labelledby="inbox-title">
+  <h1 id="inbox-title">보관함</h1>
+  <form class="archive-search" method="get" action="{% url 'workspace:inbox' %}">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <input name="q" type="search" value="{{ query }}" aria-label="요청 검색" placeholder="티켓명·티켓번호·{{ person_label }} 검색">
+    <button class="desk-button desk-button-solid">검색</button><a class="desk-button" href="{% url 'workspace:inbox' %}{% querystring tab=tab q=None request=None scope=None %}">초기화</a>
+  </form>
+  {% include "includes/archive_sections.html" %}
+  <nav class="inbox-tabs archive-tabs archive-tabs--secondary" aria-label="요청 방향">
+    {% for id,label,count,attention in archive_tabs %}
+      <a data-tab="{{ id }}" data-attention-count="{{ attention }}" href="{% url 'workspace:inbox' %}{% querystring tab=id request=None q=None scope=None %}"{% if id == tab %} aria-current="page"{% endif %}>
         {{ label }} <span class="inbox-count" data-count="{{ id }}" aria-label="전체 {{ count }}건">{{ count }}</span>
         <span class="inbox-tab-attention" role="img" aria-label="처리 또는 확인할 요청 있음"></span>
       </a>
     {% endfor %}
   </nav>
-    <div class="inbox-toolbar">
-      <form class="inbox-search" method="get" action="{% url 'workspace:inbox' %}">
-        <input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="scope" value="{{ scope }}">
-        <input name="q" type="search" value="{{ query }}" aria-label="요청 검색" placeholder="티켓명·티켓번호·{{ person_label }} 검색">
-        <button class="desk-button desk-button-solid">검색</button><a class="desk-button" href="{% url 'workspace:inbox' %}{% querystring tab=tab q=None request=None %}">초기화</a>
-      </form>
-      {% if has_unread_filter %}<nav class="inbox-scopes" aria-label="요청 확인 상태">
-        <a class="desk-button" href="{% url 'workspace:inbox' %}{% querystring tab=tab scope='all' request=None %}" {% if scope == 'all' %}aria-current="page"{% endif %}>전체</a>
-        <a class="desk-button" href="{% url 'workspace:inbox' %}{% querystring tab=tab scope='unread' request=None %}" {% if scope == 'unread' %}aria-current="page"{% endif %}>미확인</a>
-      </nav>{% endif %}
-    </div>
   <p class="inbox-sort">{{ time_label }} 최신순</p>
   <div class="inbox-table-wrap">
     <table class="inbox-table">
@@ -34,13 +29,13 @@
             <span class="inbox-request-state" data-status="{{ row.request_status }}" data-kind="{{ row.kind }}">{{ row.status_label }}</span>
             {% if row.unread and row.is_sent %}<span class="inbox-unread-label">새 답변</span>{% endif %}
           </div></td>
-          <th scope="row"><a class="inbox-row-open" href="{% url 'workspace:inbox' %}{% querystring tab=tab request=row.id %}">{{ row.title }}</a><div class="inbox-ticket-meta">#{{ row.ticket_number }}</div></th>
+          <th scope="row"><a class="inbox-row-open" href="{% url 'workspace:inbox' %}{% querystring tab=tab request=row.id scope=None %}">{{ row.title }}</a><div class="inbox-ticket-meta">#{{ row.ticket_number }}</div></th>
           <td class="inbox-summary"><span>{{ row.memo }}</span>{% if row.is_sent and row.sent_reply %}<span class="inbox-reply-preview">{{ row.sent_reply }}</span>{% endif %}</td><td>{{ row|analysis_label:"category" }}</td>
           <td>{{ row.counterpart|default:"—" }}</td><td class="inbox-received">{{ row.received_at|date:"m/d H:i" }}<span aria-hidden="true">›</span></td>
         </tr>{% endfor %}</tbody>
     </table>
-    <div class="inbox-empty" role="status" id="inbox-empty" {% if rows %}hidden{% endif %}><strong>
-      {% if query %}검색 결과가 없습니다.{% elif scope == 'unread' %}미확인 요청이 없습니다.{% else %}{{ tab_label }}이 없습니다.{% endif %}
+    <div class="inbox-empty" role="status" {% if rows %}hidden{% endif %}><strong>
+      {% if query %}검색 결과가 없습니다.{% else %}{{ tab_label }}이 없습니다.{% endif %}
     </strong></div>
   </div>
   {% if selected %}
@@ -48,7 +43,7 @@
     <section class="inbox-drawer-panel">
       <header class="inbox-drawer-header">
         <h2 id="inbox-drawer-title" tabindex="-1">{% if tab == 'transfer' %}받은 이관 상세{% else %}{{ tab_label }} 상세{% endif %}</h2>
-        <a class="desk-button" href="{% url 'workspace:inbox' %}{% querystring tab=tab request=None %}" id="drawer-close">닫기</a>
+        <a class="desk-button" href="{% url 'workspace:inbox' %}{% querystring tab=tab request=None scope=None %}" id="drawer-close">닫기</a>
       </header>
       <div class="inbox-drawer-body">
         {% if selected.unread %}
@@ -113,4 +108,4 @@
   {% endif %}
 </section>
 {% endblock %}
-{% block scripts %}<script type="module" src="{% static 'collaboration/inbox.js' %}"></script>{% endblock %}
+{% block scripts %}<script type="module" src="{% static 'collaboration/inbox.js' %}?v=2"></script>{% endblock %}

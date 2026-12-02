@@ -55,7 +55,7 @@ class StaffProfileForm(forms.Form):
 
 
 class StaffRoleForm(StaffProfileForm):
-    role = forms.ChoiceField(label="역할")
+    role = forms.ChoiceField(label="역할", help_text="이 사원에게 적용할 역할을 선택합니다.")
 
     def __init__(self, *args, roles, **kwargs):
         super().__init__(*args, **kwargs)
