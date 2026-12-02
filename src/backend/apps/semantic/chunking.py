@@ -9,6 +9,8 @@ from . import Unavailable
 # The serving contract allows 512 tokens including special tokens. Leave eight for server framing.
 DOCUMENT_TOKENS = 504
 HEADING_TOKENS = 96
+QUERY_TOKENS = 448
+MIDDLE_OVERLAP = 32
 # Bound each tokenizer call even when a pasted spreadsheet row spans megabytes.
 WINDOW_CHARS = 4096
 
@@ -74,24 +76,45 @@ def split_body(tokenizer, prefix, body):
 
 
 def query_text(text, kind):
+    return next(query_parts(text, kind))
+
+
+def query_parts(text, kind):
     # Both online serving routes reserve up to 64 tokens for their retrieval instruction and framing.
     tokenizer = load_tokenizer(settings.EMBEDDING_QUERY_TOKENIZER_FILE or settings.EMBEDDING_TOKENIZER_FILE)
-    budget = 448
-    head = fitting_length(tokenizer, "", text, budget)
-    if head == len(text):
-        return text
+    if fitting_length(tokenizer, "", text, QUERY_TOKENS) == len(text):
+        yield text
+        return
     if kind == "policy":
         # Keep every condition in a counselor's question when falling back to keyword search.
         raise Unavailable("question_exceeds_token_budget")
-    # A long ticket often ends with the customer's request. Keep both ends in the single online query.
-    opening = text[:fitting_length(tokenizer, "", text, budget // 2)]
+    opening = text[:fitting_length(tokenizer, "", text, QUERY_TOKENS // 2)]
     tail = text[-WINDOW_CHARS:]
     left, right = 0, len(tail)
     prefix = opening + "\n…\n"
     while left < right:
         mid = (left + right + 1) // 2
-        if len(tokenizer.encode(prefix + tail[-mid:]).ids) <= budget:
+        if len(tokenizer.encode(prefix + tail[-mid:]).ids) <= QUERY_TOKENS:
             left = mid
         else:
             right = mid - 1
-    return prefix + (tail[-left:] if left else "")
+    ending = tail[-left:] if left else ""
+    yield prefix + ending
+
+    # Search the omitted span with context from both ends. Bound inference to two calls
+    # even for a pasted transcript much larger than the encoder's context.
+    before = tokenizer.encode(opening, add_special_tokens=False).offsets[-MIDDLE_OVERLAP:]
+    after = tokenizer.encode(ending, add_special_tokens=False).offsets[:MIDDLE_OVERLAP]
+    start = before[0][0] if before else len(opening)
+    end = len(text) - len(ending) + (after[-1][1] if after else 0)
+    if end - start > WINDOW_CHARS:
+        start += (end - start - WINDOW_CHARS) // 2
+        end = start + WINDOW_CHARS
+    middle = text[start:end]
+    offsets = tokenizer.encode(middle, add_special_tokens=False).offsets
+    if len(offsets) > QUERY_TOKENS:
+        first = (len(offsets) - QUERY_TOKENS) // 2
+        middle = middle[offsets[first][0]:offsets[first + QUERY_TOKENS - 1][1]]
+    middle = middle[:fitting_length(tokenizer, "", middle, QUERY_TOKENS)]
+    if middle.strip():
+        yield middle

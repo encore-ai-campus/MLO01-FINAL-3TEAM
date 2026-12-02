@@ -10,6 +10,7 @@ from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
 from apps.semantic import client as semantic
+from apps.semantic.chunking import query_parts
 from apps.skills.handover.scripts.summarize import summarize as summarize_handover
 from config.database import read_snapshot
 from config.http import DeskError
@@ -173,17 +174,28 @@ def _chunk_matches(token, ticket_id):
         source = desk.chunk_source(ticket_id)
     if not source["body"].strip():
         return []
+    searches = []
     try:
-        vector = semantic.query_embedding(source["body"], "ticket")
-        hits = semantic.search_index(vector, company, "ticket", exclude=ticket_id, limit=semantic.SEARCH_GROUP_LIMIT)
+        for part in query_parts(source["body"], "ticket"):
+            vector, = semantic.encode("query", [part], kind="ticket")
+            hits = semantic.search_index(vector, company, "ticket", exclude=ticket_id, limit=semantic.SEARCH_GROUP_LIMIT)
+            if hits:
+                searches.append((hits, vector))
     except semantic.Unavailable:
-        return []
-    if not hits:
+        # If the second request fails, the first shortlist is still usable.
+        pass
+    if not searches:
         return []
     with open_desk(token) as desk:
         if desk.actor["company_id"] != company or desk.chunk_source(ticket_id) != source:
             return []
-        return desk.chunk_matches(ticket_id, source, hits, vector)
+        best = {}
+        for hits, vector in searches:
+            for row in desk.chunk_matches(ticket_id, source, hits, vector):
+                other = best.get(row["ticket_id"])
+                if other is None or row["score"] > other["score"]:
+                    best[row["ticket_id"]] = row
+        return sorted(best.values(), key=lambda row: (-row["score"], row["ticket_id"]))[:5]
 
 
 def find_similar_tickets(token, ticket_id, *, keyword_preview=False):
