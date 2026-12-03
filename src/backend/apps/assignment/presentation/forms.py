@@ -27,9 +27,14 @@ class CategoryChangeForm(forms.Form):
     feature_snapshot_id = forms.UUIDField(required=False)
 
 
+class SentimentField(forms.ChoiceField):
+    def valid_value(self, value):
+        return value == "매우 부정" or super().valid_value(value)
+
+
 class AnalysisChangeForm(CategoryChangeForm):
     category_id = forms.UUIDField(required=False)
-    sentiment = forms.ChoiceField(choices=[(value, value) for value in SENTIMENTS], required=False)
+    sentiment = SentimentField(choices=[(value, value) for value in SENTIMENTS], required=False)
     team_id = forms.UUIDField(required=False)
     is_urgent = forms.TypedChoiceField(
         choices=(("", "기록하지 않음"), ("yes", "긴급"), ("no", "일반")),

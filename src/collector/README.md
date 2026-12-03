@@ -60,6 +60,10 @@ Kafka v4 메시지, 티켓 API, Parquet 학습 스냅샷은 기존 필드를 사
 
 `/문의하기` 폼에는 제목과 문의 내용만 입력한다. 각 새 스레드의 첫 메시지는 입력한 제목과 본문으로 티켓을 만들고 카테고리·감성 자동 분석을 요청한다. 카테고리 분류 결과와 부서 매핑이 준비되면 같은 회사의 자동배정 가능한 상담사에게 배정한다.
 
+감성 분석을 활성화한 팀 채널에서는 첫 문의와 후속 고객 메시지마다 감성을 분석한다. 부정인 첫 문의는 제목과 본문을, 부정인 후속 문의는 본문을 `discord-softening` 워커에서 순화한다. 워커는 웹의 `AI 요약`과 같은 Ollama 모델을 사용한다. 로컬 Compose에서는 스키마와 워커가 준비된 뒤 `docker compose exec ticket-desk python manage.py run_discord_softening --enable`로 수집 연결을 활성화한다.
+
+담당 상담사는 상세의 `감성 변경`에서 메시지의 감성을 수정할 수 있다. 부정으로 바꾸면 순화를 예약하고 `public.ticket.sentiment`도 부정으로 저장한다. 중립이나 긍정으로 바꾸면 해당 순화본을 삭제하고 원문을 보여 준다.
+
 ### 별도 시연 채널
 
 팀 시연 채널에서 `/문의접수`를 열면 문의 유형, 제목, 문의 내용을 순서대로 입력한다. 처음 배치할 유형은 배송과 결제다.
@@ -109,7 +113,7 @@ DISCORD_FORM_CATEGORIES='{"배송":"11111111-1111-4111-8111-111111111111","결�
 
 Silver는 **메시지 한 건당 한 행**이다. 전체 표준 JSON은 Kafka에서 전달하고, PostgreSQL에는 19개 필드와 DB 적재 시각 `standardized_at`을 둔다. Silver에서 JSONB를 사용하는 컬럼은 `source_metadata_json`이다. 원본은 Bronze의 `raw_payload_json`에서 조회한다. 부모 ID는 있지만 원글을 아직 확인하지 못한 Discord 답글은 `source_conversation_id = NULL`로 저장한다. 나중에 같은 회사·연결·채널에서 부모가 들어오면 후속 답글까지 연결한다.
 
-`customer_inquiry`에서 업무 티켓을 생성한다. 같은 Gmail 스레드에서 온 후속 문의에도 새 번호를 발급한다. `voc.model_text_history`에 `body_text`를 저장하고, `voc.ticket_analysis_outbox`에 본문 버전별 감성·카테고리·임베딩 작업을 기록한다. 세부유형이 이미 지정된 Discord 접수는 카테고리 분류를 생략하고, 같은 접수에 이어진 고객 메시지는 기존 티켓의 임베딩을 갱신한다. 화면에서는 분석이 끝나기 전부터 원문을 볼 수 있다.
+`customer_inquiry`에서 업무 티켓을 생성한다. 같은 Gmail 스레드에서 온 후속 문의에도 새 번호를 발급한다. `voc.model_text_history`에 `body_text`를 저장하고, `voc.ticket_analysis_outbox`에 본문 버전별 감성·카테고리·임베딩 작업을 기록한다. 세부유형이 이미 지정된 Discord 접수는 카테고리 분류를 생략하고, 같은 접수에 이어진 고객 메시지는 기존 티켓의 임베딩을 갱신한다. 팀 Discord의 감성·순화 대상 메시지는 처리 중에 상태를 표시한다.
 
 | 업무 테이블의 컬럼 | 티켓 생성 때 저장하는 값 |
 | --- | --- |

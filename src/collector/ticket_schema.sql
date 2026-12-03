@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS voc.ticket_source_connection (
     CHECK ((source_channel_type = 'gmail' AND source_channel_id = '') OR
            (source_channel_type = 'discord' AND source_channel_id <> ''))
 );
+ALTER TABLE voc.ticket_source_connection
+    ADD COLUMN IF NOT EXISTS auto_customer_start_at timestamptz,
+    ADD COLUMN IF NOT EXISTS discord_message_analysis_from timestamptz;
 CREATE TABLE IF NOT EXISTS public.ticket (
     ticket_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     source_event_id uuid NOT NULL UNIQUE REFERENCES voc.bronze_message(event_id),
@@ -91,6 +94,10 @@ ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_review_reason text
     CHECK (category_review_reason IN ('classification_abstained','no_team_mapping'));
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_applied_body_version integer;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_applied_preprocess_version integer;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS sentiment_base text
+    CHECK (sentiment_base IN ('긍정','중립','부정','매우 부정'));
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS sentiment_base_status text
+    CHECK (sentiment_base_status IN ('pending','running','succeeded','failed'));
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS embedding_model text;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS embedding_revision bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS ticket_embedding_missing ON public.ticket(created_at DESC,ticket_id)
@@ -374,6 +381,156 @@ LANGUAGE sql IMMUTABLE AS $$
                 THEN capture->>'form_parent' ELSE coalesce(room,'') END
 $$;
 
+CREATE TABLE IF NOT EXISTS voc.ticket_message_analysis (
+    company_id uuid NOT NULL,
+    event_id uuid NOT NULL,
+    preprocess_version integer NOT NULL,
+    body_version integer NOT NULL,
+    sentiment_state text NOT NULL DEFAULT 'pending'
+        CHECK (sentiment_state IN ('pending','running','succeeded','failed')),
+    sentiment text CHECK (sentiment IN ('긍정','중립','부정')),
+    sentiment_attempt_base integer NOT NULL DEFAULT 0,
+    softening_state text CHECK (softening_state IN ('pending','running','succeeded','failed')),
+    softening_attempt_count integer NOT NULL DEFAULT 0,
+    softening_attempt_base integer NOT NULL DEFAULT 0,
+    softening_ready_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    softened_title varchar(50),
+    softened_body text,
+    PRIMARY KEY (company_id,event_id,preprocess_version,body_version),
+    FOREIGN KEY (company_id,event_id,preprocess_version,body_version) REFERENCES voc.model_text_history,
+    CHECK ((sentiment_state='succeeded')=(sentiment IS NOT NULL)),
+    CHECK ((sentiment IS NOT DISTINCT FROM '부정')=(softening_state IS NOT NULL)),
+    CHECK ((softening_state IS NOT DISTINCT FROM 'succeeded')=(softened_body IS NOT NULL))
+);
+ALTER TABLE voc.ticket_message_analysis ADD COLUMN IF NOT EXISTS sentiment_reviewed_at timestamptz;
+CREATE INDEX IF NOT EXISTS ticket_message_softening_ready ON voc.ticket_message_analysis(softening_ready_at,event_id)
+    WHERE softening_state IN ('pending','running');
+
+CREATE OR REPLACE FUNCTION voc.register_discord_message_analysis() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO voc.ticket_message_analysis(company_id,event_id,preprocess_version,body_version)
+    SELECT NEW.company_id,NEW.event_id,NEW.preprocess_version,NEW.body_version
+    FROM voc.silver_message s
+    JOIN voc.bronze_message b USING(event_id)
+    JOIN voc.ticket_source_connection r
+      ON (r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id)
+         =(s.source_company_id,s.source_channel_type,s.source_connection_id,voc.source_intake_room(s.source_channel_id,b.context_json))
+    JOIN public.ticket_message m ON m.source_event_id=s.event_id AND m.body_version=s.body_version
+    JOIN public.ticket t ON t.ticket_id=m.ticket_id AND t.company_id=r.company_id AND t.channel_id=r.channel_id
+    WHERE s.event_id=NEW.event_id AND s.schema_version=NEW.silver_schema_version AND s.body_version=NEW.body_version
+      AND (m.sender_type,m.message_type)=('customer','inquiry') AND t.company_id=NEW.company_id
+      AND s.message_kind='customer_inquiry' AND s.source_channel_type='discord'
+      AND s.source_channel_id<>r.source_channel_id AND voc.is_team_discord_room(s.source_connection_id,r.source_channel_id)
+      AND coalesce(s.occurred_at,s.received_at)>=r.discord_message_analysis_from
+    ON CONFLICT DO NOTHING;
+    IF FOUND THEN
+        INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)
+        VALUES (NEW.company_id,NEW.event_id,NEW.preprocess_version,NEW.body_version,'sentiment')
+        ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER register_discord_message_analysis AFTER INSERT ON voc.model_text_history
+    FOR EACH ROW EXECUTE FUNCTION voc.register_discord_message_analysis();
+
+CREATE OR REPLACE VIEW voc.ticket_message_display AS
+SELECT m.ticket_message_id,m.ticket_id,m.source_event_id,a.preprocess_version,a.body_version,a.sentiment,
+       state.label AS analysis_state,
+       CASE WHEN state.label='순화됨' THEN a.softened_body ELSE coalesce(state.label,m.body) END AS body,
+       CASE WHEN state.label='순화됨' THEN a.softened_title ELSE state.label END AS title,
+       a.sentiment_reviewed_at
+FROM public.ticket_message m
+JOIN public.ticket t USING(ticket_id)
+LEFT JOIN LATERAL (
+    SELECT a.* FROM voc.ticket_message_analysis a
+    JOIN voc.silver_message s ON s.event_id=a.event_id AND s.schema_version=4 AND s.body_version=a.body_version
+    WHERE a.company_id=t.company_id AND a.event_id=m.source_event_id AND a.body_version=m.body_version
+      AND s.message_kind='customer_inquiry'
+    ORDER BY a.preprocess_version DESC LIMIT 1
+) a ON true
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN a.sentiment_state IN ('pending','running') THEN '감성 분석 중'
+        WHEN a.sentiment_state='failed' THEN '감성 분석 실패'
+        WHEN a.softening_state IN ('pending','running') THEN '순화 중'
+        WHEN a.softening_state='failed' THEN '순화 실패'
+        WHEN a.softening_state='succeeded' THEN '순화됨'
+    END AS label
+) state;
+
+CREATE OR REPLACE VIEW voc.ticket_display AS
+SELECT t.ticket_id,coalesce(root.title,original.context_json->>'form_title',t.title) AS title,
+       root.analysis_state AS title_analysis_state,
+       CASE WHEN effective.sentiment='매우 부정' THEN '부정' ELSE effective.sentiment END AS sentiment,
+       effective.status AS sentiment_status,
+       root.ticket_message_id AS title_message_id,
+       nullif(concat_ws(':',root.preprocess_version,root.body_version),'') AS title_analysis_version,
+       effective.sentiment AS stored_sentiment
+FROM public.ticket t
+LEFT JOIN voc.ticket_message_display root ON root.source_event_id=t.source_event_id
+LEFT JOIN voc.bronze_message original ON original.event_id=t.source_event_id
+    AND root.sentiment_reviewed_at IS NOT NULL AND root.sentiment IN ('긍정','중립')
+CROSS JOIN LATERAL (
+    SELECT max(e.created_at) AS reviewed_at
+    FROM public.ticket_event e JOIN public.event_type et USING(event_type_id)
+    WHERE e.ticket_id=t.ticket_id AND et.code='ticket_sentiment_changed'
+) review
+CROSS JOIN LATERAL (
+    SELECT EXISTS (
+        SELECT FROM voc.ticket_message_display m JOIN voc.silver_message s ON s.event_id=m.source_event_id
+        WHERE m.ticket_id=t.ticket_id AND m.sentiment='부정' AND s.schema_version=4
+          AND greatest(s.received_at,m.sentiment_reviewed_at)>coalesce(review.reviewed_at,'-infinity'::timestamptz)
+    ) AS found
+) negative
+CROSS JOIN LATERAL (
+    SELECT negative.found OR (root.ticket_id=t.ticket_id AND root.sentiment_reviewed_at IS NOT NULL
+        AND review.reviewed_at IS NULL) AS from_message
+) choice
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN negative.found THEN '부정'
+                WHEN choice.from_message THEN root.sentiment
+                WHEN t.sentiment_base_status IS NOT NULL THEN t.sentiment_base
+                ELSE t.sentiment END AS sentiment,
+           CASE WHEN choice.from_message THEN 'succeeded'
+                ELSE coalesce(t.sentiment_base_status,t.sentiment_status) END AS status
+) effective;
+
+CREATE OR REPLACE FUNCTION voc.refresh_ticket_sentiment(target uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM public.ticket WHERE ticket_id=target FOR NO KEY UPDATE;
+    UPDATE public.ticket t
+    SET sentiment=d.stored_sentiment,sentiment_status=d.sentiment_status,updated_at=clock_timestamp(),
+        sentiment_base=CASE WHEN t.sentiment_base_status IS NULL THEN t.sentiment ELSE t.sentiment_base END,
+        sentiment_base_status=coalesce(t.sentiment_base_status,t.sentiment_status)
+    FROM voc.ticket_display d
+    WHERE t.ticket_id=target AND d.ticket_id=t.ticket_id
+      AND (t.sentiment,t.sentiment_status) IS DISTINCT FROM (d.stored_sentiment,d.sentiment_status);
+END $$;
+
+CREATE OR REPLACE FUNCTION voc.refresh_ticket_sentiment_for_analysis() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='UPDATE' AND NEW.sentiment IS NOT DISTINCT FROM OLD.sentiment THEN RETURN NULL; END IF;
+    PERFORM voc.refresh_ticket_sentiment(m.ticket_id)
+    FROM public.ticket_message m JOIN public.ticket t USING(ticket_id)
+    WHERE m.source_event_id=NEW.event_id AND m.body_version=NEW.body_version AND t.company_id=NEW.company_id;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER refresh_ticket_sentiment_after_analysis
+    AFTER INSERT OR UPDATE OF sentiment ON voc.ticket_message_analysis
+    FOR EACH ROW EXECUTE FUNCTION voc.refresh_ticket_sentiment_for_analysis();
+
+-- Persist negative badges that were calculated before ticket sentiment was stored.
+DO $$
+BEGIN
+    PERFORM voc.refresh_ticket_sentiment(candidate.ticket_id)
+    FROM (
+        SELECT DISTINCT m.ticket_id FROM voc.ticket_message_analysis a
+        JOIN public.ticket_message m ON m.source_event_id=a.event_id AND m.body_version=a.body_version
+        WHERE a.sentiment='부정'
+    ) candidate JOIN public.ticket t USING(ticket_id) JOIN voc.ticket_display d USING(ticket_id)
+    WHERE (t.sentiment,t.sentiment_status) IS DISTINCT FROM (d.stored_sentiment,d.sentiment_status);
+END $$;
+
 CREATE OR REPLACE FUNCTION voc.project_ticket(source_id uuid) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     s voc.silver_message%ROWTYPE;
@@ -516,6 +673,12 @@ CREATE OR REPLACE FUNCTION voc.project_silver_trigger() RETURNS trigger LANGUAGE
 BEGIN
     IF NEW.message_kind='customer_inquiry' OR (TG_OP='UPDATE' AND OLD.message_kind='customer_inquiry') THEN
         PERFORM voc.project_ticket(NEW.event_id);
+    END IF;
+    IF TG_OP='UPDATE' AND (OLD.message_kind,OLD.body_version) IS DISTINCT FROM (NEW.message_kind,NEW.body_version) THEN
+        PERFORM voc.refresh_ticket_sentiment(m.ticket_id)
+        FROM public.ticket_message m
+        WHERE m.source_event_id=NEW.event_id
+          AND EXISTS (SELECT FROM voc.ticket_message_analysis a WHERE a.event_id=NEW.event_id);
     END IF;
     RETURN NEW;
 END $$;

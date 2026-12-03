@@ -16,6 +16,31 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_tc_d03_discord_message_inputs(self):
+        features = {"unresolved_count": 2, "avg_first_reply_7d_seconds": 60}
+        for title, with_features, has_snapshot in (
+            ("첫 제목", False, False), (None, True, True), (None, True, False),
+            ("첫 제목", True, True),
+        ):
+            with self.subTest(title=title, features=with_features, snapshot=has_snapshot):
+                job = {"model_url": "http://fixture", "request_id": uuid4(), "domain_id": str(uuid4()),
+                       "analysis_kind": "sentiment", "model_version": "v1", "model_text": "해당 메시지 본문",
+                       "message_analysis": True, "sentiment_title": title, "uses_customer_features": with_features,
+                       "snapshot": {"feature_snapshot_id": uuid4()} if has_snapshot else None}
+                response = BytesIO(worker.json.dumps({"request_id": str(job["request_id"]),
+                    "analysis_kind": "sentiment", "model_version": "v1", "label": "부정"}).encode())
+                with (patch.object(worker, "urlopen", return_value=response) as model,
+                      patch("online_features.read_online", return_value={"body": "이전 본문", "title": "이전 제목", **features})):
+                    self.assertEqual(worker.predict(job), "부정")
+                payload = worker.json.loads(model.call_args.args[0].data)
+                if with_features:
+                    self.assertEqual(payload["model_text"], "해당 메시지 본문")
+                    self.assertEqual(payload.get("title"), title)
+                    expected = features if has_snapshot else dict.fromkeys(features)
+                    self.assertEqual(payload["customer_features"], expected)
+                else:
+                    self.assertEqual(payload["model_text"], "첫 제목\n해당 메시지 본문")
+
     def test_can_s08_feature_input_remains_required_after_promotion(self):
         rollout = SentimentRollout("voc", "sentiment", "http://traefik", features_configured=True)
         promoted = Target("stable", "trained-v2", "promoted-rs", "http://stable", uses_customer_features=True)

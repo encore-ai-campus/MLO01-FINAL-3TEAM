@@ -109,6 +109,7 @@ def category(request, ticket_id, as_json=False):
         teams = repo.team_choices(cursor, actor["company_id"])
     ticket["category"] = next((category["name"] for category in categories
                                if category["category_id"] == ticket["category_id"]), None)
+    ticket.update(sentiment=ticket["displayed_sentiment"], sentiment_status=ticket["displayed_sentiment_status"])
     current_team = next((team["name"] for team in teams if team["team_id"] == ticket["assigned_team_id"]), "미배정")
     return render(request, "assignment/category_form.html", {
         "actor": actor, "active": "tickets", "ticket": ticket, "categories": categories,

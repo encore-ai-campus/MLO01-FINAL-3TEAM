@@ -15,4 +15,8 @@ SELECT domain_id, label, category_id FROM voc.classification_category_map LIMIT 
 SELECT company_id, event_id, queued_at, published_at FROM voc.ticket_analysis_outbox LIMIT 0;
 SELECT event_id, body_version, schema_version, message_kind FROM voc.silver_message LIMIT 0;
 SELECT event_id, body_version, preprocess_version, model_text FROM voc.model_text_history LIMIT 0;
-SELECT ticket_id, is_category_manual, sentiment_status, category_status FROM public.ticket LIMIT 0;
+SELECT event_id, sentiment_state, sentiment_attempt_base, sentiment_reviewed_at, softening_state
+FROM voc.ticket_message_analysis LIMIT 0;
+SELECT ticket_id, is_category_manual, sentiment_status, sentiment_base, sentiment_base_status, category_status
+FROM public.ticket LIMIT 0;
+SELECT voc.refresh_ticket_sentiment(ticket_id) FROM public.ticket LIMIT 0;

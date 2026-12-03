@@ -151,7 +151,7 @@ services:
     secrets: [postgres_password]
     depends_on: *initialized
   ticket-desk:
-    build:
+    build: &desk-build
       context: ./src
       dockerfile: backend/Dockerfile
     restart: unless-stopped
@@ -196,6 +196,21 @@ services:
       interval: 15s
       timeout: 5s
       retries: 4
+  discord-softening:
+    build: *desk-build
+    command: ["python", "manage.py", "run_discord_softening"]
+    restart: unless-stopped
+    init: true
+    environment:
+      DATABASE_URL: postgresql://voc@postgres/voc
+      VOC_OLLAMA_URL: ${VOC_OLLAMA_URL:-http://host.docker.internal:11434}
+    secrets: [postgres_password, django_secret_key]
+    depends_on: *initialized
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/discord-softening-ready"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
   retraining-scheduler:
     build:
       context: ./src

@@ -93,6 +93,19 @@
 .detail-avatar svg { width: 16px; height: 16px; }
 .detail-message[data-sender="staff"] .detail-avatar { margin-top: 17px; background: #fbf0d7; }
 .detail-message-content { display: grid; min-width: 0; }
+.detail-inquiry-controls { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.detail-inquiry-controls .desk-button { min-height: 26px; padding: 2px 7px; font-size: 12px; }
+.detail-inquiry-controls > [data-softened-label] { line-height: 26px; }
+.detail-inquiry-controls:has(> :not([hidden])) { justify-content: flex-start; }
+.detail-inquiry-controls:not(:has(> :not([hidden]))) { display: none; }
+.detail-inquiry-controls [aria-expanded="true"] { background: var(--desk-soft); }
+.detail-inquiry-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.detail-inquiry-choices[hidden] { display: none; }
+.detail-inquiry-choices .desk-button { min-height: 28px; padding: 3px 10px; font-size: 12px; }
+.detail-inquiry-choices [data-inquiry-sentiment="긍정"] { background: #e4f1e5; color: #245733; }
+.detail-inquiry-choices [data-inquiry-sentiment="중립"] { background: #f8eed4; color: #755517; }
+.detail-inquiry-choices [data-inquiry-sentiment="부정"] { background: #f9e7e4; color: #9f3532; }
+.detail-inquiry-choices [aria-pressed="true"] { border-color: currentColor; opacity: 1; }
 .detail-message[data-sender="staff"] .detail-message-content { justify-items: end; }
 .detail-message-content header, .detail-customer-time { color: var(--desk-muted); font-size: 11px; }
 .detail-customer-time { justify-self: end; margin-top: 4px; }

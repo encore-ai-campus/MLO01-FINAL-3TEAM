@@ -23,25 +23,28 @@ def visible_reference(cursor, company_id, ticket_id):
     if ticket_id is None:
         return None
     cursor.execute("""
-        SELECT ticket_id,ticket_number,title FROM visible_ticket WHERE company_id=%s AND ticket_id=%s
+        SELECT t.ticket_id,t.ticket_number,display.title FROM visible_ticket t
+        JOIN voc.ticket_display display USING(ticket_id) WHERE t.company_id=%s AND t.ticket_id=%s
     """, (company_id, ticket_id))
     return next(iter(fetch_rows(cursor)), None)
 
 
 def candidates(cursor, company_id, intake):
     cursor.execute(f"""
-        SELECT t.ticket_id,t.ticket_number,t.title,cat.name AS category,{PROCESSING_STATUS_SQL} AS status,
+        SELECT t.ticket_id,t.ticket_number,display.title,cat.name AS category,{PROCESSING_STATUS_SQL} AS status,
                candidate.same_thread,original.body AS original_body,recent.body AS recent_body,
                recent.message_type AS recent_type
         FROM voc.inquiry_candidates(%s) candidate
         JOIN visible_ticket t USING(ticket_id)
+        JOIN voc.ticket_display display USING(ticket_id)
         LEFT JOIN category cat ON cat.category_id=t.category_id AND cat.domain_id=t.domain_id
         LEFT JOIN LATERAL (
-            SELECT left(m.body,1200) AS body FROM ticket_message m
+            SELECT left(d.body,1200) AS body FROM ticket_message m JOIN voc.ticket_message_display d USING(ticket_message_id)
             WHERE m.ticket_id=t.ticket_id AND m.source_event_id=t.source_event_id AND m.sender_type='customer'
         ) original ON true
         LEFT JOIN LATERAL (
-            SELECT left(m.body,1200) AS body,m.message_type FROM ticket_message m WHERE m.ticket_id=t.ticket_id AND
+            SELECT left(d.body,1200) AS body,m.message_type FROM ticket_message m
+            JOIN voc.ticket_message_display d USING(ticket_message_id) WHERE m.ticket_id=t.ticket_id AND
               (m.sender_type='customer' OR (m.message_type='reply' AND m.delivery_status='sent'))
             ORDER BY m.created_at DESC,m.ticket_message_id DESC LIMIT 1
         ) recent ON true

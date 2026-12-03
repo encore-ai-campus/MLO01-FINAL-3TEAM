@@ -156,7 +156,10 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
                 raise DeskError(422, "CATEGORY_OUTSIDE_TICKET_DOMAIN", "티켓 도메인에 속한 카테고리를 선택해 주세요.")
             repo.save_manual_category(cursor, ticket_id, category_id)
 
-        sentiment_changed = bool(sentiment) and sentiment != ticket["sentiment"]
+        sentiment_changed = bool(sentiment) and (
+            sentiment != ticket["sentiment"]
+            or (sentiment in ("긍정", "중립") and sentiment != ticket["displayed_sentiment"])
+        )
         if sentiment_changed:
             repo.save_manual_sentiment(cursor, ticket_id, sentiment)
         if team_changed:
@@ -199,6 +202,7 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
                                      actor=actor_id, reason=reason, details={
                                          "feature_uuid": feature_snapshot_id,
                                          "sentiment_before": ticket["sentiment"], "sentiment_after": sentiment,
+                                         "sentiment_base_before": ticket["sentiment_base"],
                                      })
         if team_changed:
             repo.record_manual_event(cursor, ticket_id, "ticket_team_reassigned",

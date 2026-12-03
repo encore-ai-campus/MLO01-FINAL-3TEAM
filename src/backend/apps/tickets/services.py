@@ -9,13 +9,42 @@ from django.conf import settings
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
+from apps.assignment.repository import record_manual_event
 from apps.semantic import client as semantic
 from apps.semantic.chunking import query_parts
 from apps.skills.handover.scripts.summarize import summarize as summarize_handover
 from config.database import read_snapshot
 from config.http import DeskError
 
-from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, summary
+from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, softening, summary
+
+
+def review_inquiry_sentiment(token, ticket_id, message_id, *, sentiment, analysis_version):
+    with actions.write_ticket(token, ticket_id) as (cursor, actor, ticket):
+        actions.require_assignee(actor, ticket)
+        previous = softening.review_sentiment(cursor, actor["company_id"], ticket_id, message_id,
+                                             sentiment, analysis_version)
+        if previous is not None:
+            record_manual_event(cursor, ticket_id, "ticket_message_sentiment_changed",
+                                actor=actor["staff_user_id"], reason=None, details={
+                                    "ticket_message_uuid": message_id,
+                                    "body_version": previous["body_version"],
+                                    "preprocess_version": previous["preprocess_version"],
+                                    "sentiment_before": previous["sentiment"], "sentiment_after": sentiment,
+                                })
+
+
+def retry_inquiry(token, ticket_id, message_id):
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor = current_actor(token, cursor)
+        if not actor["can_read"]:
+            raise DeskError(403, "TICKET_READ_FORBIDDEN", "티켓 조회 권한이 없습니다.")
+        require_work_permission(cursor, actor, TICKET_HANDLE)
+        queued = softening.retry(cursor, actor["company_id"], ticket_id, message_id)
+        if queued is None:
+            raise DeskError(404, "INQUIRY_NOT_FOUND", "문의 메시지를 찾을 수 없습니다.")
+        if not queued:
+            raise DeskError(409, "INQUIRY_RETRY_UNAVAILABLE", "실패한 문의를 다시 시도할 수 있습니다.")
 
 
 def add_memo(token, ticket_id, body):
@@ -68,6 +97,21 @@ class TicketDesk:
 
     def filter_options(self):
         return repository.filter_options(self._cursor, self.actor["company_id"])
+
+    def inquiry_original(self, ticket_id, message_id, field):
+        if field not in ("body", "title"):
+            raise DeskError(422, "INVALID_ORIGINAL_FIELD", "제목 또는 본문을 선택해 주세요.")
+        text = softening.original(self._cursor, self.actor["company_id"], ticket_id, message_id, field)
+        if text is None:
+            raise DeskError(404, "INQUIRY_ORIGINAL_UNAVAILABLE", "문의 원문을 열 수 없습니다.")
+        return text
+
+    def inquiry_display(self, ticket_id):
+        result = repository.inquiry_display(self._cursor, self.actor["company_id"], ticket_id)
+        if result is None:
+            raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        result["can_retry"] = action_repository.can_conduct(self._cursor, self.actor)
+        return result
 
     def gmail_reply_preview(self, ticket_id, pinned_event):
         return gmail_reply.preview(action_repository.reply_source(self._cursor, ticket_id, pinned_event))

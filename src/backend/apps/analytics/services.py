@@ -80,18 +80,18 @@ def label_dates(dates):
 
 def sentiment_context(cursor, filters):
     data = repository.sentiments(cursor, filters)
-    labels = ("긍정", "중립", "부정", "매우 부정")
+    labels = ("긍정", "중립", "부정")
     rows = [(label, data.get(label, {}).get("selected", 0)) for label in labels]
     total = sum(value for _, value in rows)
     previous_total = sum(row["previous"] for row in data.values())
-    negative = sum(data.get(label, {}).get("selected", 0) for label in labels[2:])
-    previous_negative = sum(data.get(label, {}).get("previous", 0) for label in labels[2:])
+    negative = data.get("부정", {}).get("selected", 0)
+    previous_negative = data.get("부정", {}).get("previous", 0)
     current_pct, previous_pct = pct(negative, total), pct(previous_negative, previous_total)
     description = f"감성값이 있는 {total}건 중 {negative}건"
     if current_pct is not None and previous_pct is not None:
         description += " · 비교 기간 대비 " + difference(round(current_pct - previous_pct, 1), "%p")
     return (
-        ("부정·매우 부정 문의 비율", current_pct if current_pct is not None else "—",
+        ("부정 문의 비율", current_pct if current_pct is not None else "—",
          "%" if current_pct is not None else "", description),
         [(label, value, pct(value, total)) for label, value in rows],
     )

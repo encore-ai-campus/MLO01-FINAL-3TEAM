@@ -90,6 +90,7 @@ jobs:
           pip install -r src/collector/requirements.txt
           PYTHONPATH=src python -m unittest collector.test_collection infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
+          psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)
           python -m unittest discover -s src/infra/local-release -p 'test_*.py'
   silver:
