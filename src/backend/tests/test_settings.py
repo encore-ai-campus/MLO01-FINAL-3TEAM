@@ -75,7 +75,8 @@ class SettingsTests(TestCase):
         foundation = schema_file.read_text(encoding="utf-8").split("CREATE TABLE IF NOT EXISTS public.customer")[0]
         self.cursor.execute(foundation.replace("CREATE EXTENSION IF NOT EXISTS vector;", "").replace("public.", ""))
         self.cursor.execute("""
-            CREATE TABLE ticket (ticket_id uuid PRIMARY KEY, company_id uuid, assignee_id uuid, status text, inquiry_state text);
+            CREATE TABLE ticket (ticket_id uuid PRIMARY KEY, company_id uuid, assignee_id uuid, status text,
+                                 inquiry_state text, manually_closed_at timestamptz);
             CREATE TABLE collab_request (ticket_id uuid, recipient_id uuid, request_type text, status text);
         """)
 

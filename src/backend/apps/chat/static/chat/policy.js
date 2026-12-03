@@ -5,11 +5,36 @@ if (widget) {
   const form = panel.querySelector('form');
   const input = form.elements.question;
   const status = panel.querySelector('[data-status]');
+  const progress = panel.querySelector('[data-progress]');
   const alternatives = panel.querySelector('[data-alternatives]');
   const results = panel.querySelector('[data-results]');
   const response = panel.querySelector('[data-response]');
   const content = panel.querySelector('.policy-content');
   let requestId = 0;
+  let controller;
+
+  const stageLabels = {
+    search: '시행 중인 규정을 검색하는 중',
+    compose: '찾은 조항으로 답변을 작성하는 중',
+    verify: '인용할 조항과 적용 버전을 확인하는 중',
+  };
+
+  function begin(message) {
+    controller?.abort();
+    controller = new AbortController();
+    progress.replaceChildren(element('li', message));
+    progress.hidden = false;
+    status.textContent = '';
+    response.setAttribute('aria-busy', 'true');
+    return ++requestId;
+  }
+
+  function finish(id) {
+    if (id !== requestId) return;
+    progress.hidden = true;
+    progress.replaceChildren();
+    response.removeAttribute('aria-busy');
+  }
 
   function toggle(open) {
     panel.hidden = !open;
@@ -51,21 +76,42 @@ if (widget) {
     }
   }
 
-  async function request(url, options) {
+  async function request(url, options, onStage) {
     const res = await fetch(url, options);
+    if (res.ok && res.headers.get('content-type')?.includes('application/x-ndjson')) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (true) {
+          const {value, done} = await reader.read();
+          buffer += decoder.decode(value, {stream: !done});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            const event = JSON.parse(line);
+            if (event.error) throw new Error(event.error);
+            if (event.result) return event.result;
+            if (stageLabels[event.stage]) onStage?.(stageLabels[event.stage]);
+          }
+          if (done) throw new Error('답변 연결이 끊겼습니다. 다시 검색해 주세요.');
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail?.message || '요청을 처리하지 못했습니다.');
     return data;
   }
 
   async function readSection(section, question) {
-    const id = ++requestId;
-    status.textContent = '선택한 조항을 읽고 있습니다…';
+    const id = begin('선택한 조항을 읽는 중');
     response.replaceChildren();
     try {
       const url = widget.dataset.answer.replace('00000000-0000-0000-0000-000000000000', section);
       const data = await request(url, {method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value},
-                                       body: new URLSearchParams({question})});
+                                       body: new URLSearchParams({question}), signal: controller.signal});
       if (id !== requestId) return;
       const source = data.source;
       alternatives.hidden = true;
@@ -97,6 +143,8 @@ if (widget) {
       content.scrollTop = 0;
     } catch (error) {
       if (id === requestId) status.textContent = error.message;
+    } finally {
+      finish(id);
     }
   }
 
@@ -104,22 +152,22 @@ if (widget) {
     event.preventDefault();
     const question = input.value.trim();
     if (!question) return;
-    const id = ++requestId;
-    status.textContent = '시행 중인 규정을 검색하고 있습니다…';
+    const id = begin('질문을 보내는 중');
     results.replaceChildren();
     alternatives.open = false;
     alternatives.hidden = true;
     response.replaceChildren();
     try {
       const data = await request(widget.dataset.search, {
-        method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value},
-        body: new URLSearchParams({question}),
-      });
+        method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value,
+          Accept: window.ReadableStream ? 'application/x-ndjson' : 'application/json'},
+        body: new URLSearchParams({question}), signal: controller.signal,
+      }, label => { if (id === requestId) progress.append(element('li', label)); });
       if (id !== requestId) return;
       status.textContent = '';
       if (data.parts) {
         for (const part of data.parts) {
-          response.append(element('h3', part.question));
+          response.append(element('h3', part.label || part.question));
           showAnswer(part);
         }
       } else {
@@ -141,6 +189,8 @@ if (widget) {
       }
     } catch (error) {
       if (id === requestId) status.textContent = error.message;
+    } finally {
+      finish(id);
     }
   });
 }

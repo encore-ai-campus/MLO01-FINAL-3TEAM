@@ -69,6 +69,8 @@ def decide(token, ticket_id, target):
             return {"state": state, "target_id": target}
         if state == "standalone" and target is None:
             return {"state": state, "target_id": None}
+        if ticket["status"] == "문의 종료":
+            raise DeskError(409, "TICKET_CLOSED", "종료된 티켓은 연결할 수 없습니다.")
         if state not in ("review", "classifying"):
             raise DeskError(409, "INQUIRY_DECIDED", "이미 결정됐거나 연결 검토 대상이 아닌 문의입니다.")
 

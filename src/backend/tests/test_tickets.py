@@ -1032,6 +1032,30 @@ class TicketTests(unittest.TestCase):
                                         "current_password": "SamplePass1!"})
         self.assertEqual(result.status_code, 302, result.text)
 
+    def test_policy_progress_precedes_work_and_requires_counselor_access(self):
+        self.login()
+        endpoint = reverse("policy:answer_question")
+        def post(question):
+            return self.client.post(endpoint, {"question": question}, HTTP_ACCEPT="application/x-ndjson")
+
+        self.assertEqual(post("교환 기한은 언제인가요?").status_code, 403)
+        self.grant_conduct()
+        self.assertEqual(post("회사 사내규정 목록 알려줘").json()["method"], "catalog")
+        compound = self.client.post(endpoint, {"question": "환불 신청 기한과 카드 명세 반영 시점은?"}).json()
+        self.assertEqual([part["label"] for part in compound["parts"]], ["환불 신청 기한", "카드 명세 반영 기한"])
+        with patch("apps.chat.views.safe_answer", return_value={"answer": "확인했습니다.", "quotes": []}) as answer:
+            response = post("교환 기한은 언제인가요?")
+            self.addCleanup(response.close)
+            self.assertEqual(response["Content-Type"], "application/x-ndjson")
+            stream = iter(response.streaming_content)
+            self.assertEqual(json.loads(next(stream)), {"stage": "search"})
+            self.assertEqual(json.loads(next(stream)), {"stage": "compose"})
+            answer.assert_not_called()
+            self.assertEqual(json.loads(next(stream)), {"stage": "verify"})
+            answer.assert_called_once()
+            self.assertEqual(json.loads(next(stream))["result"]["answer"], "확인했습니다.")
+            self.assertEqual(list(stream), [])
+
     @patch("apps.skills.policy.scripts.answer.run_skill")
     def test_policy_upload_publish_scope_and_revisions(self, model):
         self.login()
@@ -1146,6 +1170,40 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(result["quotes"][0]["location"], locator)
             url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": version + 1}
         self.assertEqual(model.call_count, len(formats))
+
+    def test_policy_answers_for_new_tables_and_exceptions(self):
+        from tests.policy_transfer_samples import CASES, sample_documents
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        categories = reverse("policy:categories")
+        category = "문화 시설"
+        self.client.post(categories, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, categories, {"action": "delete", "name": category})
+        for filename, data in sample_documents():
+            draft = self.client.post(reverse("policy:documents"), {
+                "title": filename.rsplit(".", 1)[0], "category": category, "effective_from": "2024-01-01",
+                "document": SimpleUploadedFile(filename, data)})
+            self.assertEqual(draft.status_code, 302, draft.text)
+            doc_id = self.client.get(draft.url).context["item"]["document_id"]
+            self.addCleanup(self.delete_test_policy, doc_id)
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+        endpoint = reverse("policy:answer_question")
+        for pair in CASES:
+            question = " ".join(q for q, _, _ in pair)
+            with self.subTest(question=question):
+                response = self.client.post(endpoint, {"question": question})
+                self.assertEqual(response.status_code, 200)
+                parts = response.json()["parts"]
+                self.assertEqual(len(parts), len(pair))
+                for part, (_, heading, facts) in zip(parts, pair):
+                    self.assertEqual({q["heading_path"] for q in part["quotes"]}, {heading})
+                    self.assertTrue(all(q["location"] for q in part["quotes"]))
+                    for fact in facts:
+                        self.assertIn(fact, part["answer"])
 
     def test_compound_policy_search_reads_independent_current_documents_after_revision(self):
         from apps.semantic import client as semantic
@@ -1636,6 +1694,48 @@ class TicketTests(unittest.TestCase):
             """, (deletion,))
         self.assertEqual(self.cur.fetchone(), ("discord_form_thread_delete",
                           {"target_id": room, "user_id": customer, "action_type": 112}, False))
+
+    def test_manual_close_resolves_without_a_reply_and_blocks_further_writes(self):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[2]
+        path = reverse("tickets:detail", args=[ticket])
+        close = reverse("tickets:close", args=[ticket])
+        self.assertEqual(self.client.post(close).status_code, 403)
+        self.assign_unassigned_ticket(ticket)
+        self.cur.execute("SELECT updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+        updated_at, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, """
+            UPDATE ticket SET manually_closed_at=NULL,updated_at=%s WHERE ticket_id=%s
+        """, (updated_at, ticket))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s
+              AND event_type_id=(SELECT event_type_id FROM event_type WHERE code='ticket_manually_closed')
+        """, (ticket,))
+        page = self.client.get(path)
+        self.assertContainsHTML(page, 'type="button" aria-haspopup="dialog" data-detail-dialog="detail-close-dialog"')
+        self.assertContainsHTML(page, '<h2 id="detail-close-title">종료하시겠습니까?</h2>')
+        self.assertContainsHTML(page, f'action="{close}"')
+        self.assertContainsHTML(page, 'type="button" data-close-dialog autofocus>취소</button>')
+        self.assertEqual(self.client.get(close).status_code, 405)
+        with patch("apps.tickets.action_repository.has_unsettled_reply", return_value=True):
+            self.assertEqual(self.client.post(close).status_code, 409)
+
+        result = self.client.post(close, follow=True)
+        self.assertEqual(result.redirect_chain, [(path, 302)])
+        self.assertContainsHTML(result, 'data-ticket-status="해결"')
+        self.assertNotIn('id="ticket-reply-body"', result.text)
+        self.assertNotIn(f'action="{close}"', result.text)
+        self.assertEqual(self.client.get(f"/api/tickets/{ticket}").json()["ticket"]["status"], "해결")
+        self.assertEqual(self.client.post(close).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/tickets/{ticket}/messages", {
+            "message_type": "reply", "body": "종료 후 답변", "request_key": str(uuid4()),
+        }, content_type="application/json").status_code, 409)
+        self.cur.execute("""
+            SELECT count(*) FROM ticket_event e JOIN event_type et USING(event_type_id)
+            WHERE e.ticket_id=%s AND et.code='ticket_manually_closed' AND e.to_status='해결'
+        """, (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], 1)
 
     def test_reply_uses_collected_discord_route_and_completes_only_sent_ticket(self):
         self.login()
@@ -2509,6 +2609,22 @@ class TicketTests(unittest.TestCase):
         combined = self.client.post(api, {"question": "중복 승인"}).json()
         self.assertEqual((combined["method"], combined["candidate_method"]), ("semantic", "hybrid"))
         self.assertIn(combined["quotes"][0]["section_id"], [row["section_id"] for row in combined["items"]])
+
+        # Both the original content hash and the intermediate table-only layout are
+        # upgraded. Tickets, single-line clauses and already upgraded items stay ready.
+        self.cur.execute("""UPDATE voc.embedding_item i SET input_hash=
+                            (CASE WHEN strpos(s.body_text, ' | ')>0 THEN 'table-rows-v1:' ELSE '' END)
+                            || substr(i.input_hash,length(%s)+1)
+                            FROM knowledge.section s WHERE s.section_id=i.section_id
+                            AND starts_with(i.input_hash,%s) RETURNING i.item_id""", (worker.POLICY_LAYOUT, worker.POLICY_LAYOUT))
+        legacy = {row[0] for row in self.cur}
+        self.assertTrue(legacy)
+        worker.queue_revision("policy")
+        self.cur.execute("SELECT item_id FROM voc.embedding_item WHERE state='pending'")
+        self.assertEqual({row[0] for row in self.cur}, legacy)
+        drain()
+        worker.queue_revision("policy")
+        self.assertFalse(worker.encode_next("policy"))
 
         # Simulate complete loss of the disposable index. Recover from PostgreSQL without inference.
         index.index_request("DELETE")

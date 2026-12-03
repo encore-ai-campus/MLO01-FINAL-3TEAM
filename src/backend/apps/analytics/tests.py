@@ -49,7 +49,7 @@ class AnalyticsPageTests(TestCase):
             CREATE TABLE ticket (
                 ticket_id uuid PRIMARY KEY, company_id uuid, assigned_team_id uuid, assignee_id uuid,
                 category_id uuid, domain_id uuid, status text, sentiment text, created_at timestamptz, visible boolean,
-                inquiry_state text, inquiry_decided_at timestamptz
+                inquiry_state text, inquiry_decided_at timestamptz, manually_closed_at timestamptz
             );
             CREATE VIEW visible_ticket AS SELECT * FROM ticket WHERE visible;
             CREATE TABLE ticket_message (

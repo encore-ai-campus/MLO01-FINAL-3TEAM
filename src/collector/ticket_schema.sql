@@ -85,6 +85,7 @@ CREATE INDEX IF NOT EXISTS ticket_customer_history ON public.ticket(company_id,c
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS csv_import_kind text;
 ALTER TABLE public.ticket ALTER COLUMN source_event_id DROP NOT NULL;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS recontact_pending_at timestamptz;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS manually_closed_at timestamptz;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS is_category_manual boolean NOT NULL DEFAULT false;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_review_reason text
     CHECK (category_review_reason IN ('classification_abstained','no_team_mapping'));
@@ -445,7 +446,7 @@ BEGIN
                 ON CONFLICT(source_event_id) DO NOTHING;
                 IF FOUND THEN
                     UPDATE public.ticket SET status='미처리',recontact_pending_at=clock_timestamp(),updated_at=clock_timestamp()
-                    WHERE ticket_id=projected_ticket_id;
+                    WHERE ticket_id=projected_ticket_id AND manually_closed_at IS NULL;
                 ELSE
                     UPDATE public.ticket_message SET body=s.body_text,body_version=s.body_version
                     WHERE source_event_id=source_id AND body_version<s.body_version;

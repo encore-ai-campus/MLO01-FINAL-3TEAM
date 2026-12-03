@@ -41,6 +41,36 @@ class PolicyCatalogTests(TestCase):
 
 
 class PolicyDecisionTests(TestCase):
+    def test_two_deadlines_in_either_order_and_completed_application_is_context(self):
+        from apps.skills.policy.refund_timing import APPLICATION, POSTING, refund_stage
+
+        for question, stages in [
+            ("발송 전 환불 접수 기한과 청구서에 환불이 표시되는 시점은?", [APPLICATION, POSTING]),
+            ("환불 입금은 언제이고 미사용 콘텐츠의 환불 신청 기한은?", [POSTING, APPLICATION]),
+            ("환불 신청하고 카드 명세에 언제 뜨나요?", [POSTING]),
+        ]:
+            with self.subTest(question=question):
+                self.assertEqual([refund_stage(part) for part in question_parts(question)], stages)
+
+    def test_same_section_scope_and_model_rewrite_cannot_swap_product(self):
+        # Different title, time limits and wording from the benchmark documents.
+        source = {"section_id": "handbook", "title": "이용 해제 안내서", "heading_path": "청약 철회",
+                  "version_no": 7, "source_positions": ["가", "나"],
+                  "body_text": "실물 물건은 발송 전 9일 이내에 환불을 신청한다. "
+                               "디지털 콘텐츠는 11일 이내에 환불을 신청한다.\n"
+                               "수령 후 실물 물건은 13일 이내에 환불을 신청한다."}
+        def generate(_, data, schema):
+            self.assertEqual(len(data["자료"]), 1)
+            self.assertNotIn("9일", data["자료"][0]["원문"])
+            self.assertNotIn("13일", data["자료"][0]["원문"])
+            return {"claims": [{"text": "실물 물건은 11일 이내에 환불을 신청한다.", "lines": [1]}]}
+
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill", generate):
+            reply = cited_answer("다운로드 상품의 환불 신청 기한은?", [source])
+        self.assertIn("디지털 콘텐츠는 11일", reply["answer"])
+        self.assertNotIn("실물", reply["answer"])
+        self.assertEqual([quote["location"] for quote in reply["quotes"]], ["가"])
+
     def test_split_independent_requests_and_keep_dependent_conditions(self):
         for question in (
             "열람증 신청은 어디서 하는지와 장비 반납은 어디서 하는지 알려줘",
@@ -95,13 +125,24 @@ class PolicyDecisionTests(TestCase):
         comparison = cited_answer("선반 기본형과 V5의 부품 수량을 비교해줘", [self.section(basic, large)])
         self.assertEqual([q["text"] for q in comparison["quotes"]], [basic, large])
 
+    def test_reordered_renamed_columns_preserve_revised_exception_and_each_variant(self):
+        first = "보관표 · 기록틀 R4 | 탈착핀 · 6개 | 허용 범위 · 야간에는 대여하지 않는다."
+        revised = "특별 허가 · 야간에도 서면 허가가 있으면 대여한다. | 탈착핀 · 9개 | 장비 원장 · 기록틀 R4"
+        other = "특별 허가 · 야간 반출 금지 | 탈착핀 · 1개 | 장비 원장 · 기록틀 R9"
+        for line, expected in ((first, ("6개", "야간에는 대여하지")), (revised, ("9개", "서면 허가"))):
+            result = cited_answer("R4 탈착핀 수량은 몇 개예요?", [self.section(other, line)])
+            self.assertEqual([q["text"] for q in result["quotes"]], [line])
+            for phrase in expected:
+                self.assertIn(phrase, result["answer"])
+
     def test_pickup_and_extension_preserve_distinct_conditions(self):
         source = self.section(
             "적용 조건 · 픽업 준비 완료 | 상담 처리 · 알림 다음 영업일부터 5영업일 보관한다.",
             "적용 조건 · 고객의 연장 요청 | 상담 처리 · 기한 내 매장 승인 후 2일 연장한다. | 예외 · 재연장 불가.",
         )
         first = cited_answer("픽업 보관은 며칠이에요?", [source])
-        self.assertIn("준비 완료 알림 다음 영업일부터 5영업일", first["answer"])
+        self.assertIn("픽업 준비 완료", first["answer"])
+        self.assertIn("알림 다음 영업일부터 5영업일", first["answer"])
         extended = cited_answer("픽업 연장 가능한가요?", [source])
         self.assertIn("매장 승인 후 2일", extended["answer"])
         self.assertIn("재연장 불가", extended["answer"])
@@ -271,6 +312,41 @@ class SemanticContractTests(TestCase):
             with self.assertRaises(client.Unavailable):
                 chunking.query_text(long_query, "policy")
 
+    def test_policy_vectors_preserve_context_and_citable_rows_without_indexing_header(self):
+        header = "표식 | 수량 | 반출 제한"
+        row = "표식 · V8 | 수량 · 2개 | 반출 제한 · 주말에는 제외한다."
+        second = row.replace("V8", "V9").replace("2개", "4개")
+        body = "\n".join((header, row, second))
+        with fixture_tokenizer():
+            original = list(chunking.chunks("자료", body))
+            policy = list(chunking.chunks("자료", body, policy=True))
+            self.assertEqual(policy[:1], original)
+            self.assertEqual([body[start:end] for (_, _, start, end), _ in policy[1:]], [row, second])
+            self.assertEqual([bounds[:2] for bounds, _ in policy[1:]], [(2, 2), (3, 3)])
+            self.assertEqual(list(chunking.chunks("자료", row, policy=True)), list(chunking.chunks("자료", row)))
+
+    def test_prose_vectors_cover_distinct_rules_with_wrapped_text_and_exceptions(self):
+        heading = "보관 방법"
+        rule = "유리 원판은 진열장이 아닌\n보호함에 보관한다.\n다만, 파손된 원판은 별도로 격리한다."
+        other = "열람 신청은 자료실에서 접수한다."
+        row = "매체 · 종이 | 위치 · 문서함"
+        body = "\n".join((heading, rule, other, row))
+        with fixture_tokenizer() as tokenizer:
+            whole = list(chunking.chunks(heading, body))
+            parts = list(chunking.chunks(heading, body, policy=True))
+            self.assertEqual(parts[:len(whole)], whole)
+            spans = {body[start:end]: (first, last) for (first, last, start, end), _ in parts[len(whole):]}
+            self.assertEqual(spans, {rule: (2, 4), other: (5, 5), row: (6, 6)})
+            for (_, _, start, end), text in parts:
+                self.assertEqual(text, heading + "\n" + body[start:end])
+                self.assertLessEqual(len(tokenizer.encode(text).ids), chunking.DOCUMENT_TOKENS)
+            # A complete long rule stays available through its original token windows.
+            long_rule = "가나다" * 900 + " 끝이다."
+            context = list(chunking.chunks(heading, long_rule + "\n" + other))
+            policy = list(chunking.chunks(heading, long_rule + "\n" + other, policy=True))
+            self.assertTrue(all(window in policy for window in context))
+            self.assertEqual(len(policy), len(set(policy)))
+
     def test_generated_claims_must_cite_a_retrieved_line(self):
         section = {"section_id": "s", "title": "규정", "version_no": 1, "heading_path": "제1조",
                    "body_text": "본인 확인", "source_positions": ["표 2 · 1행"]}
@@ -315,7 +391,7 @@ class SemanticContractTests(TestCase):
             desk.chunk_source.side_effect = [source, {**source, "embedding_revision": 2}]
             self.assertEqual(ticket_services._chunk_matches("session", "current"), [])
 
-    def test_bm25_groups_chunks_and_ranks_all_six_by_fusion(self):
+    def test_bm25_groups_chunks_and_fusion_keeps_leaders_from_both_retrievers(self):
         chunks = [("b1", "parts", "선반 연결핀 17개"), ("b2", "parts", "선반 연결핀 17개"),
                   ("c1", "extension", "확장 선반 연결핀"), ("a1", "other", "배송 지연")]
         self.assertEqual(bm25_chunks("연결핀 17", chunks, 2), ["b1", "c1"])
@@ -324,10 +400,23 @@ class SemanticContractTests(TestCase):
         dense = [rows[key] for key in "abcdefghijkl"]
         lexical = [rows[key] for key in "defghijklxyz"]
         results = hybrid_candidates(dense, lexical)
-        self.assertEqual([r["section_id"] for r in results], list("defghi"))
+        self.assertEqual(results[:4], [rows[key] for key in "defg"])
+        self.assertCountEqual(results[4:], dense[:2])
         exact_first = hybrid_candidates(dense, [rows["x"], *lexical[:8]])
         self.assertIn(rows["x"], exact_first)
         self.assertEqual(len(exact_first), 6)
+
+    def test_calendar_paraphrase_preserves_the_document_rule(self):
+        source = {"section_id": "studio", "title": "연습실 대관", "version_no": 3,
+                  "heading_path": "예약 변경", "source_positions": ["문단 7"],
+                  "body_text": "대관 예약 변경 기한은 영업일로 계산하며, 이 시설은 토요일과 공휴일도 영업일에 포함합니다."}
+        matches = bm25_chunks("대관 기한에 빨간 날이나 주말도 세나요?",
+                              [("p", "studio", source["body_text"]), ("q", "other", "악기 보관 지침")], 2)
+        self.assertEqual(matches, ["p"])
+        with patch("apps.skills.policy.scripts.grounded_answer.run_skill", return_value=""):
+            result = cited_answer("대관 예약 변경 기한에 토요일과 공휴일도 포함하나요?", [source])
+        self.assertIn("공휴일도 영업일에 포함", result["answer"])
+        self.assertEqual(result["quotes"][0]["location"], "문단 7")
 
     def test_refund_application_and_ambiguous_period_do_not_use_posting_or_investigation_days(self):
         source = {"section_id": "card", "title": "환불 운영규정", "version_no": 2, "heading_path": "제4조",

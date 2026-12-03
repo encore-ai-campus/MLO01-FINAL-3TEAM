@@ -77,9 +77,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
           pip install -r src/backend/requirements.txt -r src/infra/channel_probe/requirements.txt
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/collector/test_rename_schema.sql
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE voc_live_classifier NOLOGIN'
           while IFS= read -r file; do
             psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "src/$file" >/dev/null
           done < src/collector/schema-order.txt
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/collector/test_classifier_recontact_grants.sql
           (cd src/backend && python manage.py test && node --test tests/*.mjs)
           docker build -f src/backend/Dockerfile -t voc-web:ci src
       - name: Collector, observability and release controller

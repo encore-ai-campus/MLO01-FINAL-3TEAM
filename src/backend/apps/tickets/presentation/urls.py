@@ -6,6 +6,7 @@ app_name = "tickets"
 urlpatterns = [
     path("tickets/", views.ticket_list, name="list"),
     path("tickets/<uuid:ticket_id>/", views.detail, name="detail"),
+    path("tickets/<uuid:ticket_id>/close/", views.close_ticket, name="close"),
     path("tickets/<uuid:ticket_id>/complete/", views.complete_ticket, name="complete"),
     path("tickets/<uuid:ticket_id>/self-assign/", views.self_assign, name="self-assign"),
     path("tickets/<uuid:ticket_id>/similar/", views.similar_tickets, name="similar"),

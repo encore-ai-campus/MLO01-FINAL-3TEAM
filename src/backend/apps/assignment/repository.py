@@ -5,7 +5,7 @@ from config.database import fetch_rows
 
 
 # A review needs an owner to decide whether to link it or handle it separately.
-ASSIGNABLE_INQUIRY = "coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
+ASSIGNABLE_INQUIRY = "t.manually_closed_at IS NULL AND coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
 
 # Use company-wide capacity for classified forms and for unchanged legacy form selections.
 TEAM_FORM_ROOT = """
@@ -24,7 +24,7 @@ FORM_WAITING = f"""
 TICKET_FIELDS = """
     t.ticket_id, t.company_id, t.domain_id, t.ticket_number, t.status,
     t.category_id, t.assigned_team_id, t.assignee_id, t.category_status, t.sentiment, t.sentiment_status,
-    t.is_category_manual, t.category_review_reason, t.inquiry_state,
+    t.is_category_manual, t.category_review_reason, t.inquiry_state, t.manually_closed_at,
     t.category_applied_body_version, t.category_applied_preprocess_version
 """
 
@@ -158,6 +158,7 @@ def team_policies(cursor, company_id, team_id):
         CROSS JOIN LATERAL (
             SELECT count(*) AS active_count FROM visible_ticket t
             WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
+              AND t.manually_closed_at IS NULL
         ) work
         WHERE s.company_id=%s {"AND s.team_id=%s" if team_id is not None else ""} AND p.is_enabled AND {CONDUCT}
         ORDER BY work.active_count,

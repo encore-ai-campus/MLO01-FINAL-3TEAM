@@ -4,6 +4,7 @@ from functools import lru_cache
 from django.conf import settings
 from tokenizers import Tokenizer
 
+from apps.skills.policy.retrieval import EXCEPTION
 from . import Unavailable
 
 # The serving contract allows 512 tokens including special tokens. Leave eight for server framing.
@@ -44,7 +45,7 @@ def fitting_length(tokenizer, prefix, text, budget):
     return low
 
 
-def chunks(title, body):
+def chunks(title, body, *, policy=False):
     tokenizer = load_tokenizer(settings.EMBEDDING_TOKENIZER_FILE)
     title = title.strip()
     if not body.strip():
@@ -54,7 +55,62 @@ def chunks(title, body):
         return
     heading = title[:fitting_length(tokenizer, "", title, HEADING_TOKENS)]
     prefix = heading + "\n" if heading else ""
-    yield from split_body(tokenizer, prefix, body)
+    context_spans = set()
+    for bounds, text in split_body(tokenizer, prefix, body):
+        yield bounds, text
+        if not policy:
+            continue
+        _, _, start, end = bounds
+        context_spans.add((start, start + len(body[start:end].rstrip("\r\n"))))
+        if bounds[0] == bounds[1]:
+            continue
+        # Grouped cosine search takes the best vector per section. Keep its context
+        # window, and let a distinct table row match without averaging unrelated rules.
+        line, _, start, end = bounds
+        for row in body[start:end].splitlines(keepends=True):
+            stop = start + len(row)
+            value = row.rstrip("\r\n")
+            complete = (start == 0 or body[start - 1] == "\n") and (stop == len(body) or row.endswith("\n"))
+            first_cell = value.partition(" | ")[0]
+            is_header = body.startswith(first_cell + " · ", stop) and " · " not in value
+            if (complete and " | " in value and not is_header
+                    and fitting_length(tokenizer, prefix, value, DOCUMENT_TOKENS) == len(value)):
+                yield (line, line, start, start + len(value)), prefix + value
+            start = stop
+            line += row.count("\n")
+    if policy and "\n" in body:
+        for bounds in prose_spans(body, title):
+            _, _, start, end = bounds
+            if (start, end) in context_spans or end - start > WINDOW_CHARS:
+                continue
+            passage = body[start:end]
+            if fitting_length(tokenizer, prefix, passage, DOCUMENT_TOKENS) == len(passage):
+                yield bounds, prefix + passage
+
+
+def prose_spans(body, title):
+    """Keep wrapped prose and its following exception together at original source offsets."""
+    headings = set(title.split(" › "))
+    pending = None
+    complete = False
+    offset = 0
+    for line, raw in enumerate(body.split("\n"), 1):
+        text = raw.strip()
+        end = offset + len(raw.rstrip("\r"))
+        boundary = not text or text in headings or " | " in raw
+        exception = EXCEPTION.match(text)
+        if pending and (boundary or (complete and not exception)):
+            yield pending
+            pending = None
+        if not boundary:
+            if pending:
+                pending = (pending[0], line, pending[2], end)
+            elif not exception:
+                pending = (line, line, offset, end)
+            complete = text.endswith((".", "?", "!", "。", "？", "！"))
+        offset += len(raw) + 1
+    if pending:
+        yield pending
 
 
 def split_body(tokenizer, prefix, body):

@@ -6,8 +6,10 @@ from textwrap import wrap
 
 from apps.skills.ollama import run_skill
 from apps.skills.policy.decisions import explicit_answer, matching_passage
+from apps.skills.policy.retrieval import EXCEPTION
 from apps.skills.policy.refund_timing import (
-    APPLICATION, CARD, CLARIFY, POSTING, may_mean_card_posting, refund_stage, rule_passages, verified_timing,
+    APPLICATION, CARD, CLARIFY, POSTING, coordinated_periods, may_mean_card_posting, refund_stage,
+    rule_passages, select_application_rules, verified_timing,
 )
 from .answer import BUDGET, source_window
 
@@ -35,7 +37,9 @@ def numbers(text):
 def passages(source, prefer_hits):
     """Keep citation locations when a sentence wraps across printed PDF lines."""
     body, positions = source["body_text"], source["source_positions"]
-    spans = source.get("hit_spans") if prefer_hits else None
+    # A hit can end immediately before an exception, or start inside it.
+    spans = source.get("hit_spans") if prefer_hits and not any(
+        EXCEPTION.match(line) for line in body.splitlines()) else None
     spans = spans or [(0, len(body), 1, len(positions))]
     headings = set(source["heading_path"].split(" › "))
     rows = []
@@ -44,7 +48,10 @@ def passages(source, prefer_hits):
         for location, text in zip(positions[first_line-1:last_line], body[first:last].splitlines(), strict=True):
             if not text.strip() or text in headings or EDITION.search(text):
                 continue
-            if (paragraphs and PDF_ROW.fullmatch(location) and PDF_ROW.fullmatch(paragraphs[-1][1])
+            if paragraphs and EXCEPTION.match(text) and "|" not in text:
+                start, _, earlier = paragraphs[-1]
+                paragraphs[-1] = (start, location, earlier + "\n" + text)
+            elif (paragraphs and PDF_ROW.fullmatch(location) and PDF_ROW.fullmatch(paragraphs[-1][1])
                     and not paragraphs[-1][2].endswith((".", "!", "?", "。"))
                     and "|" not in paragraphs[-1][2] and "|" not in text and len(paragraphs[-1][2]) < 650):
                 start, _, earlier = paragraphs[-1]
@@ -72,8 +79,10 @@ def collect_evidence(question, sources, stage):
         else:
             relevant = dict(enumerate(lines, 1))
         candidates.append((source, rows, relevant))
-        if len(candidates) == 3:
-            break
+    needs_scope = False
+    if stage == APPLICATION:
+        candidates, needs_scope = select_application_rules(question, candidates)
+    candidates = candidates[:3]
     evidence = {}
     remaining = BUDGET
     for idx, (source, rows, relevant) in enumerate(candidates):
@@ -90,7 +99,7 @@ def collect_evidence(question, sources, stage):
                 "location": location, "text": original, "passage": text, "line": number,
             }
             remaining -= len(text) + 20
-    return evidence
+    return evidence, needs_scope
 
 
 FOLLOW_UP = re.compile(
@@ -125,11 +134,12 @@ def question_parts(question):
         # Keep short anaphoric follow-ups attached to their context.
         independent = [parts[0]]
         for part in parts[1:]:
-            if FOLLOW_UP.fullmatch(part):
+            # An appended statement supplies context to the preceding question.
+            if FOLLOW_UP.fullmatch(part) or part.endswith(("있어요.", "없어요.", "상태예요.")):
                 independent[-1] += " " + part
             else:
                 independent.append(part)
-        return independent
+        return [piece for part in independent for piece in coordinated_periods(part)]
     # In a comparison the subject may be shared by both stages. Restore it explicitly.
     q = "".join(question.split())
     if "카드" in q and "미반영" in q and "조사" in q and re.search(r"(?:명세|반영).*(?:며칠이고|기간과|기간이랑)", q):
@@ -145,7 +155,7 @@ def question_parts(question):
             return ["집하 전 배송지를 어떻게 변경하나요?", "집하 후 배송지를 어떻게 변경하나요?"]
         if "송장" in q and re.search("이동|멈", q):
             return ["송장 발급 후 첫 집하가 없으면 언제 조사하나요?", "집하 후 이동이 멈추면 언제 조사하나요?"]
-    return [question]
+    return coordinated_periods(question)
 
 
 def cited_answer(question, sources):
@@ -206,13 +216,15 @@ def single_answer(question, sources):
     if stage == APPLICATION:
         message += " 고객에게 기한을 안내하기 전에 담당 부서에 확인해 주세요."
     empty = {"answer": message if sources else UNSUPPORTED, "quotes": []}
-    evidence = collect_evidence(question, sources, stage)
+    evidence, needs_scope = collect_evidence(question, sources, stage)
+    if needs_scope:
+        return {"answer": "적용되는 환불 신청 기한을 확인하려면 상품 종류와 현재 배송 또는 이용 상태를 알려 주세요.", "quotes": []}
     explain_application_limit = False
     if not evidence and stage == APPLICATION and may_mean_card_posting(question):
         # An informal “환불 며칠 내 가능?” can refer to either clock. Label the supported card case.
         stage = POSTING
         question = "카드 결제가 이미 취소된 경우, 우리 회사의 카드 환불은 언제 카드 명세에 반영되나요?"
-        evidence = collect_evidence(question, sources, stage)
+        evidence, _ = collect_evidence(question, sources, stage)
         card_sections = {row["section_id"] for row in evidence.values() if
                          CARD.search(row["heading_path"] + " " + row["title"] + " " + row["passage"])}
         evidence = {i: row for i, row in evidence.items() if row["section_id"] in card_sections}

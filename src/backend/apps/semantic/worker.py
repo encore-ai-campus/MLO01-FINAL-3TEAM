@@ -13,6 +13,7 @@ from .chunking import chunks
 
 # These fixed predicates also support an unscoped, one-off worker.
 DOCUMENT_FILTER = {None: "TRUE", "ticket": "ticket_id IS NOT NULL", "policy": "section_id IS NOT NULL"}
+POLICY_LAYOUT = "policy-passages-v2:"
 
 
 def claim_item(document_type=None):
@@ -57,12 +58,16 @@ def encode_next(document_type=None):
     source_kind = "ticket" if ticket is not None else "policy"
     source = source_text(ticket, section)
     digest = hashlib.sha256(json.dumps(["qwen-dense-v1", source], ensure_ascii=False).encode()).hexdigest()
-    changed = (old_hash, old_revision) != (digest, settings.EMBEDDING_REVISION)
+    # Chunk hashes still identify source content across compatible model revisions.
+    multiline_policy = section and source and "\n" in source[2]
+    item_hash = POLICY_LAYOUT + digest if multiline_policy else digest
+    changed = (old_hash, old_revision) != (item_hash, settings.EMBEDDING_REVISION)
     try:
         # Do not hold DB locks across inference. Spool batches to bound memory for large uploads.
         with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as spool:
             if changed and source:
-                for batch in batched(chunks(source[1], source[2]), settings.EMBEDDING_DOCUMENT_BATCH):
+                windows = chunks(source[1], source[2], policy=bool(multiline_policy))
+                for batch in batched(windows, settings.EMBEDDING_DOCUMENT_BATCH):
                     with connection.cursor() as cur:
                         cur.execute("""UPDATE voc.embedding_item SET available_at=now()+interval '3 minutes'
                                        WHERE item_id=%s AND lease_id=%s""", (item, lease))
@@ -75,7 +80,7 @@ def encode_next(document_type=None):
                 cur.execute("""UPDATE voc.embedding_item SET state='ready',input_hash=%s,model_revision=%s,
                                encoded_generation=generation,lease_id=NULL,last_error=NULL,attempts=0
                                WHERE item_id=%s AND lease_id=%s""",
-                            (digest, settings.EMBEDDING_REVISION, item, lease))
+                            (item_hash, settings.EMBEDDING_REVISION, item, lease))
                 if not cur.rowcount or not changed:
                     return True
                 # Keep vectors of other revisions for an explicit query-revision cutover.
@@ -143,8 +148,11 @@ def queue_revision(document_type=None):
     with connection.cursor() as cur:
         cur.execute(f"""UPDATE voc.embedding_item SET state='pending',available_at=now(),
                        lease_id=NULL,attempts=0,last_error=NULL
-                       WHERE state='ready' AND model_revision IS DISTINCT FROM %s
-                         AND {DOCUMENT_FILTER[document_type]}""", (settings.EMBEDDING_REVISION,))
+                       WHERE state='ready' AND (model_revision IS DISTINCT FROM %s OR
+                           (section_id IS NOT NULL AND NOT starts_with(input_hash, %s) AND EXISTS (
+                               SELECT 1 FROM knowledge.section s WHERE s.section_id=voc.embedding_item.section_id
+                                   AND strpos(s.body_text, chr(10))>0)))
+                         AND {DOCUMENT_FILTER[document_type]}""", (settings.EMBEDDING_REVISION, POLICY_LAYOUT))
 
 
 def queue_rebuild():
