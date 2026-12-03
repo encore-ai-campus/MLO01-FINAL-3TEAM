@@ -13,8 +13,9 @@ from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor
 from apps.semantic import client as semantic
+from apps.skills.policy.catalog import catalog_answer, requests_catalog
 from apps.skills.policy.scripts.answer import answer
-from apps.skills.policy.scripts.grounded_answer import cited_answer
+from apps.skills.policy.scripts.grounded_answer import MAX_PARTS, TOO_MANY, combine_answers, question_parts, safe_answer
 from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
@@ -266,37 +267,70 @@ def ask(request, section):
     return JsonResponse({**result, "source": item})
 
 
+def policy_hits(question, company, versions):
+    if not versions:
+        return []
+    try:
+        return semantic.search(question, company, "policy", versions=versions)
+    except semantic.Unavailable:
+        return []
+
+
 @require_POST
 def answer_question(request):
     with read_snapshot() as cursor:
         company = counselor(request, cursor)["company_id"]
         question = validate_form(QuestionForm, request)["question"]
+        parts = question_parts(question)
+        if len(parts) > MAX_PARTS:
+            return JsonResponse({"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify",
+                                 "candidate_method": "clarify"}, headers={"Cache-Control": "private, no-store"})
+        clauses = list(dict.fromkeys(part for part in parts if not requests_catalog(part)))
+        if not clauses:
+            titles = repository.active_titles(cursor, company, timezone.localdate())
+            return JsonResponse({
+                "answer": catalog_answer(titles), "quotes": [], "items": [],
+                "method": "catalog", "candidate_method": "catalog",
+            }, headers={"Cache-Control": "private, no-store"})
         versions = repository.active_versions(cursor, company, timezone.localdate()) if semantic.enabled("policy") else []
-    try:
-        hits = semantic.search(question, company, "policy", versions=versions) if versions else []
-    except semantic.Unavailable:
-        hits = []
+    # Each question gets its own dense and lexical shortlist, including independent keyword fallback.
+    hits = {part: policy_hits(part, company, versions) for part in clauses}
     with read_snapshot() as cursor:
-        actor = counselor(request, cursor)
-        company_now = actor["company_id"]
+        if counselor(request, cursor)["company_id"] != company:
+            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
         today = timezone.localdate()
-        items, sources, candidate_method = repository.answer_candidates(
-            cursor, company_now, question, today, hits if company_now == company else [],
-            semantic.MODEL, semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-        )
-    try:
-        result = cited_answer(question, sources)
-    except (OSError, HTTPException, ValueError):
-        result = {"answer": "지금은 답변을 생성하기 어렵습니다. 검색한 조항의 원문을 확인할 수 있습니다.",
-                  "quotes": [], "unavailable": True}
-    # A document can be deleted or expire while Qwen is generating its answer.
+        matches = {
+            part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
+                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT)
+            for part in clauses
+        }
+    answers = {part: safe_answer(part, sources) for part, (_, sources, _) in matches.items()}
+    methods = {part: method for part, (_, _, method) in matches.items()}
+    items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
+    # Recheck every contributing clause after inference. Only the affected part needs a retry.
     with read_snapshot() as cursor:
-        company = counselor(request, cursor)["company_id"]
-        valid = repository.active_ids(cursor, company, [item["section_id"] for item in items], timezone.localdate())
-    if any(str(source["section_id"]) not in valid for source in sources):
-        result = {"answer": "검색한 규정이 변경되었습니다. 다시 검색해 주세요.", "quotes": []}
-    items = [item for item in items if str(item["section_id"]) in valid]
-    method = "keyword" if candidate_method == "keyword" else "semantic"
-    response = JsonResponse({**result, "items": items, "method": method, "candidate_method": candidate_method})
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
+        if counselor(request, cursor)["company_id"] != company:
+            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+        today = timezone.localdate()
+        valid = repository.active_ids(cursor, company, list(items), today)
+        for part, (_, sources, _) in matches.items():
+            if any(str(source["section_id"]) not in valid for source in sources):
+                answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": []}
+        catalog_parts = set(parts).difference(clauses)
+        if catalog_parts:
+            inventory = catalog_answer(repository.active_titles(cursor, company, today))
+            for part in catalog_parts:
+                answers[part] = {"answer": inventory, "quotes": []}
+                methods[part] = "catalog"
+    result = combine_answers([answers[part] for part in parts])
+    if len(parts) > 1:
+        result["parts"] = [{"question": part, **answers[part], "candidate_method": methods[part]} for part in parts]
+        for block in result["parts"]:
+            if block.get("unavailable"):
+                candidates = matches[block["question"]][0]
+                block["items"] = [item for item in candidates if str(item["section_id"]) in valid]
+    candidate_method = methods[parts[0]] if len(set(methods.values())) == 1 else "mixed"
+    method = "semantic" if candidate_method in {"semantic", "hybrid"} else candidate_method
+    return JsonResponse({**result, "items": [item for key, item in items.items() if str(key) in valid],
+                         "method": method, "candidate_method": candidate_method},
+                        headers={"Cache-Control": "private, no-store"})

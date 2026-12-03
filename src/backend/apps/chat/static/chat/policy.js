@@ -117,17 +117,27 @@ if (widget) {
       });
       if (id !== requestId) return;
       status.textContent = '';
-      showAnswer(data);
+      if (data.parts) {
+        for (const part of data.parts) {
+          response.append(element('h3', part.question));
+          showAnswer(part);
+        }
+      } else {
+        showAnswer(data);
+      }
       content.scrollTop = 0;
-      if (!data.unavailable || !data.items.length) return;
-      alternatives.hidden = false;
-      for (const item of data.items) {
-        const button = element('button', '');
-        button.type = 'button';
-        button.className = 'policy-result';
-        button.append(element('strong', item.title + ' · ' + item.heading_path), element('small', item.excerpt || item.source_locator));
-        button.addEventListener('click', () => readSection(item.section_id, question));
-        results.append(button);
+      for (const part of data.parts || [{...data, question}]) {
+        if (!part.unavailable || !part.items?.length) continue;
+        alternatives.hidden = false;
+        if (data.parts) results.append(element('h3', part.question));
+        for (const item of part.items) {
+          const button = element('button', '');
+          button.type = 'button';
+          button.className = 'policy-result';
+          button.append(element('strong', item.title + ' · ' + item.heading_path), element('small', item.excerpt || item.source_locator));
+          button.addEventListener('click', () => readSection(item.section_id, part.question));
+          results.append(button);
+        }
       }
     } catch (error) {
       if (id === requestId) status.textContent = error.message;

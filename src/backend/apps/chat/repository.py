@@ -221,6 +221,16 @@ def active_section(cursor, company, section, today):
     return next(iter(active_sections(cursor, company, [section], today)), None)
 
 
+def active_titles(cursor, company, today):
+    cursor.execute("""
+        SELECT d.title FROM knowledge.document d
+        WHERE d.company_id=%s AND EXISTS (
+            SELECT 1 FROM knowledge.document_version v
+            WHERE v.company_id=d.company_id AND v.document_id=d.document_id
+    """ + ACTIVE + ") ORDER BY d.title, d.document_id", (company, today, today))
+    return [row[0] for row in cursor]
+
+
 def active_versions(cursor, company, today):
     cursor.execute("SELECT version_id FROM knowledge.document_version v WHERE company_id=%s " + ACTIVE,
                    (company, today, today))
