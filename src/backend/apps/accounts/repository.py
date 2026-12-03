@@ -278,6 +278,7 @@ def has_pending_work(cursor, company_id, staff_id):
         SELECT EXISTS (
             SELECT FROM ticket
             WHERE company_id=%s AND assignee_id=%s AND status<>'답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+              AND manually_closed_at IS NULL
         ) OR EXISTS (
             SELECT FROM collab_request r JOIN ticket t USING(ticket_id)
             WHERE t.company_id=%s AND r.recipient_id=%s

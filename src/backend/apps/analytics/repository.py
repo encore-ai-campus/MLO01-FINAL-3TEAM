@@ -55,10 +55,13 @@ def receipts(cursor, filters):
         SELECT count(*) FILTER (WHERE created_at >= %(start)s AND created_at < %(end)s) AS received,
                count(*) FILTER (WHERE created_at >= %(compare_start)s AND created_at < %(start)s) AS previous,
                count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+                   AND manually_closed_at IS NULL
                    AND created_at <= %(now)s - interval '24 hours') AS aged,
                count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+                   AND manually_closed_at IS NULL
                    AND assignee_id IS NULL AND created_at < %(now)s) AS unassigned,
                count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked'
+                   AND manually_closed_at IS NULL
                    AND assignee_id IS NOT NULL AND created_at < %(now)s) AS assigned,
                count(*) FILTER (WHERE resolved.at >= %(start)s AND resolved.at < %(end)s) AS resolved
         FROM scoped t
@@ -141,7 +144,9 @@ def staff_in_scope(cursor, filters):
 
 def active_assignments(cursor, filters):
     cursor.execute("""
-        SELECT assignee_id::text, count(*) FILTER (WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked')
+        SELECT assignee_id::text, count(*) FILTER (
+            WHERE status <> '답변완료' AND inquiry_state IS DISTINCT FROM 'linked' AND manually_closed_at IS NULL
+        )
         FROM visible_ticket WHERE company_id = %(company)s AND assignee_id IS NOT NULL
           AND created_at < %(now)s GROUP BY assignee_id
     """, filters)
@@ -197,9 +202,9 @@ def event_history(cursor, filters):
         ),
         staff_pending AS (
             SELECT t.assignee_id AS id,
-                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND a.code = 'assigned') AS assigned,
-                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND a.code = 'transferred') AS transferred,
-                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND a.code IS NULL) AS unknown,
+                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND t.manually_closed_at IS NULL AND a.code = 'assigned') AS assigned,
+                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND t.manually_closed_at IS NULL AND a.code = 'transferred') AS transferred,
+                   count(*) FILTER (WHERE t.status <> '답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked' AND t.manually_closed_at IS NULL AND a.code IS NULL) AS unknown,
                    count(*) FILTER (WHERE a.created_at >= date_trunc('day', %(now)s, 'Asia/Seoul')) AS today
             FROM tickets AS t LEFT JOIN last_assignment AS a
               ON a.ticket_id = t.ticket_id AND a.recipient_id = t.assignee_id

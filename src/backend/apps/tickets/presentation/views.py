@@ -230,6 +230,12 @@ def assign_ticket(request, ticket_id):
 
 
 @require_POST
+def close_ticket(request, ticket_id):
+    actions.close_ticket(session_token(request), ticket_id)
+    return redirect(reverse("tickets:detail", args=(ticket_id,), query=request.GET))
+
+
+@require_POST
 def complete_ticket(request, ticket_id):
     actions.complete_ticket(session_token(request), ticket_id)
     return redirect(reverse("tickets:detail", args=(ticket_id,), query=request.GET))
