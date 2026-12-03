@@ -5,7 +5,7 @@
   margin-block: 14px 20px;
   scroll-margin-top: 18px;
 }
-.mapping-toolbar, .mapping-panel-head, .mapping-legend, .mapping-tabs {
+.mapping-toolbar, .mapping-toolbar-actions, .mapping-panel-head, .mapping-legend, .mapping-tabs {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -13,6 +13,7 @@
 }
 .mapping-toolbar, .mapping-panel-head { justify-content: space-between; }
 .mapping-toolbar { margin-bottom: 12px; }
+.mapping-toolbar-actions { margin-inline-start: auto; }
 .mapping-tabs { gap: 4px; padding: 4px; border-radius: 9px; background: #eaf0f9; }
 .mapping-explorer button { font-family: inherit; cursor: pointer; }
 .mapping-explorer button:focus-visible, .mapping-viewport:focus-visible {

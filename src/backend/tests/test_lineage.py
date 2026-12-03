@@ -101,7 +101,9 @@ class LineageAccessTests(SimpleTestCase):
         self.assertContains(flow, '/static/shared/desk.css')
         self.assertContains(flow, '/static/preferences/lineage-layout.css')
         self.assertNotContains(flow, '/static/preferences/lineage.css')
-        self.assertContains(flow, '재전송 검증')
+        navigation = re.search(r'<nav class="settings-toolbar lineage-tabs".*?</nav>', flow.text, re.S)[0]
+        self.assertNotIn("이벤트 추적", navigation)
+        self.assertNotIn("재전송 검증", navigation)
         self.assertContains(flow, 'aria-current="step"')
         self.assertContains(flow, 'settings-page-wide')
         self.assertNotContains(flow, "이벤트 추적하기")
@@ -353,7 +355,7 @@ class LineageDatabaseTests(TestCase):
             response = Client().get("/lineage/?view=event&q=12&step=silver")
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
-        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "이 이벤트의 재전송 검증"):
+        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "Kafka 전달 기록 보기"):
             self.assertIn(label, html)
         self.assertNotIn("표준화 본문", html)
         self.assertNotIn("시연", html)
@@ -404,6 +406,8 @@ class LineageDatabaseTests(TestCase):
             self.assertIn('id="lineage-map-data"', response.text)
         self.assertIn("target=model", model.text)
         self.assertIn("target=ticket", ticket.text)
+        self.assertIn('href="#lineage-processing" data-open-lineage-records', ticket.text)
+        self.assertIn('href="?view=replay&amp;q=00000012"', ticket.text)
         model_map, ticket_map, eval_map = [
             json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])
             for response in (model, ticket, evaluation)

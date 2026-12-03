@@ -2,6 +2,15 @@ function ordinaryClick(event) {
   return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
 }
 
+const processingRecords = document.querySelector('[data-lineage-records]');
+if (processingRecords) {
+  const openRecords = () => { processingRecords.open = true; };
+  document.querySelector('[data-open-lineage-records]')?.addEventListener('click', event => {
+    if (ordinaryClick(event)) openRecords();
+  });
+  if (location.hash === '#lineage-processing') openRecords();
+}
+
 const lineageSteps = [...document.querySelectorAll('[data-lineage-step]')];
 const lineagePanels = [...document.querySelectorAll('[data-lineage-panel]')];
 

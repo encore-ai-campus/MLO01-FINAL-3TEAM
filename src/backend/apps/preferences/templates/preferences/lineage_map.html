@@ -7,7 +7,14 @@
       {% if result %}<button type="button" data-map-view="classification">티켓 분류 결과</button>{% endif %}
     </div>
     {% endif %}
+    <div class="mapping-toolbar-actions">
+    {% if event %}
+    <a class="desk-button mapping-reset" href="#lineage-processing" data-open-lineage-records>처리 기록 보기</a>
+    {% elif source.bronze_id %}
+    <a class="desk-button mapping-reset" href="?view=event&amp;q={{ source.bronze_id|urlencode }}#lineage-processing">처리 기록 보기</a>
+    {% endif %}
     <button type="button" class="mapping-reset" data-map-reset>선택 해제</button>
+    </div>
   </div>
   <div class="mapping-panel">
     <header class="mapping-panel-head">
