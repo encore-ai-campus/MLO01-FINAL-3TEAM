@@ -29,6 +29,9 @@ from tests.test_policy_pdf import SAMPLE as PDF_SAMPLE
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
+from tests.policy_model_fixture import select_policy_row
+
+
 SRC = Path(__file__).resolve().parents[2]
 
 
@@ -1040,14 +1043,19 @@ class TicketTests(unittest.TestCase):
 
         self.assertEqual(post("교환 기한은 언제인가요?").status_code, 403)
         self.grant_conduct()
-        self.assertEqual(post("회사 사내규정 목록 알려줘").json()["method"], "catalog")
-        compound = self.client.post(endpoint, {"question": "환불 신청 기한과 카드 명세 반영 시점은?"}).json()
-        self.assertEqual([part["label"] for part in compound["parts"]], ["환불 신청 기한", "카드 명세 반영 기한"])
+        with patch("apps.chat.views.plan_question", side_effect=[
+                {"등록 규정": "catalog"}, {"환불 신청 기한": "policy", "카드 명세 반영 기한": "policy"}]):
+            catalog = post("회사 사내규정 목록 알려줘")
+            self.assertEqual(json.loads(list(catalog.streaming_content)[-1])["result"]["method"], "catalog")
+            compound = self.client.post(endpoint, {"question": "환불 신청 기한과 카드 명세 반영 시점은?"}).json()
+            self.assertEqual([part["question"] for part in compound["parts"]], ["환불 신청 기한", "카드 명세 반영 기한"])
+        self.enterContext(patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "policy"}))
         with patch("apps.chat.views.safe_answer", return_value={"answer": "확인했습니다.", "quotes": []}) as answer:
             response = post("교환 기한은 언제인가요?")
             self.addCleanup(response.close)
             self.assertEqual(response["Content-Type"], "application/x-ndjson")
             stream = iter(response.streaming_content)
+            self.assertEqual(json.loads(next(stream)), {"stage": "plan"})
             self.assertEqual(json.loads(next(stream)), {"stage": "search"})
             self.assertEqual(json.loads(next(stream)), {"stage": "compose"})
             answer.assert_not_called()
@@ -1065,11 +1073,13 @@ class TicketTests(unittest.TestCase):
             return self.client.post(upload, {"title": "이용권 정책", "category": "환불", "effective_from": start,
                                              "document": SimpleUploadedFile("규정.docx", content)})
         def automatic():
-            with patch("apps.skills.policy.scripts.grounded_answer.run_skill", return_value={
-                    "claims": [{"text": "구매일부터 7일 이내에 환불을 신청할 수 있습니다.", "lines": [1]}]}):
+            q = "환불 신청은 언제까지 가능해요?"
+            with (patch("apps.chat.views.plan_question", return_value={q: "policy"}),
+                  patch("apps.skills.policy.agent.run_skill", select_policy_row({q: ("", ["7일"])}))):
                 return self.client.post(reverse("policy:answer_question"), {"question": "환불 신청은 언제까지 가능해요?"}).json()
         def catalog():
             with (
+                patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "catalog"}),
                 patch("apps.chat.views.semantic.enabled", side_effect=AssertionError),
                 patch("apps.chat.views.safe_answer", side_effect=AssertionError),
             ):
@@ -1195,7 +1205,11 @@ class TicketTests(unittest.TestCase):
         for pair in CASES:
             question = " ".join(q for q, _, _ in pair)
             with self.subTest(question=question):
-                response = self.client.post(endpoint, {"question": question})
+                plan = {q: "policy" for q, _, _ in pair}
+                expected = {q: (heading, facts) for q, heading, facts in pair}
+                with (patch("apps.chat.views.plan_question", return_value=plan),
+                      patch("apps.skills.policy.agent.run_skill", select_policy_row(expected))):
+                    response = self.client.post(endpoint, {"question": question})
                 self.assertEqual(response.status_code, 200)
                 parts = response.json()["parts"]
                 self.assertEqual(len(parts), len(pair))
@@ -1241,10 +1255,15 @@ class TicketTests(unittest.TestCase):
         endpoint = reverse("policy:answer_question")
 
         def verify(days, version):
-            with (patch.object(semantic, "enabled", return_value=True),
+            plan = dict(zip(questions, ("catalog", "policy", "policy"), strict=True))
+            expected = {questions[1]: ("", [days]), questions[2]: ("", ["동관 안내실"])}
+            with (patch("apps.chat.views.plan_question", return_value=plan),
+                  patch("apps.skills.policy.agent.run_skill", select_policy_row(expected)),
+                  patch.object(semantic, "enabled", return_value=True),
                   patch.object(semantic, "search", side_effect=[semantic.Unavailable(), []]) as search):
                 data = self.client.post(endpoint, {"question": " ".join(questions)}).json()
             self.assertEqual([call.args[0] for call in search.call_args_list], questions[1:])
+            self.assertEqual(data["coverage"], {"confirmed": 3, "total": 3})
             inventory, receipt, instrument = data["parts"]
             for title in ("기록실 이용 내규", "악기 대여 지침"):
                 self.assertIn(title, inventory["answer"])
@@ -1258,7 +1277,20 @@ class TicketTests(unittest.TestCase):
         verify("4근무일", 1)
         publish("기록실 이용 내규", "방문 신청 처리", "방문 신청서가 접수된 기록실 열람증은 최대 9근무일 안에 발급한다.", archive)
         verify("9근무일", 2)
-        with patch.object(semantic, "search", side_effect=AssertionError):
+        missing = "열람증 분실에 따른 배상 규정은?"
+        plan = dict.fromkeys([questions[1], missing], "policy")
+        expected = {questions[1]: ("방문 신청 처리", ["9근무일"]), missing: ("", ["원문에 없는 손해배상 근거"])}
+        with (patch("apps.chat.views.plan_question", return_value=plan),
+              patch("apps.skills.policy.agent.run_skill", select_policy_row(expected))):
+            stream = self.client.post(endpoint, {"question": " ".join(plan)}, HTTP_ACCEPT="application/x-ndjson")
+            result = json.loads(list(stream.streaming_content)[-1])["result"]
+        self.assertEqual(result["coverage"], {"confirmed": 1, "total": 2})
+        known, unknown = result["parts"]
+        self.assertEqual((known["status"], known["quotes"][0]["version_no"]), ("confirmed", 2))
+        self.assertEqual(known["quotes"], result["quotes"])
+        self.assertEqual((unknown["status"], unknown["quotes"]), ("unconfirmed", []))
+        with (patch("apps.chat.views.plan_question", return_value=dict.fromkeys([*questions, "추가 질문"], "policy")),
+              patch.object(semantic, "search", side_effect=AssertionError)):
             too_many = self.client.post(endpoint, {"question": " ".join(questions) + " 장비 대여 신청은?"}).json()
         self.assertEqual(too_many["method"], "clarify")
 
@@ -2592,8 +2624,9 @@ class TicketTests(unittest.TestCase):
         with patch.object(index, "SEARCH_GROUP_LIMIT", 1), patch.object(index, "search_index", return_value=[future_hit]):
             self.assertEqual([row["ticket_id"] for row in self.client.get(endpoint).json()["tickets"]], [related])
         api = reverse("policy:answer_question")
-        self.enterContext(patch("apps.skills.policy.scripts.grounded_answer.run_skill",
-                                return_value={"claims": [{"text": "근거 문장을 확인하세요.", "lines": [1]}]}))
+        self.enterContext(patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "policy"}))
+        expected = dict.fromkeys(("두 번", "중복 승인"), ("", ["중복 승인", "결제 내역"]))
+        self.enterContext(patch("apps.skills.policy.agent.run_skill", select_policy_row(expected)))
         def ask():
             result = self.client.post(api, {"question": "두 번"})
             self.assertEqual(result.status_code, 200, result.text)
