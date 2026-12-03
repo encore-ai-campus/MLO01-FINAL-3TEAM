@@ -294,10 +294,6 @@
 }
 
 .lineage-flow-picker { margin-block: 0 14px; }
-.lineage-flow-picker .desk-button[aria-current] {
-  border-color: var(--lineage-accent);
-  color: var(--lineage-accent);
-}
 
 .lineage-mapping-canvas { margin-top: 16px; }
 .lineage-mapping-canvas .lineage-track {

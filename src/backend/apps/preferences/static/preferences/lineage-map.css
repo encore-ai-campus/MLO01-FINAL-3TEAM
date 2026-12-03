@@ -33,6 +33,12 @@
   background: #fff;
   color: #1847c2;
 }
+.lineage-flow-picker .desk-button[aria-current="page"],
+.mapping-samples .desk-button[aria-current="page"] {
+  border-color: #a6bdff;
+  background: #edf3ff;
+  color: #153db3;
+}
 .mapping-panel {
   border: 1px solid var(--map-border);
   border-radius: 12px;
@@ -121,6 +127,27 @@
 .mapping-samples .settings-toolbar { gap: 4px; margin: 7px 0; }
 .mapping-samples .desk-button { min-height: auto; padding: 4px 6px; font-size: 11px; white-space: normal; }
 .mapping-samples .desk-sub { font-size: 11px; }
+.mapping-dataset-metadata {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 8px 0;
+  font-size: 11px;
+}
+.mapping-dataset-metadata dt { color: #536584; }
+.mapping-dataset-metadata dd {
+  margin: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.mapping-dataset-metadata dd[aria-current="true"] {
+  background: #e4edff;
+  color: #153db3;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px #9cb5ff;
+}
 .mapping-sample-list { display: grid; gap: 8px; margin-top: 8px; }
 .mapping-sample { padding: 8px; border: 1px solid #e1e8f2; border-radius: 6px; background: #fafbfd; }
 .mapping-sample header { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }

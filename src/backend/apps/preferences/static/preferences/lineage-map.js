@@ -75,8 +75,10 @@
   let currentView = data.initial;
   const focusOnLoad = currentView === 'model' && has('model') && params.get('focus') === 'model';
   const inspectDataset = params.get('inspect') === 'dataset';
+  const requestedColumn = params.get('column');
+  const datasetColumn = assets[data.purpose][2].includes(requestedColumn) ? requestedColumn : undefined;
   let modelFocused = focusOnLoad && (inspectDataset || reducedMotion.matches);
-  let selection = modelFocused ? { id: inspectDataset ? data.purpose : 'model' } : undefined;
+  let selection = modelFocused ? (inspectDataset ? { id: data.purpose, column: datasetColumn } : { id: 'model' }) : undefined;
   let layoutWidth = 0;
 
   function element(tag, text, className) {
@@ -115,7 +117,7 @@
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
       if (modelFocused && (value.id === 'train' || value.id === 'eval') && value.id !== data.purpose) {
-        location.assign(datasetURL(value.id, 'lineage-map'));
+        location.assign(datasetURL(value.id, 'lineage-map', value.column));
         return;
       }
       if (currentView === 'model' && value.id === 'model') {
@@ -130,11 +132,13 @@
     return button;
   }
 
-  function datasetURL(purpose, anchor) {
+  function datasetURL(purpose, anchor, column) {
     const params = new URLSearchParams(location.search);
     params.set('purpose', purpose);
     params.set('focus', 'model');
     params.set('inspect', 'dataset');
+    if (column) params.set('column', column);
+    else params.delete('column');
     if (purpose !== data.purpose) {
       params.delete('feature');
       params.delete('page');
@@ -287,6 +291,11 @@
     for (const [id, [x, y]] of Object.entries(positions)) {
       if (id === 'samples') {
         const samples = samplesTemplate.content.firstElementChild.cloneNode(true);
+        if (selection?.id === data.purpose && selection.column) {
+          for (const value of samples.querySelectorAll('[data-map-dataset-field]')) {
+            if (value.dataset.mapDatasetField === selection.column) value.setAttribute('aria-current', 'true');
+          }
+        }
         samples.style.left = x + 'px';
         samples.style.top = y + 'px';
         samples.style.width = sampleWidth + 'px';

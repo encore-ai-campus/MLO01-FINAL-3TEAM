@@ -8,6 +8,14 @@
   </nav>
   {% if feature and not member %}<p role="status">선택한 행은 이 데이터셋에 포함되어 있지 않습니다.</p>{% endif %}
   {% if view == "flow" %}
+  <dl class="mapping-dataset-metadata" aria-label="데이터셋 정보">
+    <dt>데이터셋 ID</dt>
+    <dd data-map-dataset-field="dataset_id">{% if purpose == "train" %}{{ model.train_id }}{% else %}{{ model.eval_id }}{% endif %}</dd>
+    <dt>데이터셋 버전</dt>
+    <dd data-map-dataset-field="dataset_version">{% if purpose == "train" %}{{ model.train_version }}{% else %}{{ model.eval_version }}{% endif %}</dd>
+    <dt>전체 행 수</dt>
+    <dd data-map-dataset-field="row_count">{% if purpose == "train" %}{{ model.train_count|default_if_none:"미확인" }}{% else %}{{ model.eval_count|default_if_none:"미확인" }}{% endif %}</dd>
+  </dl>
   <p class="desk-sub">이 데이터셋에 저장된 시점의 모델 입력입니다.</p>
   <div class="mapping-sample-list">
     {% for item in dataset_rows %}
