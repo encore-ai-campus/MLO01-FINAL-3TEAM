@@ -1,9 +1,11 @@
 """Answer a question from retrieved lines and attach server-resolved quotations."""
 import re
+from http.client import HTTPException
 from pathlib import Path
 from textwrap import wrap
 
 from apps.skills.ollama import run_skill
+from apps.skills.policy.decisions import explicit_answer, matching_passage
 from apps.skills.policy.refund_timing import (
     APPLICATION, CARD, CLARIFY, POSTING, may_mean_card_posting, refund_stage, rule_passages, verified_timing,
 )
@@ -12,9 +14,12 @@ from .answer import BUDGET, source_window
 INSTRUCTIONS = Path(__file__).resolve().parents[1] / "retrieved_answer.md"
 EDITION = re.compile(r"제\s*\d+\s*판\s*[·|]?\s*\d{4}[\s년./-].{0,22}시행\s*$")
 PDF_ROW = re.compile(r"^\d+쪽 · \d+행(?:\s*\(OCR.*\))?$")
-UNSUPPORTED = "현재 시행 중인 규정에서 질문에 답할 근거를 확인하지 못했습니다."
+UNSUPPORTED = "등록된 규정에서 답변의 근거를 확인하지 못했습니다. 상품명이나 현재 처리 단계를 조금 더 알려 주시겠어요?"
 NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
-PRICE_QUESTION = re.compile(r"몇\s*원|(?:가격|금액|요금|비용|단가|배송비|수수료|운임|비율|할인율|부담금).*?(?:얼마|몇\s*퍼센트)")
+PRICE_QUESTION = re.compile(
+    r"몇\s*원|(?:가격|금액|요금|비용|단가|배송비|수수료|운임|비율|할인율|부담금)"
+    r".*?(?:얼마(?!나?\s*(?:걸|소요|기다|지나|뒤|후))|몇\s*퍼센트)"
+)
 PRICE_FACT = re.compile(
     # '같다는 이유로' uses the noun 이유. An explicit '이 유로' or '2유로' is an amount.
     r"(?:\d[\d,.]*|(?<![가-힣])(?!이유로)[일이삼사오육칠팔구십백천만억]+)\s*(?:원|달러|유로|엔|%|퍼센트|KRW|USD)|"
@@ -88,8 +93,113 @@ def collect_evidence(question, sources, stage):
     return evidence
 
 
+FOLLOW_UP = re.compile(
+    r"(?:(?:그럼|그러면|그건|그때는|그다음은)\s*)?(?:언제|얼마|어떻게|왜)(?:요|인가요)?[?？]?"
+    r"|(?:둘\s*다|양쪽\s*다|그걸|그것을|그렇게)\s*.{0,24}(?:면요|때는요)[?？]?"
+    r"|언제(?:부터|까지)\s+\S{1,6}지\s*(?:알려|설명해)\s*(?:줘|주세요)[.？?]?"
+    r"|(?:.{0,12}(?:기준|경우|조건)[은도]\s*)?(?:다른가요|같나요|가능한가요)[?？]?"
+    r"|(?:알려|확인해|설명해)\s*(?:줘|주세요)[?？.]?"
+)
+
+
+def question_parts(question):
+    parts = re.split(r"(?<=[?？])\s*|(?<=[.。])\s+(?=(?:그리고|또한|별개로)\s)|"
+                     r"(?<=[는인할될]지)(?:[,，]\s*|(?:와|랑)\s+)|"
+                     r"(?<=요)\s+(?=(?:그리고|별개로)\s)|(?<=줘)\s+(?=(?:그리고|별개로)\s)|"
+                     r"\s*[\r\n]+\s*(?=\d+[.)]\s)", question)
+    parts = [re.sub(r"^(?:(?:그리고|또한?|별개로)\s+|\d+[.)]\s+)", "", p.strip()) for p in parts if p.strip()]
+    for i in range(1, len(parts)):
+        # A follow-up can omit the subject while asking for a different condition.
+        previous, followup = parts[i - 1], parts[i]
+        if "픽업" in previous and "연장" in followup and "픽업" not in followup:
+            parts[i] = "매장 픽업 " + followup
+        if ("카드" in previous and re.search("환불|환급|취소", previous) and "명세" in followup
+                and not re.search("환불|환급|취소", followup)):
+            parts[i] = "카드 취소 후 " + followup
+        # “X도 바뀌나요? Y까지 바꾸려면 …?” carries X into a second, independent condition.
+        if re.search(r"까지\s*(?:바꾸|바꿀|변경|고치|수정)", followup):
+            target = re.search(r"([가-힣]{2,}?)(?:도|가|을|를|이|는|은)\s*(?:바뀌|바꾸|변경|수정)", previous)
+            if target and target[1] not in followup:
+                parts[i] = f"{target[1]} 변경과 관련해 {followup}"
+    if len(parts) > 1:
+        # Keep short anaphoric follow-ups attached to their context.
+        independent = [parts[0]]
+        for part in parts[1:]:
+            if FOLLOW_UP.fullmatch(part):
+                independent[-1] += " " + part
+            else:
+                independent.append(part)
+        return independent
+    # In a comparison the subject may be shared by both stages. Restore it explicitly.
+    q = "".join(question.split())
+    if "카드" in q and "미반영" in q and "조사" in q and re.search(r"(?:명세|반영).*(?:며칠이고|기간과|기간이랑)", q):
+        return ["카드 취소 완료 후 명세에는 언제 반영되나요?", "카드 취소 미반영 조사는 언제 요청하나요?"]
+    if "픽업" in q and "연장" in q and re.search(r"보관(?:기간|기한)(?:과|이랑|하고)", q):
+        return ["매장 픽업 보관 기간은 며칠인가요?", question]
+    if re.search("각각|비교|차이|달라", q) and re.search("집하후|집하한뒤|집하이후", q):
+        if "주소록" in q and "창고" in q:
+            comparison = re.split(r"경우와|것과", question, maxsplit=1)
+            if len(comparison) == 2:
+                return comparison
+        if re.search("집하전|송장만", q) and re.search("주소|배송지", q):
+            return ["집하 전 배송지를 어떻게 변경하나요?", "집하 후 배송지를 어떻게 변경하나요?"]
+        if "송장" in q and re.search("이동|멈", q):
+            return ["송장 발급 후 첫 집하가 없으면 언제 조사하나요?", "집하 후 이동이 멈추면 언제 조사하나요?"]
+    return [question]
+
+
 def cited_answer(question, sources):
+    """Answer from preselected clauses when the caller already owns the evidence."""
+    parts = question_parts(question)
+    if len(parts) == 1:
+        return single_answer(parts[0], sources)
+    if len(parts) > MAX_PARTS:
+        return {"answer": TOO_MANY, "quotes": []}
+    return combine_answers([safe_answer(part, sources) for part in parts])
+
+
+MAX_PARTS = 3
+TOO_MANY = "확인할 내용이 많습니다. 한 번에 세 가지씩 나누어 질문해 주시겠어요?"
+
+
+def safe_answer(question, sources):
+    try:
+        return single_answer(question, sources)
+    except (OSError, HTTPException, ValueError):
+        return {"answer": "이 부분의 답변을 생성하기 어렵습니다. 관련 조항을 확인해 주세요.",
+                "quotes": [], "unavailable": True}
+
+
+def combine_answers(results):
+    if len(results) == 1:
+        return results[0]
+    quotes = {}
+    for result in results:
+        for quote in result["quotes"]:
+            key = (quote["section_id"], quote["location"], quote["text"])
+            if key not in quotes:
+                quotes[key] = {**quote, "id": len(quotes) + 1}
+    message = "문의하신 순서대로 안내드릴게요.\n\n" + "\n\n".join(
+        f"{i}. {result['answer']}" for i, result in enumerate(results, 1))
+    return {"answer": message, "quotes": list(quotes.values()),
+            "unavailable": any(result.get("unavailable") for result in results)}
+
+
+def single_answer(question, sources):
+    if re.search("위약금|보상금|배상금", question) and not any(
+            re.search("위약금|보상금|배상금", source["body_text"]) for source in sources):
+        return {"answer": "조회한 규정에서 지급 기준을 확인하지 못했습니다. 금액을 약속하기 전에 담당 부서에 확인해 주세요.",
+                "quotes": []}
+    if re.search("환불", question) and re.search(r"배송.*지연", question) and not re.search("명세|신청|집하", question):
+        return {"answer": "배송과 환불 상황을 함께 확인해 드릴게요. 집하 기록이 있는지, 환불을 신청하셨는지 알려 주시겠어요?",
+                "quotes": []}
     stage = refund_stage(question)
+    if not stage and not PRICE_QUESTION.search(question):
+        # The matched chunk can stop before the table row that contains the decision.
+        sections = [(s, passages(s, prefer_hits=False)) for s in sources]
+        direct = explicit_answer(question, sections) or matching_passage(question, sections)
+        if direct:
+            return direct
     if stage == CLARIFY and sources:
         return {"answer": "환불을 신청할 수 있는 기한이 궁금하신가요, 이미 취소한 금액이 반영되는 시점이 궁금하신가요?", "quotes": []}
     message = (f"현재 시행 중인 규정에서 {stage}을 확인하지 못했습니다." if stage else UNSUPPORTED)

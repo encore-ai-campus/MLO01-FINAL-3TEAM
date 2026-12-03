@@ -55,4 +55,8 @@ def hybrid_candidates(dense, lexical):
             sources.setdefault(section, source)
             scores[section] += 1 / (60 + rank)
     fused = sorted(scores, key=lambda section: (-scores[section], section))
-    return [sources[section] for section in fused[:6]]
+    # A unique exact match can be outranked by six weak matches shared by both lists.
+    selected = fused[:6]
+    if lexical and lexical[0]["section_id"] not in selected:
+        selected[-1] = lexical[0]["section_id"]
+    return [sources[section] for section in selected]
