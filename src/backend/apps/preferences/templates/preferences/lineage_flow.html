@@ -5,18 +5,26 @@
       {% if event %}<p><code>{{ event.event_id }}</code></p>{% else %}<p>단계를 선택하면 원천 필드와 적재 컬럼을 볼 수 있습니다.</p>{% endif %}
     </div>
   </header>
+  <div{% if not event %} class="lineage-mapping-canvas" tabindex="0" role="region" aria-label="데이터 필드 흐름"{% endif %}>
   <ol class="lineage-track">
     {% for item in steps %}
     <li{% if event and not item.status %} class="lineage-unrecorded"{% endif %}>
-      <a href="?view={{ view }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}&amp;step={{ item.key }}" data-lineage-step="{{ item.key }}"
+      <a href="{{ result_query|default:'?view=flow' }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;step={{ item.key }}" data-lineage-step="{{ item.key }}"
          {% if item.key == stage.key %}aria-current="step"{% endif %} aria-controls="lineage-stage-{{ item.key }}">
         <span>{{ item.layer }}</span>
         <strong>{{ item.title }}</strong>
         {% if event %}<small>{{ item.status|default:"기록 없음" }}</small>{% endif %}
+        {% if not event %}
+        <small class="lineage-track-table">{{ item.table }}</small>
+        <ul class="lineage-track-fields">
+          {% for input, output, rule in item.mappings %}<li title="{{ rule }}">{{ output }}</li>{% endfor %}
+        </ul>
+        {% endif %}
       </a>
     </li>
     {% endfor %}
   </ol>
+  </div>
 </section>
 {% for item in steps %}
   {% include "preferences/lineage_stage.html" with panel=item selected=stage.key %}

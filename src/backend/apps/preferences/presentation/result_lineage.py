@@ -11,7 +11,7 @@ def edge(key, title, upstream, downstream, description):
     )}
 
 
-def model_graph(trace, purpose):
+def model_graph(trace, purpose, result_query):
     model = trace.get("model")
     if not model:
         return {}
@@ -31,7 +31,7 @@ def model_graph(trace, purpose):
                                                    ("SHA-256", model[f"{key}_sha"])),
                              edge=edge(f"use-{key}", "학습에 사용" if key == "train" else "평가에 사용",
                                        version, run, f"학습 실행에 저장된 {key}_dataset_id로 연결합니다."),
-                             link=("구성 행 보기", trace_url(view="model", run=run, purpose=key))))
+                             link=("구성 행 보기", result_query + "&" + urlencode({"run": run, "purpose": key}))))
 
     member = trace["member"]
     tail = []

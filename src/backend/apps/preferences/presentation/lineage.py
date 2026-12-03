@@ -11,7 +11,7 @@ from apps.accounts.services import current_actor
 from config.http import DeskError
 
 from .. import lineage, result_lineage
-from .result_lineage import classification_graph, model_graph
+from .result_lineage import classification_graph, model_graph, trace_url
 from .queue_monitoring import monitoring_context
 
 
@@ -26,6 +26,7 @@ class LineageSearchForm(forms.Form):
     purpose = forms.ChoiceField(choices=(("train", "학습"), ("eval", "평가")))
     feature = forms.UUIDField(required=False)
     classification = forms.UUIDField(required=False)
+    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류")), required=False)
 
     def clean_q(self):
         query = self.cleaned_data["q"]
@@ -58,31 +59,39 @@ def page(request):
                               "mode": request.GET.get("mode", "source"),
                               "run": request.GET.get("run", ""), "purpose": request.GET.get("purpose", "train"),
                               "feature": request.GET.get("feature", ""),
-                              "classification": request.GET.get("classification", "")})
+                              "classification": request.GET.get("classification", ""),
+                              "target": request.GET.get("target", "")})
     context["form"] = form
     status = 200
     if form.is_valid():
         selection = form.cleaned_data
         context.update(selection)
+        view, target = selection["view"], selection["target"]
+        model_view = view == "model" or (view == "flow" and target == "model")
+        ticket_view = view == "event" or (view == "flow" and target == "ticket")
+        result_query = trace_url(view=view, **({"target": target} if view == "flow" and target else {}))
+        context.update(model_view=model_view, ticket_view=ticket_view, result_query=result_query)
         company = actor["company_id"]
         context["previous_page"] = selection["page"] - 1
         context["next_page"] = selection["page"] + 1
         try:
-            if selection["view"] in {"event", "replay"}:
+            if ticket_view or view == "replay":
                 context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
                 event = context.get("event")
-                if selection["view"] == "event" and event and event["ticket_id"]:
+                if ticket_view and event and event["ticket_id"]:
                     trace = result_lineage.classification_trace(company, event, selection["classification"])
                     context.update(trace, **classification_graph(trace, event["ticket_number"]))
-            elif selection["view"] == "model":
+            elif model_view:
                 if selection["run"]:
                     trace = result_lineage.model_trace(
                         company, selection["run"], selection["purpose"], selection["feature"], selection["page"],
                     )
-                    context.update(trace, **model_graph(trace, selection["purpose"]))
+                    context.update(trace, **model_graph(trace, selection["purpose"], result_query))
+                elif view == "flow":
+                    context.update(lineage.model_history(company, selection["page"], registered_only=True))
                 else:
                     context.update(lineage.model_history(company, selection["page"]))
-            elif selection["view"] == "quality":
+            elif view == "quality":
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
                 context.update(lineage.quality_report(company, int(context["days"])))
         except DatabaseError:

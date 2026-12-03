@@ -369,6 +369,23 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("내 회사", response.content.decode())
         self.assertNotIn("다른 회사", response.content.decode())
 
+    def test_data_flow_keeps_both_result_paths_in_its_own_tab(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            entry = Client().get("/lineage/")
+            model = Client().get("/lineage/", {"view": "flow", "target": "model", "run": "내 회사",
+                                               "feature": self.features[self.company]})
+            ticket = Client().get("/lineage/", {"view": "flow", "target": "ticket", "q": "12",
+                                                "classification": self.classification})
+        self.assertIn("?view=flow&amp;target=model", entry.text)
+        self.assertIn("?view=flow&amp;target=ticket", entry.text)
+        for response in (model, ticket):
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('href="?view=flow" aria-current="page"', response.text)
+            self.assertIn('data-trace-node="source"', response.text)
+        self.assertIn("target=model", model.text)
+        self.assertIn("target=ticket", ticket.text)
+
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
