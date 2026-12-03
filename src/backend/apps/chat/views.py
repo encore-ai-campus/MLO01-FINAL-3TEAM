@@ -1,8 +1,14 @@
+import json
+import logging
 from http.client import HTTPException
 
+from asgiref.sync import sync_to_async
+
 from django import forms
-from django.db import connection, transaction
-from django.http import JsonResponse
+from django.core.handlers.asgi import ASGIRequest
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import DatabaseError, connection, transaction
+from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -14,6 +20,7 @@ from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor
 from apps.semantic import client as semantic
 from apps.skills.policy.catalog import catalog_answer, requests_catalog
+from apps.skills.policy.refund_timing import APPLICATION, POSTING, refund_stage
 from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.scripts.grounded_answer import MAX_PARTS, TOO_MANY, combine_answers, question_parts, safe_answer
 from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
@@ -276,6 +283,24 @@ def policy_hits(question, company, versions):
         return []
 
 
+def progress_frames(events):
+    try:
+        for event in events:
+            yield json.dumps(event, cls=DjangoJSONEncoder, ensure_ascii=False) + "\n"
+    except DeskError as exc:
+        yield json.dumps({"error": exc.message}) + "\n"
+    except DatabaseError:
+        logging.getLogger(__name__).exception("Policy search interrupted")
+        yield json.dumps({"error": "규정을 조회할 수 없습니다. 잠시 후 다시 시도해 주세요."}) + "\n"
+
+
+async def async_frames(frames):
+    # ASGI needs an async iterator to flush each stage before the blocking search/inference.
+    read_next = sync_to_async(next, thread_sensitive=True)
+    while (frame := await read_next(frames, None)) is not None:
+        yield frame
+
+
 @require_POST
 def answer_question(request):
     with read_snapshot() as cursor:
@@ -293,6 +318,18 @@ def answer_question(request):
                 "method": "catalog", "candidate_method": "catalog",
             }, headers={"Cache-Control": "private, no-store"})
         versions = repository.active_versions(cursor, company, timezone.localdate()) if semantic.enabled("policy") else []
+    events = answer_events(request, company, parts, clauses, versions)
+    if "application/x-ndjson" in request.headers.get("Accept", ""):
+        frames = progress_frames(events)
+        return StreamingHttpResponse(async_frames(frames) if isinstance(request, ASGIRequest) else frames,
+                                     content_type="application/x-ndjson", headers={
+                                         "Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
+    result = next(event["result"] for event in events if "result" in event)
+    return JsonResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+def answer_events(request, company, parts, clauses, versions):
+    yield {"stage": "search"}
     # Each question gets its own dense and lexical shortlist, including independent keyword fallback.
     hits = {part: policy_hits(part, company, versions) for part in clauses}
     with read_snapshot() as cursor:
@@ -304,9 +341,11 @@ def answer_question(request):
                                                semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT)
             for part in clauses
         }
+    yield {"stage": "compose"}
     answers = {part: safe_answer(part, sources) for part, (_, sources, _) in matches.items()}
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
+    yield {"stage": "verify"}
     # Recheck every contributing clause after inference. Only the affected part needs a retry.
     with read_snapshot() as cursor:
         if counselor(request, cursor)["company_id"] != company:
@@ -325,12 +364,17 @@ def answer_question(request):
     result = combine_answers([answers[part] for part in parts])
     if len(parts) > 1:
         result["parts"] = [{"question": part, **answers[part], "candidate_method": methods[part]} for part in parts]
+        if len(parts) == 2:
+            stages = [refund_stage(part) for part in parts]
+            if set(stages) == {APPLICATION, POSTING}:
+                for block, stage in zip(result["parts"], stages):
+                    block["label"] = ("카드 명세 반영 기한" if stage == POSTING and "명세" in block["question"]
+                                      else stage)
         for block in result["parts"]:
             if block.get("unavailable"):
                 candidates = matches[block["question"]][0]
                 block["items"] = [item for item in candidates if str(item["section_id"]) in valid]
     candidate_method = methods[parts[0]] if len(set(methods.values())) == 1 else "mixed"
     method = "semantic" if candidate_method in {"semantic", "hybrid"} else candidate_method
-    return JsonResponse({**result, "items": [item for key, item in items.items() if str(key) in valid],
-                         "method": method, "candidate_method": candidate_method},
-                        headers={"Cache-Control": "private, no-store"})
+    yield {"result": {**result, "items": [item for key, item in items.items() if str(key) in valid],
+                      "method": method, "candidate_method": candidate_method}}
