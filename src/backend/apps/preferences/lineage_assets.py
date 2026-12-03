@@ -3,6 +3,7 @@
 import json
 import re
 from functools import lru_cache
+from urllib.parse import quote, urlencode
 
 from django.conf import settings
 
@@ -72,14 +73,21 @@ def relations(names):
         return objects, fetch_rows(cursor)
 
 
+def grafana_panel_url(base, uid, panel_id):
+    if not base or panel_id is None:
+        return ""
+    return f"{base}/d/{quote(uid, safe='')}?{urlencode({'viewPanel': panel_id})}"
+
+
 class AssetGraph:
     def __init__(self, title, downstream=False):
         self.title = title
         self.downstream = downstream
         self.nodes, self.records, self.links, self.positions = {}, {}, {}, {}
         self.ids = {}
+        self.urls = {}
 
-    def add(self, name, kind, column, fields, *, key=None):
+    def add(self, name, kind, column, fields, *, key=None, url=""):
         key = key or name
         if key not in self.ids:
             identifier = self.ids[key] = f"asset-{len(self.ids)}"
@@ -87,6 +95,8 @@ class AssetGraph:
             self.positions[identifier] = (column, top)
             self.nodes[identifier] = (name, kind, [])
             self.records[identifier] = fields
+            if url:
+                self.urls[identifier] = url
 
     def edge(self, source, target, label, evidence, steps):
         key = (self.ids[source], self.ids[target])
@@ -98,7 +108,7 @@ class AssetGraph:
 
     def data(self):
         return {"nodes": self.nodes, "records": self.records, "links": list(self.links.values()),
-                "positions": self.positions, "title": self.title, "downstream": self.downstream}
+                "positions": self.positions, "title": self.title, "downstream": self.downstream, "urls": self.urls}
 
 
 def downstream_entries(source, column):
@@ -152,7 +162,7 @@ def downstream_entries(source, column):
         return fetch_rows(cursor), schema
 
 
-def downstream_trace(source, column=""):
+def downstream_trace(source, column="", *, grafana_base=""):
     title = f"{source}.{column}" if column else source
     graph = AssetGraph(f"{title}의 하류", downstream=True)
     entries, schema = downstream_entries(source, column)
@@ -199,7 +209,8 @@ def downstream_trace(source, column=""):
                         continue
                 key = f'{uid}:{panel["id"]}'
                 graph.add(panel["title"], f'Grafana · {board["title"]}', panel_column,
-                          {"대시보드": board["title"], "대시보드 UID": uid, "패널 ID": panel["id"]}, key=key)
+                          {"대시보드": board["title"], "대시보드 UID": uid, "패널 ID": panel["id"]},
+                          key=key, url=grafana_panel_url(grafana_base, uid, panel["id"]))
                 for name in sorted(sources):
                     graph.edge(name, key, f'패널 조회 · {panel["title"]}', "Grafana 패널 정의", [("SQL", query)])
 
@@ -208,7 +219,7 @@ def downstream_trace(source, column=""):
     return graph.data()
 
 
-def asset_trace(asset, panel_id):
+def asset_trace(asset, panel_id, *, grafana_base=""):
     catalog = dashboards()
     choices = [(TICKET_VIEW, "티켓 조회 뷰"), *((uid, data["title"]) for uid, data in catalog.items())]
     asset = asset if asset in catalog else TICKET_VIEW
@@ -240,7 +251,8 @@ def asset_trace(asset, panel_id):
         panel_name = panel.get("title", "선택 가능한 패널 쿼리가 없습니다.")
         graph.add(board_name, "Grafana 대시보드", 630,
                   {"대시보드 UID": asset, "패널": panel_name,
-                   **{f"{language} {index}": text for index, (language, text, _) in enumerate(queries, 1)}})
+                   **{f"{language} {index}": text for index, (language, text, _) in enumerate(queries, 1)}},
+                  url=grafana_panel_url(grafana_base, asset, panel.get("id")))
         for language, query, sources in queries:
             for source in sources:
                 if language == "PromQL":

@@ -265,6 +265,12 @@
       return;
     }
     if (modelFocused && (id === 'train' || id === 'eval')) details.append(datasetLink(id));
+    const panelUrl = assetMap?.urls[id ?? link?.to];
+    if (panelUrl) {
+      const panelLink = element('a', 'Grafana에서 패널 보기', 'settings-inline-link');
+      panelLink.href = panelUrl;
+      details.append(panelLink);
+    }
     if (!connected.size) return;
     const list = element('ul');
     for (const relation of connected) {

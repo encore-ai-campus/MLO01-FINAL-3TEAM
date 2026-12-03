@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import psycopg2
 from django.db import DatabaseError
-from django.test import Client, SimpleTestCase
+from django.test import Client, SimpleTestCase, override_settings
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -464,6 +464,18 @@ class LineageDatabaseTests(TestCase):
         self.assertTrue(any("voc_monitor.data_quality" in query
                             for link in sql_graph["links"] for _, query in link["queries"]))
         self.assertEqual(metric_graph["links"][0]["queries"], [["PromQL", 'voc_model_ready{job="voc-live-model"}']])
+
+    @override_settings(VOC_GRAFANA_URL="http://localhost:13186")
+    def test_asset_links_to_the_exact_grafana_panel_for_permitted_staff(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        query = {"view": "flow", "target": "assets", "asset": "voc-pipeline", "panel": "14"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            allowed = Client().get("/lineage/", query)
+            actor["restricted_menu_codes"] = ["grafana"]
+            restricted = Client().get("/lineage/", query)
+        panel_url = "http://localhost:13186/d/voc-pipeline?viewPanel=14"
+        self.assertIn(panel_url, allowed.text)
+        self.assertNotIn(panel_url, restricted.text)
 
     def test_table_downstream_shows_using_views_and_grafana_panels(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}

@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from django import forms
+from django.conf import settings
 from django.db import DatabaseError
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET
@@ -11,6 +12,7 @@ from apps.accounts.services import current_actor
 from config.http import DeskError
 
 from .. import lineage, lineage_assets, result_lineage
+from ..training import browser_url
 from .lineage_map import map_data
 from .result_lineage import classification_graph, model_graph, trace_url
 from .queue_monitoring import monitoring_context
@@ -103,10 +105,16 @@ def page(request):
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
                 context.update(lineage.quality_report(company, int(context["days"])))
             elif view == "flow" and target == "assets":
+                grafana_base = (browser_url(settings.VOC_GRAFANA_URL)
+                                if "grafana" not in (actor.get("restricted_menu_codes") or ()) else "")
                 if selection["asset_source"]:
-                    context["asset_map"] = lineage_assets.downstream_trace(selection["asset_source"], selection["asset_column"])
+                    context["asset_map"] = lineage_assets.downstream_trace(
+                        selection["asset_source"], selection["asset_column"], grafana_base=grafana_base,
+                    )
                 else:
-                    context.update(lineage_assets.asset_trace(request.GET.get("asset"), request.GET.get("panel")))
+                    context.update(lineage_assets.asset_trace(
+                        request.GET.get("asset"), request.GET.get("panel"), grafana_base=grafana_base,
+                    ))
         except DatabaseError:
             context["notice"] = "리니지 데이터를 조회할 수 없습니다. 데이터 연결 및 스키마 준비 상태를 확인해 주세요."
             status = 503
