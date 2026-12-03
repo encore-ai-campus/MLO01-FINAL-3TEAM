@@ -413,6 +413,7 @@ class LineageDatabaseTests(TestCase):
             restricted = Client().get("/lineage/", query)
             actor["can_read"] = True
             readable = Client().get("/lineage/", query)
+            evaluation = Client().get("/lineage/", {**query, "purpose": "eval"})
             actor["company_id"] = self.foreign
             hidden = Client().get("/lineage/", {**query, "run": "다른 회사"})
         self.assertNotIn("historic masked input", restricted.text)
@@ -420,6 +421,9 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("historic masked input", readable.text)
         self.assertIn("실제 학습 입력", readable.text)
         self.assertNotIn("secret current payload", readable.text)
+        self.assertEqual(evaluation.status_code, 200)
+        self.assertIn("실제 평가 입력", evaluation.text)
+        self.assertNotIn("historic masked input", evaluation.text)
         self.assertNotIn("historic masked input", hidden.text)
 
     def test_engineer_cannot_override_the_session_company(self):

@@ -1,9 +1,9 @@
 <section class="settings-link-group{% if view == 'flow' %} mapping-samples{% endif %}" aria-labelledby="trace-rows-heading"{% if view == 'flow' %} tabindex="0"{% endif %}>
   <h2 id="trace-rows-heading">{% if view == "flow" %}{% if purpose == "train" %}실제 학습 입력{% else %}실제 평가 입력{% endif %}{% elif purpose == "train" %}학습 데이터셋 구성 행{% else %}평가 데이터셋 구성 행{% endif %}</h2>
   <nav class="settings-toolbar" aria-label="데이터셋 선택">
-    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=train{% if view == 'flow' %}&amp;focus=model{% endif %}#trace-rows-heading"
+    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=train{% if view == 'flow' %}&amp;focus=model&amp;inspect=dataset{% endif %}#trace-rows-heading"
        {% if purpose == "train" %}aria-current="page"{% endif %}>학습 · {{ model.train_version }}</a>
-    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=eval{% if view == 'flow' %}&amp;focus=model{% endif %}#trace-rows-heading"
+    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=eval{% if view == 'flow' %}&amp;focus=model&amp;inspect=dataset{% endif %}#trace-rows-heading"
        {% if purpose == "eval" %}aria-current="page"{% endif %}>평가 · {{ model.eval_version }}</a>
   </nav>
   {% if feature and not member %}<p role="status">선택한 행은 이 데이터셋에 포함되어 있지 않습니다.</p>{% endif %}

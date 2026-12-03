@@ -74,8 +74,9 @@
   const samplesX = 752;
   let currentView = data.initial;
   const focusOnLoad = currentView === 'model' && has('model') && params.get('focus') === 'model';
-  let modelFocused = focusOnLoad && reducedMotion.matches;
-  let selection = modelFocused ? { id: 'model' } : undefined;
+  const inspectDataset = params.get('inspect') === 'dataset';
+  let modelFocused = focusOnLoad && (inspectDataset || reducedMotion.matches);
+  let selection = modelFocused ? { id: inspectDataset ? data.purpose : 'model' } : undefined;
   let layoutWidth = 0;
 
   function element(tag, text, className) {
@@ -113,6 +114,10 @@
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
+      if (modelFocused && (value.id === 'train' || value.id === 'eval') && value.id !== data.purpose) {
+        location.assign(datasetURL(value.id, 'lineage-map'));
+        return;
+      }
       if (currentView === 'model' && value.id === 'model') {
         selectModel(value);
         if (!has('model')) return;
@@ -125,17 +130,22 @@
     return button;
   }
 
-  function datasetLink(purpose) {
+  function datasetURL(purpose, anchor) {
     const params = new URLSearchParams(location.search);
     params.set('purpose', purpose);
     params.set('focus', 'model');
+    params.set('inspect', 'dataset');
     if (purpose !== data.purpose) {
       params.delete('feature');
       params.delete('page');
     }
+    return '?' + params + '#' + anchor;
+  }
+
+  function datasetLink(purpose) {
     const link = element('a', purpose === 'train' ? '학습 데이터셋 구성 행 보기' : '평가 데이터셋 구성 행 보기',
       'settings-inline-link');
-    link.href = purpose === data.purpose ? '#trace-rows-heading' : '?' + params + '#trace-rows-heading';
+    link.href = purpose === data.purpose ? '#trace-rows-heading' : datasetURL(purpose, 'trace-rows-heading');
     return link;
   }
 
