@@ -10,6 +10,27 @@ def first_row(cursor):
     return next(iter(fetch_rows(cursor)), None)
 
 
+def ticket_input(company, event, features):
+    with read_snapshot() as cursor:
+        cursor.execute("SELECT to_regclass('voc.model_text_history')")
+        if not cursor.fetchone()[0]:
+            return {}
+        event_id = event["event_id"]
+        cursor.execute("""
+            SELECT silver_schema_version,body_version,preprocess_version FROM voc.model_text_history
+            WHERE company_id=%s AND event_id=%s ORDER BY body_version DESC,preprocess_version DESC LIMIT 1
+        """, (company, event_id))
+        row = cursor.fetchone()
+        if row:
+            schema, body, preprocess = row
+            snapshot = next((f for f in features if (f["body_version"], f["preprocess_version"]) == (body, preprocess)), None)
+            return {
+                "source": source_input(cursor, company, event_id, schema, body, preprocess, event_id),
+                "ticket_snapshot": {**snapshot, "silver_event_id": event_id} if snapshot else None,
+            }
+    return {}
+
+
 def model_trace(company, run, purpose, feature, page):
     with read_snapshot() as cursor:
         cursor.execute("""

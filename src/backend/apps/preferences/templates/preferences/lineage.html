@@ -4,6 +4,7 @@
 {% block styles %}
   {{ block.super }}
   <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}">
+  {% if view == "flow" %}<link rel="stylesheet" href="{% static 'preferences/lineage-map.css' %}">{% endif %}
   {% if view == "validation" or view == "quality" %}<link rel="stylesheet" href="{% static 'preferences/queue-monitoring.css' %}">{% endif %}
 {% endblock %}
 {% block settings_page_class %} settings-page-wide{% endblock %}
@@ -58,7 +59,11 @@
   {% include "preferences/lineage_replay.html" %}
 {% elif model_view and run and model %}
   <a class="settings-inline-link" href="{{ result_query }}">모델 버전 목록</a>
-  {% include "preferences/lineage_result_graph.html" %}
+  {% if view == "flow" %}
+    {% include "preferences/lineage_map.html" %}
+  {% else %}
+    {% include "preferences/lineage_result_graph.html" %}
+  {% endif %}
   {% include "preferences/lineage_dataset_rows.html" %}
 {% elif event or view == "flow" and not target %}
   {% if ticket_view and event.ticket_id %}
@@ -67,7 +72,7 @@
       {% if classification_missing %}<p role="status">이 티켓에 적용된 분류 결과를 찾을 수 없습니다.</p>{% endif %}
       <ul class="lineage-result-list">
         {% for item in classification_results %}
-        <li><a class="desk-button" href="{{ result_query }}&amp;q={{ q|urlencode }}&amp;classification={{ item.request_id }}#trace-node-classification"
+        <li><a class="desk-button" href="{{ result_query }}&amp;q={{ q|urlencode }}&amp;classification={{ item.request_id }}{% if view == "flow" %}#lineage-map{% else %}#trace-node-classification{% endif %}"
               {% if item.request_id|stringformat:"s" == classification|stringformat:"s" %}aria-current="true"{% endif %}>
           {% if item.analysis_kind == "category" %}카테고리{% else %}감성{% endif %} · {{ item.label|default_if_none:"미분류" }} · {{ item.finished_at|date:"Y/m/d H:i:s" }}
         </a></li>
@@ -75,9 +80,17 @@
         {% endfor %}
       </ul>
     </section>
-    {% if graph %}{% include "preferences/lineage_result_graph.html" %}{% endif %}
+    {% if graph and view != "flow" %}{% include "preferences/lineage_result_graph.html" %}{% endif %}
   {% endif %}
-  {% include "preferences/lineage_flow.html" %}
+  {% if view == "flow" %}
+    {% include "preferences/lineage_map.html" %}
+    <details class="desk-card lineage-stage">
+      <summary>{% if event %}수집·처리 기록{% else %}적재 단계와 필드 정의{% endif %}</summary>
+      {% include "preferences/lineage_flow.html" %}
+    </details>
+  {% else %}
+    {% include "preferences/lineage_flow.html" %}
+  {% endif %}
 {% elif ticket_view and not q and not notice or view == "replay" and not q and not notice %}
 <section class="settings-link-group">
   <h2>최근 티켓</h2>
@@ -123,6 +136,9 @@
   {% empty %}<p role="status">등록된 학습 이력이 없습니다.</p>{% endfor %}
 </section>
 {% endif %}
+{% if view == "flow" and target and not model and not event %}
+  {% include "preferences/lineage_map.html" %}
+{% endif %}
 {% if not run and previous_page or not run and has_next %}
 <nav class="settings-toolbar" aria-label="조회 페이지">
   {% if previous_page %}<a class="desk-button" href="{{ result_query }}&amp;mode={{ mode }}&amp;page={{ previous_page }}">이전</a>{% endif %}
@@ -140,5 +156,6 @@
     {% else %}<script defer src="{% static 'preferences/queue-validation.js' %}"></script>{% endif %}
   {% elif view != "quality" %}
     <script defer src="{% static 'preferences/lineage-navigation.js' %}"></script>
+    {% if view == "flow" %}<script defer src="{% static 'preferences/lineage-map.js' %}"></script>{% endif %}
   {% endif %}
 {% endblock %}

@@ -1,0 +1,254 @@
+(() => {
+  const explorer = document.querySelector('.mapping-explorer');
+  if (!explorer) return;
+  const data = JSON.parse(explorer.querySelector('#lineage-map-data').textContent);
+  const { records } = data;
+  const viewport = explorer.querySelector('[data-map-viewport]');
+  const graph = explorer.querySelector('[data-map-graph]');
+  const details = explorer.querySelector('[data-map-details]');
+  const tabs = [...explorer.querySelectorAll('[data-map-view]')];
+
+  const assets = {
+    bronze: ['voc.bronze_message', 'Bronze · 수집 원본', ['event_id', 'source_message_id', 'raw_payload_json']],
+    outbox: ['voc.standardize_outbox', 'Flink · 정제 요청', ['event_id', 'body_version', 'published_at']],
+    silver: ['voc.silver_message', 'Silver · 표준화', ['event_id', 'body_text', 'title', 'body_version']],
+    ticket: ['public.ticket', '업무 데이터 · 티켓', ['ticket_id', 'source_event_id', 'title']],
+    message: ['public.ticket_message', '업무 데이터 · 본문', ['ticket_id', 'source_event_id', 'body', 'body_version']],
+    input: ['voc.model_text_history', '전처리 · 모델 입력', ['event_id', 'model_text', 'body_version', 'preprocess_version']],
+    feature: ['voc.feature_snapshot', '스냅샷 · 피처', ['feature_snapshot_id', 'silver_event_id', 'body', 'body_version', 'preprocess_version']],
+    item: ['voc.training_dataset_item', 'Gold · 데이터셋 구성 행', ['dataset_id', 'feature_snapshot_id', 'sentiment_label_id', 'category_label_id']],
+    dataset: ['voc.training_dataset', 'Gold · 학습·평가', ['dataset_id', 'dataset_version', 'sha256']],
+    run: ['voc.training_run', '학습 실행', ['workflow_ref', 'train_dataset_id', 'eval_dataset_id']],
+    model: ['voc.model_version', '등록 모델', ['workflow_ref', 'model_name', 'registry_version']],
+    job: ['voc.classification_job', '티켓 분류 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
+    attempt: ['voc.classification_attempt', '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
+  };
+
+  const has = id => Boolean(records[id]);
+  const sameRevision = (from, to) => has(from) && has(to) && records[from].body_version === records[to].body_version;
+  const join = (from, to, label, maps, confirmed, reference = false) => ({ from, to, label, maps, confirmed, reference });
+  const links = [
+    join('bronze', 'outbox', '수집 이벤트 정제 요청', [['event_id', 'event_id']], has('bronze') && has('outbox')),
+    join('outbox', 'silver', 'Flink 표준화 결과 저장', [['event_id', 'event_id'], ['body_version', 'body_version']], sameRevision('outbox', 'silver')),
+    join('bronze', 'silver', '수집 이벤트와 표준화 버전 연결', [['event_id', 'event_id']], has('bronze') && has('silver')),
+    join('bronze', 'input', '모델 입력과 최초 수집본의 이벤트 연결', [['event_id', 'event_id']], has('bronze') && has('input'), true),
+    join('silver', 'ticket', '표준화 이벤트로 티켓 연결', [['event_id', 'source_event_id'], ['title', 'title']], has('silver') && has('ticket')),
+    join('silver', 'message', '표준화 본문과 버전 적재', [['event_id', 'source_event_id'], ['body_text', 'body'], ['body_version', 'body_version']], sameRevision('silver', 'message')),
+    join('ticket', 'message', '문의 본문이 소속된 티켓', [['ticket_id', 'ticket_id']], has('ticket') && has('message'), true),
+    join('silver', 'input', '당시 Silver 스키마 및 본문 버전으로 모델 입력 연결', [['event_id', 'event_id'], ['body_text', 'model_text'], ['body_version', 'body_version']], sameRevision('silver', 'input')),
+    join('input', 'feature', '모델 입력과 피처 스냅샷 연결', [['event_id', 'silver_event_id'], ['model_text', 'body'], ['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'feature')),
+    join('feature', 'item', '실제로 선택된 피처와 확정 라벨', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('item')),
+    join('item', 'dataset', '구성 행이 속한 데이터셋', [['dataset_id', 'dataset_id']], has('item') && has('dataset'), true),
+    join('dataset', 'run', '학습·평가 데이터셋 연결', [['dataset_id', 'train_dataset_id'], ['dataset_id', 'eval_dataset_id']], has('dataset') && has('run')),
+    join('run', 'model', '학습 실행으로 등록 모델 연결', [['workflow_ref', 'workflow_ref']], has('run') && has('model')),
+    join('input', 'job', '분류가 참조한 본문과 전처리 버전', [['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'job')),
+    join('feature', 'job', '분류가 참조한 피처 스냅샷', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('job'), true),
+    join('job', 'attempt', '분류 요청에 실제 응답한 모델 확인', [['request_id', 'request_id']], has('attempt') && records.attempt.attempt_no !== null),
+  ];
+
+  const views = {
+    ingest: ['원본 수집에서 피처 저장까지', { bronze: [14, 142], outbox: [260, 142], silver: [506, 142],
+      ticket: [752, 22], message: [998, 22], input: [752, 244], feature: [998, 244] }],
+    model: ['피처 저장에서 모델 등록까지', { feature: [14, 108], item: [260, 132], dataset: [506, 132],
+      run: [752, 132], model: [998, 132] }],
+    classification: ['수집 원문에서 적용된 분류 결과까지', { bronze: [14, 142], silver: [260, data.historicalSilverMissing ? 16 : 142],
+      input: [506, 142], ...(has('feature') ? { feature: [506, 310] } : {}), job: [752, 142], attempt: [998, 142] }],
+  };
+
+  const describe = value => value == null || value === '' ? '기록 없음' : String(value);
+  const mapKey = (id, column) => id + '.' + column;
+  let currentView = data.initial;
+  let selection;
+
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function control(text, label, className, id, value, pressed) {
+    const button = element('button', text, className);
+    button.id = 'mapping-' + id;
+    button.type = 'button';
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(pressed));
+    button.addEventListener('click', () => {
+      selection = value;
+      render();
+      document.getElementById(button.id)?.focus({ preventScroll: true });
+    });
+    return button;
+  }
+
+  function columnTrace(displayed) {
+    const start = mapKey(selection.id, selection.column);
+    const columns = new Set([start]);
+    const connections = new Map();
+    for (const direction of [0, 1]) {
+      const visited = new Set([start]);
+      const pending = [start];
+      while (pending.length) {
+        const current = pending.shift();
+        for (const link of displayed) {
+          link.maps.forEach(([from, to], index) => {
+            const pair = [mapKey(link.from, from), mapKey(link.to, to)];
+            if (pair[direction] !== current) return;
+            if (!connections.has(link)) connections.set(link, new Set());
+            connections.get(link).add(index);
+            const next = pair[1 - direction];
+            columns.add(next);
+            if (!visited.has(next)) {
+              visited.add(next);
+              pending.push(next);
+            }
+          });
+        }
+      }
+    }
+    return { columns, connections };
+  }
+
+  function showDetails(trace, connected) {
+    if (!selection) {
+      details.replaceChildren(element('h3', '연결 상세'), element('p', data.selected
+        ? '테이블, 컬럼 또는 화살표를 선택하면 조회한 기록을 볼 수 있습니다.'
+        : '테이블, 컬럼 또는 화살표를 선택하세요. 조회한 값을 보려면 위에서 티켓이나 모델 버전을 고르세요.'));
+      return;
+    }
+
+    const { id, column, link } = selection;
+    const field = id ? assets[id][0] + (column ? '.' + column : '') : link.label;
+    details.replaceChildren(element('h3', field));
+    if (id && records[id]) {
+      const record = records[id];
+      const fields = column && Object.hasOwn(record, column) ? [[column, record[column]]] : Object.entries(record);
+      const list = element('dl', null, 'mapping-values');
+      for (const [key, value] of fields) list.append(element('dt', key), element('dd', describe(value)));
+      details.append(list);
+    } else if (id && data.selected) {
+      details.append(element('p', id === 'silver' && data.historicalSilverMissing
+        ? '당시 Silver 본문 기록을 조회할 수 없습니다.' : '이 선택에 연결된 기록이 없습니다.'));
+    }
+    if (!connected.size) return;
+    const list = element('ul');
+    for (const relation of connected) {
+      const [from, to] = [assets[relation.from][0], assets[relation.to][0]];
+      const status = relation.confirmed ? 'DB 기록 확인' : '매핑 정의';
+      const item = element('li', `${from} ${relation.reference ? '↔' : '→'} ${to} · ${relation.label} · ${status}`);
+      const fields = element('ul');
+      relation.maps.forEach(([source, target], index) => {
+        if (!trace || trace.connections.get(relation)?.has(index)) {
+          const sourceValue = records[relation.from]?.[source];
+          const targetValue = records[relation.to]?.[target];
+          const selectedDataset = relation.from !== 'dataset' || target === data.purpose + '_dataset_id';
+          const evidence = relation.confirmed && selectedDataset && sourceValue != null && targetValue != null
+            ? ` · ${describe(sourceValue)} → ${describe(targetValue)}` : '';
+          fields.append(element('li', `${source} → ${target}${evidence}`));
+        }
+      });
+      if (fields.childElementCount) item.append(fields);
+      list.append(item);
+    }
+    details.append(list);
+  }
+
+  function render() {
+    const [title, positions] = views[currentView];
+    explorer.querySelector('[data-map-heading]').textContent = title;
+    for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mapView === currentView));
+    const displayed = links.filter(link => positions[link.from] && positions[link.to]
+      && (link.from !== 'bronze' || link.to !== 'silver' || currentView === 'classification')
+      && (link.from !== 'bronze' || link.to !== 'input' || data.historicalSilverMissing));
+    const trace = selection?.column ? columnTrace(displayed) : null;
+    const connected = new Set(trace ? trace.connections.keys() : displayed.filter(link => selection?.link
+      ? link === selection.link : [link.from, link.to].includes(selection?.id)));
+    const activeIds = new Set([...connected].flatMap(link => [link.from, link.to]));
+    if (selection?.id) activeIds.add(selection.id);
+    const cards = new Map();
+    const canvas = element('canvas');
+    canvas.width = 1194;
+    canvas.height = 476;
+    canvas.setAttribute('aria-hidden', 'true');
+    graph.replaceChildren(canvas);
+
+    for (const [id, [x, y]] of Object.entries(positions)) {
+      const [name, kind, columns] = assets[id];
+      const active = activeIds.has(id);
+      const card = element('article', null, `mapping-card${active ? ' is-active' : selection ? ' is-dim' : ''}`);
+      card.style.left = x + 'px';
+      card.style.top = y + 'px';
+      const header = control(null, name, 'mapping-card-top', id, { id }, selection?.id === id && !selection.column);
+      header.append(element('span', kind), element('strong', name));
+      if (data.selected) header.append(element('small', records[id] ? 'DB 기록 확인' : '연결 기록 없음'));
+      const fields = element('div', null, 'mapping-columns');
+      for (const column of columns) {
+        const highlighted = trace?.columns.has(mapKey(id, column));
+        const cls = 'mapping-column' + (highlighted ? ' is-active' : '');
+        fields.append(control(column, name + '.' + column, cls, id + '-' + column, { id, column },
+          selection?.id === id && selection.column === column));
+      }
+      card.append(header, fields);
+      cards.set(id, card);
+      graph.append(card);
+    }
+
+    const ctx = canvas.getContext('2d');
+    for (const link of displayed) {
+      const [x1, y1] = positions[link.from];
+      const [x2, y2] = positions[link.to];
+      const vertical = x1 === x2;
+      const width = cards.get(link.from).offsetWidth;
+      const [startX, startY] = vertical ? [x1 + width / 2, y1 + cards.get(link.from).offsetHeight] : [x1 + width, y1 + 34];
+      const [endX, endY] = vertical ? [startX, y2] : [x2, y2 + 34];
+      const midX = (startX + endX) / 2;
+      const passesTicket = link.from === 'silver' && link.to === 'message';
+      const midY = passesTicket
+        ? positions.ticket[1] + cards.get('ticket').offsetHeight + 30
+        : (startY + endY) / 2;
+      const active = connected.has(link);
+      ctx.strokeStyle = active ? '#2254d6' : selection ? '#b5c2d5' : '#6580aa';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = active ? 2.5 : 1.5;
+      ctx.setLineDash(link.reference ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      if (passesTicket) {
+        ctx.quadraticCurveTo(startX + 50, midY, midX, midY);
+        ctx.bezierCurveTo(endX - 25, midY, endX - 32, endY, endX, endY);
+      } else {
+        ctx.bezierCurveTo(midX, startY, midX, endY, endX, endY);
+      }
+      ctx.stroke();
+      if (!link.reference) {
+        ctx.beginPath();
+        ctx.moveTo(endX, endY);
+        ctx.lineTo(vertical ? endX - 4 : endX - 7, vertical ? endY - 7 : endY - 4);
+        ctx.lineTo(vertical ? endX + 4 : endX - 7, vertical ? endY - 7 : endY + 4);
+        ctx.fill();
+      }
+      const badge = control(link.reference ? '↔' : '→', link.label,
+        'mapping-edge' + (active ? ' is-active' : selection ? ' is-dim' : ''),
+        'edge-' + link.from + '-' + link.to, { link }, selection?.link === link);
+      badge.style.left = midX - 14 + 'px';
+      badge.style.top = midY - 14 + 'px';
+      badge.title = link.label;
+      graph.append(badge);
+    }
+    showDetails(trace, connected);
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => {
+      currentView = tab.dataset.mapView;
+      selection = undefined;
+      viewport.scrollLeft = 0;
+      render();
+    });
+  }
+  explorer.querySelector('[data-map-reset]').addEventListener('click', () => {
+    selection = undefined;
+    render();
+  });
+  render();
+})();

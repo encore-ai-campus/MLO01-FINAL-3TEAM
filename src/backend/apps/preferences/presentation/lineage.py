@@ -11,6 +11,7 @@ from apps.accounts.services import current_actor
 from config.http import DeskError
 
 from .. import lineage, result_lineage
+from .lineage_map import map_data
 from .result_lineage import classification_graph, model_graph, trace_url
 from .queue_monitoring import monitoring_context
 
@@ -81,6 +82,8 @@ def page(request):
                 if ticket_view and event and event["ticket_id"]:
                     trace = result_lineage.classification_trace(company, event, selection["classification"])
                     context.update(trace, **classification_graph(trace, event["ticket_number"]))
+                    if view == "flow" and not trace.get("result"):
+                        context.update(result_lineage.ticket_input(company, event, context["features"]))
             elif model_view:
                 if selection["run"]:
                     trace = result_lineage.model_trace(
@@ -97,6 +100,8 @@ def page(request):
         except DatabaseError:
             context["notice"] = "리니지 데이터를 조회할 수 없습니다. 데이터 연결 및 스키마 준비 상태를 확인해 주세요."
             status = 503
+        if view == "flow":
+            context["mapping"] = map_data(context)
     else:
         status = 400
 

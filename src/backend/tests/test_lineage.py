@@ -1,4 +1,6 @@
+import json
 import os
+import re
 from contextlib import closing
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -379,12 +381,24 @@ class LineageDatabaseTests(TestCase):
                                                 "classification": self.classification})
         self.assertIn("?view=flow&amp;target=model", entry.text)
         self.assertIn("?view=flow&amp;target=ticket", entry.text)
+        self.assertIn('data-map-view="ingest"', entry.text)
         for response in (model, ticket):
             self.assertEqual(response.status_code, 200)
             self.assertIn('href="?view=flow" aria-current="page"', response.text)
-            self.assertIn('data-trace-node="source"', response.text)
+            self.assertIn('id="lineage-map-data"', response.text)
         self.assertIn("target=model", model.text)
         self.assertIn("target=ticket", ticket.text)
+        model_map, ticket_map = [
+            json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])
+            for response in (model, ticket)
+        ]
+        self.assertEqual(model_map["records"]["item"]["feature_snapshot_id"], self.features[self.company])
+        self.assertEqual(model_map["records"]["dataset"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
+        self.assertEqual(ticket_map["records"]["attempt"]["served_version"], "served-v3")
+        self.assertEqual(ticket_map["records"]["input"]["body_version"], 1)
+        self.assertNotIn("silver", ticket_map["records"])
+        self.assertTrue(ticket_map["historicalSilverMissing"])
+        self.assertNotIn("secret current payload", ticket.text)
 
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
