@@ -7,6 +7,8 @@ from django.db import connection, transaction
 from apps.preferences.repository import company_teams
 from config.database import fetch_rows
 
+from .department_policy import effective_restrictions, stored_restrictions
+
 SESSION_SECONDS = 8 * 60 * 60
 DASHBOARD_READ = "analytics.read"
 DEFAULT_VOC_GRANTS = {
@@ -90,7 +92,7 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
     actor = next(iter(fetch_rows(cursor)), None)
     if actor:
         actor["display_preferences_json"] = json.loads(actor["display_preferences_json"] or "{}")
-        actor["restricted_menu_codes"] = json.loads(actor["restricted_menu_codes"])
+        actor["restricted_menu_codes"] = effective_restrictions(json.loads(actor["restricted_menu_codes"]))
     return actor
 
 
@@ -178,13 +180,13 @@ def department_restrictions(cursor, company_id, team_id):
         SELECT coalesce(to_jsonb(team)->>'restricted_menu_codes', '[]')
         FROM team WHERE company_id=%s AND team_id=%s
     """, (company_id, team_id))
-    return json.loads(cursor.fetchone()[0])
+    return effective_restrictions(json.loads(cursor.fetchone()[0]))
 
 
 def save_department_restrictions(cursor, company_id, team_id, codes):
     cursor.execute("""
         UPDATE team SET restricted_menu_codes=%s::jsonb WHERE company_id=%s AND team_id=%s
-    """, (json.dumps(sorted(codes)), company_id, team_id))
+    """, (json.dumps(stored_restrictions(codes)), company_id, team_id))
 
 
 def company_department(cursor, company_id, team_id, *, lock=False):
