@@ -22,5 +22,10 @@
       <p>테이블, 컬럼 또는 화살표를 선택하세요.</p>
     </div>
   </div>
+  {% if model %}
+  <template data-map-samples>
+    {% include "preferences/lineage_dataset_rows.html" %}
+  </template>
+  {% endif %}
   {{ mapping|json_script:"lineage-map-data" }}
 </section>

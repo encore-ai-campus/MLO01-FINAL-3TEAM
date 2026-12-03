@@ -1,12 +1,37 @@
-<section class="settings-link-group" aria-labelledby="trace-rows-heading">
-  <h2 id="trace-rows-heading">{% if purpose == "train" %}학습{% else %}평가{% endif %} 데이터셋 구성 행</h2>
+<section class="settings-link-group{% if view == 'flow' %} mapping-samples{% endif %}" aria-labelledby="trace-rows-heading"{% if view == 'flow' %} tabindex="0"{% endif %}>
+  <h2 id="trace-rows-heading">{% if view == "flow" %}{% if purpose == "train" %}실제 학습 입력{% else %}실제 평가 입력{% endif %}{% elif purpose == "train" %}학습 데이터셋 구성 행{% else %}평가 데이터셋 구성 행{% endif %}</h2>
   <nav class="settings-toolbar" aria-label="데이터셋 선택">
-    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=train#trace-rows-heading"
+    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=train{% if view == 'flow' %}&amp;focus=model{% endif %}#trace-rows-heading"
        {% if purpose == "train" %}aria-current="page"{% endif %}>학습 · {{ model.train_version }}</a>
-    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=eval#trace-rows-heading"
+    <a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=eval{% if view == 'flow' %}&amp;focus=model{% endif %}#trace-rows-heading"
        {% if purpose == "eval" %}aria-current="page"{% endif %}>평가 · {{ model.eval_version }}</a>
   </nav>
   {% if feature and not member %}<p role="status">선택한 행은 이 데이터셋에 포함되어 있지 않습니다.</p>{% endif %}
+  {% if view == "flow" %}
+  <p class="desk-sub">이 데이터셋에 저장된 시점의 모델 입력입니다.</p>
+  <div class="mapping-sample-list">
+    {% for item in dataset_rows %}
+    <article class="mapping-sample">
+      <header>
+        <h3>
+          {% if item.ticket_number %}티켓 #{{ item.ticket_number }}{% elif item.seed_ref %}외부 시드 데이터{% else %}피처 스냅샷{% endif %}
+          {% if item.input_title %}<span> · {{ item.input_title }}</span>{% endif %}
+        </h3>
+        <a class="settings-inline-link" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ page }}&amp;feature={{ item.feature_snapshot_id }}&amp;focus=model#lineage-map"
+           {% if item.feature_snapshot_id|stringformat:"s" == feature|stringformat:"s" %}aria-current="true"{% endif %}>원천 추적</a>
+      </header>
+      {% if item.input_body %}
+        <p class="mapping-sample-body">{{ item.input_body }}{% if item.input_truncated %}…{% endif %}</p>
+      {% elif item.seed_ref %}
+        <p class="desk-sub">시드 참조 · {{ item.seed_ref }}</p>
+      {% else %}
+        <p class="desk-sub">표시 가능한 본문이 없습니다.</p>
+      {% endif %}
+      <small>본문 v{{ item.body_version|default_if_none:"—" }} · 전처리 v{{ item.preprocess_version|default_if_none:"—" }}{% if item.as_of_at %} · {{ item.as_of_at|date:"Y/m/d H:i" }}{% endif %}</small>
+    </article>
+    {% empty %}<p role="status">이 페이지에 구성 행이 없습니다.</p>{% endfor %}
+  </div>
+  {% else %}
   <div class="settings-table-wrap"><table class="desk-table">
     <thead><tr><th scope="col">피처 스냅샷 ID</th><th scope="col">티켓</th><th scope="col">본문 버전</th><th scope="col">전처리 버전</th><th scope="col">선택 시각</th></tr></thead>
     <tbody>
@@ -22,10 +47,11 @@
     {% empty %}<tr><td colspan="5">이 페이지에 구성 행이 없습니다.</td></tr>{% endfor %}
     </tbody>
   </table></div>
+  {% endif %}
   {% if previous_page or dataset_next %}
   <nav class="settings-toolbar" aria-label="구성 행 조회 페이지">
-    {% if previous_page %}<a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ previous_page }}#trace-rows-heading">이전</a>{% endif %}
-    {% if dataset_next %}<a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ next_page }}#trace-rows-heading">다음</a>{% endif %}
+    {% if previous_page %}<a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ previous_page }}{% if view == 'flow' %}&amp;focus=model{% endif %}#trace-rows-heading">이전</a>{% endif %}
+    {% if dataset_next %}<a class="desk-button" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ next_page }}{% if view == 'flow' %}&amp;focus=model{% endif %}#trace-rows-heading">다음</a>{% endif %}
   </nav>
   {% endif %}
 </section>

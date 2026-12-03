@@ -63,8 +63,8 @@
     {% include "preferences/lineage_map.html" %}
   {% else %}
     {% include "preferences/lineage_result_graph.html" %}
+    {% include "preferences/lineage_dataset_rows.html" %}
   {% endif %}
-  {% include "preferences/lineage_dataset_rows.html" %}
 {% elif event or view == "flow" and not target %}
   {% if ticket_view and event.ticket_id %}
     <section class="settings-link-group">

@@ -58,7 +58,7 @@
 }
 .mapping-graph { position: relative; width: 1194px; height: 476px; margin-inline: auto; }
 .mapping-graph canvas { position: absolute; inset: 0; pointer-events: none; }
-.mapping-graph.mapping-model-summary { width: 712px; }
+.mapping-graph.mapping-model-summary { margin-inline-start: 0; }
 .mapping-card {
   position: absolute;
   width: 181px;
@@ -109,10 +109,33 @@
 .mapping-values dd { margin: 0; }
 .mapping-details > a { display: inline-block; margin-top: 8px; }
 .mapping-model-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.mapping-samples.settings-link-group {
+  position: absolute;
+  width: 298px;
+  max-height: 350px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #aebfdc;
+  border-radius: 9px;
+  background: #fff;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.mapping-samples h2 { margin: 0; font-size: 15px; }
+.mapping-samples .settings-toolbar { gap: 4px; margin: 7px 0; }
+.mapping-samples .desk-button { min-height: auto; padding: 4px 6px; font-size: 11px; white-space: normal; }
+.mapping-samples .desk-sub { font-size: 11px; }
+.mapping-sample-list { display: grid; gap: 8px; margin-top: 8px; }
+.mapping-sample { padding: 8px; border: 1px solid #e1e8f2; border-radius: 6px; background: #fafbfd; }
+.mapping-sample header { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
+.mapping-sample h3 { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.mapping-sample a { flex: none; font-size: 11px; }
+.mapping-sample-body { margin: 6px 0; color: #263c59; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mapping-sample small { color: #536584; font-size: 10px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .mapping-reveal canvas { animation: mapping-draw 650ms 140ms ease-out both; }
-  .mapping-reveal .mapping-card:not(.mapping-model-root), .mapping-reveal .mapping-edge {
+  .mapping-reveal .mapping-card:not(.mapping-model-root), .mapping-reveal .mapping-edge, .mapping-reveal .mapping-samples {
     animation: mapping-appear 280ms var(--map-delay, 0ms) ease-out backwards;
   }
   @keyframes mapping-draw {

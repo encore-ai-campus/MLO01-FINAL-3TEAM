@@ -140,6 +140,7 @@ class LineageDatabaseTests(TestCase):
                 CREATE TABLE public.company(company_id uuid, name text, email_domain text);
                 CREATE TABLE public.ticket(ticket_id uuid, company_id uuid, ticket_number text, title text,
                     created_at timestamptz DEFAULT now(), source_event_id uuid, sentiment_status text, category_status text);
+                CREATE VIEW public.visible_ticket AS SELECT * FROM public.ticket WHERE title <> '다른 회사';
                 CREATE TABLE public.ticket_message(ticket_id uuid, source_event_id uuid, body text, body_version integer);
                 CREATE TABLE public.event_type(event_type_id integer, code text);
                 CREATE TABLE public.ticket_event(ticket_id uuid, event_type_id integer, created_at timestamptz);
@@ -404,6 +405,22 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("silver", ticket_map["records"])
         self.assertTrue(ticket_map["historicalSilverMissing"])
         self.assertNotIn("secret current payload", ticket.text)
+
+    def test_training_preview_returns_saved_input_only_for_ticket_readers(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "can_read": False}
+        query = {"view": "flow", "target": "model", "run": "내 회사"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            restricted = Client().get("/lineage/", query)
+            actor["can_read"] = True
+            readable = Client().get("/lineage/", query)
+            actor["company_id"] = self.foreign
+            hidden = Client().get("/lineage/", {**query, "run": "다른 회사"})
+        self.assertNotIn("historic masked input", restricted.text)
+        self.assertEqual(readable.status_code, 200)
+        self.assertIn("historic masked input", readable.text)
+        self.assertIn("실제 학습 입력", readable.text)
+        self.assertNotIn("secret current payload", readable.text)
+        self.assertNotIn("historic masked input", hidden.text)
 
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}

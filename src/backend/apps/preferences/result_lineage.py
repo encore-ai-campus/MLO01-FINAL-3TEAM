@@ -31,7 +31,7 @@ def ticket_input(company, event, features):
     return {}
 
 
-def model_trace(company, run, purpose, feature, page):
+def model_trace(company, run, purpose, feature, page, *, show_input=False):
     with read_snapshot() as cursor:
         cursor.execute("""
             SELECT m.model_name,m.registry_version,m.artifact_ref,r.workflow_ref,r.mlflow_run_id,r.base_model_uri,
@@ -49,11 +49,22 @@ def model_trace(company, run, purpose, feature, page):
             return {"notice": "소속 회사에서 등록 모델 버전을 찾을 수 없습니다."}
 
         dataset_id = model[f"{purpose}_id"]
+        visible_ticket = """
+            LEFT JOIN public.visible_ticket visible ON visible.ticket_id=t.ticket_id AND visible.company_id=t.company_id
+        """ if show_input else ""
+        input_fields = """
+               CASE WHEN visible.ticket_id IS NOT NULL THEN f.title END AS input_title,
+               CASE WHEN visible.ticket_id IS NOT NULL THEN left(f.body,600) END AS input_body,
+               CASE WHEN visible.ticket_id IS NOT NULL THEN length(f.body)>600 ELSE false END AS input_truncated
+        """ if show_input else "NULL AS input_title,NULL AS input_body,false AS input_truncated"
         cursor.execute("""
-            SELECT f.feature_snapshot_id,f.body_version,f.preprocess_version,t.ticket_number,i.as_of_at
+            SELECT f.feature_snapshot_id,f.body_version,f.preprocess_version,t.ticket_number,i.as_of_at,
+                   f.seed_ref,
+        """ + input_fields + """
             FROM voc.training_dataset_item i
             JOIN voc.feature_snapshot f ON f.feature_snapshot_id=i.feature_snapshot_id
             LEFT JOIN public.ticket t ON t.ticket_id=f.ticket_id AND t.company_id=f.company_id
+        """ + visible_ticket + """
             WHERE i.dataset_id=%s AND f.company_id=%s
             ORDER BY i.feature_snapshot_id LIMIT %s OFFSET %s
         """, (dataset_id, company, DATASET_PAGE_SIZE + 1, (page - 1) * DATASET_PAGE_SIZE))

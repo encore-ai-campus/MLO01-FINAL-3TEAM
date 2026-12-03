@@ -6,6 +6,7 @@
   const viewport = explorer.querySelector('[data-map-viewport]');
   const graph = explorer.querySelector('[data-map-graph]');
   const details = explorer.querySelector('[data-map-details]');
+  const samplesTemplate = explorer.querySelector('[data-map-samples]');
   const tabs = [...explorer.querySelectorAll('[data-map-view]')];
   const modelList = document.querySelector('[data-map-model-list]');
   const modelChoices = [...(modelList?.querySelectorAll('[data-map-model-version]') ?? [])];
@@ -25,6 +26,7 @@
     model: ['voc.model_version', '등록 모델', ['workflow_ref', 'model_name', 'registry_version']],
     train: ['voc.training_dataset', '학습에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
     eval: ['voc.training_dataset', '평가에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
+    samples: ['데이터셋 구성 행', '저장된 모델 입력', []],
     job: ['voc.classification_job', '티켓 분류 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
     attempt: ['voc.classification_attempt', '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
   };
@@ -48,7 +50,9 @@
     join('run', 'model', '학습 실행으로 등록 모델 연결', [['workflow_ref', 'workflow_ref']], has('run') && has('model')),
     join('train', 'run', '학습에 실제 사용한 데이터셋', [['dataset_id', 'train_dataset_id']], has('train')),
     join('eval', 'run', '평가에 실제 사용한 데이터셋', [['dataset_id', 'eval_dataset_id']], has('eval')),
-    join('item', data.purpose, '선택한 구성 행이 속한 데이터셋', [['dataset_id', 'dataset_id']], has('item'), true),
+    join('item', 'samples', '선택한 입력의 데이터셋 구성 행', [], has('item'), true),
+    join('samples', data.purpose, '이 데이터셋에 포함된 실제 입력', [],
+      Boolean(samplesTemplate?.content.querySelector('.mapping-sample'))),
     join('input', 'job', '분류가 참조한 본문과 전처리 버전', [['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'job')),
     join('feature', 'job', '분류가 참조한 피처 스냅샷', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('job'), true),
     join('job', 'attempt', '분류 요청에 실제 응답한 모델 확인', [['request_id', 'request_id']], has('attempt') && records.attempt.attempt_no !== null),
@@ -69,7 +73,8 @@
   const memberY = data.purpose === 'train' ? 74 : 270;
   const modelFocusView = ['모델 버전에서 학습 데이터까지', {
     model: [20, 162], run: [260, 162], train: [506, 74], eval: [506, 270],
-    ...(has('item') ? { item: [752, memberY], feature: [998, memberY] } : {}),
+    samples: [752, data.purpose === 'train' ? 50 : 115],
+    ...(has('item') ? { item: [1100, memberY], feature: [1346, memberY] } : {}),
   }];
   let currentView = data.initial;
   const focusOnLoad = currentView === 'model' && has('model') && params.get('focus') === 'model';
@@ -133,7 +138,7 @@
     }
     const link = element('a', purpose === 'train' ? '학습 데이터셋 구성 행 보기' : '평가 데이터셋 구성 행 보기',
       'settings-inline-link');
-    link.href = '?' + params + '#trace-rows-heading';
+    link.href = purpose === data.purpose ? '#trace-rows-heading' : '?' + params + '#trace-rows-heading';
     return link;
   }
 
@@ -242,7 +247,7 @@
   function render(previousBox) {
     const [title, positions] = modelFocused ? modelFocusView : views[currentView];
     const enteringModel = Boolean(previousBox) && !reducedMotion.matches;
-    graph.classList.toggle('mapping-model-summary', modelFocused && !has('item'));
+    graph.classList.toggle('mapping-model-summary', modelFocused);
     graph.classList.toggle('mapping-reveal', enteringModel);
     explorer.querySelector('[data-map-heading]').textContent = title;
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mapView === currentView));
@@ -258,12 +263,22 @@
     if (selection?.id) activeIds.add(selection.id);
     const cards = new Map();
     const canvas = element('canvas');
-    canvas.width = modelFocused && !has('item') ? 712 : 1194;
+    canvas.width = modelFocused ? (has('item') ? 1548 : 1064) : 1194;
     canvas.height = 476;
+    graph.style.width = canvas.width + 'px';
     canvas.setAttribute('aria-hidden', 'true');
     graph.replaceChildren(canvas);
 
     for (const [id, [x, y]] of Object.entries(positions)) {
+      if (id === 'samples') {
+        const samples = samplesTemplate.content.firstElementChild.cloneNode(true);
+        samples.style.left = x + 'px';
+        samples.style.top = y + 'px';
+        if (enteringModel) samples.style.setProperty('--map-delay', '280ms');
+        cards.set(id, samples);
+        graph.append(samples);
+        continue;
+      }
       const [name, kind, columns] = assets[id];
       const active = activeIds.has(id);
       const card = element('article', null, `mapping-card${active ? ' is-active' : selection ? ' is-dim' : ''}`);
@@ -305,7 +320,7 @@
       const reversed = x1 > x2;
       const width = cards.get(link.from).offsetWidth;
       const [startX, startY] = vertical ? [x1 + width / 2, y1 + cards.get(link.from).offsetHeight]
-        : [reversed ? x1 : x1 + width, y1 + 34];
+        : [reversed ? x1 : x1 + width, link.from === 'samples' ? y2 + 34 : y1 + 34];
       const [endX, endY] = vertical ? [startX, y2]
         : [reversed ? x2 + cards.get(link.to).offsetWidth : x2, y2 + 34];
       const midX = (startX + endX) / 2;

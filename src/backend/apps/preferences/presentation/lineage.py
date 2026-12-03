@@ -88,6 +88,7 @@ def page(request):
                 if selection["run"]:
                     trace = result_lineage.model_trace(
                         company, selection["run"], selection["purpose"], selection["feature"], selection["page"],
+                        show_input=view == "flow" and bool(actor.get("can_read")),
                     )
                     context.update(trace, **model_graph(trace, selection["purpose"], result_query))
                 elif view == "flow":
