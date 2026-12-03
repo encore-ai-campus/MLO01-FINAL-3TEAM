@@ -89,6 +89,7 @@
   let modelFocused = focusOnLoad && (inspectDataset || reducedMotion.matches);
   let selection = modelFocused ? (inspectDataset ? { id: data.purpose, column: datasetColumn } : { id: 'model' }) : undefined;
   let layoutWidth = 0;
+  let revealDownstream = Boolean(assetMap?.downstream) && !reducedMotion.matches;
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -125,6 +126,14 @@
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
+      const [assetName, assetKind] = assets[value.id] ?? [];
+      if (value.id && !value.column && (
+        currentView === 'ingest' || (currentView === 'assets' && !assetMap.downstream && assetKind === 'PostgreSQL 테이블')
+      )) {
+        const query = new URLSearchParams({ view: 'flow', target: 'assets', source: assetName });
+        location.assign('?' + query + '#lineage-map');
+        return;
+      }
       if (modelFocused && (value.id === 'train' || value.id === 'eval') && value.id !== data.purpose) {
         location.assign(datasetURL(value.id, 'lineage-map', value.column));
         return;
@@ -194,7 +203,9 @@
     if (!selection) {
       if (currentView === 'assets') {
         details.replaceChildren(element('h3', '연결 상세'),
-          element('p', '노드나 연결선을 누르면 현재 DB의 뷰 정의와 Grafana 패널 설정에 기록된 쿼리를 볼 수 있습니다.'));
+          element('p', assetMap.downstream
+            ? '오른쪽에 선택한 테이블을 사용하는 뷰와 Grafana 패널을 표시합니다. 연결선을 누르면 SQL을 확인할 수 있습니다.'
+            : '노드나 연결선을 누르면 현재 DB의 뷰 정의와 Grafana 패널 설정에 기록된 쿼리를 볼 수 있습니다.'));
         return;
       }
       details.replaceChildren(element('h3', '연결 상세'), element('p', data.selected
@@ -288,8 +299,10 @@
       ...(has('item') ? { item: [sampleRight + 50, memberY], feature: [sampleRight + 296, memberY] } : {}),
     }] : views[currentView];
     const enteringModel = Boolean(previousBox) && !reducedMotion.matches;
+    const reveal = enteringModel || revealDownstream;
+    revealDownstream = false;
     graph.classList.toggle('mapping-model-summary', modelFocused);
-    graph.classList.toggle('mapping-reveal', enteringModel);
+    graph.classList.toggle('mapping-reveal', reveal);
     explorer.querySelector('[data-map-heading]').textContent = title;
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mapView === currentView));
     const displayed = links.filter(link => positions[link.from] && positions[link.to]
@@ -334,7 +347,7 @@
       const active = activeIds.has(id);
       const card = element('article', null, `mapping-card${active ? ' is-active' : selection ? ' is-dim' : ''}`);
       if (modelFocused && id === 'model') card.classList.add('mapping-model-root');
-      if (enteringModel && id !== 'model') card.style.setProperty('--map-delay', Math.round(x / 3) + 'ms');
+      if (reveal && id !== 'model') card.style.setProperty('--map-delay', Math.round(x / 3) + 'ms');
       card.style.left = x + 'px';
       card.style.top = y + 'px';
       const header = control(null, name, 'mapping-card-top', id, { id }, selection?.id === id && !selection.column);
@@ -409,7 +422,7 @@
         'edge-' + link.from + '-' + link.to, { link }, selection?.link === link);
       badge.style.left = midX - 14 + 'px';
       badge.style.top = midY - 14 + 'px';
-      if (enteringModel) badge.style.setProperty('--map-delay', Math.round(midX / 3) + 'ms');
+      if (reveal) badge.style.setProperty('--map-delay', Math.round(midX / 3) + 'ms');
       badge.title = link.label;
       graph.append(badge);
     }

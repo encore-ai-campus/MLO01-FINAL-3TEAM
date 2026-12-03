@@ -138,6 +138,9 @@
 </section>
 {% endif %}
 {% if view == "flow" and target and not model and not event %}
+  {% if target == "assets" and asset_source %}
+    <p><a class="settings-inline-link" href="?view=flow">테이블 다시 선택</a></p>
+  {% endif %}
   {% if target == "assets" and asset_choices %}
     <nav class="settings-toolbar lineage-flow-picker" aria-label="운영 자산">
       {% for key, name in asset_choices %}

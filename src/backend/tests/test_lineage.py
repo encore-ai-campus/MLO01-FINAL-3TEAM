@@ -149,6 +149,9 @@ class LineageDatabaseTests(TestCase):
                 CREATE TABLE voc.silver_message(event_id uuid, schema_version integer, body_version integer,
                     source_channel_id text, standardized_at timestamptz, title text, body_text text,
                     occurred_at timestamptz, received_at timestamptz);
+                CREATE SCHEMA voc_monitor;
+                CREATE VIEW voc_monitor.data_quality AS SELECT event_id FROM voc.silver_message;
+                CREATE VIEW voc_monitor.quality_rollup AS SELECT event_id FROM voc_monitor.data_quality;
                 CREATE TABLE voc.standardize_outbox(event_id uuid, target_schema_version integer, body_version integer,
                     queued_at timestamptz, published_at timestamptz);
                 CREATE TABLE voc.review_event(event_id text, schema_version integer, topic text, reason text,
@@ -451,8 +454,23 @@ class LineageDatabaseTests(TestCase):
         ]
         self.assertEqual(view_graph["links"][0]["basis"], "PostgreSQL 카탈로그")
         self.assertIn("public.ticket", [node[0] for node in view_graph["nodes"].values()])
-        self.assertIn("voc_monitor.data_quality", sql_graph["links"][0]["queries"][0][1])
+        self.assertTrue(any("voc_monitor.data_quality" in query
+                            for link in sql_graph["links"] for _, query in link["queries"]))
         self.assertEqual(metric_graph["links"][0]["queries"], [["PromQL", 'voc_model_ready{job="voc-live-model"}']])
+
+    def test_table_downstream_shows_using_views_and_grafana_panels(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/?view=flow&target=assets&source=voc.silver_message")
+        self.assertEqual(response.status_code, 200)
+        graph = json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])["assetMap"]
+        names = {identifier: node[0] for identifier, node in graph["nodes"].items()}
+        edges = {(names[link["from"]], names[link["to"]]): link["queries"] for link in graph["links"]}
+        self.assertIn(("voc.silver_message", "voc_monitor.data_quality"), edges)
+        self.assertIn(("voc_monitor.data_quality", "voc_monitor.quality_rollup"), edges)
+        queries = edges[("voc_monitor.data_quality", "수신 이벤트의 현재 처리 상태")]
+        self.assertIn("FROM voc_monitor.data_quality", queries[0][1])
+        self.assertNotIn("voc_model_ready", names.values())
 
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}

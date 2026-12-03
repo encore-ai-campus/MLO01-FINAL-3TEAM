@@ -28,6 +28,7 @@ class LineageSearchForm(forms.Form):
     feature = forms.UUIDField(required=False)
     classification = forms.UUIDField(required=False)
     target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류"), ("assets", "뷰 · Grafana")), required=False)
+    asset_source = forms.RegexField(lineage_assets.PROJECT_RELATION, max_length=128, required=False)
 
     def clean_q(self):
         query = self.cleaned_data["q"]
@@ -61,7 +62,8 @@ def page(request):
                               "run": request.GET.get("run", ""), "purpose": request.GET.get("purpose", "train"),
                               "feature": request.GET.get("feature", ""),
                               "classification": request.GET.get("classification", ""),
-                              "target": request.GET.get("target", "")})
+                              "target": request.GET.get("target", ""),
+                              "asset_source": request.GET.get("source", "")})
     context["form"] = form
     status = 200
     if form.is_valid():
@@ -99,7 +101,10 @@ def page(request):
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
                 context.update(lineage.quality_report(company, int(context["days"])))
             elif view == "flow" and target == "assets":
-                context.update(lineage_assets.asset_trace(request.GET.get("asset"), request.GET.get("panel")))
+                if selection["asset_source"]:
+                    context["asset_map"] = lineage_assets.downstream_trace(selection["asset_source"])
+                else:
+                    context.update(lineage_assets.asset_trace(request.GET.get("asset"), request.GET.get("panel")))
         except DatabaseError:
             context["notice"] = "리니지 데이터를 조회할 수 없습니다. 데이터 연결 및 스키마 준비 상태를 확인해 주세요."
             status = 503
