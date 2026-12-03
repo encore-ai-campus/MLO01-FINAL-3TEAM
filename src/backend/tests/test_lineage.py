@@ -394,6 +394,8 @@ class LineageDatabaseTests(TestCase):
         ]
         self.assertEqual(model_map["records"]["item"]["feature_snapshot_id"], self.features[self.company])
         self.assertEqual(model_map["records"]["dataset"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
+        self.assertEqual(model_map["records"]["train"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
+        self.assertEqual(model_map["records"]["eval"]["dataset_version"], "evaluation-v2")
         self.assertEqual(ticket_map["records"]["attempt"]["served_version"], "served-v3")
         self.assertEqual(ticket_map["records"]["input"]["body_version"], 1)
         self.assertNotIn("silver", ticket_map["records"])

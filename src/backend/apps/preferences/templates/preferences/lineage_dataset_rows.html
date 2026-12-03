@@ -12,7 +12,7 @@
     <tbody>
     {% for item in dataset_rows %}
     <tr>
-      <td><a class="settings-inline-link" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ page }}&amp;feature={{ item.feature_snapshot_id }}{% if view == "flow" %}#lineage-map{% else %}#trace-node-member{% endif %}"
+      <td><a class="settings-inline-link" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ page }}&amp;feature={{ item.feature_snapshot_id }}{% if view == "flow" %}&amp;focus=model#lineage-map{% else %}#trace-node-member{% endif %}"
              {% if item.feature_snapshot_id|stringformat:"s" == feature|stringformat:"s" %}aria-current="true"{% endif %}>{{ item.feature_snapshot_id }}</a></td>
       <td>{{ item.ticket_number|default:"—" }}</td>
       <td>{{ item.body_version|default_if_none:"—" }}</td>

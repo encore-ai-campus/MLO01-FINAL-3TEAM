@@ -20,6 +20,8 @@
     dataset: ['voc.training_dataset', 'Gold · 학습·평가', ['dataset_id', 'dataset_version', 'sha256']],
     run: ['voc.training_run', '학습 실행', ['workflow_ref', 'train_dataset_id', 'eval_dataset_id']],
     model: ['voc.model_version', '등록 모델', ['workflow_ref', 'model_name', 'registry_version']],
+    train: ['voc.training_dataset', '학습에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
+    eval: ['voc.training_dataset', '평가에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
     job: ['voc.classification_job', '티켓 분류 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
     attempt: ['voc.classification_attempt', '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
   };
@@ -41,6 +43,9 @@
     join('item', 'dataset', '구성 행이 속한 데이터셋', [['dataset_id', 'dataset_id']], has('item') && has('dataset'), true),
     join('dataset', 'run', '학습·평가 데이터셋 연결', [['dataset_id', 'train_dataset_id'], ['dataset_id', 'eval_dataset_id']], has('dataset') && has('run')),
     join('run', 'model', '학습 실행으로 등록 모델 연결', [['workflow_ref', 'workflow_ref']], has('run') && has('model')),
+    join('train', 'run', '학습에 실제 사용한 데이터셋', [['dataset_id', 'train_dataset_id']], has('train')),
+    join('eval', 'run', '평가에 실제 사용한 데이터셋', [['dataset_id', 'eval_dataset_id']], has('eval')),
+    join('item', data.purpose, '선택한 구성 행이 속한 데이터셋', [['dataset_id', 'dataset_id']], has('item'), true),
     join('input', 'job', '분류가 참조한 본문과 전처리 버전', [['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'job')),
     join('feature', 'job', '분류가 참조한 피처 스냅샷', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('job'), true),
     join('job', 'attempt', '분류 요청에 실제 응답한 모델 확인', [['request_id', 'request_id']], has('attempt') && records.attempt.attempt_no !== null),
@@ -57,8 +62,15 @@
 
   const describe = value => value == null || value === '' ? '기록 없음' : String(value);
   const mapKey = (id, column) => id + '.' + column;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const memberY = data.purpose === 'train' ? 74 : 270;
+  const modelFocusView = ['모델 버전에서 학습 데이터까지', {
+    model: [20, 162], run: [260, 162], train: [506, 74], eval: [506, 270],
+    ...(has('item') ? { item: [752, memberY], feature: [998, memberY] } : {}),
+  }];
   let currentView = data.initial;
-  let selection;
+  let modelFocused = currentView === 'model' && has('model') && new URLSearchParams(location.search).get('focus') === 'model';
+  let selection = modelFocused ? { id: 'model' } : undefined;
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -74,11 +86,31 @@
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
+      const enterModel = currentView === 'model' && value.id === 'model' && has('model') && !modelFocused;
+      const previousBox = enterModel ? button.closest('.mapping-card').getBoundingClientRect() : null;
       selection = value;
-      render();
+      if (enterModel) {
+        modelFocused = true;
+        viewport.scrollLeft = 0;
+      }
+      render(previousBox);
       document.getElementById(button.id)?.focus({ preventScroll: true });
     });
     return button;
+  }
+
+  function datasetLink(purpose) {
+    const params = new URLSearchParams(location.search);
+    params.set('purpose', purpose);
+    params.set('focus', 'model');
+    if (purpose !== data.purpose) {
+      params.delete('feature');
+      params.delete('page');
+    }
+    const link = element('a', purpose === 'train' ? '학습 데이터셋 구성 행 보기' : '평가 데이터셋 구성 행 보기',
+      'settings-inline-link');
+    link.href = '?' + params + '#trace-rows-heading';
+    return link;
   }
 
   function columnTrace(displayed) {
@@ -118,6 +150,20 @@
     }
 
     const { id, column, link } = selection;
+    if (modelFocused && id === 'model') {
+      const model = records.model;
+      const train = records.train;
+      const evaluation = records.eval;
+      const trainCount = train.row_count == null ? '' : ` · ${train.row_count}건`;
+      details.replaceChildren(
+        element('h3', `${model.model_name} v${model.registry_version}의 학습 데이터`),
+        element('p', `학습 · ${train.dataset_version}${trainCount}`),
+        element('p', `평가 · ${evaluation.dataset_version}`),
+        datasetLink('train'),
+      );
+      if (column) details.append(element('p', `${column} · ${describe(model[column])}`));
+      return;
+    }
     const field = id ? assets[id][0] + (column ? '.' + column : '') : link.label;
     details.replaceChildren(element('h3', field));
     if (id && records[id]) {
@@ -130,6 +176,12 @@
       details.append(element('p', id === 'silver' && data.historicalSilverMissing
         ? '당시 Silver 본문 기록을 조회할 수 없습니다.' : '이 선택에 연결된 기록이 없습니다.'));
     }
+    if (id === 'model' && !records.model) {
+      const picker = element('a', '등록 모델 버전 선택', 'settings-inline-link');
+      picker.href = '?view=flow&target=model';
+      details.append(picker);
+    }
+    if (modelFocused && (id === 'train' || id === 'eval')) details.append(datasetLink(id));
     if (!connected.size) return;
     const list = element('ul');
     for (const relation of connected) {
@@ -153,21 +205,26 @@
     details.append(list);
   }
 
-  function render() {
-    const [title, positions] = views[currentView];
+  function render(previousBox) {
+    const [title, positions] = modelFocused ? modelFocusView : views[currentView];
+    const enteringModel = Boolean(previousBox) && !reducedMotion.matches;
+    graph.classList.toggle('mapping-model-summary', modelFocused && !has('item'));
+    graph.classList.toggle('mapping-reveal', enteringModel);
     explorer.querySelector('[data-map-heading]').textContent = title;
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mapView === currentView));
     const displayed = links.filter(link => positions[link.from] && positions[link.to]
       && (link.from !== 'bronze' || link.to !== 'silver' || currentView === 'classification')
       && (link.from !== 'bronze' || link.to !== 'input' || data.historicalSilverMissing));
     const trace = selection?.column ? columnTrace(displayed) : null;
-    const connected = new Set(trace ? trace.connections.keys() : displayed.filter(link => selection?.link
-      ? link === selection.link : [link.from, link.to].includes(selection?.id)));
+    const connected = new Set(modelFocused && selection?.id === 'model'
+      ? displayed.filter(link => link.confirmed && link.from !== 'eval' && link.to !== 'eval')
+      : trace ? trace.connections.keys() : displayed.filter(link => selection?.link
+        ? link === selection.link : [link.from, link.to].includes(selection?.id)));
     const activeIds = new Set([...connected].flatMap(link => [link.from, link.to]));
     if (selection?.id) activeIds.add(selection.id);
     const cards = new Map();
     const canvas = element('canvas');
-    canvas.width = 1194;
+    canvas.width = modelFocused && !has('item') ? 712 : 1194;
     canvas.height = 476;
     canvas.setAttribute('aria-hidden', 'true');
     graph.replaceChildren(canvas);
@@ -176,11 +233,16 @@
       const [name, kind, columns] = assets[id];
       const active = activeIds.has(id);
       const card = element('article', null, `mapping-card${active ? ' is-active' : selection ? ' is-dim' : ''}`);
+      if (modelFocused && id === 'model') card.classList.add('mapping-model-root');
+      if (enteringModel && id !== 'model') card.style.setProperty('--map-delay', Math.round(x / 3) + 'ms');
       card.style.left = x + 'px';
       card.style.top = y + 'px';
       const header = control(null, name, 'mapping-card-top', id, { id }, selection?.id === id && !selection.column);
       header.append(element('span', kind), element('strong', name));
-      if (data.selected) header.append(element('small', records[id] ? 'DB 기록 확인' : '연결 기록 없음'));
+      const record = records[id];
+      if (modelFocused && id === 'model') header.append(element('small', `${record.model_name} v${record.registry_version}`));
+      else if (modelFocused && (id === 'train' || id === 'eval')) header.append(element('small', record.dataset_version));
+      else if (data.selected) header.append(element('small', record ? 'DB 기록 확인' : '연결 기록 없음'));
       const fields = element('div', null, 'mapping-columns');
       for (const column of columns) {
         const highlighted = trace?.columns.has(mapKey(id, column));
@@ -192,15 +254,26 @@
       cards.set(id, card);
       graph.append(card);
     }
+    if (enteringModel) {
+      const card = cards.get('model');
+      const current = card.getBoundingClientRect();
+      card.animate([
+        { transform: `translate(${previousBox.left - current.left}px, ${previousBox.top - current.top}px) scale(.87)` },
+        { transform: 'translate(0, 0) scale(1)' },
+      ], { duration: 460, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    }
 
     const ctx = canvas.getContext('2d');
     for (const link of displayed) {
       const [x1, y1] = positions[link.from];
       const [x2, y2] = positions[link.to];
       const vertical = x1 === x2;
+      const reversed = x1 > x2;
       const width = cards.get(link.from).offsetWidth;
-      const [startX, startY] = vertical ? [x1 + width / 2, y1 + cards.get(link.from).offsetHeight] : [x1 + width, y1 + 34];
-      const [endX, endY] = vertical ? [startX, y2] : [x2, y2 + 34];
+      const [startX, startY] = vertical ? [x1 + width / 2, y1 + cards.get(link.from).offsetHeight]
+        : [reversed ? x1 : x1 + width, y1 + 34];
+      const [endX, endY] = vertical ? [startX, y2]
+        : [reversed ? x2 + cards.get(link.to).offsetWidth : x2, y2 + 34];
       const midX = (startX + endX) / 2;
       const passesTicket = link.from === 'silver' && link.to === 'message';
       const midY = passesTicket
@@ -223,15 +296,17 @@
       if (!link.reference) {
         ctx.beginPath();
         ctx.moveTo(endX, endY);
-        ctx.lineTo(vertical ? endX - 4 : endX - 7, vertical ? endY - 7 : endY - 4);
-        ctx.lineTo(vertical ? endX + 4 : endX - 7, vertical ? endY - 7 : endY + 4);
+        const arrowBack = reversed ? endX + 7 : endX - 7;
+        ctx.lineTo(vertical ? endX - 4 : arrowBack, vertical ? endY - 7 : endY - 4);
+        ctx.lineTo(vertical ? endX + 4 : arrowBack, vertical ? endY - 7 : endY + 4);
         ctx.fill();
       }
-      const badge = control(link.reference ? '↔' : '→', link.label,
+      const badge = control(link.reference ? '↔' : reversed ? '←' : '→', link.label,
         'mapping-edge' + (active ? ' is-active' : selection ? ' is-dim' : ''),
         'edge-' + link.from + '-' + link.to, { link }, selection?.link === link);
       badge.style.left = midX - 14 + 'px';
       badge.style.top = midY - 14 + 'px';
+      if (enteringModel) badge.style.setProperty('--map-delay', Math.round(midX / 3) + 'ms');
       badge.title = link.label;
       graph.append(badge);
     }
@@ -241,12 +316,14 @@
   for (const tab of tabs) {
     tab.addEventListener('click', () => {
       currentView = tab.dataset.mapView;
+      modelFocused = false;
       selection = undefined;
       viewport.scrollLeft = 0;
       render();
     });
   }
   explorer.querySelector('[data-map-reset]').addEventListener('click', () => {
+    modelFocused = false;
     selection = undefined;
     render();
   });

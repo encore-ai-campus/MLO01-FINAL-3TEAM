@@ -74,11 +74,12 @@ def map_data(context):
             "workflow_ref": model["workflow_ref"], "mlflow_run_id": model["mlflow_run_id"],
             "train_dataset_id": model["train_id"], "eval_dataset_id": model["eval_id"],
         }
-        records["dataset"] = {
-            "dataset_id": model[f"{purpose}_id"], "dataset_version": model[f"{purpose}_version"],
-            "용도": "학습" if purpose == "train" else "평가",
-            "sha256": model[f"{purpose}_sha"], "row_count": model[f"{purpose}_count"],
-        }
+        for key, title in (("train", "학습"), ("eval", "평가")):
+            records[key] = {
+                "dataset_id": model[f"{key}_id"], "dataset_version": model[f"{key}_version"],
+                "용도": title, "sha256": model[f"{key}_sha"], "row_count": model[f"{key}_count"],
+            }
+        records["dataset"] = records[purpose]
         if member:
             records["item"] = {
                 "dataset_id": model[f"{purpose}_id"], "feature_snapshot_id": member["feature_snapshot_id"],

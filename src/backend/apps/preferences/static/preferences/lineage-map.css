@@ -58,6 +58,7 @@
 }
 .mapping-graph { position: relative; width: 1194px; height: 476px; margin-inline: auto; }
 .mapping-graph canvas { position: absolute; inset: 0; pointer-events: none; }
+.mapping-graph.mapping-model-summary { width: 712px; }
 .mapping-card {
   position: absolute;
   width: 181px;
@@ -69,6 +70,10 @@
 }
 .mapping-card.is-active { border-color: #416be0; box-shadow: 0 0 0 2px #b9cafe; }
 .mapping-card.is-dim, .mapping-edge.is-dim { opacity: .46; }
+.mapping-card.mapping-model-root { z-index: 1; width: 208px; transform-origin: top left; }
+.mapping-model-root .mapping-card-top { padding: 12px; }
+.mapping-model-root .mapping-card-top strong { font-size: 14px; }
+.mapping-model-root .mapping-card-top small { color: var(--map-accent); font-weight: 700; }
 .mapping-card-top, .mapping-column {
   display: block;
   width: 100%;
@@ -102,3 +107,18 @@
 .mapping-details ul { margin: 6px 0 0; padding-left: 18px; }
 .mapping-values { display: grid; gap: 4px 12px; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); }
 .mapping-values dd { margin: 0; }
+.mapping-details > a { display: inline-block; margin-top: 8px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mapping-reveal canvas { animation: mapping-draw 650ms 140ms ease-out both; }
+  .mapping-reveal .mapping-card:not(.mapping-model-root), .mapping-reveal .mapping-edge {
+    animation: mapping-appear 280ms var(--map-delay, 0ms) ease-out backwards;
+  }
+  @keyframes mapping-draw {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
+  }
+  @keyframes mapping-appear {
+    from { opacity: 0; transform: translateX(10px); }
+  }
+}
