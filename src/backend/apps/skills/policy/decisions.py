@@ -249,23 +249,39 @@ def matching_passage(question, sections):
     if not frequencies:
         return None
     weights = {t: math.log1p(len(rows) / n) for t, n in frequencies.items()}
+    concepts = {term for term in query if term.startswith("=")}
 
     def score(row):
         overlap = math.fsum(weights[t] for t in row.shared)
+        dense = sections[row.rank][0].get("dense_passage")
+        if concepts:
+            overlap *= (1 + len(concepts & row.shared)) / (1 + len(concepts))
+            if dense and row.location == dense[1]:
+                overlap *= 1 + 0.5 / dense[0]
         return overlap / (1 + 0.06 * row.rank) / (1 + len(row.text) / 600)
 
-    best = max(rows, key=score)
+    words = {PARTICLES.sub("", w) for w in re.findall(r"[가-힣A-Za-z0-9]+", question)}
+    names = {w for w in words if len(w) >= 2 and not set(terms(w)).issubset(COMMON)}
+    contextual_names = {w for w in names if not any(t.startswith("=") for t in terms(w))}
+
+    def supports_qualifiers(row):
+        dense = sections[row.rank][0].get("dense_passage")
+        return (concepts <= row.shared and dense and dense[0] <= 3
+                and any(word in row.text for word in contextual_names))
+
+    # If retrieval corroborates a passage that covers each explicitly named unit,
+    # do not select a passage about an unrelated event merely for its word overlap.
+    qualified = [row for row in rows if supports_qualifiers(row)] if concepts else []
+    best = max(qualified or rows, key=score)
     rank, index, shared, text, location, _ = best
     # Two distinct names in separate cells can identify a short row even when
     # Korean bigram tokenization yields only three shared terms.
     cells = table_cells(text)
-    words = {PARTICLES.sub("", w) for w in re.findall(r"[가-힣A-Za-z0-9]+", question)}
-    names = {w for w in words if len(w) >= 2 and not set(terms(w)).issubset(COMMON)}
     anchors = [{w for w in names if w in value} for _, value in cells]
     anchored = (len(shared) >= 3 and sum(bool(group) for group in anchors) >= 2
                 and len(set().union(*anchors)) >= 2
                 and score(best) > 1.4 * max((score(row) for row in rows if row != best), default=0))
-    if not anchored and (len(shared) < 4 or len(shared) < 0.22 * len(query)):
+    if not (anchored or qualified) and (len(shared) < 4 or len(shared) < 0.22 * len(query)):
         return None
     if not re.search(r"다[.。]", text) and not any(label for label, _ in cells):
         return None

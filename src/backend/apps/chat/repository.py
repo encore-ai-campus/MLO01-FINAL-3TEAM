@@ -267,6 +267,7 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6):
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit):
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit) if hits else []
+    dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
     if dense:
         lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit)
@@ -284,6 +285,14 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     sources = active_sections(cursor, company, ids, today) if ids else []
     for source in sources:
         source["hit_spans"] = sorted(spans.get(source["section_id"], ()))
+        hit = dense_ranks.get(source["section_id"])
+        if hit:
+            rank, (start, end, first, last) = hit
+            if start or end < len(source["body_text"].rstrip("\n")):
+                positions = source["source_positions"]
+                first_position, last_position = positions[first - 1], positions[last - 1]
+                location = first_position if first == last else f"{first_position} ~ {last_position}"
+                source["dense_passage"] = (rank, location)
     return items, sources, method
 
 

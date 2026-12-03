@@ -4,7 +4,20 @@ import re
 from collections import Counter
 
 
+EXCEPTION = re.compile(r"^(?:다만\s*[,，]?\s*|단\s*[,，]\s*|예외(?:적으로|\s*[:：]))")
+# Search vocabulary only. The document defines which days count for each rule.
+CALENDAR_TERMS = {
+    "휴일": re.compile(r"공휴일|휴무일|휴일|연휴|빨간\s*날|쉬는\s*날"),
+    "주말": re.compile(r"주말|토요일|일요일|토[·ㆍ/]일"),
+    "영업일": re.compile(r"영업일|업무일|근무일"),
+    "경과시간": re.compile(r"(?:시간|시)\s*단위|(?:경과|흐른|지연)\s*시간|시간\s*(?:기준|계산)"),
+}
+
+
 def terms(text):
+    for concept, aliases in CALENDAR_TERMS.items():
+        if aliases.search(text):
+            yield "=" + concept
     for word in re.findall(r"[가-힣]+|[a-z]+|[0-9]+", text.lower()):
         if len(word) > 1 and "가" <= word[0] <= "힣":
             yield from (word[i:i + 2] for i in range(len(word) - 1))
@@ -55,8 +68,11 @@ def hybrid_candidates(dense, lexical):
             sources.setdefault(section, source)
             scores[section] += 1 / (60 + rank)
     fused = sorted(scores, key=lambda section: (-scores[section], section))
-    # A unique exact match can be outranked by six weak matches shared by both lists.
+    # A strong result from either retriever can otherwise lose to six weak agreements.
     selected = fused[:6]
-    if lexical and lexical[0]["section_id"] not in selected:
-        selected[-1] = lexical[0]["section_id"]
+    protected = list(dict.fromkeys(row["section_id"] for ranking in (dense, lexical) for row in ranking[:2]))
+    for section in protected:
+        if section not in selected:
+            last = next(i for i in reversed(range(len(selected))) if selected[i] not in protected)
+            selected[last] = section
     return [sources[section] for section in selected]

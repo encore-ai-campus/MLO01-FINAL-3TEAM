@@ -13,7 +13,7 @@ from .chunking import chunks
 
 # These fixed predicates also support an unscoped, one-off worker.
 DOCUMENT_FILTER = {None: "TRUE", "ticket": "ticket_id IS NOT NULL", "policy": "section_id IS NOT NULL"}
-POLICY_LAYOUT = "table-rows-v1:"
+POLICY_LAYOUT = "policy-passages-v2:"
 
 
 def claim_item(document_type=None):
@@ -59,14 +59,14 @@ def encode_next(document_type=None):
     source = source_text(ticket, section)
     digest = hashlib.sha256(json.dumps(["qwen-dense-v1", source], ensure_ascii=False).encode()).hexdigest()
     # Chunk hashes still identify source content across compatible model revisions.
-    table_section = section and source and "\n" in source[2] and " | " in source[2]
-    item_hash = POLICY_LAYOUT + digest if table_section else digest
+    multiline_policy = section and source and "\n" in source[2]
+    item_hash = POLICY_LAYOUT + digest if multiline_policy else digest
     changed = (old_hash, old_revision) != (item_hash, settings.EMBEDDING_REVISION)
     try:
         # Do not hold DB locks across inference. Spool batches to bound memory for large uploads.
         with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as spool:
             if changed and source:
-                windows = chunks(source[1], source[2], policy=bool(table_section))
+                windows = chunks(source[1], source[2], policy=bool(multiline_policy))
                 for batch in batched(windows, settings.EMBEDDING_DOCUMENT_BATCH):
                     with connection.cursor() as cur:
                         cur.execute("""UPDATE voc.embedding_item SET available_at=now()+interval '3 minutes'
@@ -151,7 +151,7 @@ def queue_revision(document_type=None):
                        WHERE state='ready' AND (model_revision IS DISTINCT FROM %s OR
                            (section_id IS NOT NULL AND NOT starts_with(input_hash, %s) AND EXISTS (
                                SELECT 1 FROM knowledge.section s WHERE s.section_id=voc.embedding_item.section_id
-                                   AND strpos(s.body_text, chr(10))>0 AND strpos(s.body_text, ' | ')>0)))
+                                   AND strpos(s.body_text, chr(10))>0)))
                          AND {DOCUMENT_FILTER[document_type]}""", (settings.EMBEDDING_REVISION, POLICY_LAYOUT))
 
 

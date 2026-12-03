@@ -4,6 +4,14 @@
 .policy-panel { box-sizing: border-box; display: flex; flex-direction: column; width: min(400px, calc(100vw - 32px)); max-height: min(72dvh, 610px); background: var(--paper, white); border: 1px solid var(--desk-line, #ddd); box-shadow: 0 10px 36px #15213b26; border-radius: 14px; padding: 16px; font-size: 14px; line-height: 1.55; }
 .policy-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .policy-panel [data-status] { padding: 6px 0; color: var(--desk-muted); }
+.policy-progress { list-style: none; margin: 10px 0 2px; padding: 0; color: var(--desk-muted, #62676e); font-size: .92em; }
+.policy-progress[hidden] { display: none; }
+.policy-progress li { display: flex; align-items: center; gap: .6em; padding: 2px 0; }
+.policy-progress li::before { content: ""; flex: 0 0 auto; box-sizing: border-box; width: 1em; height: 1em; }
+.policy-progress li:last-child::before { border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: policy-spin .85s linear infinite; }
+.policy-progress li:not(:last-child)::before { width: .8em; height: .42em; margin: 0 .1em; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg); }
+@keyframes policy-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .policy-progress li:last-child::before { animation: none; } }
 .policy-panel [data-status]:empty, .policy-content [hidden] { display: none; }
 .policy-answer { margin: 14px 0 8px; }
 .policy-content details small { display: block; color: var(--desk-muted); }

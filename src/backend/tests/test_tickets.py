@@ -1032,6 +1032,30 @@ class TicketTests(unittest.TestCase):
                                         "current_password": "SamplePass1!"})
         self.assertEqual(result.status_code, 302, result.text)
 
+    def test_policy_progress_precedes_work_and_requires_counselor_access(self):
+        self.login()
+        endpoint = reverse("policy:answer_question")
+        def post(question):
+            return self.client.post(endpoint, {"question": question}, HTTP_ACCEPT="application/x-ndjson")
+
+        self.assertEqual(post("교환 기한은 언제인가요?").status_code, 403)
+        self.grant_conduct()
+        self.assertEqual(post("회사 사내규정 목록 알려줘").json()["method"], "catalog")
+        compound = self.client.post(endpoint, {"question": "환불 신청 기한과 카드 명세 반영 시점은?"}).json()
+        self.assertEqual([part["label"] for part in compound["parts"]], ["환불 신청 기한", "카드 명세 반영 기한"])
+        with patch("apps.chat.views.safe_answer", return_value={"answer": "확인했습니다.", "quotes": []}) as answer:
+            response = post("교환 기한은 언제인가요?")
+            self.addCleanup(response.close)
+            self.assertEqual(response["Content-Type"], "application/x-ndjson")
+            stream = iter(response.streaming_content)
+            self.assertEqual(json.loads(next(stream)), {"stage": "search"})
+            self.assertEqual(json.loads(next(stream)), {"stage": "compose"})
+            answer.assert_not_called()
+            self.assertEqual(json.loads(next(stream)), {"stage": "verify"})
+            answer.assert_called_once()
+            self.assertEqual(json.loads(next(stream))["result"]["answer"], "확인했습니다.")
+            self.assertEqual(list(stream), [])
+
     @patch("apps.skills.policy.scripts.answer.run_skill")
     def test_policy_upload_publish_scope_and_revisions(self, model):
         self.login()
@@ -2586,10 +2610,13 @@ class TicketTests(unittest.TestCase):
         self.assertEqual((combined["method"], combined["candidate_method"]), ("semantic", "hybrid"))
         self.assertIn(combined["quotes"][0]["section_id"], [row["section_id"] for row in combined["items"]])
 
-        # A rolling layout upgrade requeues only a legacy table. A plain clause or ticket
-        # remains queryable, and a second sweep after a successful encode is a no-op.
-        self.cur.execute("""UPDATE voc.embedding_item SET input_hash=substr(input_hash,length(%s)+1)
-                            WHERE starts_with(input_hash,%s) RETURNING item_id""", (worker.POLICY_LAYOUT, worker.POLICY_LAYOUT))
+        # Both the original content hash and the intermediate table-only layout are
+        # upgraded. Tickets, single-line clauses and already upgraded items stay ready.
+        self.cur.execute("""UPDATE voc.embedding_item i SET input_hash=
+                            (CASE WHEN strpos(s.body_text, ' | ')>0 THEN 'table-rows-v1:' ELSE '' END)
+                            || substr(i.input_hash,length(%s)+1)
+                            FROM knowledge.section s WHERE s.section_id=i.section_id
+                            AND starts_with(i.input_hash,%s) RETURNING i.item_id""", (worker.POLICY_LAYOUT, worker.POLICY_LAYOUT))
         legacy = {row[0] for row in self.cur}
         self.assertTrue(legacy)
         worker.queue_revision("policy")
