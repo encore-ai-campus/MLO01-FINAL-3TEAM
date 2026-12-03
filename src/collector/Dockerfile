@@ -8,7 +8,7 @@ COPY infra/channel_probe/__main__.py infra/channel_probe/artifacts.py infra/chan
 COPY collector/__main__.py collector/events.py collector/pipeline.py collector/silver.py collector/sources.py collector/discord_forms.py collector/spool.py collector/test_collection.py collector/schema.sql /app/src/collector/
 COPY collector/ticket_schema.sql collector/ticket_recontact_schema.sql collector/ticket_recontact_activation.sql collector/training_schema.sql collector/channel_intake_schema.sql collector/settings_schema.sql collector/followup_schema.sql /app/src/collector/
 COPY collector/retraining_schema.sql collector/model_policy_schema.sql /app/src/collector/
-COPY collector/schema-order.txt collector/rename_schema.sql /app/src/collector/
+COPY collector/schema-order.txt collector/rename_schema.sql collector/classifier_recontact_grants.sql /app/src/collector/
 COPY collector/knowledge_schema.sql collector/embedding_schema.sql /app/src/collector/
 COPY workers/classification/schema.sql /app/src/workers/classification/
 COPY collector/experiment.py collector/experiment_data.py collector/experiment_stages.py collector/validation.py /app/src/collector/
