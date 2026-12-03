@@ -6,6 +6,7 @@ import unittest
 from base64 import b64decode
 from contextlib import closing
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from docx import Document
 
 from apps.tickets import discord_form_intake
 from config.http import DeskError
@@ -1042,6 +1044,13 @@ class TicketTests(unittest.TestCase):
             with patch("apps.skills.policy.scripts.grounded_answer.run_skill", return_value={
                     "claims": [{"text": "구매일부터 7일 이내에 환불을 신청할 수 있습니다.", "lines": [1]}]}):
                 return self.client.post(reverse("policy:answer_question"), {"question": "환불 신청은 언제까지 가능해요?"}).json()
+        def catalog():
+            with (
+                patch("apps.chat.views.semantic.enabled", side_effect=AssertionError),
+                patch("apps.chat.views.safe_answer", side_effect=AssertionError),
+            ):
+                return self.client.post(reverse("policy:answer_question"), {"question": "우리 회사 사내규정 뭐가있어?"})
+        self.assertEqual(catalog().status_code, 403)
         self.assertEqual(self.client.get(search, {"question": "환불"}).status_code, 403)
         self.assertEqual(send(b"bad", "2024-01-01").status_code, 403)
         self.grant_conduct()
@@ -1056,6 +1065,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(draft.status_code, 302, draft.text)
         self.assertEqual(send(content, "2024-01-01").url, draft.url)
         self.assertContainsHTML(self.client.get(draft.url), "담당 부서 개별 심사")
+        self.assertNotIn("이용권 정책", catalog().json()["answer"])
         self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
         self.cur.execute("SELECT section_id FROM knowledge.section WHERE version_id=%s ORDER BY section_order LIMIT 1",
                          (draft.url.rstrip("/").split("/")[-1],))
@@ -1080,6 +1090,10 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(endpoint, {"question": "환불"}).status_code, 404)
         active = self.client.get(search, {"question": "환불"}).json()["items"][0]
         self.assertEqual(active["version_no"], 3)
+        inventory = catalog()
+        self.assertIn("no-store", inventory["Cache-Control"])
+        self.assertEqual(inventory.json()["method"], "catalog")
+        self.assertEqual(inventory.json()["answer"].count("이용권 정책"), 1)
         self.assertEqual(automatic()["quotes"], [])
         self.login(company=2)
         self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='chat.handle'",
@@ -1089,6 +1103,7 @@ class TicketTests(unittest.TestCase):
                         (self.employees[1],))
         self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
         self.assertEqual(automatic()["items"], [])
+        self.assertNotIn("이용권 정책", catalog().json()["answer"])
         self.assertEqual(self.client.post(reverse("policy:ask", args=[active["section_id"]]),
                                           {"question": "환불"}).status_code, 404)
         model.assert_called_once()
@@ -1131,6 +1146,63 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(result["quotes"][0]["location"], locator)
             url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": version + 1}
         self.assertEqual(model.call_count, len(formats))
+
+    def test_compound_policy_search_reads_independent_current_documents_after_revision(self):
+        from apps.semantic import client as semantic
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        categories = reverse("policy:categories")
+        category = "자료실 운영"
+        self.client.post(categories, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, categories, {"action": "delete", "name": category})
+
+        def publish(title, heading, rule, revision=None):
+            doc = Document()
+            doc.add_heading(heading, level=1)
+            doc.add_paragraph(rule)
+            file = BytesIO()
+            doc.save(file)
+            url = reverse("policy:revise", args=[revision]) if revision else reverse("policy:documents")
+            draft = self.client.post(url, {"title": title, "category": category, "effective_from": "2024-01-01",
+                                          "expected": 2, "document": SimpleUploadedFile("규정.docx", file.getvalue())})
+            self.assertEqual(draft.status_code, 302, draft.text)
+            doc_id = self.client.get(draft.url).context["item"]["document_id"]
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+            if not revision:
+                self.addCleanup(self.delete_test_policy, doc_id)
+            return doc_id
+
+        archive = publish("기록실 이용 내규", "열람증 발급", "기록실 열람증은 방문 신청서를 접수한 뒤 4근무일 이내 발급한다.")
+        publish("악기 대여 지침", "현악기 반납", "현악기 대여자는 반납할 때 활과 보관함을 동관 안내실에 제출한다.")
+        questions = ["회사 사내 규정 리스트 알려줘?", "기록실 열람증 방문 신청서 접수 후 발급 기한은?",
+                     "현악기 반납할 때 활과 보관함을 어디에 제출하나요?"]
+        endpoint = reverse("policy:answer_question")
+
+        def verify(days, version):
+            with (patch.object(semantic, "enabled", return_value=True),
+                  patch.object(semantic, "search", side_effect=[semantic.Unavailable(), []]) as search):
+                data = self.client.post(endpoint, {"question": " ".join(questions)}).json()
+            self.assertEqual([call.args[0] for call in search.call_args_list], questions[1:])
+            inventory, receipt, instrument = data["parts"]
+            for title in ("기록실 이용 내규", "악기 대여 지침"):
+                self.assertIn(title, inventory["answer"])
+            self.assertEqual(inventory["candidate_method"], "catalog")
+            self.assertIn(days, receipt["answer"])
+            self.assertEqual([(q["title"], q["version_no"]) for q in receipt["quotes"]], [("기록실 이용 내규", version)])
+            self.assertIn("동관 안내실", instrument["answer"])
+            self.assertEqual([q["title"] for q in instrument["quotes"]], ["악기 대여 지침"])
+            self.assertTrue(all(q["location"] for q in data["quotes"]))
+
+        verify("4근무일", 1)
+        publish("기록실 이용 내규", "방문 신청 처리", "방문 신청서가 접수된 기록실 열람증은 최대 9근무일 안에 발급한다.", archive)
+        verify("9근무일", 2)
+        with patch.object(semantic, "search", side_effect=AssertionError):
+            too_many = self.client.post(endpoint, {"question": " ".join(questions) + " 장비 대여 신청은?"}).json()
+        self.assertEqual(too_many["method"], "clarify")
 
     @patch("apps.skills.policy.scripts.answer.run_skill", return_value={"evidence": [3]})
     def test_pdf_draft_publish_and_scanned_amount_citation(self, model):

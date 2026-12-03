@@ -8,6 +8,7 @@ CLARIFY = "신청 또는 반영"
 REFUND = re.compile(r"환불|환급|반품|청약\s*철회|카드.{0,12}취소|취소.{0,22}(?:카드|명세|돈|입금|금액)")
 WHEN = re.compile(r"언제|며칠|몇\s*(?:영업)?일|몇\s*(?:주|달|시간)|얼마나|기한|기간|시점|걸리|걸려|소요|때까지")
 ARRIVAL = re.compile(r"명세|반영|입금|통장|돈.{0,12}(?:들어|돌아)|(?:돌려|돌아)[받오]|"
+                     r"(?:이용\s*내역|카드사?\s*앱).{0,24}(?:뜨|떠|보이|표시)|"
                      r"(?:신청|접수|취소)(?:을|를)?\s*(?:했|됐|완료|한\s*(?:지|뒤|후))")
 ASK_TO_APPLY = re.compile(r"신청|접수|언제까지|(?:이?내|안에|까지).{0,12}(?:가능|할\s*수)|청약\s*철회")
 INVESTIGATE = re.compile(r"조사|이관|대사\s*요청")
@@ -65,7 +66,8 @@ def is_rule(stage, sentence):
     if not TERM.search(sentence):
         return False
     if stage == INVESTIGATION:
-        return bool(INVESTIGATE.search(sentence) and not re.search(r"(?:조사|대사).{0,12}(?:요청|접수)한\s*(?:날|뒤|후)", sentence))
+        return bool(INVESTIGATE.search(sentence) and re.search(r"미반영|미입금|지연|반영|입금|보이지", sentence)
+                    and not re.search(r"(?:조사|대사).{0,12}(?:요청|접수)한\s*(?:날|뒤|후)", sentence))
     return bool(POSTED.search(sentence) and not INVESTIGATE.search(sentence))
 
 
@@ -104,11 +106,17 @@ def rule_passages(stage, question, entries, heading):
 
 
 def polite(sentence):
-    for ending, replacement in (("한다.", "합니다."), ("된다.", "됩니다."), ("이다.", "입니다."),
-                                ("있다.", "있습니다."), ("없다.", "없습니다."), ("센다.", "셉니다."),
-                                ("이루어진다.", "이루어집니다.")):
+    for ending, replacement in (("는다.", "습니다."), ("있다.", "있습니다."), ("없다.", "없습니다."),
+                                ("어렵다.", "어렵습니다."), ("이다.", "입니다."), ("아니다.", "아닙니다.")):
         if sentence.endswith(ending):
             return sentence.removesuffix(ending) + replacement
+    if sentence.endswith("다.") and len(sentence) >= 3:
+        stem = sentence[-3]
+        # Korean present-tense verbs ending in -ㄴ다 take -ㅂ니다 (알린다 → 알립니다).
+        if "가" <= stem <= "힣" and (ord(stem) - ord("가")) % 28 == 4:
+            return sentence[:-3] + chr(ord(stem) - 4 + 17) + "니다."
+        if stem.isascii() and stem.isalnum():
+            return sentence[:-2] + "입니다."
     return sentence
 
 

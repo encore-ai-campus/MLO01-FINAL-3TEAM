@@ -13,9 +13,137 @@ from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
 from apps.semantic import chunking, client
 from apps.skills.ollama import instructions
+from apps.skills.policy.catalog import catalog_answer, requests_catalog
 from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
-from apps.skills.policy.scripts.grounded_answer import INSTRUCTIONS, cited_answer
+from apps.skills.policy.scripts.grounded_answer import INSTRUCTIONS, cited_answer, question_parts
 from apps.tickets import services as ticket_services
+
+
+class PolicyCatalogTests(TestCase):
+    def test_catalog_greets_once_and_keeps_titles_verbatim(self):
+        self.assertTrue(requests_catalog("회사 사내 규정 리스트 알려줘"))
+        self.assertTrue(requests_catalog("안녕하세요. 등록된 규정 제목만 알려주세요."))
+        reply = catalog_answer(["창고 인계 v2", "결제 확인"])
+        self.assertTrue(reply.startswith("안녕하세요."))
+        self.assertIn("2건", reply)
+        self.assertTrue(reply.endswith("1. 창고 인계 v2\n2. 결제 확인"))
+        self.assertIn("시행일", catalog_answer([]))
+
+    def test_inventory_requests_leave_specific_policy_questions_in_retrieval(self):
+        for question in ("우리 회사 사내규정 뭐가있어?", "현재 등록된 사내 규정 목록 보여줘",
+                         "우리 회사에는 어떤 규정이 있나요?", "어떤 규정이 등록돼 있어요?",
+                         "사내 규정은 몇 건 있나요?", "회사 정책 제목만 알려줘",
+                         "등록된 사내규정들 이름만 쭉 알려줘", "우리 회사에서 어떤 정책을 확인할 수 있어요?"):
+            self.assertTrue(requests_catalog(question), question)
+        for question in ("환불 규정 뭐가 있어?", "우리 회사 사내규정에 배송비는 얼마야?",
+                         "규정에 어떤 예외가 있어?", "주문 취소 시 필요한 문서 목록 알려줘"):
+            self.assertFalse(requests_catalog(question), question)
+
+
+class PolicyDecisionTests(TestCase):
+    def test_split_independent_requests_and_keep_dependent_conditions(self):
+        for question in (
+            "열람증 신청은 어디서 하는지와 장비 반납은 어디서 하는지 알려줘",
+            "열람증 신청은 어디서 하는지, 장비 반납은 어디서 하는지 알려줘",
+            "열람증 신청을 알려줘 그리고 장비 반납 절차도 알려줘",
+            "1. 열람증 신청 절차를 알려줘\n2. 장비 반납 장소를 알려줘",
+        ):
+            parts = question_parts(question)
+            self.assertEqual(len(parts), 2, question)
+            self.assertIn("열람증", parts[0])
+            self.assertIn("장비", parts[1])
+        for question in ("열람증 신청이 승인되면 언제 장비를 받을 수 있나요?",
+                         "열람증 신청이 필요해요? 그러면 언제요?",
+                         "대여 장비 하나만 반납해요? 둘 다 돌려줘야 하면요?",
+                         "재신청할지, 언제부터 조회할지 알려주세요.",
+                         "열람증 그리고 신분증을 같이 가져가야 하나요?"):
+            self.assertEqual(len(question_parts(question)), 1, question)
+        questions = question_parts("예약 날짜도 바뀌나요? 인원까지 바꾸려면 어디에 신청해요?")
+        self.assertEqual(len(questions), 2)
+        self.assertIn("날짜", questions[1])
+
+    def section(self, *lines):
+        return {"section_id": "s", "title": "규정", "heading_path": "제1조", "version_no": 2,
+                "body_text": "\n".join(lines), "source_positions": [f"{i}행" for i in range(1, len(lines) + 1)]}
+
+    def test_shipment_keeps_threshold_and_owner_from_the_applicable_row(self):
+        source = self.section("조회 상태 · 발급 후 20시간 미만 | 처리 기준 · 기다린다.",
+                              "조회 상태 · 발급 후 20시간 이상, 첫 집하 없음 | 처리 기준 · 출고팀에 확인 요청한다.",
+                              "마지막 스캔부터 50시간 동안 새 기록이 없으면 운송사에 조사를 요청한다.")
+        source["hit_spans"] = [(0, len(source["body_text"].splitlines()[0]), 1, 1)]
+        result = cited_answer("송장만 뜨고 집하 기록이 없어요. 언제 확인해요?", [source])
+        self.assertIn("20시간 이상", result["answer"])
+        self.assertIn("출고팀", result["answer"])
+        self.assertEqual(result["quotes"][0]["location"], "2행")
+        moved = cited_answer("집하 후 이동이 멈췄어요. 언제 조사하죠?", [source])
+        self.assertIn("마지막 스캔부터 50시간", moved["answer"])
+        self.assertEqual(moved["quotes"][0]["location"], "3행")
+        for hours, location in [(19, "1행"), (20, "2행")]:
+            reply = cited_answer(f"송장 발급 {hours}시간째 집하 기록이 없어요. 언제 확인하죠?", [source])
+            self.assertEqual(reply["quotes"][0]["location"], location)
+        both = cited_answer("송장만 발급된 경우와 집하 후 이동이 멈춘 경우의 기준을 비교해줘", [source])
+        self.assertEqual([q["location"] for q in both["quotes"]], ["2행", "3행"])
+
+    def test_quantity_matches_variant_and_refuses_conflicting_rows(self):
+        basic = "대상 · 선반 기본형 | 고리 기준 · 2개 | 받침 기준 · 0개"
+        large = "대상 · 선반 확장형 (V5) | 고리 기준 · 6개 | 받침 기준 · 3개"
+        result = cited_answer("기본형 말고 V5는 고리 몇 개예요?", [self.section(basic, large)])
+        self.assertIn("고리 6개, 받침 3개", result["answer"])
+        self.assertEqual(result["quotes"][0]["text"], large)
+        clash = self.section(large.replace("6개", "9개"))
+        self.assertFalse(cited_answer("V5 고리 수량은?", [self.section(large), clash])["quotes"])
+        comparison = cited_answer("선반 기본형과 V5의 부품 수량을 비교해줘", [self.section(basic, large)])
+        self.assertEqual([q["text"] for q in comparison["quotes"]], [basic, large])
+
+    def test_pickup_and_extension_preserve_distinct_conditions(self):
+        source = self.section(
+            "적용 조건 · 픽업 준비 완료 | 상담 처리 · 알림 다음 영업일부터 5영업일 보관한다.",
+            "적용 조건 · 고객의 연장 요청 | 상담 처리 · 기한 내 매장 승인 후 2일 연장한다. | 예외 · 재연장 불가.",
+        )
+        first = cited_answer("픽업 보관은 며칠이에요?", [source])
+        self.assertIn("준비 완료 알림 다음 영업일부터 5영업일", first["answer"])
+        extended = cited_answer("픽업 연장 가능한가요?", [source])
+        self.assertIn("매장 승인 후 2일", extended["answer"])
+        self.assertIn("재연장 불가", extended["answer"])
+        self.assertEqual(extended["quotes"][0]["location"], "2행")
+        mixed = cited_answer("매장 픽업은 기본적으로 며칠 보관해요? 연장하려면 매장 확인이 필요한가요?", [source])
+        self.assertEqual([q["location"] for q in mixed["quotes"]], ["1행", "2행"])
+
+    def test_missing_production_record_is_distinct_from_production_started(self):
+        source = self.section(
+            "적용 조건 · 시안 승인 뒤, 제작 시작 기록 없음 | 상담 처리 · 제작팀에 보류를 요청한다.",
+            "적용 조건 · 제작 시작 기록이 있는 주문 | 상담 처리 · 재작업 비용을 조회한다.")
+        missing = cited_answer("시안 승인 뒤 제작 시작 기록이 안 보여요. 바로 바꿔도 되나요?", [source])
+        started = cited_answer("시안 승인 뒤 이미 제작에 들어갔어요. 바로 바꿔도 되나요?", [source])
+        self.assertEqual(missing["quotes"][0]["location"], "1행")
+        self.assertEqual(started["quotes"][0]["location"], "2행")
+
+    def test_damaged_parcel_keeps_prohibition(self):
+        source = self.section("파손 위험이 있으면 꺼내서 사진을 찍도록 요청하지 않는다.")
+        result = cited_answer("깨진 유리를 꺼내 사진 찍어 달라고 할까요?", [source])
+        self.assertIn("요청하지 않습니다", result["answer"])
+        self.assertEqual(result["quotes"][0]["text"], source["body_text"])
+
+    def test_multi_question_keeps_both_clauses_and_reports_missing_evidence(self):
+        parcel = self.section("마지막 스캔부터 42시간 동안 새 기록이 없으면 운송사에 이동 조사를 요청한다.")
+        followup = {**self.section("배송 조사를 요청한 날의 다음 영업일까지 진행 상황을 알린다."),
+                    "section_id": "followup", "heading_path": "제2조"}
+        result = cited_answer(
+            "집하 후 이동이 멈췄어요. 언제 조사하죠? 배송 조사 접수 후에는 언제까지 회신해요? "
+            "배송이 더 늦어지면 위약금 5만원 약속해도 되나요?", [parcel, followup])
+        for text in ("42시간", "다음 영업일까지", "지급 기준을 확인하지 못했습니다"):
+            self.assertIn(text, result["answer"])
+        self.assertEqual([q["section_id"] for q in result["quotes"]], ["s", "followup"])
+        self.assertEqual([q["id"] for q in result["quotes"]], [1, 2])
+
+    def test_worksheet_condition_and_negative_exception_stay_in_the_same_row(self):
+        source = self.section(
+            "적용 조건 · 창고 검수 전 | 상담 처리 · 담당자에게 상태를 묻는다.",
+            "적용 조건 · 자재 입고 후 검수 지연 | 상담 처리 · 검수팀과 일정 협의 후 알린다. | 예외 · 일자를 약속하지 않는다.")
+        reply = cited_answer("자재 입고 후 검수 지연인데 일자를 약속해도 되나요?", [source])
+        self.assertIn("협의 후 알립니다", reply["answer"])
+        self.assertIn("약속하지 않습니다", reply["answer"])
+        self.assertEqual(reply["quotes"][0]["location"], "2행")
 
 
 def vector(axis):
@@ -197,6 +325,9 @@ class SemanticContractTests(TestCase):
         lexical = [rows[key] for key in "defghijklxyz"]
         results = hybrid_candidates(dense, lexical)
         self.assertEqual([r["section_id"] for r in results], list("defghi"))
+        exact_first = hybrid_candidates(dense, [rows["x"], *lexical[:8]])
+        self.assertIn(rows["x"], exact_first)
+        self.assertEqual(len(exact_first), 6)
 
     def test_refund_application_and_ambiguous_period_do_not_use_posting_or_investigation_days(self):
         source = {"section_id": "card", "title": "환불 운영규정", "version_no": 2, "heading_path": "제4조",
@@ -277,6 +408,8 @@ class SemanticContractTests(TestCase):
         with patch("apps.skills.policy.scripts.grounded_answer.run_skill",
                    return_value={"claims": [{"text": claim, "lines": [1]}]}):
             result = cited_answer("카드 환불이 명세에 반영되기까지 며칠인가요?", [source])
+            self.assertEqual(cited_answer("카드사 앱에 취소 금액이 보이려면 얼마나 걸려요?", [source]), result)
+            self.assertEqual(cited_answer("카드 취소는 끝났는데 이용 내역에 언제 떠요?", [source]), result)
         self.assertEqual(result["answer"], "우리 회사의 카드 환불은 결제대행사의 취소 완료 다음 영업일부터 계산해, "
                          "보통 4~8영업일 안에 카드 명세에 반영됩니다.")
 
