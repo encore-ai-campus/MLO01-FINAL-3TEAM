@@ -14,6 +14,7 @@ from .answer import BUDGET, source_window
 INSTRUCTIONS = Path(__file__).resolve().parents[1] / "retrieved_answer.md"
 EDITION = re.compile(r"제\s*\d+\s*판\s*[·|]?\s*\d{4}[\s년./-].{0,22}시행\s*$")
 PDF_ROW = re.compile(r"^\d+쪽 · \d+행(?:\s*\(OCR.*\))?$")
+EXCEPTION = re.compile(r"^(?:다만\s*[,，]?\s*|단\s*[,，]\s*|예외(?:적으로|\s*[:：]))")
 UNSUPPORTED = "등록된 규정에서 답변의 근거를 확인하지 못했습니다. 상품명이나 현재 처리 단계를 조금 더 알려 주시겠어요?"
 NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 PRICE_QUESTION = re.compile(
@@ -35,7 +36,9 @@ def numbers(text):
 def passages(source, prefer_hits):
     """Keep citation locations when a sentence wraps across printed PDF lines."""
     body, positions = source["body_text"], source["source_positions"]
-    spans = source.get("hit_spans") if prefer_hits else None
+    # A hit can end immediately before an exception, or start inside it.
+    spans = source.get("hit_spans") if prefer_hits and not any(
+        EXCEPTION.match(line) for line in body.splitlines()) else None
     spans = spans or [(0, len(body), 1, len(positions))]
     headings = set(source["heading_path"].split(" › "))
     rows = []
@@ -44,7 +47,10 @@ def passages(source, prefer_hits):
         for location, text in zip(positions[first_line-1:last_line], body[first:last].splitlines(), strict=True):
             if not text.strip() or text in headings or EDITION.search(text):
                 continue
-            if (paragraphs and PDF_ROW.fullmatch(location) and PDF_ROW.fullmatch(paragraphs[-1][1])
+            if paragraphs and EXCEPTION.match(text) and "|" not in text:
+                start, _, earlier = paragraphs[-1]
+                paragraphs[-1] = (start, location, earlier + "\n" + text)
+            elif (paragraphs and PDF_ROW.fullmatch(location) and PDF_ROW.fullmatch(paragraphs[-1][1])
                     and not paragraphs[-1][2].endswith((".", "!", "?", "。"))
                     and "|" not in paragraphs[-1][2] and "|" not in text and len(paragraphs[-1][2]) < 650):
                 start, _, earlier = paragraphs[-1]
@@ -125,7 +131,8 @@ def question_parts(question):
         # Keep short anaphoric follow-ups attached to their context.
         independent = [parts[0]]
         for part in parts[1:]:
-            if FOLLOW_UP.fullmatch(part):
+            # An appended statement supplies context to the preceding question.
+            if FOLLOW_UP.fullmatch(part) or part.endswith(("있어요.", "없어요.", "상태예요.")):
                 independent[-1] += " " + part
             else:
                 independent.append(part)

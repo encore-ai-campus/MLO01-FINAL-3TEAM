@@ -95,13 +95,24 @@ class PolicyDecisionTests(TestCase):
         comparison = cited_answer("선반 기본형과 V5의 부품 수량을 비교해줘", [self.section(basic, large)])
         self.assertEqual([q["text"] for q in comparison["quotes"]], [basic, large])
 
+    def test_reordered_renamed_columns_preserve_revised_exception_and_each_variant(self):
+        first = "보관표 · 기록틀 R4 | 탈착핀 · 6개 | 허용 범위 · 야간에는 대여하지 않는다."
+        revised = "특별 허가 · 야간에도 서면 허가가 있으면 대여한다. | 탈착핀 · 9개 | 장비 원장 · 기록틀 R4"
+        other = "특별 허가 · 야간 반출 금지 | 탈착핀 · 1개 | 장비 원장 · 기록틀 R9"
+        for line, expected in ((first, ("6개", "야간에는 대여하지")), (revised, ("9개", "서면 허가"))):
+            result = cited_answer("R4 탈착핀 수량은 몇 개예요?", [self.section(other, line)])
+            self.assertEqual([q["text"] for q in result["quotes"]], [line])
+            for phrase in expected:
+                self.assertIn(phrase, result["answer"])
+
     def test_pickup_and_extension_preserve_distinct_conditions(self):
         source = self.section(
             "적용 조건 · 픽업 준비 완료 | 상담 처리 · 알림 다음 영업일부터 5영업일 보관한다.",
             "적용 조건 · 고객의 연장 요청 | 상담 처리 · 기한 내 매장 승인 후 2일 연장한다. | 예외 · 재연장 불가.",
         )
         first = cited_answer("픽업 보관은 며칠이에요?", [source])
-        self.assertIn("준비 완료 알림 다음 영업일부터 5영업일", first["answer"])
+        self.assertIn("픽업 준비 완료", first["answer"])
+        self.assertIn("알림 다음 영업일부터 5영업일", first["answer"])
         extended = cited_answer("픽업 연장 가능한가요?", [source])
         self.assertIn("매장 승인 후 2일", extended["answer"])
         self.assertIn("재연장 불가", extended["answer"])
@@ -270,6 +281,19 @@ class SemanticContractTests(TestCase):
             self.assertLessEqual(len(tokenizer.encode(query).ids), 448)
             with self.assertRaises(client.Unavailable):
                 chunking.query_text(long_query, "policy")
+
+    def test_policy_vectors_preserve_context_and_citable_rows_without_indexing_header(self):
+        header = "표식 | 수량 | 반출 제한"
+        row = "표식 · V8 | 수량 · 2개 | 반출 제한 · 주말에는 제외한다."
+        second = row.replace("V8", "V9").replace("2개", "4개")
+        body = "\n".join((header, row, second))
+        with fixture_tokenizer():
+            original = list(chunking.chunks("자료", body))
+            policy = list(chunking.chunks("자료", body, policy=True))
+            self.assertEqual(policy[:1], original)
+            self.assertEqual([body[start:end] for (_, _, start, end), _ in policy[1:]], [row, second])
+            self.assertEqual([bounds[:2] for bounds, _ in policy[1:]], [(2, 2), (3, 3)])
+            self.assertEqual(list(chunking.chunks("자료", row, policy=True)), list(chunking.chunks("자료", row)))
 
     def test_generated_claims_must_cite_a_retrieved_line(self):
         section = {"section_id": "s", "title": "규정", "version_no": 1, "heading_path": "제1조",

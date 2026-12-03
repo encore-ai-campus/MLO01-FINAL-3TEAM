@@ -1147,6 +1147,40 @@ class TicketTests(unittest.TestCase):
             url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": version + 1}
         self.assertEqual(model.call_count, len(formats))
 
+    def test_policy_answers_for_new_tables_and_exceptions(self):
+        from tests.policy_transfer_samples import CASES, sample_documents
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        categories = reverse("policy:categories")
+        category = "문화 시설"
+        self.client.post(categories, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, categories, {"action": "delete", "name": category})
+        for filename, data in sample_documents():
+            draft = self.client.post(reverse("policy:documents"), {
+                "title": filename.rsplit(".", 1)[0], "category": category, "effective_from": "2024-01-01",
+                "document": SimpleUploadedFile(filename, data)})
+            self.assertEqual(draft.status_code, 302, draft.text)
+            doc_id = self.client.get(draft.url).context["item"]["document_id"]
+            self.addCleanup(self.delete_test_policy, doc_id)
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+        endpoint = reverse("policy:answer_question")
+        for pair in CASES:
+            question = " ".join(q for q, _, _ in pair)
+            with self.subTest(question=question):
+                response = self.client.post(endpoint, {"question": question})
+                self.assertEqual(response.status_code, 200)
+                parts = response.json()["parts"]
+                self.assertEqual(len(parts), len(pair))
+                for part, (_, heading, facts) in zip(parts, pair):
+                    self.assertEqual({q["heading_path"] for q in part["quotes"]}, {heading})
+                    self.assertTrue(all(q["location"] for q in part["quotes"]))
+                    for fact in facts:
+                        self.assertIn(fact, part["answer"])
+
     def test_compound_policy_search_reads_independent_current_documents_after_revision(self):
         from apps.semantic import client as semantic
 
@@ -2551,6 +2585,19 @@ class TicketTests(unittest.TestCase):
         combined = self.client.post(api, {"question": "중복 승인"}).json()
         self.assertEqual((combined["method"], combined["candidate_method"]), ("semantic", "hybrid"))
         self.assertIn(combined["quotes"][0]["section_id"], [row["section_id"] for row in combined["items"]])
+
+        # A rolling layout upgrade requeues only a legacy table. A plain clause or ticket
+        # remains queryable, and a second sweep after a successful encode is a no-op.
+        self.cur.execute("""UPDATE voc.embedding_item SET input_hash=substr(input_hash,length(%s)+1)
+                            WHERE starts_with(input_hash,%s) RETURNING item_id""", (worker.POLICY_LAYOUT, worker.POLICY_LAYOUT))
+        legacy = {row[0] for row in self.cur}
+        self.assertTrue(legacy)
+        worker.queue_revision("policy")
+        self.cur.execute("SELECT item_id FROM voc.embedding_item WHERE state='pending'")
+        self.assertEqual({row[0] for row in self.cur}, legacy)
+        drain()
+        worker.queue_revision("policy")
+        self.assertFalse(worker.encode_next("policy"))
 
         # Simulate complete loss of the disposable index. Recover from PostgreSQL without inference.
         index.index_request("DELETE")
