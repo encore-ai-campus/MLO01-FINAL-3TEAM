@@ -375,6 +375,7 @@ class LineageDatabaseTests(TestCase):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             entry = Client().get("/lineage/")
+            models = Client().get("/lineage/", {"view": "flow", "target": "model"})
             model = Client().get("/lineage/", {"view": "flow", "target": "model", "run": "내 회사",
                                                "feature": self.features[self.company]})
             ticket = Client().get("/lineage/", {"view": "flow", "target": "ticket", "q": "12",
@@ -382,6 +383,8 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("?view=flow&amp;target=model", entry.text)
         self.assertIn("?view=flow&amp;target=ticket", entry.text)
         self.assertIn('data-map-view="ingest"', entry.text)
+        self.assertIn("data-map-model-version", models.text)
+        self.assertIn("&amp;focus=model#lineage-map", models.text)
         for response in (model, ticket):
             self.assertEqual(response.status_code, 200)
             self.assertIn('href="?view=flow" aria-current="page"', response.text)

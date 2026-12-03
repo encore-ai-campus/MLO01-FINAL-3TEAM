@@ -108,6 +108,7 @@
 .mapping-values { display: grid; gap: 4px 12px; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); }
 .mapping-values dd { margin: 0; }
 .mapping-details > a { display: inline-block; margin-top: 8px; }
+.mapping-model-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .mapping-reveal canvas { animation: mapping-draw 650ms 140ms ease-out both; }

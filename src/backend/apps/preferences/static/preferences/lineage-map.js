@@ -7,6 +7,9 @@
   const graph = explorer.querySelector('[data-map-graph]');
   const details = explorer.querySelector('[data-map-details]');
   const tabs = [...explorer.querySelectorAll('[data-map-view]')];
+  const modelList = document.querySelector('[data-map-model-list]');
+  const modelChoices = [...(modelList?.querySelectorAll('[data-map-model-version]') ?? [])];
+  const params = new URLSearchParams(location.search);
 
   const assets = {
     bronze: ['voc.bronze_message', 'Bronze · 수집 원본', ['event_id', 'source_message_id', 'raw_payload_json']],
@@ -69,7 +72,8 @@
     ...(has('item') ? { item: [752, memberY], feature: [998, memberY] } : {}),
   }];
   let currentView = data.initial;
-  let modelFocused = currentView === 'model' && has('model') && new URLSearchParams(location.search).get('focus') === 'model';
+  const focusOnLoad = currentView === 'model' && has('model') && params.get('focus') === 'model';
+  let modelFocused = focusOnLoad && reducedMotion.matches;
   let selection = modelFocused ? { id: 'model' } : undefined;
 
   function element(tag, text, className) {
@@ -79,6 +83,27 @@
     return node;
   }
 
+  function selectModel(value) {
+    if (!has('model')) {
+      if (!modelList) {
+        location.assign('?view=flow&target=model&pick=model#lineage-map');
+      } else if (modelChoices.length === 1 && modelList.hasAttribute('data-map-complete-list')) {
+        location.assign(modelChoices[0].href);
+      } else {
+        selection = value;
+        render();
+        details.querySelector('a')?.focus();
+      }
+      return;
+    }
+
+    const before = !modelFocused ? graph.querySelector('#mapping-model').closest('.mapping-card').getBoundingClientRect() : null;
+    modelFocused = true;
+    selection = value;
+    if (before) viewport.scrollLeft = 0;
+    render(before);
+  }
+
   function control(text, label, className, id, value, pressed) {
     const button = element('button', text, className);
     button.id = 'mapping-' + id;
@@ -86,14 +111,13 @@
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
-      const enterModel = currentView === 'model' && value.id === 'model' && has('model') && !modelFocused;
-      const previousBox = enterModel ? button.closest('.mapping-card').getBoundingClientRect() : null;
-      selection = value;
-      if (enterModel) {
-        modelFocused = true;
-        viewport.scrollLeft = 0;
+      if (currentView === 'model' && value.id === 'model') {
+        selectModel(value);
+        if (!has('model')) return;
+      } else {
+        selection = value;
+        render();
       }
-      render(previousBox);
       document.getElementById(button.id)?.focus({ preventScroll: true });
     });
     return button;
@@ -177,9 +201,19 @@
         ? '당시 Silver 본문 기록을 조회할 수 없습니다.' : '이 선택에 연결된 기록이 없습니다.'));
     }
     if (id === 'model' && !records.model) {
-      const picker = element('a', '등록 모델 버전 선택', 'settings-inline-link');
-      picker.href = '?view=flow&target=model';
-      details.append(picker);
+      if (!modelChoices.length) {
+        details.append(element('p', '이 페이지에 선택할 등록 모델 버전이 없습니다.'));
+      } else {
+        details.append(element('p', '학습 데이터를 확인할 모델 버전을 선택하세요.'));
+        const choices = element('div', null, 'mapping-model-choices');
+        for (const choice of modelChoices) {
+          const link = element('a', choice.textContent, 'desk-button');
+          link.href = choice.href;
+          choices.append(link);
+        }
+        details.append(choices);
+      }
+      return;
     }
     if (modelFocused && (id === 'train' || id === 'eval')) details.append(datasetLink(id));
     if (!connected.size) return;
@@ -328,4 +362,11 @@
     render();
   });
   render();
+  if (focusOnLoad && !modelFocused) {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (currentView === 'model' && !selection) selectModel({ id: 'model' });
+    }));
+  } else if (currentView === 'model' && !has('model') && params.get('pick') === 'model') {
+    selectModel({ id: 'model' });
+  }
 })();

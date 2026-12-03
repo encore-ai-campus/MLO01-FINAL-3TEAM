@@ -102,9 +102,9 @@
 {% elif view == "flow" and model_view and not notice %}
 <section class="settings-link-group">
   <h2>등록 모델 버전</h2>
-  <ul class="lineage-result-list">
+  <ul class="lineage-result-list" data-map-model-list{% if not previous_page and not has_next %} data-map-complete-list{% endif %}>
     {% for run in runs %}
-      <li><a class="desk-button" href="{{ result_query }}&amp;run={{ run.workflow_ref|urlencode }}">{{ run.model_name }} v{{ run.registry_version }}</a></li>
+      <li><a class="desk-button" data-map-model-version href="{{ result_query }}&amp;run={{ run.workflow_ref|urlencode }}&amp;focus=model#lineage-map">{{ run.model_name }} v{{ run.registry_version }}</a></li>
     {% empty %}<li>등록 모델 버전이 없습니다.</li>{% endfor %}
   </ul>
 </section>
