@@ -436,6 +436,24 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("historic masked input", evaluation.text)
         self.assertNotIn("historic masked input", hidden.text)
 
+    def test_asset_lineage_uses_postgres_dependencies_and_grafana_queries(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            client = Client()
+            view_map = client.get("/lineage/?view=flow&target=assets")
+            sql_map = client.get("/lineage/?view=flow&target=assets&asset=voc-data-quality")
+            metric_map = client.get("/lineage/?view=flow&target=assets&asset=voc-inference&panel=8")
+        for response in (view_map, sql_map, metric_map):
+            self.assertEqual(response.status_code, 200)
+        view_graph, sql_graph, metric_graph = [
+            json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])["assetMap"]
+            for response in (view_map, sql_map, metric_map)
+        ]
+        self.assertEqual(view_graph["links"][0]["basis"], "PostgreSQL 카탈로그")
+        self.assertIn("public.ticket", [node[0] for node in view_graph["nodes"].values()])
+        self.assertIn("voc_monitor.data_quality", sql_graph["links"][0]["queries"][0][1])
+        self.assertEqual(metric_graph["links"][0]["queries"], [["PromQL", 'voc_model_ready{job="voc-live-model"}']])
+
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):

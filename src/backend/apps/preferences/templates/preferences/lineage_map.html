@@ -1,10 +1,12 @@
 <section class="mapping-explorer" id="lineage-map" aria-labelledby="mapping-heading">
   <div class="mapping-toolbar">
+    {% if target != "assets" %}
     <div class="mapping-tabs" role="group" aria-label="컬럼 매핑 범위">
       <button type="button" data-map-view="ingest">수집 · 티켓 적재</button>
       <button type="button" data-map-view="model">피처 · 모델 버전</button>
       {% if result %}<button type="button" data-map-view="classification">티켓 분류 결과</button>{% endif %}
     </div>
+    {% endif %}
     <button type="button" class="mapping-reset" data-map-reset>선택 해제</button>
   </div>
   <div class="mapping-panel">

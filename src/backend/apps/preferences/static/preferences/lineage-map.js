@@ -2,7 +2,8 @@
   const explorer = document.querySelector('.mapping-explorer');
   if (!explorer) return;
   const data = JSON.parse(explorer.querySelector('#lineage-map-data').textContent);
-  const { records } = data;
+  const { assetMap } = data;
+  const records = { ...data.records, ...assetMap?.records };
   const viewport = explorer.querySelector('[data-map-viewport]');
   const graph = explorer.querySelector('[data-map-graph]');
   const details = explorer.querySelector('[data-map-details]');
@@ -30,6 +31,7 @@
     samples: ['데이터셋 구성 행', '저장된 모델 입력', []],
     job: ['voc.classification_job', '티켓 분류 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
     attempt: ['voc.classification_attempt', '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
+    ...assetMap?.nodes,
   };
 
   const has = id => Boolean(records[id]);
@@ -61,6 +63,7 @@
     join('input', 'job', '분류가 참조한 본문과 전처리 버전', [['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'job')),
     join('feature', 'job', '분류가 참조한 피처 스냅샷', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('job'), true),
     join('job', 'attempt', '분류 요청에 실제 응답한 모델 확인', [['request_id', 'request_id']], has('attempt') && records.attempt.attempt_no !== null),
+    ...(assetMap?.links ?? []),
   ];
 
   const views = {
@@ -70,6 +73,7 @@
       run: [752, 132], model: [998, 132] }],
     classification: ['수집 원문에서 적용된 분류 결과까지', { bronze: [14, 142], silver: [260, data.historicalSilverMissing ? 16 : 142],
       input: [506, 142], ...(has('feature') ? { feature: [506, 310] } : {}), job: [752, 142], attempt: [998, 142] }],
+    ...(assetMap ? { assets: [assetMap.title, assetMap.positions] } : {}),
   };
 
   const describe = value => value == null || value === '' ? '기록 없음' : String(value);
@@ -188,6 +192,11 @@
 
   function showDetails(trace, connected) {
     if (!selection) {
+      if (currentView === 'assets') {
+        details.replaceChildren(element('h3', '연결 상세'),
+          element('p', '노드나 연결선을 누르면 현재 DB의 뷰 정의와 Grafana 패널 설정에 기록된 쿼리를 볼 수 있습니다.'));
+        return;
+      }
       details.replaceChildren(element('h3', '연결 상세'), element('p', data.selected
         ? '테이블, 컬럼 또는 화살표를 선택하면 조회한 기록을 볼 수 있습니다.'
         : '테이블, 컬럼 또는 화살표를 선택하세요. 조회한 값을 보려면 위에서 티켓이나 모델 버전을 고르세요.'));
@@ -215,7 +224,12 @@
       const record = records[id];
       const fields = column && Object.hasOwn(record, column) ? [[column, record[column]]] : Object.entries(record);
       const list = element('dl', null, 'mapping-values');
-      for (const [key, value] of fields) list.append(element('dt', key), element('dd', describe(value)));
+      for (const [key, value] of fields) {
+        const sql = currentView === 'assets' && /SQL|PromQL/.test(key);
+        const item = element('dd', sql ? null : describe(value));
+        if (sql) item.append(element('pre', describe(value), 'mapping-query'));
+        list.append(element('dt', key), item);
+      }
       details.append(list);
     } else if (id && data.selected) {
       details.append(element('p', id === 'silver' && data.historicalSilverMissing
@@ -241,7 +255,7 @@
     const list = element('ul');
     for (const relation of connected) {
       const [from, to] = [assets[relation.from][0], assets[relation.to][0]];
-      const status = relation.confirmed ? 'DB 기록 확인' : '매핑 정의';
+      const status = relation.basis ?? (relation.confirmed ? 'DB 기록 확인' : '매핑 정의');
       const item = element('li', `${from} ${relation.reference ? '↔' : '→'} ${to} · ${relation.label} · ${status}`);
       const fields = element('ul');
       relation.maps.forEach(([source, target], index) => {
@@ -255,6 +269,9 @@
         }
       });
       if (fields.childElementCount) item.append(fields);
+      for (const [language, query] of relation.queries ?? []) {
+        item.append(element('strong', language), element('pre', describe(query), 'mapping-query'));
+      }
       list.append(item);
     }
     details.append(list);
@@ -287,8 +304,10 @@
     if (selection?.id) activeIds.add(selection.id);
     const cards = new Map();
     const canvas = element('canvas');
-    canvas.width = modelFocused ? sampleRight + (has('item') ? 498 : 16) : 1194;
-    canvas.height = modelFocused ? 550 : 476;
+    canvas.width = currentView === 'assets' ? Math.max(...Object.values(positions).map(([x]) => x)) + 210
+      : modelFocused ? sampleRight + (has('item') ? 498 : 16) : 1194;
+    canvas.height = currentView === 'assets' ? Math.max(180, ...Object.values(positions).map(([, y]) => y + 95))
+      : modelFocused ? 550 : 476;
     graph.style.width = canvas.width + 'px';
     graph.style.height = canvas.height + 'px';
     canvas.setAttribute('aria-hidden', 'true');

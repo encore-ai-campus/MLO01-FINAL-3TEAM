@@ -10,7 +10,7 @@ from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
-from .. import lineage, result_lineage
+from .. import lineage, lineage_assets, result_lineage
 from .lineage_map import map_data
 from .result_lineage import classification_graph, model_graph, trace_url
 from .queue_monitoring import monitoring_context
@@ -27,7 +27,7 @@ class LineageSearchForm(forms.Form):
     purpose = forms.ChoiceField(choices=(("train", "학습"), ("eval", "평가")))
     feature = forms.UUIDField(required=False)
     classification = forms.UUIDField(required=False)
-    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류")), required=False)
+    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류"), ("assets", "뷰 · Grafana")), required=False)
 
     def clean_q(self):
         query = self.cleaned_data["q"]
@@ -98,11 +98,15 @@ def page(request):
             elif view == "quality":
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
                 context.update(lineage.quality_report(company, int(context["days"])))
+            elif view == "flow" and target == "assets":
+                context.update(lineage_assets.asset_trace(request.GET.get("asset"), request.GET.get("panel")))
         except DatabaseError:
             context["notice"] = "리니지 데이터를 조회할 수 없습니다. 데이터 연결 및 스키마 준비 상태를 확인해 주세요."
             status = 503
         if view == "flow":
             context["mapping"] = map_data(context)
+            if "asset_map" in context:
+                context["mapping"].update(initial="assets", assetMap=context["asset_map"])
     else:
         status = 400
 

@@ -33,6 +33,7 @@
   <a class="desk-button" href="?view=flow"{% if not target %} aria-current="page"{% endif %}>전체 매핑</a>
   <a class="desk-button" href="?view=flow&amp;target=model"{% if target == "model" %} aria-current="page"{% endif %}>모델 버전</a>
   <a class="desk-button" href="?view=flow&amp;target=ticket"{% if target == "ticket" %} aria-current="page"{% endif %}>티켓 분류</a>
+  <a class="desk-button" href="?view=flow&amp;target=assets"{% if target == "assets" %} aria-current="page"{% endif %}>뷰 · Grafana</a>
 </nav>
 {% endif %}
 {% if view == "replay" %}
@@ -137,6 +138,25 @@
 </section>
 {% endif %}
 {% if view == "flow" and target and not model and not event %}
+  {% if target == "assets" and asset_choices %}
+    <nav class="settings-toolbar lineage-flow-picker" aria-label="운영 자산">
+      {% for key, name in asset_choices %}
+      <a class="desk-button" href="?view=flow&amp;target=assets&amp;asset={{ key|urlencode }}"{% if key == asset_selection %} aria-current="page"{% endif %}>{{ name }}</a>
+      {% endfor %}
+    </nav>
+    {% if asset_panels %}
+    <form method="get" class="settings-form lineage-search">
+      <input type="hidden" name="view" value="flow">
+      <input type="hidden" name="target" value="assets">
+      <input type="hidden" name="asset" value="{{ asset_selection }}">
+      <p><label for="lineage-grafana-panel">Grafana 패널</label>
+      <select name="panel" id="lineage-grafana-panel">
+        {% for panel_id, name in asset_panels %}<option value="{{ panel_id }}"{% if asset_panel == panel_id %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select></p>
+      <button class="desk-button" type="submit">패널 연결 보기</button>
+    </form>
+    {% endif %}
+  {% endif %}
   {% include "preferences/lineage_map.html" %}
 {% endif %}
 {% if not run and previous_page or not run and has_next %}
