@@ -50,6 +50,23 @@ def write_ticket(token, ticket_id):
         yield cursor, actor, ticket
 
 
+def close_ticket(token, ticket_id):
+    with write_ticket(token, ticket_id) as (cursor, actor, ticket):
+        require_assignee(actor, ticket)
+        if repo.has_unsettled_reply(cursor, ticket_id):
+            raise DeskError(409, "DELIVERY_UNCERTAIN", "답변 발송 결과를 확인한 뒤 티켓을 종료해 주세요.")
+        cursor.execute("""
+            UPDATE ticket SET manually_closed_at=now(),updated_at=now()
+            WHERE ticket_id=%s
+        """, (ticket_id,))
+        cursor.execute("""
+            INSERT INTO event_type(code) VALUES ('ticket_manually_closed') ON CONFLICT (code) DO NOTHING
+        """)
+        repo.add_event(cursor, ticket_id, actor, "ticket_manually_closed",
+                       from_status=ticket["processing_status"], to_status="해결")
+        transaction.on_commit(lambda: refill_after_completion(ticket_id), robust=True)
+
+
 def complete_ticket(token, ticket_id):
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         require_assignee(actor, ticket)

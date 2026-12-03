@@ -87,6 +87,7 @@ LANGUAGE sql STABLE AS $$
            coalesce(peer.category_id=current_ticket.category_id,false) AS same_category,
            coalesce(incoming.occurred_at,incoming.received_at),
            CASE WHEN peer.inquiry_state='linked' THEN peer.inquiry_decided_at
+                WHEN peer.manually_closed_at IS NOT NULL THEN peer.manually_closed_at
                 WHEN peer.status='답변완료' THEN voc.ticket_close_due(peer.ticket_id) END
     FROM public.visible_ticket current_ticket
     JOIN voc.silver_message incoming ON incoming.event_id=current_ticket.source_event_id AND incoming.schema_version=4
@@ -125,7 +126,8 @@ DECLARE source public.ticket%ROWTYPE;
 BEGIN
     SELECT * INTO source FROM public.ticket WHERE ticket_id=intake FOR UPDATE;
     IF source.inquiry_state='linked' AND source.inquiry_target_id=target THEN RETURN true; END IF;
-    IF source.inquiry_state IS NULL OR source.inquiry_state NOT IN ('review','classifying') OR source.inquiry_late THEN RETURN false; END IF;
+    IF source.manually_closed_at IS NOT NULL OR source.inquiry_state IS NULL
+       OR source.inquiry_state NOT IN ('review','classifying') OR source.inquiry_late THEN RETURN false; END IF;
     PERFORM 1 FROM public.ticket WHERE ticket_id=target AND company_id=source.company_id FOR UPDATE;
     IF NOT FOUND OR EXISTS (
         SELECT FROM public.ticket_message m WHERE m.linked_ticket_id IS NOT NULL
@@ -156,12 +158,14 @@ DECLARE intake public.ticket%ROWTYPE;
 BEGIN
     IF NOT EXISTS (
         SELECT FROM public.visible_ticket WHERE company_id=owner_id AND inquiry_state='classifying'
+          AND manually_closed_at IS NULL
           AND category_status IN ('succeeded','failed')
           AND (chosen IS NULL OR ticket_id=chosen)
     ) THEN RETURN false; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || owner_id::text,0));
     SELECT t.* INTO intake FROM public.ticket t
     WHERE t.company_id=owner_id AND t.inquiry_state='classifying'
+      AND t.manually_closed_at IS NULL
       AND t.category_status IN ('succeeded','failed')
       AND (chosen IS NULL OR t.ticket_id=chosen)
       AND NOT EXISTS (

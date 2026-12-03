@@ -61,7 +61,7 @@ def refill_after_completion(ticket_id):
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("""
             SELECT company_id,assigned_team_id FROM visible_ticket
-            WHERE ticket_id=%s AND status='답변완료' AND assigned_team_id IS NOT NULL
+            WHERE ticket_id=%s AND (status='답변완료' OR manually_closed_at IS NOT NULL) AND assigned_team_id IS NOT NULL
         """, (ticket_id,))
         team = cursor.fetchone()
         if team:
@@ -113,7 +113,7 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
             return assignment_result(ticket, "already_applied")
 
         team_id, review_reason = resolve_team(cursor, ticket, category_id)
-        can_assign = (ticket["status"] == "미처리" and ticket["assigned_team_id"] is None
+        can_assign = (ticket["manually_closed_at"] is None and ticket["status"] == "미처리" and ticket["assigned_team_id"] is None
                       and ticket["assignee_id"] is None)
         new_team = team_id if can_assign else ticket["assigned_team_id"]
         ticket_id = ticket["ticket_id"]

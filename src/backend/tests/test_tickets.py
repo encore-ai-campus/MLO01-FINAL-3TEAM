@@ -1637,6 +1637,48 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.cur.fetchone(), ("discord_form_thread_delete",
                           {"target_id": room, "user_id": customer, "action_type": 112}, False))
 
+    def test_manual_close_resolves_without_a_reply_and_blocks_further_writes(self):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[2]
+        path = reverse("tickets:detail", args=[ticket])
+        close = reverse("tickets:close", args=[ticket])
+        self.assertEqual(self.client.post(close).status_code, 403)
+        self.assign_unassigned_ticket(ticket)
+        self.cur.execute("SELECT updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+        updated_at, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, """
+            UPDATE ticket SET manually_closed_at=NULL,updated_at=%s WHERE ticket_id=%s
+        """, (updated_at, ticket))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s
+              AND event_type_id=(SELECT event_type_id FROM event_type WHERE code='ticket_manually_closed')
+        """, (ticket,))
+        page = self.client.get(path)
+        self.assertContainsHTML(page, 'type="button" aria-haspopup="dialog" data-detail-dialog="detail-close-dialog"')
+        self.assertContainsHTML(page, '<h2 id="detail-close-title">종료하시겠습니까?</h2>')
+        self.assertContainsHTML(page, f'action="{close}"')
+        self.assertContainsHTML(page, 'type="button" data-close-dialog autofocus>취소</button>')
+        self.assertEqual(self.client.get(close).status_code, 405)
+        with patch("apps.tickets.action_repository.has_unsettled_reply", return_value=True):
+            self.assertEqual(self.client.post(close).status_code, 409)
+
+        result = self.client.post(close, follow=True)
+        self.assertEqual(result.redirect_chain, [(path, 302)])
+        self.assertContainsHTML(result, 'data-ticket-status="해결"')
+        self.assertNotIn('id="ticket-reply-body"', result.text)
+        self.assertNotIn(f'action="{close}"', result.text)
+        self.assertEqual(self.client.get(f"/api/tickets/{ticket}").json()["ticket"]["status"], "해결")
+        self.assertEqual(self.client.post(close).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/tickets/{ticket}/messages", {
+            "message_type": "reply", "body": "종료 후 답변", "request_key": str(uuid4()),
+        }, content_type="application/json").status_code, 409)
+        self.cur.execute("""
+            SELECT count(*) FROM ticket_event e JOIN event_type et USING(event_type_id)
+            WHERE e.ticket_id=%s AND et.code='ticket_manually_closed' AND e.to_status='해결'
+        """, (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], 1)
+
     def test_reply_uses_collected_discord_route_and_completes_only_sent_ticket(self):
         self.login()
         self.grant_conduct()

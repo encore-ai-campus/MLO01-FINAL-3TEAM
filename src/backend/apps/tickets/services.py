@@ -123,7 +123,7 @@ class TicketDesk:
         result["can_conduct"] = can_conduct
         ticket = result["ticket"]
         result["can_decide_inquiry"] = can_conduct and recontact.can_decide(self.actor, ticket)
-        pending = ticket["inquiry_state"] in ("classifying", "review")
+        pending = ticket["status"] != "해결" and ticket["inquiry_state"] in ("classifying", "review")
         result["inquiry_pending"] = pending
         result["inquiry_candidates"] = (
             recontact.candidates(self._cursor, self.actor["company_id"], ticket_id)

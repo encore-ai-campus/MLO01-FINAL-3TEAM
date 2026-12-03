@@ -207,8 +207,14 @@
   background: #17613a;
   border-color: #17613a;
   color: #fff;
+}
+.detail-side-content .detail-collaboration > .detail-close-ticket:not(:disabled):hover {
+  background: #104c2c;
+  border-color: #104c2c;
+}
+.detail-close-ticket:disabled {
   cursor: default;
-  opacity: 1;
+  opacity: .45;
 }
 
 
