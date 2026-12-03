@@ -161,7 +161,8 @@ class LineageDatabaseTests(TestCase):
                     body_version integer, preprocess_version integer, received_at timestamptz);
                 CREATE TABLE voc.training_dataset_item(dataset_id uuid, feature_snapshot_id uuid);
                 CREATE TABLE voc.training_dataset(dataset_id uuid, company_id uuid, dataset_version text,
-                    purpose text, sha256 text, row_count integer, finalized_at timestamptz, created_at timestamptz DEFAULT now());
+                    purpose text, sha256 text, row_count integer, finalized_at timestamptz, created_at timestamptz DEFAULT now(),
+                    snapshot_ref text);
                 CREATE TABLE voc.training_run(workflow_ref text, train_dataset_id uuid, eval_dataset_id uuid,
                     base_model_uri text, mlflow_run_id text, sentiment_macro_f1 float, category_macro_f1 float);
                 CREATE TABLE voc.model_version(workflow_ref text, model_name text, registry_version integer);
@@ -242,6 +243,10 @@ class LineageDatabaseTests(TestCase):
                 UPDATE voc.training_run SET eval_dataset_id=(
                     SELECT dataset_id FROM voc.training_dataset WHERE dataset_version='evaluation-v2'
                 ) WHERE workflow_ref='내 회사';
+                UPDATE voc.training_dataset SET snapshot_ref='s3://example/learn/data.parquet',
+                    sha256=repeat('a',64),row_count=1,finalized_at=now() WHERE dataset_version='내 회사';
+                UPDATE voc.training_dataset SET snapshot_ref='s3://example/eval/data.parquet'
+                    WHERE dataset_version='evaluation-v2';
             """, (cls.event, cls.company, cls.event, cls.company, cls.event,
                   cls.classification, cls.company, cls.event, cls.classification, cls.company))
             c.execute("SELECT feature_snapshot_id, company_id FROM voc.feature_snapshot")
@@ -381,6 +386,7 @@ class LineageDatabaseTests(TestCase):
                                                "feature": self.features[self.company]})
             ticket = Client().get("/lineage/", {"view": "flow", "target": "ticket", "q": "12",
                                                 "classification": self.classification})
+            evaluation = Client().get("/lineage/", {"view": "flow", "target": "model", "run": "내 회사", "purpose": "eval"})
         self.assertIn("?view=flow&amp;target=model", entry.text)
         self.assertIn("?view=flow&amp;target=ticket", entry.text)
         self.assertIn('data-map-view="ingest"', entry.text)
@@ -392,14 +398,18 @@ class LineageDatabaseTests(TestCase):
             self.assertIn('id="lineage-map-data"', response.text)
         self.assertIn("target=model", model.text)
         self.assertIn("target=ticket", ticket.text)
-        model_map, ticket_map = [
+        model_map, ticket_map, eval_map = [
             json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])
-            for response in (model, ticket)
+            for response in (model, ticket, evaluation)
         ]
         self.assertEqual(model_map["records"]["item"]["feature_snapshot_id"], self.features[self.company])
         self.assertEqual(model_map["records"]["dataset"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
         self.assertEqual(model_map["records"]["train"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
         self.assertEqual(model_map["records"]["eval"]["dataset_version"], "evaluation-v2")
+        self.assertEqual(model_map["records"]["snapshot_file"]["snapshot_ref"], "s3://example/learn/data.parquet")
+        self.assertTrue(model_map["snapshotFinalized"])
+        self.assertEqual(eval_map["records"]["snapshot_file"]["snapshot_ref"], "s3://example/eval/data.parquet")
+        self.assertFalse(eval_map["snapshotFinalized"])
         self.assertEqual(ticket_map["records"]["attempt"]["served_version"], "served-v3")
         self.assertEqual(ticket_map["records"]["input"]["body_version"], 1)
         self.assertNotIn("silver", ticket_map["records"])

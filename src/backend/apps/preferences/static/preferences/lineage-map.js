@@ -26,6 +26,7 @@
     model: ['voc.model_version', '등록 모델', ['workflow_ref', 'model_name', 'registry_version']],
     train: ['voc.training_dataset', '학습에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
     eval: ['voc.training_dataset', '평가에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
+    snapshot_file: ['Parquet 스냅샷', '학습·평가 데이터 파일', ['snapshot_ref', 'sha256', 'row_count']],
     samples: ['데이터셋 구성 행', '저장된 모델 입력', []],
     job: ['voc.classification_job', '티켓 분류 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
     attempt: ['voc.classification_attempt', '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
@@ -50,6 +51,10 @@
     join('run', 'model', '학습 실행으로 등록 모델 연결', [['workflow_ref', 'workflow_ref']], has('run') && has('model')),
     join('train', 'run', '학습에 실제 사용한 데이터셋', [['dataset_id', 'train_dataset_id']], has('train')),
     join('eval', 'run', '평가에 실제 사용한 데이터셋', [['dataset_id', 'eval_dataset_id']], has('eval')),
+    join(data.purpose, 'snapshot_file', '데이터셋의 파일 참조', [['dataset_id', 'dataset_id'], ['sha256', 'sha256']],
+      Boolean(records.snapshot_file?.snapshot_ref), true),
+    join('snapshot_file', 'run', '학습 실행이 읽은 스냅샷', [['dataset_id', data.purpose + '_dataset_id']],
+      data.snapshotFinalized),
     join('item', 'samples', '선택한 입력의 데이터셋 구성 행', [], has('item'), true),
     join('samples', data.purpose, '이 데이터셋에 포함된 실제 입력', [],
       Boolean(samplesTemplate?.content.querySelector('.mapping-sample'))),
@@ -261,6 +266,7 @@
     const sampleRight = samplesX + sampleWidth;
     const [title, positions] = modelFocused ? ['모델 버전에서 학습 데이터까지', {
       model: [20, 162], run: [260, 162], train: [506, 74], eval: [506, 270],
+      snapshot_file: [260, 355],
       samples: [samplesX, data.purpose === 'train' ? 50 : 115],
       ...(has('item') ? { item: [sampleRight + 50, memberY], feature: [sampleRight + 296, memberY] } : {}),
     }] : views[currentView];
@@ -282,7 +288,7 @@
     const cards = new Map();
     const canvas = element('canvas');
     canvas.width = modelFocused ? sampleRight + (has('item') ? 498 : 16) : 1194;
-    canvas.height = 476;
+    canvas.height = modelFocused ? 550 : 476;
     graph.style.width = canvas.width + 'px';
     graph.style.height = canvas.height + 'px';
     canvas.setAttribute('aria-hidden', 'true');
@@ -317,6 +323,7 @@
       const record = records[id];
       if (modelFocused && id === 'model') header.append(element('small', `${record.model_name} v${record.registry_version}`));
       else if (modelFocused && (id === 'train' || id === 'eval')) header.append(element('small', record.dataset_version));
+      else if (id === 'snapshot_file') header.append(element('small', record['저장 상태']));
       else if (data.selected) header.append(element('small', record ? 'DB 기록 확인' : '연결 기록 없음'));
       const fields = element('div', null, 'mapping-columns');
       for (const column of columns) {
@@ -343,11 +350,12 @@
       const [x1, y1] = positions[link.from];
       const [x2, y2] = positions[link.to];
       const vertical = x1 === x2;
+      const verticalUp = vertical && y1 > y2;
       const reversed = x1 > x2;
       const width = cards.get(link.from).offsetWidth;
-      const [startX, startY] = vertical ? [x1 + width / 2, y1 + cards.get(link.from).offsetHeight]
+      const [startX, startY] = vertical ? [x1 + width / 2, verticalUp ? y1 : y1 + cards.get(link.from).offsetHeight]
         : [reversed ? x1 : x1 + width, link.from === 'samples' ? y2 + 34 : y1 + 34];
-      const [endX, endY] = vertical ? [startX, y2]
+      const [endX, endY] = vertical ? [startX, verticalUp ? y2 + cards.get(link.to).offsetHeight : y2]
         : [reversed ? x2 + cards.get(link.to).offsetWidth : x2, y2 + 34];
       const midX = (startX + endX) / 2;
       const passesTicket = link.from === 'silver' && link.to === 'message';
@@ -372,11 +380,12 @@
         ctx.beginPath();
         ctx.moveTo(endX, endY);
         const arrowBack = reversed ? endX + 7 : endX - 7;
-        ctx.lineTo(vertical ? endX - 4 : arrowBack, vertical ? endY - 7 : endY - 4);
-        ctx.lineTo(vertical ? endX + 4 : arrowBack, vertical ? endY - 7 : endY + 4);
+        const verticalBack = verticalUp ? endY + 7 : endY - 7;
+        ctx.lineTo(vertical ? endX - 4 : arrowBack, vertical ? verticalBack : endY - 4);
+        ctx.lineTo(vertical ? endX + 4 : arrowBack, vertical ? verticalBack : endY + 4);
         ctx.fill();
       }
-      const badge = control(link.reference ? '↔' : reversed ? '←' : '→', link.label,
+      const badge = control(link.reference ? '↔' : vertical ? (verticalUp ? '↑' : '↓') : reversed ? '←' : '→', link.label,
         'mapping-edge' + (active ? ' is-active' : selection ? ' is-dim' : ''),
         'edge-' + link.from + '-' + link.to, { link }, selection?.link === link);
       badge.style.left = midX - 14 + 'px';
