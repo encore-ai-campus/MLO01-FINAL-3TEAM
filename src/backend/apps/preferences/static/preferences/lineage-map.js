@@ -71,15 +71,12 @@
   const mapKey = (id, column) => id + '.' + column;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const memberY = data.purpose === 'train' ? 74 : 270;
-  const modelFocusView = ['모델 버전에서 학습 데이터까지', {
-    model: [20, 162], run: [260, 162], train: [506, 74], eval: [506, 270],
-    samples: [752, data.purpose === 'train' ? 50 : 115],
-    ...(has('item') ? { item: [1100, memberY], feature: [1346, memberY] } : {}),
-  }];
+  const samplesX = 752;
   let currentView = data.initial;
   const focusOnLoad = currentView === 'model' && has('model') && params.get('focus') === 'model';
   let modelFocused = focusOnLoad && reducedMotion.matches;
   let selection = modelFocused ? { id: 'model' } : undefined;
+  let layoutWidth = 0;
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -245,7 +242,14 @@
   }
 
   function render(previousBox) {
-    const [title, positions] = modelFocused ? modelFocusView : views[currentView];
+    layoutWidth = viewport.clientWidth;
+    const sampleWidth = Math.max(210, Math.min(layoutWidth - 24, Math.max(400, layoutWidth - samplesX - 16)));
+    const sampleRight = samplesX + sampleWidth;
+    const [title, positions] = modelFocused ? ['모델 버전에서 학습 데이터까지', {
+      model: [20, 162], run: [260, 162], train: [506, 74], eval: [506, 270],
+      samples: [samplesX, data.purpose === 'train' ? 50 : 115],
+      ...(has('item') ? { item: [sampleRight + 50, memberY], feature: [sampleRight + 296, memberY] } : {}),
+    }] : views[currentView];
     const enteringModel = Boolean(previousBox) && !reducedMotion.matches;
     graph.classList.toggle('mapping-model-summary', modelFocused);
     graph.classList.toggle('mapping-reveal', enteringModel);
@@ -263,9 +267,10 @@
     if (selection?.id) activeIds.add(selection.id);
     const cards = new Map();
     const canvas = element('canvas');
-    canvas.width = modelFocused ? (has('item') ? 1548 : 1064) : 1194;
+    canvas.width = modelFocused ? sampleRight + (has('item') ? 498 : 16) : 1194;
     canvas.height = 476;
     graph.style.width = canvas.width + 'px';
+    graph.style.height = canvas.height + 'px';
     canvas.setAttribute('aria-hidden', 'true');
     graph.replaceChildren(canvas);
 
@@ -274,9 +279,11 @@
         const samples = samplesTemplate.content.firstElementChild.cloneNode(true);
         samples.style.left = x + 'px';
         samples.style.top = y + 'px';
+        samples.style.width = sampleWidth + 'px';
         if (enteringModel) samples.style.setProperty('--map-delay', '280ms');
         cards.set(id, samples);
         graph.append(samples);
+        graph.style.height = Math.max(canvas.height, y + samples.offsetHeight + 24) + 'px';
         continue;
       }
       const [name, kind, columns] = assets[id];
@@ -377,6 +384,15 @@
     render();
   });
   render();
+  if (samplesTemplate) {
+    new ResizeObserver(() => {
+      if (modelFocused && viewport.clientWidth !== layoutWidth) {
+        const activeId = document.activeElement?.id;
+        render();
+        if (activeId) document.getElementById(activeId)?.focus({ preventScroll: true });
+      }
+    }).observe(viewport);
+  }
   if (focusOnLoad && !modelFocused) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (currentView === 'model' && !selection) selectModel({ id: 'model' });

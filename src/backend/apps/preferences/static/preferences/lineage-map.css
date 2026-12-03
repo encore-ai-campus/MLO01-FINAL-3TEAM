@@ -111,15 +111,11 @@
 .mapping-model-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .mapping-samples.settings-link-group {
   position: absolute;
-  width: 298px;
-  max-height: 350px;
   margin: 0;
   padding: 12px;
   border: 1px solid #aebfdc;
   border-radius: 9px;
   background: #fff;
-  overflow: auto;
-  overscroll-behavior: contain;
 }
 .mapping-samples h2 { margin: 0; font-size: 15px; }
 .mapping-samples .settings-toolbar { gap: 4px; margin: 7px 0; }
