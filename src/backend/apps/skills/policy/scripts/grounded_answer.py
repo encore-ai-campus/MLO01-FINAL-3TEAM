@@ -12,6 +12,8 @@ from apps.skills.policy.refund_timing import (
     rule_passages, select_application_rules, verified_timing,
 )
 from .answer import BUDGET, source_window
+from .citation_focus import focus_evidence, single_quantity_answer
+from .document import COLUMN_REVIEW, COLUMN_REVIEW_MESSAGE
 
 INSTRUCTIONS = Path(__file__).resolve().parents[1] / "retrieved_answer.md"
 EDITION = re.compile(r"제\s*\d+\s*판\s*[·|]?\s*\d{4}[\s년./-].{0,22}시행\s*$")
@@ -196,6 +198,10 @@ def combine_answers(results):
 
 
 def single_answer(question, sources):
+    usable = [s for s in sources if not any(loc.endswith(COLUMN_REVIEW) for loc in s.get("source_positions", ()))]
+    if sources and not usable:
+        return {"answer": COLUMN_REVIEW_MESSAGE, "quotes": []}
+    sources = usable
     if re.search("위약금|보상금|배상금", question) and not any(
             re.search("위약금|보상금|배상금", source["body_text"]) for source in sources):
         return {"answer": "조회한 규정에서 지급 기준을 확인하지 못했습니다. 금액을 약속하기 전에 담당 부서에 확인해 주세요.",
@@ -204,6 +210,10 @@ def single_answer(question, sources):
         return {"answer": "배송과 환불 상황을 함께 확인해 드릴게요. 집하 기록이 있는지, 환불을 신청하셨는지 알려 주시겠어요?",
                 "quotes": []}
     stage = refund_stage(question)
+    if not stage:
+        direct = single_quantity_answer(question, sources)
+        if direct:
+            return direct
     if not stage and not PRICE_QUESTION.search(question):
         # The matched chunk can stop before the table row that contains the decision.
         sections = [(s, passages(s, prefer_hits=False)) for s in sources]
@@ -231,6 +241,8 @@ def single_answer(question, sources):
         explain_application_limit = True
     if not evidence:
         return empty
+    if not stage:
+        evidence = focus_evidence(question, evidence)
     schema = {"type": "object", "additionalProperties": False, "required": ["claims"], "properties": {
         "claims": {"type": "array", "maxItems": 2, "items": {
             "type": "object", "additionalProperties": False, "required": ["text", "lines"], "properties": {

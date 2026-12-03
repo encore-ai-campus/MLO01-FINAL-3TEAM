@@ -7,6 +7,8 @@ from lxml import etree
 
 MAX_FILE = 8 * 1024 * 1024
 MAX_EXPANDED = 32 * 1024 * 1024
+COLUMN_REVIEW = " (OCR · 단 경계 불명확 · 원문 확인)"
+COLUMN_REVIEW_MESSAGE = "스캔에서 좌우 조항의 경계를 확인하기 어렵습니다. 규정 원문을 확인해 주세요."
 ARTICLE = re.compile(r"^제\s*\d+\s*([편장절조])(?:의\s*\d+)?(?=$|[\s(（\[.:：·])")
 HEADER = re.compile(r"(?:구분|유형|분류|구간|종류|항목|내용|대상|조건|사유|여부|기준|방식|기간|기한|금액|수수료|처리|처리 방법|절차|예외|비고)$")
 
