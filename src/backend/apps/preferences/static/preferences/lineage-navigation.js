@@ -4,6 +4,34 @@ function ordinaryClick(event) {
 
 const lineageSteps = [...document.querySelectorAll('[data-lineage-step]')];
 const lineagePanels = [...document.querySelectorAll('[data-lineage-panel]')];
+
+const traceGraph = document.querySelector('[data-trace-graph]');
+if (traceGraph) {
+  const links = [...traceGraph.querySelectorAll('[data-trace-node], [data-trace-edge]')];
+  const details = [...traceGraph.querySelectorAll('[data-trace-detail]')];
+
+  function showTraceDetail(hash, focus = false) {
+    const selected = details.find(panel => '#' + panel.id === hash) ?? details[0];
+    for (const panel of details) panel.hidden = panel !== selected;
+    for (const link of links) {
+      if (link.hash === '#' + selected.id) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    }
+    if (focus) selected.focus();
+  }
+
+  for (const link of links) {
+    link.addEventListener('click', event => {
+      if (!ordinaryClick(event)) return;
+      event.preventDefault();
+      if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+      showTraceDetail(link.hash, true);
+    });
+  }
+  showTraceDetail(location.hash);
+  window.addEventListener('hashchange', () => showTraceDetail(location.hash));
+}
+
 if (lineageSteps.length) {
   function showLineageStep(key) {
     const selected = lineageSteps.find(link => link.dataset.lineageStep === key) ?? lineageSteps[0];

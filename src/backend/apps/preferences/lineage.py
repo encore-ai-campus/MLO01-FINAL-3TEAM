@@ -224,7 +224,7 @@ def event_trace(company, query, page, *, include_titles=True):
                 "reviews": reviews, "deliveries": deliveries, "bronze_json": bronze_json, "silver_json": silver_json}
 
 
-def model_history(company, page):
+def model_history(company, page, *, registered_only=False):
     with read_snapshot() as cursor:
         cursor.execute("SELECT to_regclass('voc.training_run'), to_regclass('voc.model_version')")
         if not all(cursor.fetchone()):
@@ -241,8 +241,9 @@ def model_history(company, page):
             JOIN voc.training_dataset evaluation ON evaluation.dataset_id=r.eval_dataset_id
             LEFT JOIN voc.model_version m ON m.workflow_ref=r.workflow_ref
             WHERE train.company_id=%s AND evaluation.company_id=%s
+              AND (NOT %s OR m.registry_version IS NOT NULL)
             ORDER BY train.created_at DESC, r.workflow_ref DESC LIMIT 26 OFFSET %s
-        """, (company, company, (page - 1) * 25))
+        """, (company, company, registered_only, (page - 1) * 25))
         rows = fetch_rows(cursor)
         return {"runs": rows[:25], "has_next": len(rows) > 25}
 

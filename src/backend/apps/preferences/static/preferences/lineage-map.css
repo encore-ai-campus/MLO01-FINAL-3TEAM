@@ -1,0 +1,171 @@
+.mapping-explorer {
+  --map-accent: #2254d6;
+  --map-border: #dce3ef;
+  min-width: 0;
+  margin-block: 14px 20px;
+  scroll-margin-top: 18px;
+}
+.mapping-toolbar, .mapping-panel-head, .mapping-legend, .mapping-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mapping-toolbar, .mapping-panel-head { justify-content: space-between; }
+.mapping-toolbar { margin-bottom: 12px; }
+.mapping-tabs { gap: 4px; padding: 4px; border-radius: 9px; background: #eaf0f9; }
+.mapping-explorer button { font-family: inherit; cursor: pointer; }
+.mapping-explorer button:focus-visible, .mapping-viewport:focus-visible {
+  outline: 2px solid var(--map-accent);
+  outline-offset: -2px;
+}
+.mapping-tabs button, .mapping-reset {
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #435572;
+  font-size: 13px;
+  font-weight: 650;
+}
+.mapping-tabs [aria-pressed=true], .mapping-reset {
+  border-color: var(--map-border);
+  background: #fff;
+  color: #1847c2;
+}
+.lineage-flow-picker .desk-button[aria-current="page"],
+.mapping-samples .desk-button[aria-current="page"] {
+  border-color: #a6bdff;
+  background: #edf3ff;
+  color: #153db3;
+}
+.mapping-panel {
+  border: 1px solid var(--map-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.mapping-panel-head { padding: 14px 16px; }
+.mapping-panel-head h2 { margin: 0; font-size: 16px; }
+.mapping-legend { color: #52637c; font-size: 12px; }
+.mapping-legend span::before {
+  display: inline-block;
+  width: 18px;
+  margin-inline-end: 5px;
+  border-top: 2px solid #6580aa;
+  vertical-align: middle;
+  content: "";
+}
+.mapping-legend .mapping-reference::before { border-top-style: dashed; }
+.mapping-viewport {
+  overflow: auto;
+  border-block: 1px solid var(--map-border);
+  background: #f8faff radial-gradient(#d5deee 1px, transparent 1px) 0 0 / 16px 16px;
+}
+.mapping-graph { position: relative; width: 1194px; height: 476px; margin-inline: auto; }
+.mapping-graph canvas { position: absolute; inset: 0; pointer-events: none; }
+.mapping-graph.mapping-model-summary { margin-inline-start: 0; }
+.mapping-card {
+  position: absolute;
+  width: 181px;
+  overflow: hidden;
+  border: 1px solid #cbd6e9;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 4px 12px #1934590d;
+}
+.mapping-card.is-active { border-color: #416be0; box-shadow: 0 0 0 2px #b9cafe; }
+.mapping-card.is-dim, .mapping-edge.is-dim { opacity: .46; }
+.mapping-card.mapping-model-root { z-index: 1; width: 208px; transform-origin: top left; }
+.mapping-model-root .mapping-card-top { padding: 12px; }
+.mapping-model-root .mapping-card-top strong { font-size: 14px; }
+.mapping-model-root .mapping-card-top small { color: var(--map-accent); font-weight: 700; }
+.mapping-card-top, .mapping-column {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.mapping-card-top { padding: 9px; border-bottom: 1px solid #e6edf7; color: #172238; }
+.mapping-card-top span, .mapping-card-top small { display: block; color: #536584; font-size: 11px; }
+.mapping-card-top strong { display: block; margin-top: 3px; font-size: 12px; }
+.mapping-card-top small { margin-top: 3px; }
+.mapping-columns { padding: 5px; }
+.mapping-column { padding: 4px; border-radius: 4px; color: #374761; font-size: 11px; }
+.mapping-column:hover, .mapping-column.is-active { background: #e4edff; color: #153db3; }
+.mapping-edge {
+  position: absolute;
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  border: 1px solid #aebfdc;
+  border-radius: 50%;
+  background: #fff;
+  color: #41618f;
+  font-size: 16px;
+}
+.mapping-edge.is-active { border-color: var(--map-accent); background: #edf3ff; color: var(--map-accent); }
+.mapping-details { min-height: 96px; padding: 14px 16px; overflow-wrap: anywhere; font-size: 13px; }
+.mapping-details h3 { margin: 0 0 6px; font-size: 15px; }
+.mapping-details p { margin: 0; color: #52637a; }
+.mapping-details ul { margin: 6px 0 0; padding-left: 18px; }
+.mapping-values { display: grid; gap: 4px 12px; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); }
+.mapping-values dd { margin: 0; }
+.mapping-details > a { display: inline-block; margin-top: 8px; }
+.mapping-model-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.mapping-samples.settings-link-group {
+  position: absolute;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #aebfdc;
+  border-radius: 9px;
+  background: #fff;
+}
+.mapping-samples h2 { margin: 0; font-size: 15px; }
+.mapping-samples .settings-toolbar { gap: 4px; margin: 7px 0; }
+.mapping-samples .desk-button { min-height: auto; padding: 4px 6px; font-size: 11px; white-space: normal; }
+.mapping-samples .desk-sub { font-size: 11px; }
+.mapping-dataset-metadata {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 8px 0;
+  font-size: 11px;
+}
+.mapping-dataset-metadata dt { color: #536584; }
+.mapping-dataset-metadata dd {
+  margin: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.mapping-dataset-metadata dd[aria-current="true"] {
+  background: #e4edff;
+  color: #153db3;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px #9cb5ff;
+}
+.mapping-sample-list { display: grid; gap: 8px; margin-top: 8px; }
+.mapping-sample { padding: 8px; border: 1px solid #e1e8f2; border-radius: 6px; background: #fafbfd; }
+.mapping-sample header { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
+.mapping-sample h3 { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.mapping-sample a { flex: none; font-size: 11px; }
+.mapping-sample-body { margin: 6px 0; color: #263c59; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mapping-sample small { color: #536584; font-size: 10px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mapping-reveal canvas { animation: mapping-draw 650ms 140ms ease-out both; }
+  .mapping-reveal .mapping-card:not(.mapping-model-root), .mapping-reveal .mapping-edge, .mapping-reveal .mapping-samples {
+    animation: mapping-appear 280ms var(--map-delay, 0ms) ease-out backwards;
+  }
+  @keyframes mapping-draw {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
+  }
+  @keyframes mapping-appear {
+    from { opacity: 0; transform: translateX(10px); }
+  }
+}

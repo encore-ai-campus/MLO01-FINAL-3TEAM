@@ -1,0 +1,106 @@
+"""Provide only scoped, display-safe records to the column mapping explorer."""
+
+
+def map_data(context):
+    event = context.get("event")
+    model = context.get("model")
+    member = context.get("member")
+    result = context.get("result")
+    source = context.get("source")
+    records = {}
+    if event:
+        event_id = event["event_id"]
+        records["bronze"] = {
+            "event_id": event_id, "source_message_id": event["source_message_id"],
+            "수집 경로": event["origin"], "received_at": event["received_at"],
+            "원문 미리보기 · 마스킹": event["raw_content_masked"],
+        }
+        if event["queued_at"] or event["requested_body_version"] is not None:
+            records["outbox"] = {
+                "event_id": event_id, "body_version": event["requested_body_version"],
+                "queued_at": event["queued_at"], "published_at": event["published_at"],
+            }
+        if event["schema_version"] and not source:
+            records["silver"] = {
+                "event_id": event_id, "schema_version": event["schema_version"],
+                "body_version": event["body_version"], "body_text": event["silver_content_masked"],
+                "received_at": event["silver_received_at"],
+            }
+        if event["ticket_id"]:
+            records["ticket"] = {
+                "ticket_id": event["ticket_id"], "source_event_id": event_id, "ticket_number": event["ticket_number"],
+            }
+        if event["ticket_body_version"] is not None:
+            records["message"] = {
+                "ticket_id": event["ticket_id"], "source_event_id": event_id,
+                "body_version": event["ticket_body_version"], "본문 길이": event["ticket_body_length"],
+            }
+
+    if source:
+        records["input"] = {
+            "event_id": source["event_id"], "silver_schema_version": source["silver_schema_version"],
+            "body_version": source["body_version"], "preprocess_version": source["preprocess_version"],
+            "model_text": source["masked_input"],
+        }
+        if source["bronze_id"]:
+            records["bronze"] = {
+                "event_id": source["bronze_id"], "source_message_id": source["source_message_id"],
+                "수집 경로": source["origin"], "received_at": source["received_at"],
+                "최초 수집 미리보기 · 마스킹": source["masked_original"],
+            }
+        if source["masked_silver"] is not None:
+            records["silver"] = {
+                "event_id": source["event_id"], "schema_version": source["silver_schema_version"],
+                "body_version": source["body_version"], "body_text": source["masked_silver"],
+            }
+
+    snapshot = member or context.get("inference_feature") or context.get("ticket_snapshot")
+    if snapshot:
+        records["feature"] = {
+            key: snapshot[key] for key in (
+                "feature_snapshot_id", "ticket_id", "silver_event_id", "body_version",
+                "preprocess_version", "calculation_version", "unresolved_count",
+            ) if key in snapshot
+        }
+        if "masked_body" in snapshot:
+            records["feature"]["body"] = snapshot["masked_body"]
+        if snapshot.get("seed_ref"):
+            records["feature"]["seed_ref"] = snapshot["seed_ref"]
+
+    if model:
+        purpose = context["purpose"]
+        records["model"] = {key: model[key] for key in ("model_name", "registry_version", "workflow_ref", "artifact_ref")}
+        records["run"] = {
+            "workflow_ref": model["workflow_ref"], "mlflow_run_id": model["mlflow_run_id"],
+            "train_dataset_id": model["train_id"], "eval_dataset_id": model["eval_id"],
+        }
+        for key, title in (("train", "학습"), ("eval", "평가")):
+            records[key] = {
+                "dataset_id": model[f"{key}_id"], "dataset_version": model[f"{key}_version"],
+                "용도": title, "sha256": model[f"{key}_sha"], "row_count": model[f"{key}_count"],
+            }
+        records["dataset"] = records[purpose]
+        if member:
+            records["item"] = {
+                "dataset_id": model[f"{purpose}_id"], "feature_snapshot_id": member["feature_snapshot_id"],
+                "sentiment_label_id": member["sentiment_label_id"], "category_label_id": member["category_label_id"],
+                "as_of_at": member["as_of_at"],
+            }
+    if result:
+        records["job"] = {
+            "request_id": result["request_id"], "body_version": result["body_version"],
+            "preprocess_version": result["preprocess_version"], "label": result["label"],
+            "finished_at": result["finished_at"], "feature_snapshot_id": result["feature_snapshot_id"],
+            "응답 모델 버전": result["served_version"],
+        }
+        if result["attempt_no"] is not None:
+            records["attempt"] = {
+                "request_id": result["request_id"], "served_version": result["served_version"],
+                "attempt_no": result["attempt_no"], "served_route": result["served_route"],
+            }
+
+    return {
+        "records": records, "initial": "classification" if result else "model" if context.get("target") == "model" else "ingest",
+        "selected": bool(event or model), "historicalSilverMissing": bool(source and source["masked_silver"] is None),
+        "purpose": context["purpose"],
+    }

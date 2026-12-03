@@ -1,0 +1,31 @@
+<section class="mapping-explorer" id="lineage-map" aria-labelledby="mapping-heading">
+  <div class="mapping-toolbar">
+    <div class="mapping-tabs" role="group" aria-label="컬럼 매핑 범위">
+      <button type="button" data-map-view="ingest">수집 · 티켓 적재</button>
+      <button type="button" data-map-view="model">피처 · 모델 버전</button>
+      {% if result %}<button type="button" data-map-view="classification">티켓 분류 결과</button>{% endif %}
+    </div>
+    <button type="button" class="mapping-reset" data-map-reset>선택 해제</button>
+  </div>
+  <div class="mapping-panel">
+    <header class="mapping-panel-head">
+      <h2 id="mapping-heading" data-map-heading>데이터 흐름</h2>
+      <div class="mapping-legend">
+        <span>데이터 흐름</span><span class="mapping-reference">참조 관계</span>
+      </div>
+    </header>
+    <div class="mapping-viewport" data-map-viewport tabindex="0" role="region" aria-label="컬럼 매핑 그래프">
+      <div class="mapping-graph" data-map-graph></div>
+    </div>
+    <div class="mapping-details" data-map-details aria-live="polite">
+      <h3>연결 상세</h3>
+      <p>테이블, 컬럼 또는 화살표를 선택하세요.</p>
+    </div>
+  </div>
+  {% if model %}
+  <template data-map-samples>
+    {% include "preferences/lineage_dataset_rows.html" %}
+  </template>
+  {% endif %}
+  {{ mapping|json_script:"lineage-map-data" }}
+</section>
