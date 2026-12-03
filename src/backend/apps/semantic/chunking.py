@@ -44,7 +44,7 @@ def fitting_length(tokenizer, prefix, text, budget):
     return low
 
 
-def chunks(title, body):
+def chunks(title, body, *, policy=False):
     tokenizer = load_tokenizer(settings.EMBEDDING_TOKENIZER_FILE)
     title = title.strip()
     if not body.strip():
@@ -54,7 +54,24 @@ def chunks(title, body):
         return
     heading = title[:fitting_length(tokenizer, "", title, HEADING_TOKENS)]
     prefix = heading + "\n" if heading else ""
-    yield from split_body(tokenizer, prefix, body)
+    for bounds, text in split_body(tokenizer, prefix, body):
+        yield bounds, text
+        if not policy or bounds[0] == bounds[1]:
+            continue
+        # Grouped cosine search takes the best vector per section. Keep its context
+        # window, and let a distinct table row match without averaging unrelated rules.
+        line, _, start, end = bounds
+        for row in body[start:end].splitlines(keepends=True):
+            stop = start + len(row)
+            value = row.rstrip("\r\n")
+            complete = (start == 0 or body[start - 1] == "\n") and (stop == len(body) or row.endswith("\n"))
+            first_cell = value.partition(" | ")[0]
+            is_header = body.startswith(first_cell + " · ", stop) and " · " not in value
+            if (complete and " | " in value and not is_header
+                    and fitting_length(tokenizer, prefix, value, DOCUMENT_TOKENS) == len(value)):
+                yield (line, line, start, start + len(value)), prefix + value
+            start = stop
+            line += row.count("\n")
 
 
 def split_body(tokenizer, prefix, body):
