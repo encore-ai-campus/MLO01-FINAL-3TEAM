@@ -16,7 +16,7 @@
   const assets = {
     bronze: ['voc.bronze_message', 'Bronze · 수집 원본', ['event_id', 'source_message_id', 'raw_payload_json']],
     outbox: ['voc.standardize_outbox', 'Flink · 정제 요청', ['event_id', 'body_version', 'published_at']],
-    silver: ['voc.silver_message', 'Silver · 표준화', ['event_id', 'body_text', 'title', 'body_version']],
+    silver: ['voc.silver_message', 'Silver · 표준화', ['event_id', 'body_text', 'title', 'body_version', 'standardized_at']],
     ticket: ['public.ticket', '업무 데이터 · 티켓', ['ticket_id', 'source_event_id', 'title']],
     message: ['public.ticket_message', '업무 데이터 · 본문', ['ticket_id', 'source_event_id', 'body', 'body_version']],
     input: ['voc.model_text_history', '전처리 · 모델 입력', ['event_id', 'model_text', 'body_version', 'preprocess_version']],
@@ -127,10 +127,11 @@
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
       const [assetName, assetKind] = assets[value.id] ?? [];
-      if (value.id && !value.column && (
+      if (value.id && (
         currentView === 'ingest' || (currentView === 'assets' && !assetMap.downstream && assetKind === 'PostgreSQL 테이블')
       )) {
         const query = new URLSearchParams({ view: 'flow', target: 'assets', source: assetName });
+        if (value.column) query.set('column', value.column);
         location.assign('?' + query + '#lineage-map');
         return;
       }
@@ -204,7 +205,9 @@
       if (currentView === 'assets') {
         details.replaceChildren(element('h3', '연결 상세'),
           element('p', assetMap.downstream
-            ? '오른쪽에 선택한 테이블을 사용하는 뷰와 Grafana 패널을 표시합니다. 연결선을 누르면 SQL을 확인할 수 있습니다.'
+            ? (assetMap.links.length
+              ? '오른쪽에 선택한 자산과 연결된 뷰와 Grafana 패널을 표시합니다. 연결선을 누르면 SQL을 볼 수 있습니다.'
+              : '현재 DB와 Grafana 패널 설정에서 확인된 하류 연결이 없습니다.')
             : '노드나 연결선을 누르면 현재 DB의 뷰 정의와 Grafana 패널 설정에 기록된 쿼리를 볼 수 있습니다.'));
         return;
       }

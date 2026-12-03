@@ -152,6 +152,9 @@ class LineageDatabaseTests(TestCase):
                 CREATE SCHEMA voc_monitor;
                 CREATE VIEW voc_monitor.data_quality AS SELECT event_id FROM voc.silver_message;
                 CREATE VIEW voc_monitor.quality_rollup AS SELECT event_id FROM voc_monitor.data_quality;
+                CREATE VIEW voc_monitor.standardization AS
+                    SELECT standardized_at,received_at AS published_at,received_at AS queued_at FROM voc.silver_message;
+                CREATE VIEW voc_monitor.body_check AS SELECT event_id FROM voc.silver_message WHERE body_text <> '';
                 CREATE TABLE voc.standardize_outbox(event_id uuid, target_schema_version integer, body_version integer,
                     queued_at timestamptz, published_at timestamptz);
                 CREATE TABLE voc.review_event(event_id text, schema_version integer, topic text, reason text,
@@ -471,6 +474,24 @@ class LineageDatabaseTests(TestCase):
         queries = edges[("voc_monitor.data_quality", "수신 이벤트의 현재 처리 상태")]
         self.assertIn("FROM voc_monitor.data_quality", queries[0][1])
         self.assertNotIn("voc_model_ready", names.values())
+
+    def test_column_downstream_filters_views_and_panel_sql_by_column(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        graphs = []
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            for column in ("body_text", "standardized_at"):
+                response = Client().get("/lineage/", {"view": "flow", "target": "assets",
+                                                      "source": "voc.silver_message", "column": column})
+                self.assertEqual(response.status_code, 200)
+                graphs.append(json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>',
+                                                  response.text)[1])["assetMap"])
+        body_nodes = [node[0] for node in graphs[0]["nodes"].values()]
+        self.assertIn("voc_monitor.body_check", body_nodes)
+        self.assertNotIn("voc_monitor.data_quality", body_nodes)
+        self.assertNotIn("수신 이벤트의 현재 처리 상태", body_nodes)
+        timings = [node[0] for node in graphs[1]["nodes"].values()]
+        self.assertIn("단계별 처리 시간", timings)
+        self.assertNotIn("voc_monitor.body_check", timings)
 
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}

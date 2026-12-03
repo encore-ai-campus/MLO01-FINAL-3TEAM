@@ -29,6 +29,7 @@ class LineageSearchForm(forms.Form):
     classification = forms.UUIDField(required=False)
     target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류"), ("assets", "뷰 · Grafana")), required=False)
     asset_source = forms.RegexField(lineage_assets.PROJECT_RELATION, max_length=128, required=False)
+    asset_column = forms.RegexField(r"[a-z_][a-z_0-9]*\Z", max_length=63, required=False)
 
     def clean_q(self):
         query = self.cleaned_data["q"]
@@ -63,7 +64,8 @@ def page(request):
                               "feature": request.GET.get("feature", ""),
                               "classification": request.GET.get("classification", ""),
                               "target": request.GET.get("target", ""),
-                              "asset_source": request.GET.get("source", "")})
+                              "asset_source": request.GET.get("source", ""),
+                              "asset_column": request.GET.get("column", "") if request.GET.get("source") else ""})
     context["form"] = form
     status = 200
     if form.is_valid():
@@ -102,7 +104,7 @@ def page(request):
                 context.update(lineage.quality_report(company, int(context["days"])))
             elif view == "flow" and target == "assets":
                 if selection["asset_source"]:
-                    context["asset_map"] = lineage_assets.downstream_trace(selection["asset_source"])
+                    context["asset_map"] = lineage_assets.downstream_trace(selection["asset_source"], selection["asset_column"])
                 else:
                     context.update(lineage_assets.asset_trace(request.GET.get("asset"), request.GET.get("panel")))
         except DatabaseError:

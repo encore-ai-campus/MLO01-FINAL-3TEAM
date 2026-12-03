@@ -8,6 +8,8 @@ from django.conf import settings
 
 from config.database import fetch_rows, read_snapshot
 
+from .lineage_columns import projected_columns, used_columns
+
 
 TICKET_VIEW = "public.visible_ticket"
 PROJECT_RELATION = re.compile(r"(?:public|voc|voc_monitor)\.[a-z_][a-z_0-9]*\Z")
@@ -99,14 +101,23 @@ class AssetGraph:
                 "positions": self.positions, "title": self.title, "downstream": self.downstream}
 
 
-def downstream_trace(source):
-    graph = AssetGraph(f"{source}의 하류", downstream=True)
-    if not PROJECT_RELATION.fullmatch(source):
-        raise ValueError("Invalid project relation")
+def downstream_entries(source, column):
     with read_snapshot() as cursor:
+        schema = {}
+        if column:
+            cursor.execute("SET LOCAL search_path = pg_catalog")
+            cursor.execute("""
+                SELECT n.nspname,c.relname,a.attname
+                FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+                JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname IN ('public','voc','voc_monitor')
+                  AND c.relkind IN ('r','p','v','m','f') AND a.attnum>0 AND NOT a.attisdropped
+            """)
+            for namespace, relation, field in cursor.fetchall():
+                schema.setdefault(namespace, {}).setdefault(relation, {})[field] = "UNKNOWN"
         cursor.execute("""
             WITH RECURSIVE view_links AS MATERIALIZED (
-                SELECT DISTINCT s.oid AS source_id,v.oid AS view_id
+                SELECT DISTINCT s.oid AS source_id,v.oid AS view_id,d.refobjsubid AS source_column
                 FROM pg_rewrite r
                 JOIN pg_class v ON v.oid=r.ev_class JOIN pg_namespace vn ON vn.oid=v.relnamespace
                 JOIN pg_depend d ON d.classid='pg_rewrite'::regclass AND d.objid=r.oid
@@ -126,20 +137,50 @@ def downstream_trace(source):
             )
             SELECT n.nspname||'.'||c.relname AS name,c.relkind AS kind,a.depth,
                    CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid,true) END AS definition,
-                   ARRAY(SELECT sn.nspname||'.'||s.relname FROM view_links l
+                   ARRAY(SELECT DISTINCT sn.nspname||'.'||s.relname FROM view_links l
                          JOIN assets parent ON parent.oid=l.source_id
                          JOIN pg_class s ON s.oid=parent.oid JOIN pg_namespace sn ON sn.oid=s.relnamespace
-                         WHERE l.view_id=a.oid ORDER BY 1) AS parents
+                         WHERE l.view_id=a.oid ORDER BY 1) AS parents,
+                   ARRAY(SELECT ARRAY[sn.nspname||'.'||s.relname,att.attname::text] FROM view_links l
+                         JOIN assets parent ON parent.oid=l.source_id
+                         JOIN pg_class s ON s.oid=parent.oid JOIN pg_namespace sn ON sn.oid=s.relnamespace
+                         JOIN pg_attribute att ON att.attrelid=s.oid AND att.attnum=l.source_column
+                         WHERE l.view_id=a.oid) AS referenced_columns
             FROM assets a JOIN pg_class c USING(oid) JOIN pg_namespace n ON n.oid=c.relnamespace
             ORDER BY a.depth,name
         """, (source,))
-        entries = fetch_rows(cursor)
+        return fetch_rows(cursor), schema
+
+
+def downstream_trace(source, column=""):
+    title = f"{source}.{column}" if column else source
+    graph = AssetGraph(f"{title}의 하류", downstream=True)
+    entries, schema = downstream_entries(source, column)
+    tracked = {source: {column}}
+    if column:
+        namespace, relation = source.split(".")
+        if column not in schema.get(namespace, {}).get(relation, {}):
+            entries = []
+        for entry in entries:
+            if entry["name"] == source:
+                continue
+            inputs = {(parent, field) for parent, field in entry["referenced_columns"]
+                      if field in tracked.get(parent, ())}
+            entry["parents"] = sorted({parent for parent, _ in inputs})
+            if inputs:
+                tracked[entry["name"]] = projected_columns(entry["definition"], schema, inputs)
+        entries = [entry for entry in entries if entry["name"] in tracked]
 
     for entry in entries:
         fields = {"확인 근거": "PostgreSQL 카탈로그"}
+        if column:
+            fields["선택한 컬럼" if entry["name"] == source else "연결된 출력 컬럼"] = (
+                ", ".join(sorted(tracked[entry["name"]])) or None
+            )
         if entry["definition"]:
             fields["뷰 SQL"] = entry["definition"]
-        graph.add(entry["name"], REL_TYPES[entry["kind"]], 18 + entry["depth"] * 260, fields)
+        name = title if entry["name"] == source else entry["name"]
+        graph.add(name, REL_TYPES[entry["kind"]], 18 + entry["depth"] * 260, fields, key=entry["name"])
     for entry in entries:
         for parent in entry["parents"]:
             graph.edge(parent, entry["name"], f'{entry["name"]} 뷰 참조', "PostgreSQL 카탈로그",
@@ -149,17 +190,21 @@ def downstream_trace(source):
     for uid, board in dashboards().items():
         for panel in board.get("panels", ()):
             for language, query, inputs in panel_queries(panel):
-                sources = [name for name in inputs if name in graph.ids]
+                sources = {name for name in inputs if name in graph.ids}
                 if language != "SQL" or not sources:
                     continue
+                if column:
+                    sources &= {name for name, field in used_columns(query, schema) if field in tracked.get(name, ())}
+                    if not sources:
+                        continue
                 key = f'{uid}:{panel["id"]}'
                 graph.add(panel["title"], f'Grafana · {board["title"]}', panel_column,
                           {"대시보드": board["title"], "대시보드 UID": uid, "패널 ID": panel["id"]}, key=key)
-                for name in sources:
+                for name in sorted(sources):
                     graph.edge(name, key, f'패널 조회 · {panel["title"]}', "Grafana 패널 정의", [("SQL", query)])
 
     if not entries:
-        graph.add(source, "DB 자산", 18, {"확인 근거": "현재 연결 DB에서 자산을 찾을 수 없습니다."})
+        graph.add(title, "DB 자산", 18, {"확인 근거": "현재 연결 DB에서 자산을 찾을 수 없습니다."})
     return graph.data()
 
 
