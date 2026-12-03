@@ -14,6 +14,7 @@ PERMISSION_GROUPS = (
         ("grafana", "Grafana 조회", "TiCats에서 제공하는 Grafana 링크"),
         ("lineage", "데이터 리니지 조회", "자사 데이터 흐름"),
         ("training", "모델 학습", "자사 모델 학습"),
+        ("canary", "Canary 배포 설정", "자사 Canary 배포 상태 조회, 승격 조건 및 모델 변경"),
     )),
     ("개인 설정", (
         ("profile", "마이페이지", "화면 접근"),
@@ -21,6 +22,22 @@ PERMISSION_GROUPS = (
     )),
 )
 CODES = frozenset(key for _, permissions in PERMISSION_GROUPS for key, _, _ in permissions)
+CANARY_ALLOWED = "canary_allowed"
+
+
+def effective_restrictions(stored_codes):
+    restricted = set(stored_codes)
+    # Preserve legacy training restrictions unless Canary was explicitly kept enabled.
+    if "training" in restricted and CANARY_ALLOWED not in restricted:
+        restricted.add("canary")
+    return sorted(restricted - {CANARY_ALLOWED})
+
+
+def stored_restrictions(restricted):
+    codes = set(restricted)
+    if "training" in codes and "canary" not in codes:
+        codes.add(CANARY_ALLOWED)
+    return sorted(codes)
 
 ROUTE_RULES = {
     "accounts": {"account": "profile"},
@@ -31,8 +48,8 @@ ROUTE_RULES = {
         "model-training": "training", "legacy-model-training": "training",
         "retraining-schedule": "training", "model-review": "training", "training-recent": "training",
         "training-detail": "training", "training-status": "training", "training-stop": "training",
-        "canary-deployment": "training", "canary-status": "training",
-        "canary-model": "training", "canary-policy": "training",
+        "canary-deployment": "canary", "canary-status": "canary",
+        "canary-model": "canary", "canary-policy": "canary",
     },
     "workspace": {
         "analytics": "dashboard", "inbox": "inbox", "request": "inbox",

@@ -256,9 +256,9 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertContains(response, "승격 조건")
         self.assertContains(response, "Canary 배포 상태")
 
-    def test_department_training_restriction_also_blocks_canary_actions(self):
+    def test_department_canary_restriction_blocks_canary_actions(self):
         self.client.cookies["voc_desk_session"] = "session"
-        actor = self.actor | {"restricted_menu_codes": ["training"]}
+        actor = self.actor | {"restricted_menu_codes": ["canary"]}
         with patch("apps.accounts.services.current_actor", return_value=actor):
             self.assertEqual(self.client.get("/canary-deployment/").status_code, 403)
             for response in (self.client.get(STATUS), self.client.post(MODEL), self.client.post(POLICY)):

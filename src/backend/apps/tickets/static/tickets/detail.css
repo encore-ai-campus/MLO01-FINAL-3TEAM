@@ -202,6 +202,15 @@
   margin-top: 12px;
 }
 .detail-side-content .detail-collaboration > button { justify-self: stretch; }
+.detail-side-content .detail-collaboration > .detail-close-ticket {
+  grid-area: 2 / 2;
+  background: #17613a;
+  border-color: #17613a;
+  color: #fff;
+  cursor: default;
+  opacity: 1;
+}
+
 
 .detail-collaboration dialog {
   width: min(480px, calc(100% - 32px));

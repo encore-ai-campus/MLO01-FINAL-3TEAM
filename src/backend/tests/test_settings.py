@@ -279,6 +279,33 @@ class SettingsTests(TestCase):
         self.assertEqual(owner.post(f"{listing}{empty_team}/delete/").status_code, 302)
         self.assertNotContains(owner.get(staff_path), str(empty_team))
 
+    @override_settings(CANARY_KUBE_API_URL="")
+    @patch("apps.preferences.canary.registry_versions", return_value=[])
+    def test_canary_department_permission_is_independent_of_training(self, registry):
+        owner = self.session(self.make_staff("Owner", "inside.test", self.company, self.team, "super_admin"))
+        engineer = self.session(self.make_staff("Engineer", "inside.test", self.company, self.team, "engineer"))
+        permissions = reverse("accounts:department-permissions", args=[self.team])
+        canary_path = reverse("preferences:canary-deployment")
+        self.cursor.execute("UPDATE team SET restricted_menu_codes='[\"training\"]'::jsonb WHERE team_id=%s", (self.team,))
+        detail = owner.get(permissions)
+        groups = dict(detail.context["permission_groups"])
+        data_permissions = {code: enabled for code, _, _, enabled in groups["데이터 및 모델"]}
+        self.assertEqual((data_permissions["training"], data_permissions["canary"]), (False, False))
+        self.assertContains(detail, "Canary 배포 설정")
+        self.assertEqual(engineer.get(canary_path).status_code, 403)
+        for restricted in ({"training"}, {"canary"}):
+            allowed = [code for group in groups.values() for code, _, _, _ in group if code not in restricted]
+            self.assertEqual(owner.post(permissions, {"department_permissions": "1", "allow": allowed}).status_code, 302)
+            saved = owner.get(permissions).context["permission_groups"]
+            self.assertEqual({code for _, group in saved for code, _, _, enabled in group if not enabled}, restricted)
+            self.assertEqual(engineer.get(canary_path).status_code, 403 if "canary" in restricted else 200)
+            sidebar = engineer.get("/settings/account/")
+            self.assertEqual(f'href="{canary_path}"' in sidebar.text, "canary" not in restricted)
+            self.assertEqual('href="/model-training/"' in sidebar.text, "training" not in restricted)
+            if "training" in restricted:
+                self.assertEqual(engineer.get("/model-training/").status_code, 403)
+                self.assertEqual(self.session(self.agent).get(canary_path).status_code, 403)
+
     def test_change_password_checks_current_password_and_retires_other_sessions(self):
         old_password = "OldPass123!"
         new_password = "NewPass123!"
