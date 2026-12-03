@@ -10,7 +10,8 @@ from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
-from .. import lineage
+from .. import lineage, result_lineage
+from .result_lineage import classification_graph, model_graph
 from .queue_monitoring import monitoring_context
 
 
@@ -21,6 +22,10 @@ class LineageSearchForm(forms.Form):
     q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False,
                         widget=forms.TextInput(attrs={"placeholder": "예: #00000042"}))
     page = forms.IntegerField(min_value=1, max_value=100000, initial=1)
+    run = forms.CharField(max_length=250, required=False)
+    purpose = forms.ChoiceField(choices=(("train", "학습"), ("eval", "평가")))
+    feature = forms.UUIDField(required=False)
+    classification = forms.UUIDField(required=False)
 
     def clean_q(self):
         query = self.cleaned_data["q"]
@@ -50,7 +55,10 @@ def page(request):
         return render(request, "preferences/lineage.html", context)
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
-                              "mode": request.GET.get("mode", "source")})
+                              "mode": request.GET.get("mode", "source"),
+                              "run": request.GET.get("run", ""), "purpose": request.GET.get("purpose", "train"),
+                              "feature": request.GET.get("feature", ""),
+                              "classification": request.GET.get("classification", "")})
     context["form"] = form
     status = 200
     if form.is_valid():
@@ -62,8 +70,18 @@ def page(request):
         try:
             if selection["view"] in {"event", "replay"}:
                 context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
+                event = context.get("event")
+                if selection["view"] == "event" and event and event["ticket_id"]:
+                    trace = result_lineage.classification_trace(company, event, selection["classification"])
+                    context.update(trace, **classification_graph(trace, event["ticket_number"]))
             elif selection["view"] == "model":
-                context.update(lineage.model_history(company, selection["page"]))
+                if selection["run"]:
+                    trace = result_lineage.model_trace(
+                        company, selection["run"], selection["purpose"], selection["feature"], selection["page"],
+                    )
+                    context.update(trace, **model_graph(trace, selection["purpose"]))
+                else:
+                    context.update(lineage.model_history(company, selection["page"]))
             elif selection["view"] == "quality":
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
                 context.update(lineage.quality_report(company, int(context["days"])))

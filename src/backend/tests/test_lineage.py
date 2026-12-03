@@ -208,6 +208,41 @@ class LineageDatabaseTests(TestCase):
                     (%s,'voc.standardize.request.v4',2,false,now()), (%s,'voc.standardize.request.v4',2,false,now()),
                     (%s,'voc.standardized.v4',2,false,now())
             """, (cls.event, cls.event, cls.event, cls.event, cls.event))
+            cls.classification = str(uuid4())
+            c.execute("""
+                ALTER TABLE voc.model_version ADD COLUMN artifact_ref text;
+                ALTER TABLE voc.training_dataset_item ADD COLUMN as_of_at timestamptz,
+                    ADD COLUMN sentiment_label_id uuid, ADD COLUMN category_label_id uuid;
+                ALTER TABLE voc.feature_snapshot ADD COLUMN bronze_event_id uuid, ADD COLUMN silver_schema_version integer,
+                    ADD COLUMN seed_ref text, ADD COLUMN title text, ADD COLUMN body text,
+                    ADD COLUMN unresolved_count bigint, ADD COLUMN avg_first_reply_7d_ms double precision,
+                    ADD COLUMN calculation_version text, ADD COLUMN ticket_id uuid;
+                CREATE TABLE voc.model_text_history(company_id uuid, event_id uuid, preprocess_version integer,
+                    body_version integer, silver_schema_version integer, model_text text);
+                CREATE TABLE voc.classification_job(request_id uuid, company_id uuid, event_id uuid, analysis_kind text,
+                    body_version integer, preprocess_version integer, model_version text, label text, route text,
+                    state text, applied boolean, finished_at timestamptz, feature_snapshot_id uuid);
+                CREATE TABLE voc.classification_attempt(request_id uuid, attempt_no integer, outcome text,
+                    served_version text, served_route text);
+                UPDATE voc.feature_snapshot f SET bronze_event_id=f.silver_event_id, silver_schema_version=4,
+                    body='historic masked input', calculation_version='customer-history-v1', ticket_id=t.ticket_id
+                FROM public.ticket t WHERE t.company_id=f.company_id AND t.source_event_id=f.silver_event_id;
+                UPDATE voc.bronze_message SET raw_payload_json='{"snippet":"original private snippet"}'
+                WHERE event_id=%s;
+                INSERT INTO voc.model_text_history VALUES
+                    (%s,%s,1,1,4,'historic masked input'), (%s,%s,1,2,4,'secret current payload');
+                INSERT INTO voc.classification_job VALUES
+                    (%s,%s,%s,'category',1,1,'assigned-v2','delivery','stable','succeeded',true,now(),NULL);
+                INSERT INTO voc.classification_attempt VALUES (%s,1,'succeeded','served-v3','stable');
+                INSERT INTO voc.training_dataset(dataset_id,company_id,dataset_version,purpose)
+                    VALUES (gen_random_uuid(),%s,'evaluation-v2','eval');
+                UPDATE voc.training_run SET eval_dataset_id=(
+                    SELECT dataset_id FROM voc.training_dataset WHERE dataset_version='evaluation-v2'
+                ) WHERE workflow_ref='내 회사';
+            """, (cls.event, cls.company, cls.event, cls.company, cls.event,
+                  cls.classification, cls.company, cls.event, cls.classification, cls.company))
+            c.execute("SELECT feature_snapshot_id, company_id FROM voc.feature_snapshot")
+            cls.features = {str(company): str(feature) for feature, company in c.fetchall()}
             conn.commit()
 
     @classmethod
@@ -219,6 +254,39 @@ class LineageDatabaseTests(TestCase):
 
     def setUp(self):
         self.enterContext(use_database(self.dsn))
+
+    def test_model_trace_limits_source_to_the_selected_dataset_member(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/", {"view": "model", "run": "내 회사", "purpose": "train",
+                                                  "feature": self.features[self.company]})
+            foreign = Client().get("/lineage/", {"view": "model", "run": "내 회사", "purpose": "train",
+                                                 "feature": self.features[self.foreign]})
+            wrong_dataset = Client().get("/lineage/", {"view": "model", "run": "내 회사", "purpose": "eval",
+                                                       "feature": self.features[self.company]})
+        self.assertIn('data-trace-node="model"', response.content.decode())
+        self.assertIn('data-trace-edge="captured-source"', response.content.decode())
+        self.assertIn("customer-history-v1", response.content.decode())
+        self.assertIn(self.event, response.content.decode())
+        self.assertNotIn("historic masked input", response.content.decode())
+        self.assertNotIn('data-trace-node="source"', foreign.content.decode())
+        self.assertIn("evaluation-v2", wrong_dataset.content.decode())
+        self.assertNotIn('data-trace-node="source"', wrong_dataset.content.decode())
+
+    def test_classification_trace_uses_the_applied_attempt_and_its_historic_input(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/", {"view": "event", "q": "12", "classification": self.classification})
+            actor["company_id"] = self.foreign
+            foreign = Client().get("/lineage/", {"view": "event", "q": "12", "classification": self.classification})
+        html = response.content.decode()
+        self.assertIn('data-trace-node="classification"', html)
+        self.assertIn("served-v3", html)
+        self.assertIn("당시 Silver 본문 기록을 조회할 수 없습니다.", html)
+        self.assertIn("•••••••• •••••• •••••", html)
+        self.assertNotIn("secret current payload", html)
+        self.assertNotIn("original private snippet", html)
+        self.assertNotIn("served-v3", foreign.content.decode())
 
     def test_quality_counts_saved_and_unlinked_review_by_company(self):
         result = lineage.quality_report(self.company, 1)

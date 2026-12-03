@@ -48,7 +48,28 @@
 {% if notice %}<p class="desk-sub" role="status">{{ notice }}</p>{% endif %}
 {% if view == "replay" and event %}
   {% include "preferences/lineage_replay.html" %}
+{% elif view == "model" and run and model %}
+  <a class="settings-inline-link" href="?view=model">모델 학습 이력으로</a>
+  {% include "preferences/lineage_result_graph.html" %}
+  {% include "preferences/lineage_dataset_rows.html" %}
 {% elif view == "flow" or event %}
+  {% if view == "event" and event.ticket_id %}
+    {% if classification_results or classification_missing %}
+    <section class="settings-link-group">
+      <h2>티켓 #{{ event.ticket_number }} 분류 적용 이력</h2>
+      {% if classification_missing %}<p role="status">이 티켓에 적용된 분류 결과를 찾을 수 없습니다.</p>{% endif %}
+      <ul class="lineage-result-list">
+        {% for item in classification_results %}
+        <li><a class="desk-button" href="?view=event&amp;q={{ q|urlencode }}&amp;classification={{ item.request_id }}#trace-node-classification"
+              {% if item.request_id|stringformat:"s" == classification|stringformat:"s" %}aria-current="true"{% endif %}>
+          {% if item.analysis_kind == "category" %}카테고리{% else %}감성{% endif %} · {{ item.label|default_if_none:"미분류" }} · {{ item.finished_at|date:"Y/m/d H:i:s" }}
+        </a></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if graph %}{% include "preferences/lineage_result_graph.html" %}{% endif %}
+  {% endif %}
   {% include "preferences/lineage_flow.html" %}
 {% elif view == "event" and not q and not notice or view == "replay" and not q and not notice %}
 <section class="settings-link-group">
@@ -65,6 +86,9 @@
   {% for run in runs %}
   <details class="desk-card">
     <summary>{{ run.workflow_ref }} · {{ run.model_name|default:"모델 미등록" }}{% if run.registry_version %} v{{ run.registry_version }}{% endif %}</summary>
+    {% if run.registry_version %}
+    <p><a class="settings-inline-link" href="?view=model&amp;run={{ run.workflow_ref|urlencode }}">모델 리니지 보기</a></p>
+    {% endif %}
     <div class="settings-table-wrap"><table class="desk-table">
       <caption>학습 데이터와 모델 연결</caption>
       <thead><tr><th scope="col">항목</th><th scope="col">기록</th></tr></thead>
@@ -83,7 +107,7 @@
   {% empty %}<p role="status">등록된 학습 이력이 없습니다.</p>{% endfor %}
 </section>
 {% endif %}
-{% if previous_page or has_next %}
+{% if not run and previous_page or not run and has_next %}
 <nav class="settings-toolbar" aria-label="조회 페이지">
   {% if previous_page %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;page={{ previous_page }}">이전</a>{% endif %}
   {% if has_next %}<a class="desk-button" href="?view={{ view }}&amp;mode={{ mode }}&amp;page={{ next_page }}">다음</a>{% endif %}

@@ -1,0 +1,31 @@
+<section class="settings-link-group" aria-labelledby="trace-rows-heading">
+  <h2 id="trace-rows-heading">{% if purpose == "train" %}학습{% else %}평가{% endif %} 데이터셋 구성 행</h2>
+  <nav class="settings-toolbar" aria-label="데이터셋 선택">
+    <a class="desk-button" href="?view=model&amp;run={{ run|urlencode }}&amp;purpose=train#trace-rows-heading"
+       {% if purpose == "train" %}aria-current="page"{% endif %}>학습 · {{ model.train_version }}</a>
+    <a class="desk-button" href="?view=model&amp;run={{ run|urlencode }}&amp;purpose=eval#trace-rows-heading"
+       {% if purpose == "eval" %}aria-current="page"{% endif %}>평가 · {{ model.eval_version }}</a>
+  </nav>
+  {% if feature and not member %}<p role="status">선택한 행은 이 데이터셋에 포함되어 있지 않습니다.</p>{% endif %}
+  <div class="settings-table-wrap"><table class="desk-table">
+    <thead><tr><th scope="col">피처 스냅샷 ID</th><th scope="col">티켓</th><th scope="col">본문 버전</th><th scope="col">전처리 버전</th><th scope="col">선택 시각</th></tr></thead>
+    <tbody>
+    {% for item in dataset_rows %}
+    <tr>
+      <td><a class="settings-inline-link" href="?view=model&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ page }}&amp;feature={{ item.feature_snapshot_id }}#trace-node-member"
+             {% if item.feature_snapshot_id|stringformat:"s" == feature|stringformat:"s" %}aria-current="true"{% endif %}>{{ item.feature_snapshot_id }}</a></td>
+      <td>{{ item.ticket_number|default:"—" }}</td>
+      <td>{{ item.body_version|default_if_none:"—" }}</td>
+      <td>{{ item.preprocess_version|default_if_none:"—" }}</td>
+      <td>{{ item.as_of_at|date:"Y/m/d H:i:s"|default:"—" }}</td>
+    </tr>
+    {% empty %}<tr><td colspan="5">이 페이지에 구성 행이 없습니다.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  {% if previous_page or dataset_next %}
+  <nav class="settings-toolbar" aria-label="구성 행 조회 페이지">
+    {% if previous_page %}<a class="desk-button" href="?view=model&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ previous_page }}#trace-rows-heading">이전</a>{% endif %}
+    {% if dataset_next %}<a class="desk-button" href="?view=model&amp;run={{ run|urlencode }}&amp;purpose={{ purpose }}&amp;page={{ next_page }}#trace-rows-heading">다음</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
