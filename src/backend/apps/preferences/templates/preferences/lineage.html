@@ -16,8 +16,6 @@
 </header>
 <nav class="settings-toolbar lineage-tabs" aria-label="리니지 조회">
   <a class="desk-button" href="?view=flow"{% if view == "flow" %} aria-current="page"{% endif %}>데이터 흐름</a>
-  <a class="desk-button" href="?view=event{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "event" %} aria-current="page"{% endif %}>이벤트 추적</a>
-  <a class="desk-button" href="?view=replay{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if view == "replay" %} aria-current="page"{% endif %}>재전송 검증</a>
   <a class="desk-button" href="?view=model"{% if view == "model" %} aria-current="page"{% endif %}>모델 학습 이력</a>
   <a class="desk-button" href="?view=quality"{% if view == "quality" %} aria-current="page"{% endif %}>데이터 품질</a>
   <a class="desk-button" href="?view=validation"{% if view == "validation" %} aria-current="page"{% endif %}>검증</a>
@@ -33,13 +31,14 @@
   <a class="desk-button" href="?view=flow"{% if not target %} aria-current="page"{% endif %}>전체 매핑</a>
   <a class="desk-button" href="?view=flow&amp;target=model"{% if target == "model" %} aria-current="page"{% endif %}>모델 버전</a>
   <a class="desk-button" href="?view=flow&amp;target=ticket"{% if target == "ticket" %} aria-current="page"{% endif %}>티켓 분류</a>
+  <a class="desk-button" href="?view=flow&amp;target=assets"{% if target == "assets" %} aria-current="page"{% endif %}>뷰 · Grafana</a>
 </nav>
 {% endif %}
 {% if view == "replay" %}
 <p class="desk-sub">같은 문의가 여러 번 전달됐을 때, 전달 기록과 실제 저장 건수를 비교합니다.</p>
-<nav class="settings-toolbar" aria-label="재전송 유형">
-  <a class="desk-button" href="?view=replay&amp;mode=source{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "source" %} aria-current="page"{% endif %}>원천 이벤트 재전송</a>
-  <a class="desk-button" href="?view=replay&amp;mode=flink{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "flink" %} aria-current="page"{% endif %}>Flink 요청 재전송</a>
+<nav class="settings-toolbar" aria-label="Kafka 전달 유형">
+  <a class="desk-button" href="?view=replay&amp;mode=source{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "source" %} aria-current="page"{% endif %}>원천 이벤트 전달</a>
+  <a class="desk-button" href="?view=replay&amp;mode=flink{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if mode == "flink" %} aria-current="page"{% endif %}>Flink 요청·결과 전달</a>
 </nav>
 {% endif %}
 {% if view == "event" %}
@@ -84,7 +83,7 @@
   {% endif %}
   {% if view == "flow" %}
     {% include "preferences/lineage_map.html" %}
-    <details class="desk-card lineage-stage">
+    <details class="desk-card lineage-stage"{% if event %} data-lineage-records{% endif %}>
       <summary>{% if event %}수집·처리 기록{% else %}적재 단계와 필드 정의{% endif %}</summary>
       {% include "preferences/lineage_flow.html" %}
     </details>
@@ -137,6 +136,28 @@
 </section>
 {% endif %}
 {% if view == "flow" and target and not model and not event %}
+  {% if target == "assets" and asset_source %}
+    <p><a class="settings-inline-link" href="?view=flow">테이블 다시 선택</a></p>
+  {% endif %}
+  {% if target == "assets" and asset_choices %}
+    <nav class="settings-toolbar lineage-flow-picker" aria-label="운영 자산">
+      {% for key, name in asset_choices %}
+      <a class="desk-button" href="?view=flow&amp;target=assets&amp;asset={{ key|urlencode }}"{% if key == asset_selection %} aria-current="page"{% endif %}>{{ name }}</a>
+      {% endfor %}
+    </nav>
+    {% if asset_panels %}
+    <form method="get" class="settings-form lineage-search">
+      <input type="hidden" name="view" value="flow">
+      <input type="hidden" name="target" value="assets">
+      <input type="hidden" name="asset" value="{{ asset_selection }}">
+      <p><label for="lineage-grafana-panel">Grafana 패널</label>
+      <select name="panel" id="lineage-grafana-panel">
+        {% for panel_id, name in asset_panels %}<option value="{{ panel_id }}"{% if asset_panel == panel_id %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select></p>
+      <button class="desk-button" type="submit">패널 연결 보기</button>
+    </form>
+    {% endif %}
+  {% endif %}
   {% include "preferences/lineage_map.html" %}
 {% endif %}
 {% if not run and previous_page or not run and has_next %}

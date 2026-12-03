@@ -9,5 +9,6 @@ RUN apt-get update \
 COPY backend/ .
 COPY operator-console/ /app/operator-console/
 COPY contracts/training-snapshot.json /app/contracts/
+COPY monitoring/grafana/dashboards/ /app/monitoring/grafana/dashboards/
 RUN DJANGO_SECRET_KEY=build-only-collectstatic python manage.py collectstatic --noinput
 CMD ["uvicorn", "config.asgi:application", "--host", "0.0.0.0", "--port", "8000"]

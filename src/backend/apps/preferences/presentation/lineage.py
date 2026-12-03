@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from django import forms
+from django.conf import settings
 from django.db import DatabaseError
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET
@@ -10,7 +11,8 @@ from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from config.http import DeskError
 
-from .. import lineage, result_lineage
+from .. import lineage, lineage_assets, result_lineage
+from ..training import browser_url
 from .lineage_map import map_data
 from .result_lineage import classification_graph, model_graph, trace_url
 from .queue_monitoring import monitoring_context
@@ -27,7 +29,9 @@ class LineageSearchForm(forms.Form):
     purpose = forms.ChoiceField(choices=(("train", "학습"), ("eval", "평가")))
     feature = forms.UUIDField(required=False)
     classification = forms.UUIDField(required=False)
-    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류")), required=False)
+    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류"), ("assets", "뷰 · Grafana")), required=False)
+    asset_source = forms.RegexField(lineage_assets.PROJECT_RELATION, max_length=128, required=False)
+    asset_column = forms.RegexField(r"[a-z_][a-z_0-9]*\Z", max_length=63, required=False)
 
     def clean_q(self):
         query = self.cleaned_data["q"]
@@ -61,7 +65,9 @@ def page(request):
                               "run": request.GET.get("run", ""), "purpose": request.GET.get("purpose", "train"),
                               "feature": request.GET.get("feature", ""),
                               "classification": request.GET.get("classification", ""),
-                              "target": request.GET.get("target", "")})
+                              "target": request.GET.get("target", ""),
+                              "asset_source": request.GET.get("source", ""),
+                              "asset_column": request.GET.get("column", "") if request.GET.get("source") else ""})
     context["form"] = form
     status = 200
     if form.is_valid():
@@ -98,11 +104,24 @@ def page(request):
             elif view == "quality":
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
                 context.update(lineage.quality_report(company, int(context["days"])))
+            elif view == "flow" and target == "assets":
+                grafana_base = (browser_url(settings.VOC_GRAFANA_URL)
+                                if "grafana" not in (actor.get("restricted_menu_codes") or ()) else "")
+                if selection["asset_source"]:
+                    context["asset_map"] = lineage_assets.downstream_trace(
+                        selection["asset_source"], selection["asset_column"], grafana_base=grafana_base,
+                    )
+                else:
+                    context.update(lineage_assets.asset_trace(
+                        request.GET.get("asset"), request.GET.get("panel"), grafana_base=grafana_base,
+                    ))
         except DatabaseError:
             context["notice"] = "리니지 데이터를 조회할 수 없습니다. 데이터 연결 및 스키마 준비 상태를 확인해 주세요."
             status = 503
         if view == "flow":
             context["mapping"] = map_data(context)
+            if "asset_map" in context:
+                context["mapping"].update(initial="assets", assetMap=context["asset_map"])
     else:
         status = 400
 

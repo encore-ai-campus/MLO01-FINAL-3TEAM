@@ -8,6 +8,7 @@ def map_data(context):
     result = context.get("result")
     source = context.get("source")
     records = {}
+    snapshot_finalized = False
     if event:
         event_id = event["event_id"]
         records["bronze"] = {
@@ -80,6 +81,17 @@ def map_data(context):
                 "용도": title, "sha256": model[f"{key}_sha"], "row_count": model[f"{key}_count"],
             }
         records["dataset"] = records[purpose]
+        snapshot_ref = model[f"{purpose}_snapshot_ref"]
+        finalized_at = model[f"{purpose}_finalized_at"]
+        snapshot_finalized = bool(snapshot_ref and finalized_at and model[f"{purpose}_sha"])
+        records["snapshot_file"] = {
+            "dataset_id": model[f"{purpose}_id"],
+            "snapshot_ref": snapshot_ref,
+            "sha256": model[f"{purpose}_sha"],
+            "row_count": model[f"{purpose}_count"],
+            "finalized_at": finalized_at,
+            "저장 상태": "확정" if snapshot_finalized else "미확정" if snapshot_ref else "경로 기록 없음",
+        }
         if member:
             records["item"] = {
                 "dataset_id": model[f"{purpose}_id"], "feature_snapshot_id": member["feature_snapshot_id"],
@@ -102,5 +114,5 @@ def map_data(context):
     return {
         "records": records, "initial": "classification" if result else "model" if context.get("target") == "model" else "ingest",
         "selected": bool(event or model), "historicalSilverMissing": bool(source and source["masked_silver"] is None),
-        "purpose": context["purpose"],
+        "purpose": context["purpose"], "snapshotFinalized": snapshot_finalized,
     }

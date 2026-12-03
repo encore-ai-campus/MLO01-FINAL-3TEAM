@@ -37,8 +37,10 @@ def model_trace(company, run, purpose, feature, page, *, show_input=False):
             SELECT m.model_name,m.registry_version,m.artifact_ref,r.workflow_ref,r.mlflow_run_id,r.base_model_uri,
                    train.dataset_id AS train_id,train.dataset_version AS train_version,
                    train.row_count AS train_count,train.sha256 AS train_sha,
+                   train.snapshot_ref AS train_snapshot_ref,train.finalized_at AS train_finalized_at,
                    evaluation.dataset_id AS eval_id,evaluation.dataset_version AS eval_version,
-                   evaluation.row_count AS eval_count,evaluation.sha256 AS eval_sha
+                   evaluation.row_count AS eval_count,evaluation.sha256 AS eval_sha,
+                   evaluation.snapshot_ref AS eval_snapshot_ref,evaluation.finalized_at AS eval_finalized_at
             FROM voc.model_version m JOIN voc.training_run r USING(workflow_ref)
             JOIN voc.training_dataset train ON train.dataset_id=r.train_dataset_id
             JOIN voc.training_dataset evaluation ON evaluation.dataset_id=r.eval_dataset_id

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import psycopg2
 from django.db import DatabaseError
-from django.test import Client, SimpleTestCase
+from django.test import Client, SimpleTestCase, override_settings
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -101,7 +101,9 @@ class LineageAccessTests(SimpleTestCase):
         self.assertContains(flow, '/static/shared/desk.css')
         self.assertContains(flow, '/static/preferences/lineage-layout.css')
         self.assertNotContains(flow, '/static/preferences/lineage.css')
-        self.assertContains(flow, '재전송 검증')
+        navigation = re.search(r'<nav class="settings-toolbar lineage-tabs".*?</nav>', flow.text, re.S)[0]
+        self.assertNotIn("이벤트 추적", navigation)
+        self.assertNotIn("재전송 검증", navigation)
         self.assertContains(flow, 'aria-current="step"')
         self.assertContains(flow, 'settings-page-wide')
         self.assertNotContains(flow, "이벤트 추적하기")
@@ -149,6 +151,12 @@ class LineageDatabaseTests(TestCase):
                 CREATE TABLE voc.silver_message(event_id uuid, schema_version integer, body_version integer,
                     source_channel_id text, standardized_at timestamptz, title text, body_text text,
                     occurred_at timestamptz, received_at timestamptz);
+                CREATE SCHEMA voc_monitor;
+                CREATE VIEW voc_monitor.data_quality AS SELECT event_id FROM voc.silver_message;
+                CREATE VIEW voc_monitor.quality_rollup AS SELECT event_id FROM voc_monitor.data_quality;
+                CREATE VIEW voc_monitor.standardization AS
+                    SELECT standardized_at,received_at AS published_at,received_at AS queued_at FROM voc.silver_message;
+                CREATE VIEW voc_monitor.body_check AS SELECT event_id FROM voc.silver_message WHERE body_text <> '';
                 CREATE TABLE voc.standardize_outbox(event_id uuid, target_schema_version integer, body_version integer,
                     queued_at timestamptz, published_at timestamptz);
                 CREATE TABLE voc.review_event(event_id text, schema_version integer, topic text, reason text,
@@ -161,7 +169,8 @@ class LineageDatabaseTests(TestCase):
                     body_version integer, preprocess_version integer, received_at timestamptz);
                 CREATE TABLE voc.training_dataset_item(dataset_id uuid, feature_snapshot_id uuid);
                 CREATE TABLE voc.training_dataset(dataset_id uuid, company_id uuid, dataset_version text,
-                    purpose text, sha256 text, row_count integer, finalized_at timestamptz, created_at timestamptz DEFAULT now());
+                    purpose text, sha256 text, row_count integer, finalized_at timestamptz, created_at timestamptz DEFAULT now(),
+                    snapshot_ref text);
                 CREATE TABLE voc.training_run(workflow_ref text, train_dataset_id uuid, eval_dataset_id uuid,
                     base_model_uri text, mlflow_run_id text, sentiment_macro_f1 float, category_macro_f1 float);
                 CREATE TABLE voc.model_version(workflow_ref text, model_name text, registry_version integer);
@@ -242,6 +251,10 @@ class LineageDatabaseTests(TestCase):
                 UPDATE voc.training_run SET eval_dataset_id=(
                     SELECT dataset_id FROM voc.training_dataset WHERE dataset_version='evaluation-v2'
                 ) WHERE workflow_ref='내 회사';
+                UPDATE voc.training_dataset SET snapshot_ref='s3://example/learn/data.parquet',
+                    sha256=repeat('a',64),row_count=1,finalized_at=now() WHERE dataset_version='내 회사';
+                UPDATE voc.training_dataset SET snapshot_ref='s3://example/eval/data.parquet'
+                    WHERE dataset_version='evaluation-v2';
             """, (cls.event, cls.company, cls.event, cls.company, cls.event,
                   cls.classification, cls.company, cls.event, cls.classification, cls.company))
             c.execute("SELECT feature_snapshot_id, company_id FROM voc.feature_snapshot")
@@ -342,7 +355,7 @@ class LineageDatabaseTests(TestCase):
             response = Client().get("/lineage/?view=event&q=12&step=silver")
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
-        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "이 이벤트의 재전송 검증"):
+        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "Kafka 전달 기록 보기"):
             self.assertIn(label, html)
         self.assertNotIn("표준화 본문", html)
         self.assertNotIn("시연", html)
@@ -381,6 +394,7 @@ class LineageDatabaseTests(TestCase):
                                                "feature": self.features[self.company]})
             ticket = Client().get("/lineage/", {"view": "flow", "target": "ticket", "q": "12",
                                                 "classification": self.classification})
+            evaluation = Client().get("/lineage/", {"view": "flow", "target": "model", "run": "내 회사", "purpose": "eval"})
         self.assertIn("?view=flow&amp;target=model", entry.text)
         self.assertIn("?view=flow&amp;target=ticket", entry.text)
         self.assertIn('data-map-view="ingest"', entry.text)
@@ -392,14 +406,20 @@ class LineageDatabaseTests(TestCase):
             self.assertIn('id="lineage-map-data"', response.text)
         self.assertIn("target=model", model.text)
         self.assertIn("target=ticket", ticket.text)
-        model_map, ticket_map = [
+        self.assertIn('href="#lineage-processing" data-open-lineage-records', ticket.text)
+        self.assertIn('href="?view=replay&amp;q=00000012"', ticket.text)
+        model_map, ticket_map, eval_map = [
             json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])
-            for response in (model, ticket)
+            for response in (model, ticket, evaluation)
         ]
         self.assertEqual(model_map["records"]["item"]["feature_snapshot_id"], self.features[self.company])
         self.assertEqual(model_map["records"]["dataset"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
         self.assertEqual(model_map["records"]["train"]["dataset_id"], model_map["records"]["run"]["train_dataset_id"])
         self.assertEqual(model_map["records"]["eval"]["dataset_version"], "evaluation-v2")
+        self.assertEqual(model_map["records"]["snapshot_file"]["snapshot_ref"], "s3://example/learn/data.parquet")
+        self.assertTrue(model_map["snapshotFinalized"])
+        self.assertEqual(eval_map["records"]["snapshot_file"]["snapshot_ref"], "s3://example/eval/data.parquet")
+        self.assertFalse(eval_map["snapshotFinalized"])
         self.assertEqual(ticket_map["records"]["attempt"]["served_version"], "served-v3")
         self.assertEqual(ticket_map["records"]["input"]["body_version"], 1)
         self.assertNotIn("silver", ticket_map["records"])
@@ -425,6 +445,69 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("실제 평가 입력", evaluation.text)
         self.assertNotIn("historic masked input", evaluation.text)
         self.assertNotIn("historic masked input", hidden.text)
+
+    def test_asset_lineage_uses_postgres_dependencies_and_grafana_queries(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            client = Client()
+            view_map = client.get("/lineage/?view=flow&target=assets")
+            sql_map = client.get("/lineage/?view=flow&target=assets&asset=voc-data-quality")
+            metric_map = client.get("/lineage/?view=flow&target=assets&asset=voc-inference&panel=8")
+        for response in (view_map, sql_map, metric_map):
+            self.assertEqual(response.status_code, 200)
+        view_graph, sql_graph, metric_graph = [
+            json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])["assetMap"]
+            for response in (view_map, sql_map, metric_map)
+        ]
+        self.assertEqual(view_graph["links"][0]["basis"], "PostgreSQL 카탈로그")
+        self.assertIn("public.ticket", [node[0] for node in view_graph["nodes"].values()])
+        self.assertTrue(any("voc_monitor.data_quality" in query
+                            for link in sql_graph["links"] for _, query in link["queries"]))
+        self.assertEqual(metric_graph["links"][0]["queries"], [["PromQL", 'voc_model_ready{job="voc-live-model"}']])
+
+    @override_settings(VOC_GRAFANA_URL="http://localhost:13186")
+    def test_asset_links_to_the_exact_grafana_panel_for_permitted_staff(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        query = {"view": "flow", "target": "assets", "asset": "voc-pipeline", "panel": "14"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            allowed = Client().get("/lineage/", query)
+            actor["restricted_menu_codes"] = ["grafana"]
+            restricted = Client().get("/lineage/", query)
+        panel_url = "http://localhost:13186/d/voc-pipeline?viewPanel=14"
+        self.assertIn(panel_url, allowed.text)
+        self.assertNotIn(panel_url, restricted.text)
+
+    def test_table_downstream_shows_using_views_and_grafana_panels(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/?view=flow&target=assets&source=voc.silver_message")
+        self.assertEqual(response.status_code, 200)
+        graph = json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])["assetMap"]
+        names = {identifier: node[0] for identifier, node in graph["nodes"].items()}
+        edges = {(names[link["from"]], names[link["to"]]): link["queries"] for link in graph["links"]}
+        self.assertIn(("voc.silver_message", "voc_monitor.data_quality"), edges)
+        self.assertIn(("voc_monitor.data_quality", "voc_monitor.quality_rollup"), edges)
+        queries = edges[("voc_monitor.data_quality", "수신 이벤트의 현재 처리 상태")]
+        self.assertIn("FROM voc_monitor.data_quality", queries[0][1])
+        self.assertNotIn("voc_model_ready", names.values())
+
+    def test_column_downstream_filters_views_and_panel_sql_by_column(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        graphs = []
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            for column in ("body_text", "standardized_at"):
+                response = Client().get("/lineage/", {"view": "flow", "target": "assets",
+                                                      "source": "voc.silver_message", "column": column})
+                self.assertEqual(response.status_code, 200)
+                graphs.append(json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>',
+                                                  response.text)[1])["assetMap"])
+        body_nodes = [node[0] for node in graphs[0]["nodes"].values()]
+        self.assertIn("voc_monitor.body_check", body_nodes)
+        self.assertNotIn("voc_monitor.data_quality", body_nodes)
+        self.assertNotIn("수신 이벤트의 현재 처리 상태", body_nodes)
+        timings = [node[0] for node in graphs[1]["nodes"].values()]
+        self.assertIn("단계별 처리 시간", timings)
+        self.assertNotIn("voc_monitor.body_check", timings)
 
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}
