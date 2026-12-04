@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from http.client import HTTPException
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request
 
 from django.conf import settings
@@ -79,7 +80,7 @@ def failure_reason(error):
     return "unexpected_response", "-"
 
 
-def request_softening(title, body, *, event_id=None):
+def request_softening(title, body, *, event_id=None, trace=None):
     original = {"body": body}
     if title is not None:
         original["title"] = title
@@ -105,6 +106,8 @@ def request_softening(title, body, *, event_id=None):
     schema = {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}
     messages = [{"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(original, ensure_ascii=False)}]
+    attempts = trace if trace is not None else {}
+    attempts.update(input_title=title, fallbacks=[])
     if runpod.readiness.available():
         try:
             # Let vLLM budget generation against its remaining context after tokenizing this inquiry.
@@ -115,17 +118,62 @@ def request_softening(title, body, *, event_id=None):
             if isinstance(error, (OSError, HTTPException)):
                 runpod.readiness.invalidate()
             reason, field = failure_reason(error)
+            attempts["fallbacks"].append({"route": "gemma", "reason": reason, "field": field})
             LOGGER.warning("Discord softening fallback provider=runpod reason=%s field=%s event=%s",
                            reason, field, event_id)
         else:
+            attempts.update(route="gemma", model=settings.VOC_RUNPOD_MODEL)
             LOGGER.info("Discord softening completed with Runpod Gemma event=%s", event_id)
             return rewritten
     else:
+        attempts["fallbacks"].append({"route": "gemma", "reason": "worker_not_ready", "field": "-"})
         LOGGER.info("Discord softening fallback provider=runpod reason=worker_not_ready event=%s", event_id)
 
-    rewritten = validate_rewrite(local_rewrite(messages, schema), original, blame)
+    if canary_configured():
+        try:
+            rewritten = validate_rewrite(canary_rewrite(messages, schema), original, blame)
+        except runpod.FAILURES as error:
+            reason, field = failure_reason(error)
+            attempts["fallbacks"].append({"route": "canary", "reason": reason, "field": field})
+            LOGGER.warning("Discord softening fallback provider=canary reason=%s field=%s event=%s", reason, field, event_id)
+        else:
+            attempts.update(route="canary", model=settings.VOC_SOFTENING_CANARY_MODEL)
+            LOGGER.info("Discord softening completed with Canary event=%s", event_id)
+            return rewritten
+
+    rewritten, model = local_rewrite(messages, schema)
+    rewritten = validate_rewrite(rewritten, original, blame)
+    attempts.update(route="qwen", model=model)
     LOGGER.info("Discord softening completed with Ollama Qwen event=%s", event_id)
     return rewritten
+
+
+def canary_configured():
+    if not settings.VOC_SOFTENING_CANARY_URL or not settings.VOC_SOFTENING_CANARY_MODEL:
+        return False
+    try:
+        url = urlsplit(settings.VOC_SOFTENING_CANARY_URL)
+    except ValueError:
+        return False
+    return url.scheme == "https" and bool(url.hostname) and url.username is None and not url.fragment
+
+
+def canary_rewrite(messages, schema):
+    model = settings.VOC_SOFTENING_CANARY_MODEL
+    payload = {"model": model, "messages": messages, "stream": False, "temperature": 0,
+               "response_format": {"type": "json_schema", "json_schema": {"name": "softening", "schema": schema}}}
+    headers = {"Content-Type": "application/json"}
+    if settings.VOC_SOFTENING_CANARY_API_KEY:
+        headers["Authorization"] = f"Bearer {settings.VOC_SOFTENING_CANARY_API_KEY}"
+    request = Request(settings.VOC_SOFTENING_CANARY_URL, data=json.dumps(payload).encode(), headers=headers)
+    with runpod.CLIENT.open(request, timeout=MODEL_TIMEOUT) as response:
+        content = response.read(256 * 1024 + 1)
+    if len(content) > 256 * 1024:
+        raise RewriteError("response_too_large")
+    result = json.loads(content)
+    if not isinstance(result, dict) or result.get("model") != model:
+        raise runpod.InvalidResponse("model_mismatch")
+    return runpod.decode_completion(result, schema)
 
 
 def local_rewrite(messages, schema):
@@ -143,7 +191,7 @@ def local_rewrite(messages, schema):
     result = json.loads(encoded)
     if result["done_reason"] != "stop":
         raise RewriteError("incomplete_completion")
-    return json.loads(result["message"]["content"])
+    return json.loads(result["message"]["content"]), result.get("model") or ollama.MODEL
 
 
 def validate_rewrite(rewritten, original, blame):
@@ -219,6 +267,8 @@ def claim():
         lease = LOCAL_LEASE_SECONDS
         if runpod.configured():
             lease += RUNPOD_ADMISSION_TIMEOUT + MODEL_TIMEOUT
+        if canary_configured():
+            lease += MODEL_TIMEOUT
         cursor.execute(f"""
             UPDATE voc.ticket_message_analysis SET softening_state='running',softening_attempt_count=softening_attempt_count+1,
                 softening_ready_at=clock_timestamp()+%s*interval '1 second'
@@ -233,12 +283,14 @@ def process_one():
     if job is None:
         return did_work
     attempts = job["softening_attempt_count"] - job["softening_attempt_base"]
+    trace = {}
     try:
-        rewritten = request_softening(job["title"], job["body"], event_id=job["event_id"])
+        rewritten = request_softening(job["title"], job["body"], event_id=job["event_id"], trace=trace)
     except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
         outcome = "failed" if attempts == MAX_ATTEMPTS else "pending"
         rewritten = {}
         reason, field = failure_reason(error)
+        trace["error"] = {"reason": reason, "field": field}
         LOGGER.warning("Discord inquiry softening failed event=%s attempt=%s state=%s reason=%s field=%s",
                        job["event_id"], attempts, outcome, reason, field)
     else:
@@ -247,9 +299,10 @@ def process_one():
     with connection.cursor() as cursor:
         cursor.execute(f"""
             UPDATE voc.ticket_message_analysis SET softening_state=%s,softened_title=%s,softened_body=%s,
+                softening_trace=jsonb_build_object('recorded_at',clock_timestamp()) || %s::jsonb,
                 softening_ready_at=clock_timestamp()+%s*interval '1 second'
             WHERE {JOB_KEY} AND softening_state='running' AND softening_attempt_count=%s
-        """, (outcome, rewritten.get("title"), rewritten.get("body"), 2 ** (attempts - 1),
+        """, (outcome, rewritten.get("title"), rewritten.get("body"), json.dumps(trace), 2 ** (attempts - 1),
               *job_key(job), job["softening_attempt_count"]))
     return True
 
@@ -299,7 +352,7 @@ def review_sentiment(cursor, company_id, ticket_id, message_id, sentiment, analy
         UPDATE voc.ticket_message_analysis
         SET sentiment=%s, sentiment_reviewed_at=clock_timestamp(),
             softening_state=CASE WHEN %s='부정' THEN 'pending' END,
-            softened_title=NULL, softened_body=NULL,
+            softened_title=NULL, softened_body=NULL, softening_trace=NULL,
             softening_attempt_base=softening_attempt_count, softening_ready_at=clock_timestamp()
         WHERE {JOB_KEY}
     """, (sentiment, sentiment, *job_key(message)))

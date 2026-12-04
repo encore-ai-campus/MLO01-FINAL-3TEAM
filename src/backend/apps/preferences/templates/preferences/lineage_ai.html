@@ -2,8 +2,11 @@
   <nav class="settings-toolbar lineage-flow-picker" aria-label="AI 결과 유형">
     {% if ai_can_policy %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=policy"{% if ai_kind == "policy" %} aria-current="page"{% endif %}>규정 답변</a>{% endif %}
     {% if ai_can_summary %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=summary"{% if ai_kind == "summary" %} aria-current="page"{% endif %}>티켓 AI 요약</a>{% endif %}
+    {% if ai_can_softening %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=softening"{% if ai_kind == "softening" %} aria-current="page"{% endif %}>티켓 감정순화</a>{% endif %}
   </nav>
-  {% if ai_run %}
+  {% if ai_kind == "softening" %}
+    {% include "preferences/lineage_ai_softening.html" %}
+  {% elif ai_run %}
     {% if ai_kind == "summary" %}
       <h2>티켓 #{{ ai_run.ticket_number }} AI 요약</h2>
       <p><a class="settings-inline-link" href="{% url 'tickets:detail' ai_run.ticket_id %}">티켓 상세 열기</a></p>

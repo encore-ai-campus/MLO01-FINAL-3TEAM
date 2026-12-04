@@ -94,6 +94,7 @@
   {% if ticket_view and event.ticket_id %}
     <section class="settings-link-group">
       <h2>티켓 #{{ event.ticket_number }} 분류 적용 이력</h2>
+      {% if ai_can_softening %}<p><a class="settings-inline-link" href="?view=flow&amp;target=ai&amp;kind=softening&amp;ticket={{ event.ticket_id }}">이 티켓의 감정순화 기록</a></p>{% endif %}
       {% if classification_missing %}<p role="status">이 티켓에 적용된 분류 결과를 찾을 수 없습니다.</p>{% endif %}
       <ul class="lineage-result-list">
         {% for item in classification_results %}

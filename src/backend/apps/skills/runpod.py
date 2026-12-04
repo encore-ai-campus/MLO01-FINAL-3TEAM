@@ -166,6 +166,14 @@ def generate(messages, schema, *, max_tokens=320, **job_options):
             raise InvalidResponse("model_mismatch")
     else:
         result = job("/v1/chat/completions", payload, **job_options)
+        if result.get("model") and result["model"] != settings.VOC_RUNPOD_MODEL:
+            raise InvalidResponse("model_mismatch")
+    return decode_completion(result, schema)
+
+
+def decode_completion(result, schema):
+    if not isinstance(result, dict):
+        raise InvalidResponse("response_shape")
     choices = result.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise InvalidResponse("missing_choices")

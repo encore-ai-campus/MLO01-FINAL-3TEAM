@@ -10,7 +10,7 @@ from apps.accounts.presentation.views import session_token
 from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
 from apps.chat import trace as policy_trace
-from apps.tickets import summary_trace
+from apps.tickets import softening_trace, summary_trace
 from config.database import read_snapshot
 from config.http import DeskError
 
@@ -55,16 +55,35 @@ def ai_result(request):
         actor = current_actor(session_token(request), cursor)
         can_policy = actor.get("can_lookup_policy") and "lineage" not in actor["restricted_menu_codes"]
         can_summary = summary_trace.can_access(cursor, actor)
-        kind = request.GET.get("kind") or ("policy" if can_policy else "summary")
-        if not ((kind == "policy" and can_policy) or (kind == "summary" and can_summary)):
+        can_softening = softening_trace.can_access(actor)
+        available = {"policy": can_policy, "summary": can_summary, "softening": can_softening}
+        kind = request.GET.get("kind") or next((key for key, allowed in available.items() if allowed), "")
+        if not available.get(kind):
             raise DeskError(403, "LINEAGE_FORBIDDEN", "AI 결과 추적에 접근할 권한이 없습니다.")
-        source = summary_trace if kind == "summary" else policy_trace
-        execution = request.GET.get("execution")
-        try:
-            run = source.get(cursor, actor["company_id"], UUID(execution)) if execution else None
-        except ValueError:
-            run = None
-        recent = [] if execution else source.recent(cursor, actor["company_id"])
+        access = {"ai_kind": kind, "ai_can_policy": can_policy, "ai_can_summary": can_summary,
+                  "ai_can_softening": can_softening}
+        if kind == "softening":
+            query = request.GET.get("ticket", "").strip()
+            ticket = softening_trace.get(cursor, actor["company_id"], query) if query else None
+            recent = [] if query else softening_trace.recent(cursor, actor["company_id"])
+        else:
+            return ai_execution(request, actor, cursor, access)
+    return render(request, "preferences/lineage.html", {
+        "actor": actor, "active": "lineage", "view": "flow", "target": "ai",
+        "ai_only": not can_engineer(actor.get("role")), **access,
+        "softening_query": query, "softening_ticket": ticket, "ai_recent": recent,
+    }, status=404 if query and not ticket else 200)
+
+
+def ai_execution(request, actor, cursor, access):
+    kind = access["ai_kind"]
+    source = summary_trace if kind == "summary" else policy_trace
+    execution = request.GET.get("execution")
+    try:
+        run = source.get(cursor, actor["company_id"], UUID(execution)) if execution else None
+    except ValueError:
+        run = None
+    recent = [] if execution else source.recent(cursor, actor["company_id"])
     stages = dict(source.STAGES)
     stage = request.GET.get("ai_step")
     if stage not in stages:
@@ -80,7 +99,7 @@ def ai_result(request):
     return render(request, "preferences/lineage.html", {
         "actor": actor, "active": "lineage", "view": "flow", "target": "ai",
         "ai_only": not can_engineer(actor.get("role")),
-        "ai_kind": kind, "ai_can_policy": can_policy, "ai_can_summary": can_summary,
+        **access,
         "ai_run": run, "ai_stage": stage, "ai_stages": source.STAGES, "ai_title": stages[stage],
         "ai_execution": execution, "ai_recent": recent, "ai_original": original, "ai_pdf_page": page_number,
     }, status=404 if execution and not run else 200)
@@ -93,7 +112,7 @@ def page(request):
     actor = current_actor(session_token(request))
     if not can_engineer(actor.get("role")):
         raise DeskError(403, "LINEAGE_FORBIDDEN", "데이터 리니지에 접근할 권한이 없습니다.")
-    context = {"actor": actor, "active": "lineage"}
+    context = {"actor": actor, "active": "lineage", "ai_can_softening": softening_trace.can_access(actor)}
     if request.GET.get("view") == "monitor":
         query = request.GET.copy()
         query["view"] = "validation"
