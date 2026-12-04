@@ -19,10 +19,10 @@ from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor
 from apps.semantic import client as semantic
-from apps.skills.policy.catalog import catalog_answer, requests_catalog
-from apps.skills.policy.refund_timing import APPLICATION, POSTING, refund_stage
+from apps.skills.policy.catalog import catalog_answer
+from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
 from apps.skills.policy.scripts.answer import answer
-from apps.skills.policy.scripts.grounded_answer import MAX_PARTS, TOO_MANY, combine_answers, question_parts, safe_answer
+from apps.skills.policy.agent import REVIEW_MESSAGE, combine_answers, needs_review, safe_answer
 from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
@@ -266,8 +266,13 @@ def ask(request, section):
         item = repository.active_section(cursor, actor["company_id"], section, timezone.localdate())
     if not item:
         raise missing()
+    review = needs_review(item)
+    positions = item.pop("source_positions")
     try:
-        result = answer(question, item["body_text"], item.pop("source_positions"))
+        if review:
+            result = {"answer": REVIEW_MESSAGE, "quotes": [], "partial": True}
+        else:
+            result = answer(question, item["body_text"], positions)
     except (OSError, HTTPException, ValueError):
         # The selected, authorized source is useful even when local inference is unavailable.
         result = {"answer": "요약을 생성하지 못했습니다. 아래 규정 원문을 확인해 주세요.", "quotes": []}
@@ -306,19 +311,7 @@ def answer_question(request):
     with read_snapshot() as cursor:
         company = counselor(request, cursor)["company_id"]
         question = validate_form(QuestionForm, request)["question"]
-        parts = question_parts(question)
-        if len(parts) > MAX_PARTS:
-            return JsonResponse({"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify",
-                                 "candidate_method": "clarify"}, headers={"Cache-Control": "private, no-store"})
-        clauses = list(dict.fromkeys(part for part in parts if not requests_catalog(part)))
-        if not clauses:
-            titles = repository.active_titles(cursor, company, timezone.localdate())
-            return JsonResponse({
-                "answer": catalog_answer(titles), "quotes": [], "items": [],
-                "method": "catalog", "candidate_method": "catalog",
-            }, headers={"Cache-Control": "private, no-store"})
-        versions = repository.active_versions(cursor, company, timezone.localdate()) if semantic.enabled("policy") else []
-    events = answer_events(request, company, parts, clauses, versions)
+    events = answer_events(request, company, question)
     if "application/x-ndjson" in request.headers.get("Accept", ""):
         frames = progress_frames(events)
         return StreamingHttpResponse(async_frames(frames) if isinstance(request, ASGIRequest) else frames,
@@ -328,8 +321,28 @@ def answer_question(request):
     return JsonResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
-def answer_events(request, company, parts, clauses, versions):
+def answer_events(request, company, question):
+    yield {"stage": "plan"}
+    plan = plan_question(question)
+    parts = list(plan)
+    if len(parts) > MAX_PARTS:
+        yield {"result": {"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify", "candidate_method": "clarify"}}
+        return
+    clauses = [part for part in parts if plan[part] == "policy"]
     yield {"stage": "search"}
+    with read_snapshot() as cursor:
+        if counselor(request, cursor)["company_id"] != company:
+            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+        if not clauses:
+            titles = repository.active_titles(cursor, company, timezone.localdate())
+            inventory = {"answer": catalog_answer(titles), "quotes": [], "items": [], "candidate_method": "catalog"}
+            yield_result = {**combine_answers(dict.fromkeys(parts, inventory)), "items": [],
+                            "method": "catalog", "candidate_method": "catalog"}
+        else:
+            versions = repository.active_versions(cursor, company, timezone.localdate()) if semantic.enabled("policy") else []
+    if not clauses:
+        yield {"result": yield_result}
+        return
     # Each question gets its own dense and lexical shortlist, including independent keyword fallback.
     hits = {part: policy_hits(part, company, versions) for part in clauses}
     with read_snapshot() as cursor:
@@ -342,7 +355,8 @@ def answer_events(request, company, parts, clauses, versions):
             for part in clauses
         }
     yield {"stage": "compose"}
-    answers = {part: safe_answer(part, sources) for part, (_, sources, _) in matches.items()}
+    peers = comparison_peers(question)
+    answers = {part: safe_answer(part, sources, peer=peers.get(part)) for part, (_, sources, _) in matches.items()}
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
     yield {"stage": "verify"}
@@ -354,26 +368,19 @@ def answer_events(request, company, parts, clauses, versions):
         valid = repository.active_ids(cursor, company, list(items), today)
         for part, (_, sources, _) in matches.items():
             if any(str(source["section_id"]) not in valid for source in sources):
-                answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": []}
+                answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": [], "unavailable": True}
         catalog_parts = set(parts).difference(clauses)
         if catalog_parts:
             inventory = catalog_answer(repository.active_titles(cursor, company, today))
             for part in catalog_parts:
                 answers[part] = {"answer": inventory, "quotes": []}
                 methods[part] = "catalog"
-    result = combine_answers([answers[part] for part in parts])
-    if len(parts) > 1:
-        result["parts"] = [{"question": part, **answers[part], "candidate_method": methods[part]} for part in parts]
-        if len(parts) == 2:
-            stages = [refund_stage(part) for part in parts]
-            if set(stages) == {APPLICATION, POSTING}:
-                for block, stage in zip(result["parts"], stages):
-                    block["label"] = ("카드 명세 반영 기한" if stage == POSTING and "명세" in block["question"]
-                                      else stage)
-        for block in result["parts"]:
-            if block.get("unavailable"):
-                candidates = matches[block["question"]][0]
-                block["items"] = [item for item in candidates if str(item["section_id"]) in valid]
+    for part in parts:
+        block = answers[part]
+        block["candidate_method"] = methods[part]
+        if block.get("unavailable") and part in matches:
+            block["items"] = [item for item in matches[part][0] if str(item["section_id"]) in valid]
+    result = combine_answers({part: answers[part] for part in parts})
     candidate_method = methods[parts[0]] if len(set(methods.values())) == 1 else "mixed"
     method = "semantic" if candidate_method in {"semantic", "hybrid"} else candidate_method
     yield {"result": {**result, "items": [item for key, item in items.items() if str(key) in valid],
