@@ -131,13 +131,63 @@ def service_ready(namespace, name):
                for group in slices["items"] for endpoint in group["endpoints"])
 
 
-def classification_ready(services):
+def classification_ready(services, worker_image=None):
     worker = kube(CLASSIFY, "deployment", APP + "-worker")
+    if worker_image and not any(c["name"] == "worker" and c["image"] == worker_image
+                                for c in worker["spec"]["template"]["spec"]["containers"]):
+        return False
     status = worker.get("status", {})
     return (status.get("observedGeneration") == worker["metadata"]["generation"]
             and status.get("updatedReplicas") == status.get("availableReplicas") == 1
             and status.get("replicas") == 1
             and all(service_ready(namespace, name) for namespace, name in services))
+
+
+def sync_failed(status):
+    return ((status.get("operationState") or {}).get("phase") in ("Error", "Failed", "Terminating")
+            or any(c["type"].endswith("Error") for c in status.get("conditions") or []))
+
+
+def paused_model_cleanup(status, services):
+    """Only the chart's obsolete model objects may remain for Argo's final prune wave."""
+    sync = status.get("sync", {})
+    if (status.get("health", {}).get("status") != "Suspended"
+            or sync.get("status") not in ("Synced", "OutOfSync")
+            or sync_failed(status)):
+        return False
+    resources = status.get("resources") or []
+    if not any(r["kind"] == "Rollout" and r.get("namespace") == CLASSIFY and r["name"] == SENTIMENT
+               and r.get("status") == "Synced" for r in resources):
+        return False
+    protected = {name for namespace, name in services if namespace == CLASSIFY} | {
+        APP + "-worker", SENTIMENT + "-canary", SENTIMENT + "-stable"}
+    drift = [r for r in resources if r.get("status") != "Synced"]
+    if not drift:
+        return sync["status"] == "Synced"
+    if any(r.get("status") != "OutOfSync" or r.get("requiresPruning") is not True or r.get("namespace") != CLASSIFY
+           or (r.get("group") or "", r["kind"]) not in {("", "Service"), ("apps", "Deployment")}
+           or r["name"] in protected for r in drift):
+        return False
+    selector = f"app.kubernetes.io/instance={APP},app.kubernetes.io/component=model"
+    objects = kube(CLASSIFY, "deployments,services", "-l", selector)["items"]
+    prunable = set()
+    for obj in objects:
+        meta = obj["metadata"]
+        version = meta.get("labels", {}).get("voc.model/version")
+        options = meta.get("annotations", {}).get("argocd.argoproj.io/sync-options", "")
+        if version and meta["name"] == f"{APP}-{version}" and "PruneLast=true" in options.split(","):
+            prunable.add((obj["kind"], meta["name"]))
+    return all((r["kind"], r["name"]) in prunable for r in drift)
+
+
+def paused_routes_ready(services, worker_image=None):
+    routes = kube(CLASSIFY, "traefikservice", "api-weighted")["spec"]["weighted"]["services"]
+    names = {SENTIMENT + "-stable", SENTIMENT + "-canary"}
+    if (len(routes) != len(names) or {r.get("name") for r in routes} != names
+            or any(type(r.get("weight")) is not int or r["weight"] < 0 for r in routes)):
+        return False
+    active = {(CLASSIFY, r["name"]) for r in routes if r["weight"] > 0}
+    return bool(active) and classification_ready(set(services) | active, worker_image)
 
 
 def unchanged_paused_rollout(app, source, sha, services):
@@ -146,35 +196,68 @@ def unchanged_paused_rollout(app, source, sha, services):
     old = app["spec"]["source"]
     pin = old.get("targetRevision", "")
     sync = status.get("sync", {})
-    if (status.get("health", {}).get("status") != "Suspended" or not re.fullmatch(r"[0-9a-f]{40}", pin)
-            or sync.get("revision") != pin or sync.get("status") not in ("Synced", "OutOfSync")
-            or old != {**source, "targetRevision": pin}
-            or any(c["type"].endswith("Error") for c in status.get("conditions", []))):
-        return False
-    # Argo CD can postpone pruning old model Services and Deployments until a Rollout is healthy.
-    resources = status.get("resources", [])
-    if not any(r["kind"] == "Rollout" and r.get("namespace") == CLASSIFY and r["name"] == SENTIMENT
-               and r.get("status") == "Synced" for r in resources):
-        return False
-    protected = {name for namespace, name in services if namespace == CLASSIFY} | {
-        APP + "-worker", SENTIMENT + "-canary", SENTIMENT + "-stable"}
-    drift = [r for r in resources if r.get("status") != "Synced"]
-    if (sync["status"] == "OutOfSync" and not drift) or any(
-        r.get("status") != "OutOfSync" or not r.get("requiresPruning") or r.get("namespace") != CLASSIFY
-        or r["kind"] not in ("Deployment", "Service") or not r["name"].startswith(APP + "-")
-        or r["name"] in protected for r in drift
-    ):
+    if (not re.fullmatch(r"[0-9a-f]{40}", pin) or sync.get("revision") != pin
+            or sync.get("comparedTo", {}).get("source") != old
+            or old != {**source, "targetRevision": pin} or not paused_model_cleanup(status, services)):
         return False
     # Compare against the actual model pin, which may precede several successful web releases.
     return subprocess.run(["git", "diff", "--quiet", "--no-ext-diff", pin, sha, "--", *CLASSIFICATION_INPUTS],
                           cwd=ROOT).returncode == 0
 
 
-def wait_app(sha, services):
+def observed_pause():
+    rollout = kube(CLASSIFY, "rollout", SENTIMENT)
+    meta, state = rollout["metadata"], rollout.get("status", {})
+    if (state.get("phase") == "Paused" and meta.get("uid") and meta.get("generation") is not None
+            and str(state.get("observedGeneration")) == str(meta["generation"])):
+        return meta["uid"], meta["generation"]
+    return None
+
+
+def classification_applied(app, source, services, worker_image, previous_pause):
+    status = app.get("status", {})
+    sync = status.get("sync", {})
+    sha = source["targetRevision"]
+    if (app["spec"]["source"] != source or sync.get("revision") != sha
+            or sync.get("comparedTo", {}).get("source") != source
+            or sync_failed(status)):
+        return False
+    operation = status.get("operationState") or {}
+    if sync.get("status") == "Synced":
+        if status.get("health", {}).get("status") == "Suspended" and ("voc-traffic", TRAFFIC) in services:
+            return paused_routes_ready(services, worker_image)
+        return classification_ready(services, worker_image)
+
+    # An applied worker update can share a revision with a paused Rollout. Only
+    # finish if that Rollout is the sole unfinished sync task on this revision.
+    result = operation.get("syncResult") or {}
+    tasks = result.get("resources") or []
+    unfinished = [r for r in tasks if r.get("hookPhase") != "Succeeded" or r.get("status") == "SyncFailed"]
+    if (not previous_pause or not worker_image or ("voc-traffic", TRAFFIC) not in services
+            or operation.get("phase") != "Running" or result.get("revision") != sha
+            or result.get("source") != source or len(unfinished) != 1):
+        return False
+    task = unfinished[0]
+    if (task.get("group"), task.get("kind"), task.get("namespace"), task.get("name"),
+        task.get("status"), task.get("hookPhase")) != (
+            "argoproj.io", "Rollout", CLASSIFY, SENTIMENT, "Synced", "Running"):
+        return False
+    if not any(r.get("kind") == "Deployment" and r.get("namespace") == CLASSIFY and r.get("name") == APP + "-worker"
+               and r.get("status") == "Synced" for r in status.get("resources") or []):
+        return False
+    if not paused_model_cleanup(status, services):
+        return False
+    return observed_pause() == previous_pause and paused_routes_ready(services, worker_image)
+
+
+def wait_app(source, services, worker_image, previous_pause=None):
+    sha = source["targetRevision"]
     limit = time.monotonic() + 360
     while time.monotonic() < limit:
-        sync = kube("argocd", "application", APP).get("status", {}).get("sync", {})
-        if sync.get("revision") == sha and sync.get("status") == "Synced" and classification_ready(services):
+        app = kube("argocd", "application", APP)
+        if classification_applied(app, source, services, worker_image, previous_pause):
+            if app["status"]["sync"]["status"] == "OutOfSync":
+                print(f"Classification applied {sha}; paused Rollout awaiting old model cleanup", flush=True)
             return
         time.sleep(4)
     raise RuntimeError(f"Classification did not synchronize {sha} with a ready worker and model services")
@@ -346,16 +429,23 @@ def release_models(previous, sha, changed, undo):
         services.extend(((CLASSIFY, SENTIMENT + "-stable"), ("voc-traffic", TRAFFIC)))
     source.update(repoURL=GIT_URL, targetRevision=sha, path=CHART)
     source["helm"]["valueFiles"] = ["values-klue.json"]
+    image = values.get("worker", {}).get("image", {}) | worker.get("image", {})
+    worker_image = None
+    if image.get("repository") and (image.get("digest") or image.get("tag")):
+        # Match voc.image in the Helm chart: pinned digests take precedence over tags.
+        worker_image = (f"{image['repository']}@{image['digest']}" if image.get("digest")
+                        else f"{image['repository']}:{image['tag']}")
     if unchanged_paused_rollout(app, source, sha, services):
-        weighted = kube(CLASSIFY, "traefikservice", "api-weighted")["spec"]["weighted"]["services"]
-        lanes_in_use = [(CLASSIFY, lane["name"]) for lane in weighted if lane["weight"] > 0]
-        if not lanes_in_use or not classification_ready(set(services) | set(lanes_in_use)):
+        if not paused_routes_ready(services, worker_image):
             raise RuntimeError("Classification worker or active sentiment route is not ready")
         print(f"Keeping paused classification at {old['targetRevision']}; serving endpoints ready", flush=True)
         return
+    previous_pause = None
+    if ("voc-traffic", TRAFFIC) in services and app.get("status", {}).get("health", {}).get("status") == "Suspended":
+        previous_pause = observed_pause()
     applied = app_source(source, expected=old)
     undo.callback(app_source, old, expected=applied)
-    wait_app(sha, services)
+    wait_app(applied, services, worker_image, previous_pause)
 
 
 def release_training(sha, changed, undo):
