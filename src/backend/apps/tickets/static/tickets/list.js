@@ -58,6 +58,7 @@ const headers = [...ticketTable.tHead.rows[0].cells];
 const grips = [];
 let activeResize;
 const minColumnShare = 4.5;
+const minColumnShares = headers.map(header => Number(header.dataset.minShare) || minColumnShare);
 const columnWidthsKey = 'ticats:ticket-list:column-widths:v1:' + ticketTable.dataset.columnOwner;
 
 function restoreColumnWidths() {
@@ -66,7 +67,13 @@ function restoreColumnWidths() {
     if (Array.isArray(widths) && widths.length === columns.length
         && widths.every(width => Number.isFinite(width) && width >= minColumnShare - 0.05)
         && Math.abs(widths.reduce((total, width) => total + width, 0) - 100) < 0.1) {
-      columns.forEach((column, index) => { column.style.width = widths[index] + '%'; });
+      const adjusted = widths.map((width, index) => Math.max(width, minColumnShares[index]));
+      const excess = adjusted.reduce((total, width, index) => total + width - widths[index], 0);
+      const available = adjusted.reduce((total, width, index) => total + width - minColumnShares[index], 0);
+      columns.forEach((column, index) => {
+        const spare = adjusted[index] - minColumnShares[index];
+        column.style.width = (adjusted[index] - excess * spare / available) + '%';
+      });
     }
   } catch {
     // Keep the default widths if browser storage is unavailable or invalid.
@@ -87,8 +94,9 @@ function measureBoundary(index) {
   const table = ticketTable.getBoundingClientRect().width;
   const left = headers[index].getBoundingClientRect().width;
   const right = headers[index + 1].getBoundingClientRect().width;
-  const min = table * minColumnShare / 100;
-  return {table, left, total: left + right, min, max: left + right - min};
+  const min = table * minColumnShares[index] / 100;
+  const rightMin = table * minColumnShares[index + 1] / 100;
+  return {table, left, total: left + right, min, max: left + right - rightMin};
 }
 
 function syncColumnGrips() {

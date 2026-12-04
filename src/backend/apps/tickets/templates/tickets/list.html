@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 목록{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=10">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=11">{% endblock %}
 {% block content %}
 {% list_controls request.GET options page page_size total as ui %}
 <section class="ticket-list" aria-labelledby="ticket-list-title">
@@ -51,7 +51,7 @@
         <col style="width:6.3%"><col style="width:6.6%"><col style="width:6.8%">
       </colgroup>
       <thead><tr>
-        <th scope="col">행 번호</th><th scope="col">티켓번호</th><th scope="col">제목</th><th scope="col">카테고리</th><th scope="col">담당 부서</th><th scope="col">담당자</th><th scope="col">처리 상태</th><th scope="col">감성</th>
+        <th scope="col">행 번호</th><th scope="col">티켓번호</th><th scope="col" data-min-share="10.5">제목</th><th scope="col">카테고리</th><th scope="col">담당 부서</th><th scope="col">담당자</th><th scope="col">처리 상태</th><th scope="col">감성</th>
         <th scope="col" class="ticket-sort-column" aria-sort="{% if ui.descending %}descending{% else %}ascending{% endif %}">
           <form class="ticket-sort" method="get">
             {% retained_fields request.GET 'sort page' as fields %}
@@ -73,7 +73,12 @@
         {% for ticket in items %}
           <tr data-ticket="{{ ticket.ticket_number }}">
             <td class="ticket-row-number">{{ forloop.counter|add:ui.offset }}</td><td>#{{ ticket.ticket_number }}</td>
-            <th scope="row"><a class="ticket-detail-link" href="{% url 'tickets:detail' ticket.ticket_id %}{% querystring %}">{{ ticket.title }}</a></th>
+            <th scope="row">
+              <a class="ticket-detail-link" href="{% url 'tickets:detail' ticket.ticket_id %}{% querystring %}">
+                <span class="ticket-title-text">{{ ticket.title }}</span>
+                {% if ticket.title_softened %}<span class="ticket-title-softened">(순화됨)</span>{% endif %}
+              </a>
+            </th>
             <td>{% include 'tickets/includes/badge.html' with value=ticket|analysis_label:'category' %}</td>
             <td>{% if ticket.team_name %}{{ ticket.team_name }}{% else %}{% include 'tickets/includes/badge.html' with value='미배정' %}{% endif %}</td>
             <td>{{ ticket.assignee_name|default:'미지정' }}</td>
@@ -105,5 +110,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="{% static 'tickets/category-filter.js' %}" defer></script>
-<script src="{% static 'tickets/list.js' %}?v=7" defer></script>
+<script src="{% static 'tickets/list.js' %}?v=8" defer></script>
 {% endblock %}
