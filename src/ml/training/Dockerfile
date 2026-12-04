@@ -10,5 +10,8 @@ COPY src/ml/training/ /app/src/ml/training/
 COPY src/contracts/training-snapshot.json /app/src/contracts/
 COPY src/ml/serving/voc_models/ /app/src/ml/serving/voc_models/
 COPY src/workers/classification/online_features.py /app/src/workers/classification/online_features.py
+RUN groupadd --gid 10001 voc-training \
+    && useradd --uid 10001 --gid 10001 --create-home voc-training
+ENV HOME=/home/voc-training
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "ml.training.workflow"]

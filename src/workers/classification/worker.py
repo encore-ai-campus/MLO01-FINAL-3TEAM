@@ -53,7 +53,7 @@ class Config:
     percent: int
     stable: Release
     canary: Release
-    category_percent: int = 0
+    category: Release | None = None
     guard_replays: bool = False
     rollout: SentimentRollout | None = None
     intel_rollout: SentimentRollout | None = None
@@ -62,9 +62,9 @@ class Config:
     @classmethod
     def load(cls):
         percent = int(os.environ.get("SENTIMENT_CANARY_PERCENT", "0"))
-        category_percent = int(os.environ.get("CATEGORY_CANARY_PERCENT", "0"))
-        if not all(0 <= value <= 100 for value in (percent, category_percent)):
-            raise ValueError("Canary percentages must be 0..100")
+        if not 0 <= percent <= 100:
+            raise ValueError("Sentiment canary percentage must be 0..100")
+        category = Release.load("CATEGORY") if {"CATEGORY_URL", "CATEGORY_MODEL_VERSION"} & os.environ.keys() else None
         rollout = None
         if name := os.getenv("VOC_SENTIMENT_ROLLOUT_NAME"):
             namespace = os.environ["POD_NAMESPACE"]
@@ -90,7 +90,7 @@ class Config:
         if intel_percent and intel is None:
             raise ValueError("Intel pilot requires a configured rollout")
         return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, Release.load("STABLE"), Release.load("CANARY"),
-                   category_percent, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout, intel, intel_percent)
+                   category, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout, intel, intel_percent)
 
     def sentiment_dispatch_target(self, event_id):
         if self.intel_rollout and bucket(self.company, event_id) < self.intel_percent:
@@ -247,12 +247,13 @@ def dispatch(cn, config):
         """, (config.company, message["ticket_id"] if message else None, row["event_id"])).fetchone()
         sentiment = row["analysis_kind"] == "sentiment"
         weighted = sentiment and config.rollout and config.rollout.url
-        if weighted and (config.guard_replays or not is_replay(cn, row["event_id"])):
+        if not sentiment:
+            route, release = "stable", config.category or config.stable
+        elif weighted and (config.guard_replays or not is_replay(cn, row["event_id"])):
             selected = config.sentiment_dispatch_target(row["event_id"])
             route, release = "traefik", Release(None, selected.url)
         else:
-            configured = config.percent if sentiment else config.category_percent
-            percent = routing_percent(cn, config, scope_key(row["analysis_kind"], ticket["domain_id"]), configured) if ticket else 0
+            percent = routing_percent(cn, config, "sentiment", config.percent) if ticket else 0
             canary = bucket(config.company, row["event_id"]) < percent
             release = config.canary if canary else config.stable
             if not message and canary and release.uses_customer_features and not config.stable.uses_customer_features:
@@ -424,21 +425,30 @@ def claim(cn, config):
         if not project(cn, job, ticket, None, "running"):
             terminate(cn, job, "skipped")
             return True, None
-        move_to_stable = (
+        release = None
+        if job["analysis_kind"] == "category":
+            fixed = config.category or config.stable
+            if (job["route"], job["model_version"], job["model_url"], job["uses_customer_features"]) != (
+                "stable", fixed.version, fixed.url, fixed.uses_customer_features,
+            ):
+                release = fixed
+        elif (
             job["route"] == "stable" and config.rollout is not None and bool(config.rollout.url)
             and job["model_version"] != config.stable.version
-        )
-        if job["route"] == "canary":
+        ):
+            release = config.stable
+        elif job["route"] == "canary":
             guard = cn.execute("""SELECT tripped_at FROM voc.classification_rollout
                 WHERE company_id=%s AND scope_key=%s AND candidate_version=%s FOR SHARE""",
                 (config.company,scope,job["model_version"])).fetchone()
-            move_to_stable = bool(guard and guard["tripped_at"])
-        if move_to_stable:
-            # Existing attempts keep the release they used before Stable moved.
+            if guard and guard["tripped_at"]:
+                release = config.stable
+        if release:
+            # Existing attempts keep their original release.
             cn.execute("""UPDATE voc.classification_attempt SET assigned_route=%(route)s,assigned_version=%(model_version)s
                 WHERE request_id=%(request_id)s AND assigned_route IS NULL""",job)
-            job.update(route="stable", model_version=config.stable.version, model_url=config.stable.url,
-                       uses_customer_features=config.stable.uses_customer_features, feature_snapshot_id=None)
+            job.update(route="stable", model_version=release.version, model_url=release.url,
+                       uses_customer_features=release.uses_customer_features, feature_snapshot_id=None)
             cn.execute("""UPDATE voc.classification_job SET route=%(route)s,model_version=%(model_version)s,
                 model_url=%(model_url)s,uses_customer_features=%(uses_customer_features)s,feature_snapshot_id=NULL
                 WHERE request_id=%(request_id)s""", job)

@@ -133,7 +133,7 @@ def mlflow_artifact(suffix):
     return urlopen(Request(endpoint + suffix, headers=headers), timeout=8)
 
 
-def model_files_available(uri, role):
+def model_files_available(uri, role, *, body_only=False):
     try:
         source = urlsplit(uri)
         if source.scheme == "mlflow-artifacts":
@@ -162,6 +162,8 @@ def model_files_available(uri, role):
         if role == "multitask":
             folder = flavors["python_function"]["artifacts"]["checkpoint"]["path"]
             files = ["model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json", "input_features.json"]
+            if body_only:
+                files.append("domains.json")
         else:
             if "transformers" not in flavors:
                 return False
@@ -183,15 +185,46 @@ def model_files_available(uri, role):
                     return False
         if role == "multitask":
             features = json.loads(read_file(path / "input_features.json", 65536))
-            if features != {"features": ["title","body","unresolved_count","avg_first_reply_7d_seconds"],
-                            "preprocess_version": "title-body-log1p-v1"}:
+            expected_features = (
+                {"features": ["body"], "preprocess_version": "body-v1"} if body_only else
+                {"features": ["title", "body", "unresolved_count", "avg_first_reply_7d_seconds"],
+                 "preprocess_version": "title-body-log1p-v1"}
+            )
+            if features != expected_features:
                 return False
             config = json.loads(read_file(path / "config.json", 262144))
-            if (config.get("architectures") != ["VocMultitaskBert"] or not config.get("voc_uses_customer_features")
-                    or set(config["voc_task_labels"]["sentiment"]) != {"positive","negative","neutral"}):
+            if set(config["voc_task_labels"]["sentiment"]) != {"positive", "negative", "neutral"}:
                 return False
             # Deployments can mount the same domain ConfigMap that Argo supplies to the trainer.
             domains = training_domains()
+            if body_only:
+                if (config.get("voc_uses_customer_features", False)
+                        or (config.get("model_type"), config.get("architectures")) not in (
+                            ("bert", ["VocMultitaskBert"]), ("modernbert", ["VocMultitaskAX"]),
+                        )):
+                    return False
+                mappings = json.loads(read_file(path / "domains.json", 262144))
+                if not isinstance(mappings, dict) or not mappings:
+                    return False
+                for mapping in mappings.values():
+                    task = mapping["task"]
+                    labels = mapping["labels"]
+                    if task not in {"commerce", "finance", "food_delivery"} or (
+                        not isinstance(labels, dict) or labels.keys() != config["voc_task_labels"][task].keys()
+                        or any(value is not None and (not isinstance(value, str) or not value.strip())
+                               for value in labels.values())
+                    ):
+                        return False
+                for domain, route in (domains or {}).items():
+                    mapping = mappings[domain]
+                    values = list(mapping["labels"].values())
+                    if route["task"] != mapping["task"] or any(
+                        values.count(code) != 1 for code in route["categories"].values()
+                    ):
+                        return False
+                return True
+            if config.get("architectures") != ["VocMultitaskBert"] or not config.get("voc_uses_customer_features"):
+                return False
             if domains is not None:
                 grouped = {}
                 for domain in domains.values():

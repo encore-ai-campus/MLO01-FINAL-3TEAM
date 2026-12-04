@@ -6,7 +6,14 @@
   "properties": {
     "models": {
       "type": "object", "required": ["stable", "canary"], "additionalProperties": false,
-      "properties": {"stable": {"$ref": "#/definitions/model"}, "canary": {"$ref": "#/definitions/model"}}
+      "properties": {
+        "stable": {"$ref": "#/definitions/model"},
+        "canary": {"$ref": "#/definitions/model"},
+        "category": {"anyOf": [
+          {"type": "null"},
+          {"allOf": [{"$ref": "#/definitions/modelSettings"}, {"not": {"required": ["modelUri"]}}]}
+        ]}
+      }
     },
     "modelInit": {
       "type": "object", "required": ["servingImage", "image", "secretName"], "additionalProperties": false,
@@ -86,7 +93,10 @@
       }
     },
     "model": {
-      "type": "object", "required": ["version", "image"], "additionalProperties": false,
+      "allOf": [{"$ref": "#/definitions/modelSettings"}, {"required": ["version", "image"]}]
+    },
+    "modelSettings": {
+      "type": "object", "additionalProperties": false,
       "properties": {
         "customerFeatures": {"type": "boolean"},
         "backend": {"type": "string", "pattern": "^(|voc_models([.][A-Za-z][A-Za-z0-9_]*)+:[A-Za-z][A-Za-z0-9_]*)$"},

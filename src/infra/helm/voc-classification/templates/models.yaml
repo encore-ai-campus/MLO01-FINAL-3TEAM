@@ -1,16 +1,33 @@
-{{- $slots := list "stable" "canary" }}
+{{- $models := list .Values.models.stable .Values.models.canary }}
 {{- if and .Values.sentimentRollout.trafficEnabled .Values.models.canary.modelUri }}
 {{- /* Traefik serves this candidate. A second Deployment could block the Rollout sync wave. */ -}}
-{{- $slots = list "stable" }}
+{{- $models = list .Values.models.stable }}
 {{- else if eq (include "voc.modelVersion" .Values.models.stable) (include "voc.modelVersion" .Values.models.canary) }}
 {{- fail "Stable and Canary must identify distinct model releases" }}
 {{- end }}
-{{- range $slot := $slots }}
-{{- $model := index $.Values.models $slot }}
+{{- $category := include "voc.categoryModel" . | fromYaml }}
+{{- $categoryVersion := include "voc.modelVersion" $category }}
+{{- $shared := false }}
+{{- range $model := $models }}
+{{- if eq $categoryVersion (include "voc.modelVersion" $model) }}
+{{- if ne (include "voc.modelPodSpec" (dict "root" $ "model" $category)) (include "voc.modelPodSpec" (dict "root" $ "model" $model)) }}
+{{- fail "Category and sentiment require distinct versions when their model settings differ" }}
+{{- end }}
+{{- $shared = true }}
+{{- end }}
+{{- end }}
+{{- if not $shared }}
+{{- $models = append $models $category }}
+{{- end }}
+{{- range $model := $models }}
 {{- $version := include "voc.modelVersion" $model }}
 {{- $name := include "voc.modelName" (dict "root" $ "version" $version) }}
+{{- $kinds := "sentiment" }}
+{{- if eq $version $categoryVersion }}
+{{- $kinds = ternary "sentiment,category" "category" $shared }}
+{{- end }}
 {{- if eq $name (include "voc.workerName" $) }}
-{{- fail (printf "models.%s.version conflicts with the worker Deployment name" $slot) }}
+{{- fail (printf "Model version %s conflicts with the worker Deployment name" $version) }}
 {{- end }}
 ---
 apiVersion: apps/v1
@@ -48,7 +65,7 @@ spec:
         prometheus.io/path: "/metrics"
         prometheus.io/port: "8080"
     spec:
-      {{- include "voc.modelPodSpec" (dict "root" $ "model" $model) | nindent 6 }}
+      {{- include "voc.modelPodSpec" (dict "root" $ "model" $model "analysisKinds" $kinds) | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service
