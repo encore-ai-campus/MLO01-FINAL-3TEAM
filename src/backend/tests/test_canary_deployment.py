@@ -131,6 +131,9 @@ class CanaryDeploymentTests(SimpleTestCase):
         return self.client.post(url, payload, content_type="application/json")
 
     def test_can_s09_each_save_preserves_the_other_and_waits_for_live_objects(self):
+        baked = {"version": "stable-v1", "image": {"repository": "voc-classifier", "tag": "v1"}}
+        original = baked | {"modelUri": "models:/old-sentiment/1", "customerFeatures": True}
+        self.values.setdefault("models", {})["stable"] = original
         policy = canary.DEFAULT_POLICY | {"httpP95Ratio": 1.25, "modelP95Ratio": 2.75}
         self.assertEqual(self.post(POLICY, policy).status_code, 202)
         pending = self.client.get(STATUS).json()
@@ -163,14 +166,16 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertEqual(promoted["stable_uri"], URI)
         self.assertEqual(promoted["canary_uri"], "")
         self.assertFalse(promoted["can_save_policy"])
-        self.assertNotIn("stable", self.values["models"])
+        self.assertEqual(self.values["models"]["stable"], original)
         self.failed_patch = True
         with self.assertRaisesMessage(canary.DeskError, "변경을 반영하지 못했습니다."):
             canary.Deployment.record_promotion()
-        self.assertNotIn("stable", self.values["models"])
+        self.assertEqual(self.values["models"]["stable"], original)
+        self.assertNotIn("category", self.values["models"])
         self.failed_patch = False
         self.assertTrue(canary.Deployment.record_promotion())
-        self.assertEqual(self.values["models"]["stable"], self.values["models"]["canary"])
+        self.assertEqual(self.values["models"]["stable"], original | self.values["models"]["canary"])
+        self.assertEqual(self.values["models"]["category"], baked)
         self.assertEqual(self.values["sentimentRollout"]["model"], "stable")
         self.assertEqual(self.values["sentimentRollout"]["policy"], saved_policy)
         self.assertFalse(self.client.get(STATUS).json()["can_save_model"])
@@ -197,6 +202,8 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertFalse(canary.Deployment.record_promotion())
 
     def test_promotion_matches_the_saved_candidate_and_new_stable_service(self):
+        pinned = {"version": "category-v1", "image": {"repository": "voc-classifier", "tag": "category-v1"}}
+        self.values.setdefault("models", {})["category"] = pinned
         self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
         self.candidate(ready=True)
         self.weights(0)
@@ -213,6 +220,7 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertFalse(canary.Deployment.record_promotion())
         self.app["status"]["sync"]["status"] = "Synced"
         self.assertTrue(canary.Deployment.record_promotion())
+        self.assertEqual(self.values["models"]["category"], pinned)
 
     def test_can_s11_failed_download_leaves_stable_ready_and_retry_has_a_new_identity(self):
         self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
@@ -255,6 +263,15 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertContains(response, "models:/voc-trained/1")
         self.assertContains(response, "승격 조건")
         self.assertContains(response, "Canary 배포 상태")
+
+    def test_model_tab_labels_the_running_stable_without_a_registry_uri(self):
+        response = self.client.get("/canary-deployment/?tab=model")
+        self.assertContains(response, """
+            <dd>
+              <span data-stable-model>stable-v1</span>
+              <span class="canary-model-role" data-model-role="stable" data-stable-badge>Stable</span>
+            </dd>
+        """, html=True)
 
     def test_department_canary_restriction_blocks_canary_actions(self):
         self.client.cookies["voc_desk_session"] = "session"

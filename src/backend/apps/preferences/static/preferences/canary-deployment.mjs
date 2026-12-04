@@ -147,6 +147,7 @@ function render() {
   }
   const selected = choices.find((radio) => radio.checked);
   root.querySelector("[data-stable-model]").textContent = state.stable || "—";
+  root.querySelector("[data-stable-badge]").hidden = !state.stable;
   root.querySelector("[data-current-model]").textContent = state.canary || "—";
   root.querySelector("[data-selected-model]").textContent = selected?.dataset.label || "—";
   const lock = root.querySelector("[data-lock]");

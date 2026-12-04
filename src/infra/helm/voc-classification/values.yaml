@@ -9,6 +9,7 @@ models:
     customerFeatures: false
     backend: "" # Optional image override, e.g. voc_models.classifier:load.
     image: {repository: voc-classifier, tag: stub-1, digest: ""}
+  category: null # The first sentiment promotion pins the category model.
 
 modelInit:
   servingImage: {repository: voc-klue-api, tag: local, digest: ""}
@@ -17,8 +18,6 @@ modelInit:
 
 routing:
   sentiment:
-    canaryPercent: 0
-  category:
     canaryPercent: 0
 
 sentimentRollout:

@@ -167,13 +167,17 @@ class WorkerTests(unittest.TestCase):
             self.cn.execute((path/"verify-schema.sql").read_text(encoding="utf-8"))
 
     def test_traefik_job_starts_without_model_and_records_confirmed_retry(self):
-        config = replace(self.config, rollout=SentimentRollout("voc", "sentiment", "http://traefik"))
+        rollout = SentimentRollout("voc", "sentiment", "http://traefik")
+        intel_rollout = SentimentRollout("voc", "vip-intel-identity-preview", "http://traefik/vip-intel-identity-preview")
+        config = replace(self.config, category=worker.Release("category-v1", "http://category"),
+                         rollout=rollout, intel_rollout=intel_rollout, intel_percent=100)
         self.assertTrue(worker.dispatch(self.cn, config))
         self.assertTrue(worker.dispatch(self.cn, config))
         claimed = [worker.claim(self.cn, config)[1], worker.claim(self.cn, config)[1]]
         category, job = sorted(claimed, key=lambda item: item["analysis_kind"])
-        self.assertEqual((category["route"], category["model_version"]), ("stable", "v1"))
-        self.assertEqual((job["route"], job["model_version"], job["model_url"]), ("traefik", None, "http://traefik"))
+        self.assertEqual((category["route"], category["model_version"], category["model_url"]),
+                         ("stable", "category-v1", "http://category"))
+        self.assertEqual((job["route"], job["model_version"], job["model_url"]), ("traefik", None, intel_rollout.url))
         first = self.cn.execute("SELECT assigned_route,assigned_version FROM voc.classification_attempt WHERE request_id=%s",
                                 (job["request_id"],)).fetchone()
         self.assertIsNone(first["assigned_route"])
@@ -183,6 +187,7 @@ class WorkerTests(unittest.TestCase):
         self.cn.execute("UPDATE voc.classification_job SET ready_at=now() WHERE request_id=%s", (job["request_id"],))
         retry = worker.claim(self.cn, config)[1]
         self.assertEqual((retry["request_id"], retry["retry_version"]), (job["request_id"], "v2"))
+        self.assertEqual(config.managed_target(retry), rollout)
         retry.update(served_route="stable", served_version="v1", served_replica_set="stable-rs", http_ms=25)
         worker.finish(self.cn, retry, label="긍정", config=config)
         history = self.cn.execute("""SELECT attempt_no,served_version,served_replica_set,outcome,error_code,http_ms
@@ -348,22 +353,23 @@ class WorkerTests(unittest.TestCase):
                                   (item["request_id"],)).fetchall()
         self.assertEqual([r["outcome"] for r in history], ["expired", "succeeded"])
 
-    def test_pending_category_uses_promoted_stable_and_keeps_prior_attempt(self):
+    def test_pending_category_keeps_its_release_when_sentiment_is_promoted(self):
         previous = self.two_claims()["category"]
         worker.finish(self.cn, previous, error=worker.PredictionError("http_503"))
         self.cn.execute("UPDATE voc.classification_job SET ready_at=now() WHERE request_id=%s",
                         (previous["request_id"],))
         promoted = replace(self.config, stable=worker.Release("v2", "http://v2", uses_customer_features=True),
+                           category=self.config.stable,
                            rollout=SentimentRollout("voc", "sentiment", "http://traefik"))
         _, retry = worker.claim(self.cn, promoted)
         self.assertEqual((retry["request_id"], retry["model_url"], retry["model_version"]),
-                         (previous["request_id"], "http://v2", "v2"))
-        self.assertTrue(retry["uses_customer_features"])
+                         (previous["request_id"], "http://v1", "v1"))
+        self.assertFalse(retry["uses_customer_features"])
         worker.finish(self.cn, retry, "delivery")
         history = self.cn.execute("""SELECT assigned_version, outcome FROM voc.classification_attempt
             WHERE request_id=%s ORDER BY attempt_no""", (retry["request_id"],)).fetchall()
         self.assertEqual(history, [{"assigned_version": "v1", "outcome": "failed"},
-                                   {"assigned_version": "v2", "outcome": "succeeded"}])
+                                   {"assigned_version": "v1", "outcome": "succeeded"}])
         self.assertEqual(self.ticket()["category_id"], self.category)
 
     def test_manual_correction_and_new_revision_are_preserved(self):

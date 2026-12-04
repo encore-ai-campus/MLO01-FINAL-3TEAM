@@ -56,6 +56,28 @@ class TrainingArtifactTests(SimpleTestCase):
                 "mlflow-artifacts://foreign.test/run/checkpoint", "multitask",
             ))
 
+        domain = str(UUID(int=1))
+        documents["model/input_features.json"] = {"features": ["body"], "preprocess_version": "body-v1"}
+        documents["model/domains.json"] = {
+            domain: {"task": "commerce", "labels": {"delivery_delay": "delivery"}},
+        }
+        config.pop("voc_uses_customer_features")
+        config["voc_task_labels"]["commerce"] = {"delivery_delay": 0}
+        sizes.update({"model.safetensors": "10", "domains.json": "10"})
+        domains = {domain: {"task": "commerce", "categories": {"category": "delivery"}}}
+        with patch.object(training_inputs, "training_domains", return_value=domains), patch.object(
+            training_inputs, "urlopen", side_effect=response,
+        ):
+            for model_type, architecture in (("bert", "VocMultitaskBert"), ("modernbert", "VocMultitaskAX")):
+                config.update({"model_type": model_type, "architectures": [architecture]})
+                self.assertTrue(training_inputs.model_files_available(
+                    "mlflow-artifacts:/run/checkpoint", "multitask", body_only=True,
+                ))
+            domains[domain]["categories"]["category"] = "unmapped-category"
+            self.assertFalse(training_inputs.model_files_available(
+                "mlflow-artifacts:/run/checkpoint", "multitask", body_only=True,
+            ))
+
 
 @skipUnless(os.getenv("VOC_TASK9_TEST_DSN"), "Set VOC_TASK9_TEST_DSN for PostgreSQL settings tests")
 class SettingsTests(TestCase):
@@ -550,17 +572,22 @@ class SettingsTests(TestCase):
         self.enterContext(override_settings(ARGO_WORKFLOWS_TOKEN="", ARGO_WORKFLOWS_TOKEN_FILE=token_file))
         token_file.write_text("expired", encoding="utf-8")
 
-        def version(name, role, company=None):
+        def version(name, role, company=None, input_features=None):
             tags = [{"key": "voc_training_input", "value": role}]
             if role == "encoder":
                 tags.append({"key": "source_revision", "value": "77c8b3d707df785034b4e50f2da5d37be5f0f546"})
             if company:
                 tags.append({"key": "company_uuid", "value": company})
+            if input_features:
+                tags.append({"key": "input_features", "value": input_features})
             return {"name": name, "version": "1", "status": "READY", "tags": tags}
 
         models = {"model_versions": [
             version("base", "encoder"), version("company", "multitask", self.company),
             version("foreign", "multitask", self.other_company), version("legacy", "legacy"), version("missing", "encoder"),
+            version("voc-ax-encoder", "multitask", self.company, "body"),
+            version("voc-klue-bert", "multitask", self.company, "body"),
+            version("unmapped-model", "multitask", self.company, "body"),
         ]}
         created = {}
         submissions = []
@@ -568,7 +595,8 @@ class SettingsTests(TestCase):
 
         def request(url, token, data=None):
             if "/get-download-uri?" in url:
-                return {"artifact_uri": "s3://models/missing" if "name=missing" in url else "s3://models/ready"}
+                unavailable = parse_qs(urlsplit(url).query)["name"][0] in {"missing", "unmapped-model"}
+                return {"artifact_uri": "s3://models/missing" if unavailable else "s3://models/ready"}
             if url.startswith("http://mlflow.test/"):
                 return models
             tokens.append(token)
@@ -589,7 +617,7 @@ class SettingsTests(TestCase):
             })
             return created
 
-        with patch("apps.preferences.training_inputs.model_files_available", side_effect=lambda uri, role: uri.endswith("/ready")), patch("apps.preferences.training.request_json", side_effect=request), patch(
+        with patch("apps.preferences.training_inputs.model_files_available", side_effect=lambda uri, role, **options: uri.endswith("/ready")), patch("apps.preferences.training.request_json", side_effect=request), patch(
             "apps.preferences.presentation.training.evaluation_sets", return_value=[("eval-v1", "eval-v1 (1건)")],
         ) as datasets:
             opened = client.get(page)
@@ -599,9 +627,14 @@ class SettingsTests(TestCase):
             self.assertNotContains(opened, "models:/foreign/1")
             self.assertNotContains(opened, "models:/legacy/1")
             self.assertNotContains(opened, "models:/missing/1")
+            for name in ("voc-ax-encoder", "voc-klue-bert"):
+                self.assertContains(
+                    opened, f'<option value="models:/{name}/1">{name} · v1 (VoC 파인튜닝)</option>',
+                )
+            self.assertContains(opened, '<option value="models:/unmapped-model/1" disabled>')
             params = {"request_id": str(uuid4()), "as_of_at": "2025-11-20T10:05",
-                      "model": "models:/base/1", "eval_dataset": "eval-v1"}
-            for forged in ({"model": "models:/foreign/1"}, {"eval_dataset": "eval-v2"}):
+                      "model": "models:/voc-ax-encoder/1", "eval_dataset": "eval-v1"}
+            for forged in ({"model": "models:/foreign/1"}, {"model": "models:/unmapped-model/1"}, {"eval_dataset": "eval-v2"}):
                 self.assertEqual(client.post(page, {**params, **forged}).status_code, 400)
             self.assertEqual(submissions, [])
             rejected = client.post(page, params)
@@ -619,6 +652,7 @@ class SettingsTests(TestCase):
             self.assertEqual(submissions[0], submissions[1])
             self.assertIn(f"company={self.company}", submissions[0]["parameters"])
             self.assertIn("label-cutoff=2025-11-20T10:05:00+09:00", submissions[0]["parameters"])
+            self.assertIn("model-name=voc-ax-encoder", submissions[0]["parameters"])
 
     def test_training_menu_and_legacy_address_require_engineer(self):
         operator = self.make_staff("Operator", "inside.test", self.company, self.team, "engineer")
@@ -655,7 +689,7 @@ class SettingsTests(TestCase):
             self.assertEqual(path, f"/{accepted['metadata']['name']}")
             return accepted
 
-        with patch("apps.preferences.training.available_models", return_value=[("models:/base/1", "Base")]), patch(
+        with patch("apps.preferences.training.model_choices", return_value=[("models:/base/1", "Base", True)]), patch(
             "apps.preferences.presentation.training.evaluation_sets", return_value=[("eval-v1", "eval-v1")],
         ), patch("apps.preferences.training.argo_request", side_effect=argo):
             self.assertEqual(client.post("/model-training/", form).status_code, 503)

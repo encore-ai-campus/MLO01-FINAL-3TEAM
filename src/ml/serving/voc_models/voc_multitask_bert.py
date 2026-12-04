@@ -2,11 +2,10 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers import BertConfig, BertModel, BertPreTrainedModel
-from transformers.modeling_outputs import SequenceClassifierOutput
 
 from .features import join_text, numeric_vector
+from .task_heads import classify_tasks
 
 
 TASK_ORDER = ("sentiment", "commerce", "finance", "food_delivery")
@@ -44,7 +43,6 @@ class VocMultitaskBert(BertPreTrainedModel):
 
         self.max_length = getattr(config, "voc_max_length", 128)
         self._validate_max_length(self.max_length)
-        self.max_labels = max(len(labels) for labels in self.task_labels.values())
         self.bert = BertModel(config)
         dropout = config.classifier_dropout
         self.dropout = nn.Dropout(config.hidden_dropout_prob if dropout is None else dropout)
@@ -105,37 +103,11 @@ class VocMultitaskBert(BertPreTrainedModel):
         customer_features=None,
     ):
         """Use a uniform logit shape for batches containing examples from multiple tasks."""
-        if (task is None) == (task_ids is None):
-            raise ValueError("배치의 작업 이름 또는 행별 작업 번호를 지정해야 합니다.")
-
         encoded = self.dropout(self._encode(input_ids, attention_mask, token_type_ids))
         encoded = self._combine_features(encoded, customer_features)
-        if task is not None:
-            if task not in self.heads:
-                raise ValueError(f"지원하지 않는 분류 작업입니다. {task}")
-            logits = self.heads[task](encoded)
-        else:
-            if task_ids.shape != (len(encoded),) or task_ids.dtype != torch.long:
-                raise ValueError("작업 번호는 입력 행마다 정수 한 개가 필요합니다.")
-            outputs = []
-            for name in self.task_order:
-                scores = self.heads[name](encoded)
-                missing_labels = self.max_labels - scores.shape[-1]
-                scores = F.pad(scores, (0, missing_labels), value=torch.finfo(scores.dtype).min)
-                outputs.append(scores)
-            all_logits = torch.stack(outputs)
-            selection = task_ids.reshape(1, -1, 1).expand(1, -1, self.max_labels)
-            logits = all_logits.gather(0, selection).squeeze(0)
-
-        loss = None
-        if labels is not None:
-            losses = F.cross_entropy(logits, labels, reduction="none")
-            if loss_weights is not None:
-                if loss_weights.shape != losses.shape:
-                    raise ValueError("손실 가중치는 입력 행마다 하나씩 필요합니다.")
-                losses = losses * loss_weights
-            loss = losses.mean()
-        return SequenceClassifierOutput(loss=loss, logits=logits)
+        return classify_tasks(
+            encoded, self.heads, self.task_order, task=task, task_ids=task_ids, labels=labels, loss_weights=loss_weights,
+        )
 
     @torch.inference_mode()
     def classify(self, tokenizer, text, domain, max_length=None, *, title=None, customer_features=None):

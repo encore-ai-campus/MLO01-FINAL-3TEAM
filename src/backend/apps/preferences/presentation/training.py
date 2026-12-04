@@ -19,13 +19,23 @@ from ..training_inputs import evaluation_sets
 from ..training_status import OVERALL, points, project
 
 
+class StartingModelSelect(forms.Select):
+    inference_only = frozenset()
+
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex, attrs)
+        if value in self.inference_only:
+            option["attrs"]["disabled"] = True
+        return option
+
+
 class TrainingForm(forms.Form):
     as_of_at = forms.DateTimeField(
         label=f"학습 기준 시각 ({settings.TIME_ZONE})",
         widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}),
         help_text="이 시각까지 확정한 Gold 정답으로 학습셋을 만듭니다.",
     )
-    model = forms.ChoiceField(label="시작 모델 버전")
+    model = forms.ChoiceField(label="시작 모델 버전", widget=StartingModelSelect)
     eval_dataset = forms.ChoiceField(label="고정 평가셋 버전")
     request_id = forms.UUIDField(widget=forms.HiddenInput)
 
@@ -58,7 +68,7 @@ def page(request):
         }, status=503 if request.method == "POST" else 200)
 
     try:
-        models = training.available_models(actor["company_id"])
+        catalog = training.model_choices(actor["company_id"])
     except (OSError, ValueError, KeyError):
         return render(request, template, {
             **context, "notice": "MLflow에서 모델 버전을 가져오지 못했습니다.",
@@ -67,7 +77,12 @@ def page(request):
     form = TrainingForm(request.POST if request.method == "POST" else None, initial={
         "as_of_at": timezone.localtime(), "request_id": uuid4(),
     })
-    form.fields["model"].choices = [("", "시작 모델 선택"), *models]
+    models = [(uri, label) for uri, label, trainable in catalog if trainable]
+    inference_only = [(uri, label) for uri, label, trainable in catalog if not trainable]
+    model_field = form.fields["model"]
+    model_field.choices = [("", "시작 모델 선택"), *models]
+    model_field.widget.choices = [*model_field.choices, *inference_only]
+    model_field.widget.inference_only = frozenset(uri for uri, _ in inference_only)
     form.fields["eval_dataset"].choices = [("", "고정 평가셋 선택"), *evaluations]
     context.update(form=form, can_submit=bool(models and evaluations))
 
