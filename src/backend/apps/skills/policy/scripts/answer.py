@@ -4,6 +4,7 @@ from pathlib import Path
 
 from apps.skills.ollama import run_skill
 from apps.skills.policy.keywords import keywords
+from .document import COLUMN_REVIEW, COLUMN_REVIEW_MESSAGE
 
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
 EXCEPTION = re.compile(r"다만|단[,，\s]|예외|제외|별도|심사|제한|불가")
@@ -31,6 +32,8 @@ def source_window(question, lines, budget=BUDGET):
 
 
 def answer(question, body, locations):
+    if any(loc.endswith(COLUMN_REVIEW) for loc in locations):
+        return {"answer": COLUMN_REVIEW_MESSAGE, "quotes": [], "partial": True}
     lines = body.splitlines()
     visible, partial = source_window(question, lines)
     empty = {"answer": NO_EVIDENCE, "quotes": [], "partial": partial}

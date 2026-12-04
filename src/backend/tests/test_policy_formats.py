@@ -4,6 +4,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree
 from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -85,6 +86,24 @@ def pptx_file(deck=None):
 
 
 class PolicyFormatTests(TestCase):
+    def test_hwpx_nested_headers_follow_spans_and_end_at_the_first_data_row(self):
+        def row(n, values, header=False):
+            cells = "".join(cell(n, col, text_line(text), height, width) for col, text, height, width in values)
+            if header:
+                cells = cells.replace("<hp:tc>", '<hp:tc header="1">')
+            return "<hp:tr>" + cells + "</hp:tr>"
+        table = "<hp:tbl>" + "".join([
+            row(0, [(0, "대상", 2, 1), (1, "지점", 1, 2)], True),
+            row(1, [(1, "기한", 1, 1), (2, "금액", 1, 1)], True),
+            row(2, [(0, "회원", 1, 1), (1, "8일", 1, 1), (2, "500원", 1, 1)]),
+            row(3, [(0, "비회원", 1, 1), (1, "3일", 1, 1), (2, "800원", 1, 1)], True),
+        ]) + "</hp:tbl>"
+        section, = parse_policy("table.hwpx", hwpx_file(paragraph(table)))
+        self.assertEqual(section["body"].splitlines()[-2:],
+                         ["대상 · 회원 | 지점 › 기한 · 8일 | 지점 › 금액 · 500원",
+                          "대상 · 비회원 | 지점 › 기한 · 3일 | 지점 › 금액 · 800원"])
+        self.assertTrue(section["positions"][-1].endswith("4행"))
+
     def test_hwpx_nested_tables_and_order_across_sections(self):
         deep = "<hp:tbl><hp:tr>" + cell(0, 0, text_line("심사 결과 통지"), width=2) + "</hp:tr></hp:tbl>"
         inner = "<hp:tbl><hp:tr>" + cell(0, 0, paragraph(deep)) + "</hp:tr></hp:tbl>"
@@ -101,6 +120,56 @@ class PolicyFormatTests(TestCase):
         self.assertIn("제1조 환불", pairs[-1][1])
         self.assertLess(refund["body"].index("심사 결과 통지"), refund["body"].index("후속 확인"))
         self.assertIn("구역 2 · 문단 2 · 글상자 1", delivery["positions"][-1])
+
+    def test_child_inherits_merged_target_and_condition_to_its_right(self):
+        leaf = "<hp:tbl><hp:tr>" + cell(0, 0, text_line("회수")) + "</hp:tr></hp:tbl>"
+        rows = [
+            "".join(cell(0, i, text_line(v)) for i, v in enumerate(("대상", "내용", "조건"))),
+            cell(1, 0, text_line("회원"), height=2) + cell(1, 1, text_line("보관")) + cell(1, 2, text_line("국내")),
+            cell(2, 1, paragraph(leaf)) + cell(2, 2, text_line("해외")),
+        ]
+        table = "<hp:tbl>" + "".join(f"<hp:tr>{r}</hp:tr>" for r in rows) + "</hp:tbl>"
+        [section] = parse_policy("규정.hwpx", hwpx_file(paragraph(table)))
+        [line] = [s for s in section["body"].splitlines() if "회수" in s]
+        self.assertIn("대상 · 회원", line)
+        self.assertIn("조건 · 해외", line)
+        self.assertNotIn("국내", line)
+
+    def test_native_hwpx_section_table_and_caption_keep_source_order(self):
+        caption = "<hp:caption><hp:subList>" + text_line("카드 접수 예외") + "</hp:subList></hp:caption>"
+        table = "<hp:tbl>" + caption + "<hp:tr>" + cell(0, 0, text_line("접수는 14일 이내")) + "</hp:tr></hp:tbl>"
+        data = hwpx_file(text_line("제4조 환불") + table + text_line("담당자가 확인합니다."))
+        [section] = parse_policy("규정.hwpx", data)
+        self.assertEqual(section["heading"], "제4조 환불")
+        self.assertEqual(section["body"].splitlines(), ["제4조 환불", "카드 접수 예외", "접수는 14일 이내", "담당자가 확인합니다."])
+        self.assertEqual(section["positions"][1:], ["구역 1 · 표 1 · 캡션", "구역 1 · 표 1 · 1행", "구역 1 · 문단 2"])
+
+        below = table.replace("<hp:caption>", '<hp:caption side="BOTTOM">')
+        [section] = parse_policy("규정.hwpx", hwpx_file(text_line("제4조 환불") + paragraph(below)))
+        self.assertEqual(section["body"].splitlines()[-2:], ["접수는 14일 이내", "카드 접수 예외"])
+        self.assertTrue(section["positions"][-1].endswith("표 1 · 캡션"))
+
+    def test_xlsx_visible_native_chart_and_hidden_series(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "환불"
+        for row in [("분기", "건수", "내부"), ("Q1", 40, 915), ("Q2", 80, 916)]:
+            sheet.append(row)
+        sheet.column_dimensions["C"].hidden = True
+        secret = book.create_sheet("비공개")
+        secret["B1"], secret["B2"], secret["B3"] = "별도 집계", 717, 718
+        secret.sheet_state = "veryHidden"
+        for source, col, anchor in [(sheet, 2, "E2"), (sheet, 3, "E8"), (secret, 2, "G2")]:
+            chart = BarChart()
+            chart.add_data(Reference(source, min_col=col, min_row=1, max_row=3), titles_from_data=True)
+            chart.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=3))
+            sheet.add_chart(chart, anchor)
+        sections = parse_policy("통계.xlsx", excel_file(book))
+        [series] = [s for s in sections if "차트" in s["locator"]]
+        self.assertIn("'환불'!E2", series["locator"])
+        self.assertIn("Q1 | 건수 · 40", series["body"])
+        self.assertIn("Q2 | 건수 · 80", series["body"])
+        self.assertNotRegex(str(sections), "내부|915|916|별도 집계|717|718")
 
     def test_xlsm_uses_only_visible_values_and_keeps_units_and_merge_context(self):
         book = Workbook()
@@ -122,6 +191,7 @@ class PolicyFormatTests(TestCase):
         hidden.sheet_state = "veryHidden"
         data = xlsm_file(book, {"C2": "12.5", "C3": "0.1"})
         sections = parse_policy("규정.XLSM", data)
+        self.assertEqual(sections, parse_policy("규정.xlsx", excel_file(book, {"C2": "12.5", "C3": "0.1"})))
         body = "\n".join(x["body"] for x in sections)
         self.assertNotRegex(body, "감사 전용|내부 메모|=100")
         self.assertIn("13원", body)

@@ -145,33 +145,46 @@ def display(cell, location, formula):
     return " ".join(str(value).splitlines()).strip() if value is not None else ""
 
 
-def worksheet_sections(sheet, layout, result):
-    carry, labels, levels = {}, {}, {}
-    sheet_name = "'" + sheet.title.replace("'", "''") + "'!"
+def quoted_sheet(title):
+    return "'" + title.replace("'", "''") + "'!"
+
+
+def visible_rows(sheet, layout):
+    sheet_name = quoted_sheet(sheet.title)
     for num, row in enumerate(sheet.iter_rows(min_row=1, max_row=layout.rows, min_col=1, max_col=layout.columns), 1):
         if num in layout.hidden_rows:
             continue
-        carry = {col: cell for col, cell in carry.items() if cell.last_row >= num}
-        cells = dict(carry)
+        values = {}
         for col, cell in enumerate(row, 1):
             if col in layout.hidden_columns or (cell.value is None and (num, col) not in layout.formulas):
                 continue
             anchor = get_column_letter(col) + str(num)
             value = display(cell, sheet_name + anchor, (num, col) in layout.formulas)
             if value:
-                end_row, end_col = layout.merges.get((num, col), (num, col))
-                cells[col] = CellValue(value, end_row, end_col, anchor)
-                if end_row > num:
-                    carry[col] = cells[col]
+                values[col] = value
+        yield num, values
+
+
+def worksheet_sections(title, rows, layout, result):
+    carry, labels, levels = {}, {}, {}
+    sheet_name = quoted_sheet(title)
+    for num, values_by_col in rows:
+        carry = {col: cell for col, cell in carry.items() if cell.last_row >= num}
+        cells = dict(carry)
+        for col, value in values_by_col.items():
+            end_row, end_col = layout.merges.get((num, col), (num, col))
+            cells[col] = CellValue(value, end_row, end_col, get_column_letter(col) + str(num))
+            if end_row > num:
+                carry[col] = cells[col]
         if not cells:
             labels = {}
             continue
         cells = dict(sorted(cells.items()))
         first = next(iter(cells))
-        title = cells[first].text
-        level = article_level(title)
+        first_value = cells[first].text
+        level = article_level(first_value)
         if level and cells[first].anchor == f"{get_column_letter(first)}{num}":
-            set_heading(levels, level, title)
+            set_heading(levels, level, first_value)
         values = [c.text for c in cells.values()]
         labels = {col: state for col, state in labels.items() if state[1] is None or state[1] >= num}
         for start, end, last_row in layout.tables.get(num, []):
@@ -193,7 +206,7 @@ def worksheet_sections(sheet, layout, result):
         anchors = [cell.anchor for col, cell in carry.items() if cell.anchor != f"{get_column_letter(col)}{num}"]
         if anchors:
             location += " (병합 " + ", ".join(anchors) + ")"
-        result.add((sheet.title, *levels.values()), location, " | ".join(parts))
+        result.add((title, *levels.values()), location, " | ".join(parts))
 
 
 def parse_excel(archive, content, fmt):
@@ -208,12 +221,17 @@ def parse_excel(archive, content, fmt):
             name = item.attrib["name"]
             layouts[name] = sheet_layout(archive, path, name, budget)
             budget -= layouts[name].cost
+    if fmt == "xlsx":
+        # DOCX, XLSM, HWPX and PDF imports do not need the Docling runtime.
+        from .parse_xlsx import parse_xlsx
+
+        return parse_xlsx(content, layouts)
     book = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_vba=False, keep_links=False)
     try:
         result = Sections()
         for name, layout in layouts.items():
             if layout.rows and layout.columns:
-                worksheet_sections(book[name], layout, result)
+                worksheet_sections(name, visible_rows(book[name], layout), layout, result)
         return result.finish()
     finally:
         book.close()

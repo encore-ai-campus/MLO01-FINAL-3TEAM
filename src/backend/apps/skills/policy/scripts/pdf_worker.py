@@ -17,8 +17,11 @@ from pdfminer.pdfdocument import PDFEncryptionError, PDFPasswordIncorrect
 from pdfplumber.utils.exceptions import PdfminerException
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
-from .document import HEADER, MAX_FILE, DocumentError, Sections, article_level, set_heading
+from .document import COLUMN_REVIEW, HEADER, MAX_FILE, DocumentError, Sections, article_level, set_heading
 from .parse_pdf import INVALID, MAX_PAGES
+from .pdf_amounts import check_amounts
+from .pdf_columns import column_bands, parallel_articles, read_blocks, scan_bands, separate_fused_blocks
+from .pdf_layout import bars, recover
 
 ENCRYPTED = "암호가 설정된 PDF입니다. 암호를 해제한 파일을 등록해 주세요."
 MISSING_GLYPH = re.compile(r"\(cid:\d+\)|[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]")
@@ -33,6 +36,7 @@ class Span:
     right: float
     bottom: float
     confidence: float | None = None  # Native PDF text has no OCR confidence.
+    rotated: bool = False
 
     @property
     def height(self):
@@ -73,13 +77,49 @@ def remove_grid(image, scale):
             image.paste(255, (0, 0, *image.size), ImageChops.lighter(across, down))
 
 
+def deskew_angle(image):
+    """Find a small correction when ink concentrates sharply along text rows."""
+    sample = ImageOps.invert(image)
+    sample.thumbnail((480, 480))
+
+    def concentration(angle):
+        tilted = sample.rotate(angle, expand=True)
+        rows = tilted.resize((1, tilted.height), Image.Resampling.BOX).tobytes()
+        return sum(v * v for v in rows) / max(1, sum(rows)) ** 2
+
+    scores = {angle: concentration(angle) for angle in range(-8, 9)}
+    best = max(scores, key=scores.get)
+    return best if scores[best] > 1.35 * scores[0] else 0
+
+
 def image_words(page, native, regions):
     left, top, right, bottom = page.cropbox
     width, height = right - left, bottom - top
     if not (math.isfinite(width * height) and width > 0 and height > 0):
         raise DocumentError(INVALID)
     scale = min(300 / 72, math.sqrt(MAX_PIXELS / (width * height)), 6000 / max(width, height))
-    gray = page.to_image(resolution=72 * scale).original.convert("L")
+    # Match the raster density on full-page scans to limit interpolation artifacts.
+    if len(page.images) == 1 and not native:
+        region = page.images[0]
+        if region["width"] >= width * .95 and region["height"] >= height * .95:
+            scale = min(scale, max(3.0, region["srcsize"][0] / region["width"]))
+    raster = page.to_image(resolution=72 * scale, antialias=True).original
+    gray = raster.convert("L")
+    preview = raster.copy()
+    preview.thumbnail((1000, 1000))
+    rects = bars(preview, (0, 0, raster.width, raster.height))
+    for x0, y0, x1, y1 in rects:
+        # Isolate dark printed labels from chromatic fill and pale gridlines.
+        pad = min(x1 - x0, 45 * scale)
+        bounds = (max(0, int(x0)-3), max(0, int(y0-pad)),
+                  min(gray.width, int(x1)+4), min(gray.height, int(y1)+4))
+        piece = raster.crop(bounds)
+        saturated = piece.convert("HSV").getchannel("S").point(lambda p: 255 if p > 50 else 0)
+        label = piece.convert("L").point(lambda p: 255 if p > 155 else p)
+        saturated.paste(0, (0, 0, piece.width, max(0, int(y0)-bounds[1]-3)))
+        label.paste(255, (0, 0, *label.size), saturated)
+        gray.paste(label, bounds)
+    del raster, preview
     sx, sy = gray.width / width, gray.height / height
 
     def pixels(x0, y0, x1, y1):
@@ -116,10 +156,22 @@ def image_words(page, native, regions):
                 candidate = read_ocr(image.rotate(angle, expand=True), round(sx * 72))
                 if quality(candidate) > quality(spans):
                     spans = candidate
+                    for word in spans:
+                        word.rotated = True
                 if quality(spans) >= 85:
                     break
+    if not native and not rects and not any(w.rotated for w in spans) and quality(spans) < 85:
+        angle = deskew_angle(image)
+        if angle:
+            corrected = image.rotate(angle, Image.Resampling.BICUBIC, expand=True, fillcolor=255)
+            candidate = read_ocr(corrected, round(sx * 72))
+            if quality(candidate) > quality(spans) and has_readable_lines(candidate):
+                spans = candidate
+                for word in spans:
+                    word.rotated = True
     if not spans and not native:
         raise DocumentError(f"{page.page_number}쪽에서 글자를 인식하지 못했습니다. 스캔 방향과 선명도를 확인해 주세요.")
+    check_amounts(image, spans, round(sx * 72), recognize)
     for span in spans:
         span.left = left + (span.left + ink[0] - margin) / sx
         span.right = left + (span.right + ink[0] - margin) / sx
@@ -148,11 +200,11 @@ def has_readable_lines(spans):
     return False
 
 
-def recognize(png, dpi, output, language):
+def recognize(png, dpi, output, language, *, psm=6):
     try:
         subprocess.run(
             ["tesseract", "stdin", str(output), "-l", language, "--dpi", str(max(1, dpi)),
-             "--psm", "6", "-c", "preserve_interword_spaces=1", "txt", "tsv"],
+             "--psm", str(psm), "-c", "preserve_interword_spaces=1", "txt", "tsv"],
             input=png, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"},
         )
@@ -260,8 +312,66 @@ def table_line(cells, headers):
     return " | ".join(values), []
 
 
+def page_rows(page, get_blocks=None):
+    native_lines = list(lines(page_words(page)))
+    ordered = [word for row in native_lines for word in row]
+    layout = recover(page, ordered)
+    review_columns = False
+    if (not layout.rows and not layout.tables and not page.rotation
+            and tuple(page.cropbox) == (0, 0, page.width, page.height) and parallel_articles(native_lines, page.width)):
+        bands = None
+        if (len(page.images) == 1 and page.images[0]["width"] >= .95 * page.width
+                and page.images[0]["height"] >= .95 * page.height
+                and all(w.confidence is not None and not w.rotated for w in ordered)):
+            bands = scan_bands(native_lines, ordered, page.width)
+            review_columns = not bands
+        elif get_blocks is not None and not page.images:
+            blocks = get_blocks(page.page_number)
+            bands = column_bands(list(separate_fused_blocks(blocks, native_lines, page.width)), ordered, page.width)
+        if bands:
+            output = []
+            for label, group in bands:
+                for row in lines(group):
+                    text = " ".join(w.text for w in row)
+                    pos = f"{page.page_number}쪽 · {label}{len(output) + 1}행"
+                    output.append((pos + ocr_mark(row), text))
+            return layout, output
+    rows = list(layout.rows)
+    for row in lines(w for w in ordered if id(w) not in layout.consumed):
+        rows.append((row[0].middle, "", "", row))
+    headers = []
+    output = []
+    for number, (_, locator, text, row) in enumerate(sorted(rows, key=lambda r: r[0]), 1):
+        if locator:
+            headers = []
+        else:
+            text, headers = table_line(columns(row), headers)
+            locator = f"{number}행"
+        locator += ocr_mark(row, review_columns)
+        output.append((f"{page.page_number}쪽 · {locator}", text))
+    return layout, output
+
+
+def ocr_mark(row, review=False):
+    scores = [w.confidence for w in row if w.confidence is not None]
+    if not scores:
+        return ""
+    if review:
+        return COLUMN_REVIEW
+    return " (OCR · 원문 확인)" if min(scores) < 60 else " (OCR)"
+
+
 def extract(content):
     sections, headings = Sections(), {}
+    artifacts = os.environ.get("VOC_POLICY_PDF_DOCLING_MODELS")
+    blocks = None
+
+    def get_blocks(number):
+        nonlocal blocks
+        if blocks is None:
+            blocks = read_blocks(content, artifacts)
+        return blocks.get(number, ())
+
     with pdfplumber.open(BytesIO(content), unicode_norm="NFC") as pdf:
         if pdf.doc.encryption:
             raise DocumentError(ENCRYPTED)
@@ -269,17 +379,14 @@ def extract(content):
             raise DocumentError(f"PDF는 최대 {MAX_PAGES}쪽까지 등록할 수 있습니다. 문서를 분할해 주세요.")
         for page in pdf.pages:
             location = f"{page.page_number}쪽"
-            headers = []
-            for number, row in enumerate(lines(page_words(page)), 1):
-                text, headers = table_line(columns(row), headers)
+            layout, rows = page_rows(page, get_blocks if artifacts else None)
+            for position, text in rows:
                 level = article_level(text)
                 if level:
                     set_heading(headings, level, text)
-                position = f"{location} · {number}행"
-                scores = [word.confidence for word in row if word.confidence is not None]
-                if scores:
-                    position += " (OCR · 원문 확인)" if min(scores) < 60 else " (OCR)"
-                sections.add(tuple(headings.values()) or (location,), position, text)
+                path = tuple(headings.values()) or (location,)
+                scope = layout.scopes.get(position.removeprefix(location + " · "))
+                sections.add((*path, scope) if scope else path, position, text)
             page.close()
     return sections.finish()
 
@@ -289,7 +396,7 @@ def main():
     # Linux deployment. The wall-clock deadline is enforced by the parent.
     if sys.platform.startswith("linux"):
         import resource
-        limit = 1024 * 1024 * 1024
+        limit = (4 if os.environ.get("VOC_POLICY_PDF_DOCLING_MODELS") else 1) * 1024**3
         _, hard = resource.getrlimit(resource.RLIMIT_AS)
         resource.setrlimit(resource.RLIMIT_AS, (limit if hard == resource.RLIM_INFINITY else min(limit, hard), hard))
     try:

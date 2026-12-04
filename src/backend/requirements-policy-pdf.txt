@@ -1,0 +1,3 @@
+# Optional CPU layout model for the isolated policy PDF parser.
+-r requirements.txt
+docling==2.156.0

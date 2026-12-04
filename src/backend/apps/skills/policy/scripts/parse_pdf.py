@@ -21,9 +21,12 @@ def parse_pdf(content):
         raise DocumentError(INVALID)
     # PDFium is not thread-safe. A process per import also bounds its lifetime
     # and lets a timeout terminate Tesseract together with its parent.
+    env = os.environ.copy()
+    if env.get("VOC_POLICY_PDF_DOCLING_MODELS"):
+        env["HF_HUB_OFFLINE"] = "1"
     with TemporaryDirectory(prefix="policy-pdf-") as scratch, subprocess.Popen(
         [sys.executable, "-m", "apps.skills.policy.scripts.pdf_worker"],
-        cwd=Path(__file__).resolve().parents[4], start_new_session=True, env={**os.environ, "TMPDIR": scratch},
+        cwd=Path(__file__).resolve().parents[4], start_new_session=True, env={**env, "TMPDIR": scratch},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as worker:
         try:
