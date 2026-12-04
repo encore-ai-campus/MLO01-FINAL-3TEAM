@@ -38,6 +38,38 @@ class SofteningRoutingTests(SimpleTestCase):
         self.enterContext(patch.object(runpod, "monotonic", side_effect=lambda: self.now))
         self.enterContext(patch.object(runpod, "sleep", side_effect=advance))
 
+    @override_settings(VOC_RUNPOD_TRANSPORT="openai")
+    def test_direct_runpod_chat_preserves_schema_and_skips_the_async_job_api(self):
+        answer = self.completed(self.polite)["output"][0]
+        answer["model"] = "google/gemma-4-e4b-it"
+        self.api.side_effect = [{"workers": {"running": 1}}, answer]
+        self.assertEqual(softening.request_softening(**self.original), self.polite)
+        self.local.assert_not_called()
+        self.assertEqual([call.args[0] for call in self.api.call_args_list], ["health", "openai/v1/chat/completions"])
+        payload = self.api.call_args.kwargs["body"]
+        self.assertEqual(json.loads(payload["messages"][1]["content"]), self.original)
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+
+    @override_settings(VOC_RUNPOD_TRANSPORT="openai")
+    def test_direct_failure_uses_only_local_fallback(self):
+        for result in (TimeoutError(), {"model": "wrong-model"}, {"model": "google/gemma-4-e4b-it", "choices": []}):
+            with self.subTest(result=result):
+                self.api.reset_mock()
+                self.local.reset_mock()
+                self.api.side_effect = [{"workers": {"running": 1}}, result]
+                self.local_reply(self.polite)
+                self.assertEqual(softening.request_softening(**self.original), self.polite)
+                self.local.assert_called_once()
+                self.assertEqual([call.args[0] for call in self.api.call_args_list], ["health", "openai/v1/chat/completions"])
+
+    @override_settings(VOC_RUNPOD_TRANSPORT="openai")
+    def test_direct_route_rechecks_worker_before_sending_customer_data(self):
+        self.api.return_value = {"workers": {"running": 0, "ready": 1}}
+        self.local_reply(self.polite)
+        self.assertEqual(softening.request_softening(**self.original), self.polite)
+        self.api.assert_called_once_with("health", timeout=1)
+        self.local.assert_called_once()
+
     def test_warm_worker_finishes_delayed_softening_in_one_job(self):
         self.use_virtual_clock()
 
