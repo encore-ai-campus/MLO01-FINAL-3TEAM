@@ -63,7 +63,8 @@ class SemanticReleaseTests(TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             config = {"path": str(root / "runpod-skills.env"), "required": False}
-            runpod_env = {"RUNPOD_API_KEY": "fixture", "VOC_RUNPOD_ENDPOINT_ID": "example", "VOC_RUNPOD_MODEL": "test"}
+            runpod_env = {"RUNPOD_API_KEY": "fixture", "VOC_RUNPOD_ENDPOINT_ID": "example",
+                          "VOC_RUNPOD_MODEL": "test", "VOC_RUNPOD_TRANSPORT": "openai"}
             key_secret = {"source": "llm_key", "target": "/run/secrets/runpod_api_key"}
             web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing", "CANARY_KUBE_TOKEN": "private", **runpod_env},
                    "env_file": ["./runpod-skills.env"], "secrets": [key_secret, "discord_token", "canary_kube_token"],

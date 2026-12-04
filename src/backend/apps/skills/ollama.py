@@ -44,10 +44,13 @@ def run_skill(path, data, schema):
     route = current_route.get() or SkillRoute()
     if route.remote and runpod.readiness.available():
         try:
-            return runpod.generate(messages, schema)
+            result = runpod.generate(messages, schema)
         except runpod.FAILURES as error:
             runpod.readiness.invalidate()
             logger.warning("Runpod skill unavailable, using Ollama (%s)", type(error).__name__)
+        else:
+            logger.info("Skill %s/%s provider=runpod model=%s", path.parent.name, path.name, settings.VOC_RUNPOD_MODEL)
+            return result
     route.remote = False
     payload = {
         "model": MODEL, "stream": False, "format": schema,
@@ -66,4 +69,5 @@ def run_skill(path, data, schema):
     data = json.loads(message["content"])
     if not isinstance(data, dict):
         raise ValueError("invalid skill response")
+    logger.info("Skill %s/%s provider=ollama model=%s", path.parent.name, path.name, MODEL)
     return data
