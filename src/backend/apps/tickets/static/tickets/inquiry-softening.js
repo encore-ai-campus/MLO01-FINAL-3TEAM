@@ -4,8 +4,16 @@
   const displayUrl = new URL(detail.dataset.inquiryDisplayUrl, window.location.href);
   const messages = detail.querySelector(".detail-messages");
   const incoming = detail.querySelector("#detail-incoming-inquiry");
+  const messageReview = detail.querySelector("[data-message-sentiment-review]");
+  const messageReviewError = messageReview?.querySelector("[data-inquiry-error]");
+  const messageClock = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Seoul",
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  let messageToggle;
   const snapshots = new WeakMap();
-  const textElement = panel => panel.querySelector("#ticket-detail-title, .detail-bubble");
+  const textElement = panel => panel.querySelector("#ticket-detail-title, [data-inquiry-body-text]");
   const failed = state => state === "순화 실패" || state === "감성 분석 실패";
   const originalAvailable = state => state === "순화됨" || failed(state);
   let refreshRequest;
@@ -21,17 +29,35 @@
     return snapshots.get(panel);
   }
 
-  function updateChoices(review, sentiment) {
-    for (const option of review.querySelectorAll("[data-inquiry-sentiment]")) {
+  function updateChoices(sentiment) {
+    for (const option of messageReview.querySelectorAll("[data-inquiry-sentiment]")) {
       const selected = option.dataset.inquirySentiment === sentiment;
-      option.disabled = selected || review.hasAttribute("data-saving");
+      option.disabled = selected || messageReview.hasAttribute("data-saving");
       option.setAttribute("aria-pressed", String(selected));
     }
   }
 
-  function showChoices(toggle, review, open) {
-    toggle.setAttribute("aria-expanded", String(open));
-    review.hidden = !open;
+  function closeMessageChoices() {
+    messageToggle?.setAttribute("aria-expanded", "false");
+    messageToggle = null;
+    messageReview.hidden = true;
+  }
+
+  function toggleMessageChoices(button) {
+    if (messageToggle === button) {
+      closeMessageChoices();
+      return;
+    }
+    if (messageReview.hasAttribute("data-saving")) return;
+    closeMessageChoices();
+    const panel = button.closest("[data-inquiry-part='body']");
+    panel.querySelector(".detail-message-content").append(messageReview);
+    messageToggle = button;
+    button.setAttribute("aria-expanded", "true");
+    messageReviewError.hidden = true;
+    messageReview.hidden = false;
+    updateChoices(remembered(panel).sentiment);
+    messageReview.querySelector("[data-inquiry-sentiment]:enabled")?.focus();
   }
 
   function update(panel, id, state, version, text, canRetry, sentiment = "") {
@@ -40,6 +66,7 @@
         previous.text === text && previous.sentiment === sentiment) return;
     snapshots.set(panel, {id, state, version, text, sentiment});
     panel.dataset.messageId = id || "";
+    if (panel.dataset.inquiryPart === "body") panel.dataset.messageSentiment = sentiment;
     textElement(panel).textContent = text;
     const action = panel.querySelector("[data-inquiry-original]");
     if (action) {
@@ -57,21 +84,19 @@
       sentimentBadge.textContent = sentiment;
       sentimentBadge.hidden = !sentiment;
     }
+    const bar = panel.querySelector("[data-message-sentiment-toggle]");
+    if (bar) {
+      bar.hidden = !id || !sentiment;
+      bar.setAttribute("aria-label", sentiment ? `메시지 감성 변경 (현재 ${sentiment})` : "메시지 감성 변경");
+      if (bar === messageToggle) {
+        if (bar.hidden) closeMessageChoices();
+        else updateChoices(sentiment);
+      }
+    }
     const retry = panel.querySelector("[data-inquiry-retry]");
     if (retry) {
       retry.hidden = !canRetry || !failed(state);
       retry.disabled = false;
-    }
-    const review = panel.querySelector("[data-inquiry-review]");
-    if (review) {
-      const toggle = panel.querySelector("[data-inquiry-review-toggle]");
-      toggle.hidden = !id || !sentiment;
-      if (id) {
-        review.id = "message-sentiment-" + id;
-        toggle.setAttribute("aria-controls", review.id);
-      }
-      if (toggle.hidden || previous.version !== version) showChoices(toggle, review, false);
-      updateChoices(review, sentiment);
     }
   }
 
@@ -101,10 +126,10 @@
           panel = incoming.content.firstElementChild.cloneNode(true);
           panel.dataset.messageCreatedAt = row.created_at;
           const time = panel.querySelector("time");
-          time.dateTime = row.created_at;
-          time.textContent = new Date(row.created_at).toLocaleTimeString("ko-KR", {
-            timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit",
-          });
+          time.dateTime = row.source_received_at || row.created_at;
+          const received = messageClock.format(new Date(time.dateTime)).replaceAll("-", "/");
+          time.dataset.receivedTooltipText = received;
+          time.textContent = received.slice(-8, -3);
           const successor = Array.from(messages.children).find(other =>
             other.matches(".detail-thread-notice") ||
               (other.dataset.messageCreatedAt && Date.parse(other.dataset.messageCreatedAt) > Date.parse(row.created_at)));
@@ -118,21 +143,36 @@
     }
   }
 
+  document.addEventListener("click", event => {
+    if (messageToggle && !messageToggle.contains(event.target) && !messageReview.contains(event.target)) {
+      closeMessageChoices();
+    }
+  });
+  detail.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !messageToggle) return;
+    const origin = messageToggle;
+    closeMessageChoices();
+    origin.focus();
+  });
+
   detail.addEventListener("click", async event => {
-    const button = event.target.closest("[data-inquiry-original], [data-inquiry-retry], [data-inquiry-review-toggle], [data-inquiry-sentiment]");
+    const button = event.target.closest(
+      "[data-inquiry-original], [data-inquiry-retry], [data-inquiry-sentiment], [data-message-sentiment-toggle]",
+    );
     if (!button) return;
-    const panel = button.closest("[data-inquiry-part]");
-    const current = remembered(panel);
-    if (!current.id) return;
-    const text = textElement(panel);
-    const error = panel.querySelector("[data-inquiry-error]");
-    error.hidden = true;
-    if (button.hasAttribute("data-inquiry-review-toggle")) {
-      const review = panel.querySelector("[data-inquiry-review]");
-      showChoices(button, review, review.hidden);
+    if (button.hasAttribute("data-message-sentiment-toggle")) {
+      toggleMessageChoices(button);
       return;
     }
     const sentiment = button.dataset.inquirySentiment;
+    const origin = messageToggle;
+    const panel = button.closest("[data-inquiry-part]");
+    if (!panel) return;
+    const current = remembered(panel);
+    if (!current.id) return;
+    const text = textElement(panel);
+    const error = sentiment ? messageReviewError : panel.querySelector("[data-inquiry-error]");
+    error.hidden = true;
     if (!sentiment && button.getAttribute("aria-pressed") === "true") {
       text.textContent = current.text;
       button.textContent = "원문보기";
@@ -140,14 +180,13 @@
       return;
     }
     const retry = button.hasAttribute("data-inquiry-retry");
-    const review = button.closest("[data-inquiry-review]");
     const endpoint = sentiment ? "sentiment" : retry ? "retry-analysis" : "original";
     const url = new URL("messages/" + encodeURIComponent(current.id) + "/" + endpoint, displayUrl);
     const write = Boolean(sentiment) || retry;
     if (!write) url.searchParams.set("field", panel.dataset.inquiryPart);
-    if (review) {
-      review.setAttribute("data-saving", "");
-      updateChoices(review, current.sentiment);
+    if (sentiment) {
+      messageReview.setAttribute("data-saving", "");
+      updateChoices(current.sentiment);
     }
     button.disabled = true;
     try {
@@ -160,10 +199,9 @@
       if (write) {
         if (refreshRequest) await refreshRequest;
         await refresh();
-        if (review) {
-          const toggle = panel.querySelector("[data-inquiry-review-toggle]");
-          showChoices(toggle, review, false);
-          toggle.focus();
+        if (sentiment && !messageReview.hidden) {
+          closeMessageChoices();
+          origin?.focus();
         }
       } else {
         const original = await response.json();
@@ -177,9 +215,9 @@
         : retry ? "다시 시도할 수 없습니다." : "원문을 불러오지 못했습니다.";
       error.hidden = false;
     } finally {
-      if (review) {
-        review.removeAttribute("data-saving");
-        updateChoices(review, remembered(panel).sentiment);
+      if (sentiment) {
+        messageReview.removeAttribute("data-saving");
+        updateChoices(remembered(panel).sentiment);
       } else {
         button.disabled = false;
       }

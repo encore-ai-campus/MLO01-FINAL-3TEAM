@@ -1,19 +1,8 @@
 <div class="detail-inquiry-controls">
   {% if mark_softened %}
     <span class="detail-message-sentiment" data-inquiry-sentiment-badge data-emotion="{{ current_sentiment|default_if_none:'' }}"{% if not current_sentiment %} hidden{% endif %}>{{ current_sentiment|default_if_none:'' }}</span>
-    <span class="detail-caption" data-softened-label{% if state != '순화됨' %} hidden{% endif %}>(순화됨)</span>
   {% endif %}
   <button type="button" class="desk-button" data-inquiry-original aria-pressed="false"{% if state != '순화됨' and state != '감성 분석 실패' and state != '순화 실패' %} hidden{% endif %}>원문보기</button>
   {% if allow_retry %}<button type="button" class="desk-button" data-inquiry-retry{% if state != '감성 분석 실패' and state != '순화 실패' %} hidden{% endif %}>다시 시도</button>{% endif %}
-  {% if mark_softened and can_review_inquiry %}
-    <button type="button" class="desk-button" data-inquiry-review-toggle aria-expanded="false"{% if message.ticket_message_id %} aria-controls="message-sentiment-{{ message.ticket_message_id }}"{% endif %}{% if not current_sentiment %} hidden{% endif %}>감성 변경</button>
-  {% endif %}
   <small class="detail-caption" data-inquiry-error role="status" hidden></small>
 </div>
-{% if mark_softened and can_review_inquiry %}
-  <div class="detail-inquiry-choices" data-inquiry-review role="group" aria-label="메시지 감성 선택"{% if message.ticket_message_id %} id="message-sentiment-{{ message.ticket_message_id }}"{% endif %} hidden>
-    {% for value in inquiry_sentiments %}
-      <button type="button" class="desk-button" data-inquiry-sentiment="{{ value }}" aria-pressed="{% if value == current_sentiment %}true{% else %}false{% endif %}"{% if value == current_sentiment %} disabled{% endif %}>{{ value }}</button>
-    {% endfor %}
-  </div>
-{% endif %}

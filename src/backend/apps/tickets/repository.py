@@ -180,10 +180,12 @@ def inquiry_display(cursor, company_id, ticket_id):
         return None
     cursor.execute("""
         SELECT m.ticket_message_id,d.body,d.analysis_state,d.sentiment AS message_sentiment,m.created_at,
+               coalesce(source.occurred_at,source.received_at) AS source_received_at,
                nullif(concat_ws(':',d.preprocess_version,d.body_version),'') AS analysis_version,
                m.source_event_id IS DISTINCT FROM t.source_event_id AS is_recontact
         FROM public.visible_ticket t JOIN public.ticket_message m USING(ticket_id)
         JOIN voc.ticket_message_display d USING(ticket_message_id)
+        LEFT JOIN voc.silver_message source ON source.event_id=m.source_event_id AND source.schema_version=4
         WHERE t.ticket_id=%s AND t.company_id=%s AND (m.sender_type,m.message_type)=('customer','inquiry')
         ORDER BY m.created_at,m.ticket_message_id
     """, (str(ticket_id), company_id))

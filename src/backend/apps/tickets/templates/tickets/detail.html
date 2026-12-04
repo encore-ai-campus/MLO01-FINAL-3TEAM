@@ -1,33 +1,29 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=32">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=44">{% endblock %}
 {% block content %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title"{% if ticket.analysis_enabled or ticket.title_analysis_state %} data-inquiry-display-url="{% url 'tickets:inquiry-display' ticket.ticket_id %}"{% endif %}>
   <div class="ticket-detail-body">
     <div class="ticket-conversation detail-column">
       <header class="detail-header">
-        <div class="detail-header-line">
-          <a class="desk-button ticket-detail-back" href="{% url 'tickets:list' %}{% querystring memos=None %}"><span aria-hidden="true">‹</span> 티켓 목록</a>
-          <div class="detail-meta">
-            <span>{{ ticket|analysis_label:'category' }}</span>
-            {% with emotion=ticket|analysis_label:'sentiment' %}<span data-emotion="{{ emotion }}">{{ emotion }}</span>{% endwith %}
-          </div>
+        <a class="desk-button ticket-detail-back" href="{% url 'tickets:list' %}{% querystring memos=None %}"><span aria-hidden="true">‹</span> 티켓 목록</a>
+        <div class="detail-heading" data-inquiry-part="title" data-message-id="{{ ticket.title_message_id|default_if_none:'' }}" data-analysis-state="{{ ticket.title_analysis_state|default_if_none:'' }}" data-analysis-version="{{ ticket.title_analysis_version|default_if_none:'' }}">
+          <p class="detail-caption detail-ticket-number">#{{ ticket.ticket_number }}</p>
+          <h1 id="ticket-detail-title">{{ ticket.title }}</h1>
+          <p class="detail-caption detail-receipt">접수 <time datetime="{{ ticket.created_at|timestamp }}">{{ ticket.created_at|detail_time }}</time></p>
+          {% if ticket.analysis_enabled or ticket.title_analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=ticket.title_analysis_state allow_retry=False mark_softened=False %}{% endif %}
         </div>
-        <div class="detail-header-line">
-          <div class="detail-heading" data-inquiry-part="title" data-message-id="{{ ticket.title_message_id|default_if_none:'' }}" data-analysis-state="{{ ticket.title_analysis_state|default_if_none:'' }}" data-analysis-version="{{ ticket.title_analysis_version|default_if_none:'' }}">
-            <p class="detail-caption detail-ticket-number">#{{ ticket.ticket_number }}</p>
-            <h1 id="ticket-detail-title">{{ ticket.title }}</h1>
-            {% if ticket.analysis_enabled or ticket.title_analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=ticket.title_analysis_state allow_retry=False mark_softened=False %}{% endif %}
-          </div>
-          <p class="detail-caption">접수 <time datetime="{{ ticket.created_at|timestamp }}">{{ ticket.created_at|detail_time }}</time></p>
+        <div class="detail-meta">
+          <span>{{ ticket|analysis_label:'category' }}</span>
+          {% with emotion=ticket|analysis_label:'sentiment' %}<span data-emotion="{{ emotion }}">{{ emotion }}</span>{% endwith %}
         </div>
         <div class="detail-summary-area">
   {% if can_conduct and ticket.status != '해결' %}
     <label class="detail-summary-toggle">
       <input type="checkbox" id="ticket-summary-toggle" autocomplete="off" aria-controls="ticket-summary-panel"
              data-url="{% url 'tickets:summary' ticket.ticket_id %}">
-      <span>AI 요약</span><svg aria-hidden="true"><use href="#desk-down"></use></svg>
+      <span>AI 요약</span><svg aria-hidden="true"><use href="#desk-right"></use></svg>
     </label>
     <div id="ticket-summary-panel" class="detail-summary-panel" hidden>
       {% csrf_token %}
@@ -50,12 +46,21 @@
                     {% if message.delivery_status and message.delivery_status != 'sent' %}<span>{{ message.delivery_status|delivery_label }}</span>{% endif %}
                   </header>
                 {% endif %}
-                <p class="detail-bubble">{% if message.linked_ticket_id %}
+                <div class="detail-message-line">
+                <div class="detail-message-bubble">
+                <p class="detail-bubble"><span data-inquiry-body-text>{% if message.linked_ticket_id %}
                   {% if message.message_type == 'memo' %}<button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ message.linked_ticket_id }}">#{{ message.linked_ticket_number }}</button>가 연결되었습니다.{% else %}이 문의는 <button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ message.linked_ticket_id }}">#{{ message.linked_ticket_number }}</button>에서 답변드리겠습니다.{% endif %}
-                {% else %}{{ message.body }}{% endif %}</p>
-                {% if message.sender_type == 'customer' and message.message_type == 'inquiry' %}
-                  {% if ticket.analysis_enabled or message.analysis_state or message.message_sentiment %}{% include 'tickets/includes/inquiry_controls.html' with state=message.analysis_state allow_retry=can_conduct mark_softened=True current_sentiment=message.message_sentiment %}{% endif %}
+                {% else %}{{ message.body }}{% endif %}</span>{% if message.sender_type == 'customer' and message.message_type == 'inquiry' %}<span data-softened-label{% if message.analysis_state != '순화됨' %} hidden{% endif %}>(순화됨)</span>{% endif %}</p>
+                {% if can_review_inquiry and message.sender_type == 'customer' and message.message_type == 'inquiry' %}
+                  {% include 'tickets/includes/inquiry_sentiment_bar.html' with current_sentiment=message.message_sentiment %}
                 {% endif %}
+                </div>
+                {% if message.sender_type == 'customer' %}
+                  {% with received=message.source_received_at|default:message.created_at %}
+                    {% include 'tickets/includes/inquiry_message_meta.html' with state=message.analysis_state current_sentiment=message.message_sentiment %}
+                  {% endwith %}
+                {% endif %}
+                </div>
                 {% if message.attachments %}
                   <ul class="detail-message-files">
                   {% for file in message.attachments %}
@@ -63,9 +68,6 @@
                   {% endfor %}
                   </ul>
                 {% endif %}
-                {% if message.is_recontact %}
-                  <p class="detail-caption">추가 문의 · {{ message.source_channel|channel_label }} · <time datetime="{{ message.source_received_at|timestamp }}">{{ message.source_received_at|detail_time }}</time></p>
-                {% elif message.sender_type == 'customer' %}<time class="detail-customer-time" datetime="{{ message.created_at|timestamp }}">{{ message.created_at|message_time }}</time>{% endif %}
               </div>
             </li>
           {% empty %}<li class="detail-caption">등록된 메시지가 없습니다.</li>{% endfor %}
@@ -73,6 +75,11 @@
             <li class="detail-thread-notice detail-caption">고객이 삭제한 문의입니다.</li>
           {% endif %}
         </ol>
+        {% if can_review_inquiry %}
+          <div id="detail-message-sentiment-review" data-message-sentiment-review hidden>
+            {% include 'tickets/includes/inquiry_sentiment_choices.html' %}
+          </div>
+        {% endif %}
       </section>
       {% if ticket.analysis_enabled or ticket.title_analysis_state %}
         {% if can_conduct %}<div data-inquiry-csrf hidden>{% csrf_token %}</div>{% endif %}
@@ -80,9 +87,13 @@
           <li class="detail-message" data-sender="customer" data-message-type="inquiry" data-inquiry-part="body">
             <span class="detail-avatar" aria-hidden="true"><svg><use href="#desk-person"></use></svg></span>
             <div class="detail-message-content">
-              <p class="detail-bubble"></p>
-              {% include 'tickets/includes/inquiry_controls.html' with state=None allow_retry=can_conduct mark_softened=True %}
-              <p class="detail-caption">추가 문의 · Discord · <time></time></p>
+              <div class="detail-message-line">
+                <div class="detail-message-bubble">
+                  <p class="detail-bubble"><span data-inquiry-body-text></span><span data-softened-label hidden>(순화됨)</span></p>
+                  {% if can_review_inquiry %}{% include 'tickets/includes/inquiry_sentiment_bar.html' %}{% endif %}
+                </div>
+                {% include 'tickets/includes/inquiry_message_meta.html' %}
+              </div>
             </div>
           </li>
         </template>
@@ -170,8 +181,9 @@
     </aside>
     {% include "tickets/includes/history_previews.html" %}
   </div>
+  <div class="detail-received-tooltip" data-received-tooltip hidden aria-hidden="true"></div>
 </section>
-<script src="{% static 'tickets/detail-actions.js' %}?v=17" defer></script>
+<script src="{% static 'tickets/detail-actions.js' %}?v=18" defer></script>
 <script src="{% static 'tickets/detail-composer.js' %}?v=3" defer></script>
-<script src="{% static 'tickets/inquiry-softening.js' %}?v=4" defer></script>
+<script src="{% static 'tickets/inquiry-softening.js' %}?v=11" defer></script>
 {% endblock %}
