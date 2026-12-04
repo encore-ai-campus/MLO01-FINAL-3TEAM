@@ -122,9 +122,10 @@ $$;
 -- Both intake resolution and user decisions take the company lock before ticket locks.
 CREATE OR REPLACE FUNCTION voc.link_inquiry(intake uuid, target uuid, decided_by uuid)
 RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE source public.ticket%ROWTYPE;
+DECLARE source record;
 BEGIN
-    SELECT * INTO source FROM public.ticket WHERE ticket_id=intake FOR UPDATE;
+    SELECT company_id,source_event_id,inquiry_state,inquiry_target_id,manually_closed_at,inquiry_late
+    INTO source FROM public.ticket WHERE ticket_id=intake FOR UPDATE;
     IF source.inquiry_state='linked' AND source.inquiry_target_id=target THEN RETURN true; END IF;
     IF source.manually_closed_at IS NOT NULL OR source.inquiry_state IS NULL
        OR source.inquiry_state NOT IN ('review','classifying') OR source.inquiry_late THEN RETURN false; END IF;
@@ -152,7 +153,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION voc.resolve_inquiry(owner_id uuid, chosen uuid DEFAULT NULL)
 RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE intake public.ticket%ROWTYPE;
+DECLARE intake_id uuid;
         open_count integer;
         automatic_target uuid;
         previous_target uuid;
@@ -165,7 +166,7 @@ BEGIN
           AND (chosen IS NULL OR ticket_id=chosen)
     ) THEN RETURN false; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || owner_id::text,0));
-    SELECT t.* INTO intake FROM public.ticket t
+    SELECT t.ticket_id INTO intake_id FROM public.ticket t
     WHERE t.company_id=owner_id AND t.inquiry_state='classifying'
       AND t.manually_closed_at IS NULL
       AND t.category_status IN ('succeeded','failed')
@@ -181,32 +182,32 @@ BEGIN
 
     SELECT count(*), max(c.ticket_id::text) FILTER (WHERE c.same_thread AND c.same_category)::uuid
     INTO open_count, automatic_target
-    FROM voc.inquiry_candidates(intake.ticket_id) c
+    FROM voc.inquiry_candidates(intake_id) c
     WHERE c.due_at IS NULL OR (c.due_at>clock_timestamp() AND c.received_at<c.due_at);
 
     SELECT c.ticket_id, c.received_at<c.due_at INTO previous_target, was_late
-    FROM voc.inquiry_candidates(intake.ticket_id) c JOIN public.ticket t USING(ticket_id)
+    FROM voc.inquiry_candidates(intake_id) c JOIN public.ticket t USING(ticket_id)
     WHERE c.same_thread AND c.due_at<=clock_timestamp()
     ORDER BY t.created_at DESC,t.ticket_number DESC LIMIT 1;
 
     IF coalesce(was_late,false) THEN
         UPDATE public.ticket SET inquiry_state='review',inquiry_late=true,previous_ticket_id=previous_target
-        WHERE ticket_id=intake.ticket_id;
+        WHERE ticket_id=intake_id;
     ELSIF previous_target IS NOT NULL
        AND NOT EXISTS (
-           SELECT FROM voc.inquiry_candidates(intake.ticket_id) c WHERE c.same_thread
+           SELECT FROM voc.inquiry_candidates(intake_id) c WHERE c.same_thread
              AND (c.due_at IS NULL OR c.due_at>clock_timestamp())
        ) THEN
         UPDATE public.ticket SET inquiry_state='standalone',previous_ticket_id=previous_target,
-            inquiry_decided_at=clock_timestamp() WHERE ticket_id=intake.ticket_id;
+            inquiry_decided_at=clock_timestamp() WHERE ticket_id=intake_id;
     ELSIF open_count=1 AND automatic_target IS NOT NULL THEN
-        IF NOT voc.link_inquiry(intake.ticket_id,automatic_target,NULL) THEN
-            UPDATE public.ticket SET inquiry_state='review' WHERE ticket_id=intake.ticket_id;
+        IF NOT voc.link_inquiry(intake_id,automatic_target,NULL) THEN
+            UPDATE public.ticket SET inquiry_state='review' WHERE ticket_id=intake_id;
         END IF;
     ELSE
         UPDATE public.ticket SET inquiry_state=CASE WHEN open_count>0 THEN 'review' ELSE 'standalone' END,
             inquiry_decided_at=CASE WHEN open_count=0 THEN clock_timestamp() END
-        WHERE ticket_id=intake.ticket_id;
+        WHERE ticket_id=intake_id;
     END IF;
     RETURN true;
 END $$;
