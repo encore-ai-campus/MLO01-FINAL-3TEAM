@@ -640,16 +640,17 @@ def configure_training_services(profile, tag, directory):
             scheduler[key] = copy.deepcopy(web[key])
     # The scheduler needs training inputs, but web-only credentials stay on the web.
     token_mount = "/run/secrets/canary_kube_token"
-    web_secrets = {"discord_token", "canary_kube_token", token_mount}
+    runpod_mount = "/run/secrets/runpod_api_key"
+    web_secrets = {"discord_token", "canary_kube_token", token_mount, "runpod_api_key", runpod_mount}
     if "secrets" in scheduler:
         scheduler["secrets"] = [entry for entry in scheduler["secrets"]
                                 if web_secrets.isdisjoint({entry} if isinstance(entry, str)
                                                           else {entry["source"], entry.get("target")})]
     if "volumes" in scheduler:
         scheduler["volumes"] = [entry for entry in scheduler["volumes"]
-                                if volume_target(entry) not in (token_mount, GMAIL_REPLY_MOUNT)]
+                                if volume_target(entry) not in (token_mount, GMAIL_REPLY_MOUNT, runpod_mount)]
     for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID", "TASK3_REPLY_CONNECTIONS",
-                 "CANARY_KUBE_TOKEN"):
+                 "CANARY_KUBE_TOKEN", "RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL"):
         scheduler["environment"].pop(name, None)
     scheduler.update(command=["python", "manage.py", "run_retraining_scheduler"], restart="unless-stopped", init=True)
     for name in ("web", "assign", "retraining-scheduler"):
@@ -754,6 +755,17 @@ def configure_ticket_embeddings(profile, tag):
     for mount in web.get("volumes", []):
         if isinstance(mount, dict) and mount.get("target") == "/run/secrets/postgres_password":
             service["volumes"].append(dict(mount, read_only=True))
+
+
+def configure_runpod_skills(profile):
+    # Some generated services inherit the persisted web profile on the next
+    # deploy. Only web processes counselor skills and needs this credential.
+    path = str(LIVE / "runpod-skills.env")
+    for service in profile["services"].values():
+        if "env_file" in service:
+            service["env_file"] = [f for f in service["env_file"]
+                                   if (f if isinstance(f, str) else f["path"]) != path]
+    profile["services"]["web"].setdefault("env_file", []).append({"path": path, "required": False})
 
 
 def configure_softening_worker(profile, tag):
@@ -955,6 +967,7 @@ def main(previous, sha):
         configure_ticket_embeddings(profile, embedding_tag)
         configure_semantic_services(profile, tag)
         configure_softening_worker(profile, tag)
+        configure_runpod_skills(profile)
         undo.callback(compose, PROFILE, *existing)
         undo.callback(put, PROFILE, previous_profile)
         put(PROFILE, profile)

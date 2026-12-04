@@ -156,6 +156,9 @@ services:
       dockerfile: backend/Dockerfile
     restart: unless-stopped
     init: true
+    env_file:
+      - path: ./.local/runpod-skills.env
+        required: false
     environment:
       <<: &training-environment
         DATABASE_URL: postgresql://voc@postgres/voc

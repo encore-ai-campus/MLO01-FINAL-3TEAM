@@ -1,0 +1,154 @@
+"""Queue-based Runpod inference, using only already-running GPU capacity."""
+import json
+import re
+from http.client import HTTPException
+from threading import Lock
+from time import monotonic, sleep
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from django.conf import settings
+from jsonschema import Draft202012Validator
+
+POLL_INTERVAL = 0.12
+ADMISSION_TIMEOUT = 1.5
+INFERENCE_TIMEOUT = 12
+HEALTH_INTERVAL = 4
+LEASE_SECONDS = 12
+RETRY_SECONDS = 10
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+CLIENT = build_opener(ProxyHandler({}), NoRedirect())
+
+
+def configured():
+    return bool(settings.VOC_RUNPOD_API_KEY and re.fullmatch(r"[a-zA-Z0-9_-]+", settings.VOC_RUNPOD_ENDPOINT_ID))
+
+
+def request(path, *, timeout, body=None):
+    url = f"https://api.runpod.ai/v2/{settings.VOC_RUNPOD_ENDPOINT_ID}/{path}"
+    headers = {"Authorization": f"Bearer {settings.VOC_RUNPOD_API_KEY}", "Content-Type": "application/json"}
+    req = Request(url, headers=headers, data=None if body is None else json.dumps(body).encode())
+    with CLIENT.open(req, timeout=timeout) as response:
+        data = json.load(response)
+    if not isinstance(data, dict):
+        raise ValueError("invalid Runpod response")
+    return data
+
+
+FAILURES = (OSError, HTTPException, ValueError)
+
+
+def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT):
+    # lowPriority is important even after a positive probe: a worker may have
+    # scaled down since the last health sample. Neither probes nor skills wake it.
+    inputs = {"openai_route": route}
+    if payload is not None:
+        inputs["openai_input"] = payload
+    deadline = monotonic() + admission_timeout
+    submitted = request("run", timeout=admission_timeout, body={
+        "input": inputs, "policy": {"lowPriority": True, "executionTimeout": INFERENCE_TIMEOUT * 1000,
+                                    "ttl": (INFERENCE_TIMEOUT + 5) * 1000},
+    })
+    job_id = submitted.get("id")
+    if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
+        raise ValueError("invalid Runpod job ID")
+    result = submitted
+    started = False
+    try:
+        while result.get("status") in ("IN_QUEUE", "IN_PROGRESS"):
+            if result["status"] == "IN_PROGRESS" and not started:
+                deadline = monotonic() + INFERENCE_TIMEOUT
+                started = True
+            remaining = deadline - monotonic()
+            if remaining <= POLL_INTERVAL:
+                raise TimeoutError("Runpod job deadline exceeded")
+            sleep(POLL_INTERVAL)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Runpod job deadline exceeded")
+            result = request(f"status/{job_id}", timeout=min(remaining, 2))
+    except FAILURES:
+        # Bound cleanup as well. If the gateway is unavailable the job TTL
+        # still expires it; never retry an ambiguous submission.
+        try:
+            request(f"cancel/{job_id}", timeout=0.25, body={})
+        except FAILURES:
+            pass
+        raise
+    output = result.get("output")
+    if result.get("status") != "COMPLETED" or not isinstance(output, list) or len(output) != 1:
+        raise ValueError("Runpod job did not produce a completion")
+    if not isinstance(output[0], dict):
+        raise ValueError("invalid Runpod output")
+    return output[0]
+
+
+class Readiness:
+    """Only the ASGI monitor performs discovery. Requests read an expiring local snapshot."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.expires = self.retry_at = 0.0
+        self.generation = 0
+
+    def available(self):
+        with self.lock:
+            return monotonic() < self.expires
+
+    def invalidate(self):
+        with self.lock:
+            self.generation += 1
+            self.expires = 0.0
+            self.retry_at = monotonic() + RETRY_SECONDS
+
+    def refresh(self):
+        with self.lock:
+            if monotonic() < self.retry_at:
+                return
+            generation = self.generation
+            confirmed = monotonic() < self.expires
+        try:
+            health = request("health", timeout=1)
+            workers = health.get("workers")
+            running = isinstance(workers, dict) and type(workers.get("running")) is int and workers["running"] > 0
+            if running and not confirmed:
+                # /health's ready count includes cached workers, and running
+                # also includes booting ones. Verify the handler and served model.
+                models = job("/v1/models", admission_timeout=4).get("data")
+                if not isinstance(models, list) or not any(
+                    isinstance(model, dict) and model.get("id") == settings.VOC_RUNPOD_MODEL for model in models
+                ):
+                    raise ValueError("Runpod model unavailable")
+        except FAILURES:
+            self.invalidate()
+            return
+        with self.lock:
+            if self.generation == generation:  # A concurrent inference failure wins.
+                self.expires = monotonic() + LEASE_SECONDS if running else 0.0
+
+
+readiness = Readiness()
+
+
+def generate(messages, schema):
+    result = job("/v1/chat/completions", {
+        "model": settings.VOC_RUNPOD_MODEL, "messages": messages, "stream": False,
+        "temperature": 0, "max_tokens": 320,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "skill_result", "schema": schema}},
+    })
+    choices = result.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("missing Runpod choices")
+    choice = choices[0]
+    message = choice.get("message")
+    if choice.get("finish_reason") != "stop" or not isinstance(message, dict) or not isinstance(message.get("content"), str):
+        raise ValueError("incomplete Runpod skill answer")
+    data = json.loads(message["content"])
+    if not Draft202012Validator(schema).is_valid(data):
+        raise ValueError("invalid Runpod skill schema")
+    return data

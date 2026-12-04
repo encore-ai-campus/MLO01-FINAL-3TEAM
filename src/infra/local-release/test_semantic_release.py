@@ -59,6 +59,28 @@ class SemanticReleaseTests(TestCase):
                 self.assertEqual(index["networks"], ["semantic"])
                 self.assertNotIn("ports", index)
 
+    def test_runpod_credentials_only_reach_web_across_deployments(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = {"path": str(root / "runpod-skills.env"), "required": False}
+            web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing", "RUNPOD_API_KEY": "fixture"},
+                   "secrets": ["runpod_api_key"],
+                   "volumes": [{"type": "bind", "source": "/fixture", "target": "/run/secrets/runpod_api_key"}]}
+            profile = {"services": {"web": web, "assign": {}}}
+            with patch.object(release, "LIVE", root):
+                for tag in ("first", "second"):
+                    release.configure_training_services(profile, tag, root)
+                    release.configure_ticket_embeddings(profile, tag)
+                    release.configure_semantic_services(profile, tag)
+                    release.configure_softening_worker(profile, tag)
+                    release.configure_runpod_skills(profile)
+                    for name, service in profile["services"].items():
+                        self.assertEqual(service.get("env_file", []).count(config), int(name == "web"), name)
+                        self.assertEqual("RUNPOD_API_KEY" in service.get("environment", {}), name == "web", name)
+                        self.assertEqual("runpod_api_key" in service.get("secrets", []), name == "web", name)
+                        mounts = [release.volume_target(v) for v in service.get("volumes", [])]
+                        self.assertEqual("/run/secrets/runpod_api_key" in mounts, name == "web", name)
+
     def test_verified_release_keeps_new_services_and_failed_release_restores_profile(self):
         for success in (True, False):
             with self.subTest(success=success), TemporaryDirectory() as directory, ExitStack() as mocks:

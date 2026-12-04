@@ -6,6 +6,7 @@ import os
 from django.conf import settings
 from django.core.asgi import get_asgi_application
 
+from apps.skills import runpod
 from config.http import DeskError
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -26,19 +27,28 @@ async def record_canary_promotions():
         await asyncio.sleep(5)
 
 
+async def monitor_skill_worker():
+    while True:
+        await asyncio.to_thread(runpod.readiness.refresh)
+        await asyncio.sleep(runpod.HEALTH_INTERVAL)
+
+
 async def application(scope, receive, send):
     if scope["type"] != "lifespan":
         return await django_application(scope, receive, send)
     await receive()
-    watcher = None
+    watchers = []
     if settings.CANARY_KUBE_API_URL and settings.CANARY_KUBE_TOKEN and settings.ARGO_CD_APPLICATION:
-        watcher = asyncio.create_task(record_canary_promotions())
+        watchers.append(asyncio.create_task(record_canary_promotions()))
+    if runpod.configured():
+        watchers.append(asyncio.create_task(monitor_skill_worker()))
     try:
         await send({"type": "lifespan.startup.complete"})
         await receive()
     finally:
-        if watcher is not None:
+        for watcher in watchers:
             watcher.cancel()
+        for watcher in watchers:
             with suppress(asyncio.CancelledError):
                 await watcher
     await send({"type": "lifespan.shutdown.complete"})

@@ -1,12 +1,33 @@
-"""Shared transport for the two document-defined counselor skills."""
+"""Route counselor skills to a warm Gemma worker, with local Ollama fallback."""
 import json
+import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
 
+from . import runpod
+
 CLIENT = build_opener(ProxyHandler({}))
 MODEL = "qwen2.5:1.5b"
+logger = logging.getLogger(__name__)
+current_route = ContextVar("counselor_skill_route", default=None)
+
+
+class SkillRoute:
+    def __init__(self):
+        self.remote = runpod.readiness.available()
+
+
+@contextmanager
+def skill_request(route=None):
+    token = current_route.set(route or current_route.get() or SkillRoute())
+    try:
+        yield
+    finally:
+        current_route.reset(token)
 
 
 @lru_cache
@@ -16,12 +37,21 @@ def instructions(path):
 
 
 def run_skill(path, data, schema):
+    messages = [
+        {"role": "system", "content": instructions(path)},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+    ]
+    route = current_route.get() or SkillRoute()
+    if route.remote and runpod.readiness.available():
+        try:
+            return runpod.generate(messages, schema)
+        except runpod.FAILURES as error:
+            runpod.readiness.invalidate()
+            logger.warning("Runpod skill unavailable, using Ollama (%s)", type(error).__name__)
+    route.remote = False
     payload = {
         "model": MODEL, "stream": False, "format": schema,
-        "messages": [
-            {"role": "system", "content": instructions(path)},
-            {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
-        ],
+        "messages": messages,
         "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 320},
     }
     request = Request(settings.VOC_OLLAMA_URL.rstrip("/") + "/api/chat",
