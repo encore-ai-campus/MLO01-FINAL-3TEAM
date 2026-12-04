@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from .document import DocumentError
 
-MAX_PAGES = 100
+MAX_PAGES = 200
 TIMEOUT = 60
 INVALID = "PDF를 읽을 수 없습니다. 원본을 PDF로 다시 저장해 주세요."
 logger = logging.getLogger(__name__)
@@ -22,10 +22,21 @@ def parse_pdf(content):
     # PDFium is not thread-safe. A process per import also bounds its lifetime
     # and lets a timeout terminate Tesseract together with its parent.
     env = os.environ.copy()
+    python = sys.executable
+    runtime = env.get("VOC_POLICY_PDF_RUNTIME")
+    if runtime:
+        root = Path(runtime)
+        interpreter = root / "env" / "bin" / "python"
+        if not root.is_absolute() or not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+            raise DocumentError("PDF 파서의 Python 실행 환경을 확인해 주세요.")
+        python = str(interpreter)
+        env.setdefault("VOC_POLICY_PDF_DOCLING_MODELS", str(root / "models"))
     if env.get("VOC_POLICY_PDF_DOCLING_MODELS"):
         env["HF_HUB_OFFLINE"] = "1"
+        env.setdefault("OMP_NUM_THREADS", "1")
+        env.setdefault("OPENBLAS_NUM_THREADS", "1")
     with TemporaryDirectory(prefix="policy-pdf-") as scratch, subprocess.Popen(
-        [sys.executable, "-m", "apps.skills.policy.scripts.pdf_worker"],
+        [python, "-m", "apps.skills.policy.scripts.pdf_worker"],
         cwd=Path(__file__).resolve().parents[4], start_new_session=True, env={**env, "TMPDIR": scratch},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as worker:

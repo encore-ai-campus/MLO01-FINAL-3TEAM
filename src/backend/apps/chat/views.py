@@ -23,7 +23,9 @@ from apps.skills.policy.catalog import catalog_answer
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
 from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.agent import REVIEW_MESSAGE, combine_answers, needs_review, safe_answer
-from apps.skills.policy.scripts.parse_policy import FORMATS, MAX_FILE, UNSUPPORTED_FORMAT, DocumentError, parse_policy
+from apps.skills.policy.scripts.document import FILE_SIZE_ERROR, MAX_FILE, MAX_FILE_MIB, DocumentError
+from apps.skills.policy.scripts.parse_pdf import MAX_PAGES
+from apps.skills.policy.scripts.parse_policy import FORMATS, UNSUPPORTED_FORMAT, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
 from . import access, navigation, repository
@@ -36,7 +38,7 @@ class FileForm(forms.Form):
         label="규정 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
         widget=forms.FileInput(attrs={
             "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "규정 파일",
-            "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
+            "data-size-error": FILE_SIZE_ERROR, "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
         }),
     )
 
@@ -119,7 +121,7 @@ def documents(request, actor, document=None):
             if len(request.FILES.getlist("document")) != 1:
                 raise DocumentError("규정 파일 한 개를 선택해 주세요.")
             if upload.size > MAX_FILE:
-                raise DocumentError("8 MiB 이하의 규정 파일을 선택해 주세요.")
+                raise DocumentError(FILE_SIZE_ERROR)
             content = upload.read()
             sections = parse_policy(upload.name, content)
         except DocumentError as error:
@@ -146,7 +148,7 @@ def documents(request, actor, document=None):
         rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
     back = navigation.previous(request) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
-    return render(request, "chat/documents.html", {"back_url": back, "form": form, **page_context(rows, page),
+    return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
                   "query": query, "list_url": list_url, "target": target, "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
 

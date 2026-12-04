@@ -26,7 +26,7 @@
     <div class="policy-drop" data-policy-drop>
       <label class="policy-drop-label" for="{{ form.document.id_for_label }}">
         <span class="policy-drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></span>
-        <span><strong data-drop-prompt>규정 파일을 여기에 끌어다 놓으세요</strong><small id="policy-file-limit">파일 한 개, 최대 8 MiB</small></span>
+        <span><strong data-drop-prompt>규정 파일을 여기에 끌어다 놓으세요</strong><small id="policy-file-limit">파일 한 개, 최대 {{ max_file_mib }} MiB · PDF 최대 {{ max_pdf_pages }}쪽</small></span>
       </label>
       <div class="policy-file-choice">
         {{ form.document }}
@@ -75,4 +75,4 @@
     {% include "chat/pagination.html" with anchor="#policy-library" %}
   </section>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=2" defer></script>{% endblock %}
+{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=3" defer></script>{% endblock %}

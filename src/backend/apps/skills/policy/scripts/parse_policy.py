@@ -10,7 +10,7 @@ from lxml.etree import XMLSyntaxError
 from openpyxl.utils.exceptions import CellCoordinatesException, IllegalCharacterError, InvalidFileException
 from pptx.exc import PythonPptxError
 
-from .document import MAX_FILE, DocumentError, checked_members
+from .document import FILE_SIZE_ERROR, MAX_FILE, DocumentError, checked_members
 from .parse_docx import parse_docx
 from .parse_excel import parse_excel
 from .parse_hwpx import parse_hwpx
@@ -26,7 +26,7 @@ def parse_policy(filename, content):
     if fmt not in FORMATS:
         raise DocumentError(UNSUPPORTED_FORMAT)
     if not content or len(content) > MAX_FILE:
-        raise DocumentError("내용이 있는 8 MiB 이하의 규정 파일을 선택해 주세요.")
+        raise DocumentError(FILE_SIZE_ERROR)
     try:
         if fmt == "pdf":
             return parse_pdf(content)

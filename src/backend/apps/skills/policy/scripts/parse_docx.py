@@ -8,7 +8,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
 from lxml.etree import XMLSyntaxError
-from .document import ARTICLE, HEADER, MAX_EXPANDED, MAX_FILE, DocumentError, checked_members, clause_column
+from .document import ARTICLE, FILE_SIZE_ERROR, HEADER, MAX_EXPANDED, MAX_FILE, DocumentError, checked_members, clause_column
 from .numbering import WordNumbering
 
 STYLE = re.compile(r"(?:Heading|제목)\s*(\d+)", re.I)
@@ -106,8 +106,10 @@ def table_lines(table, numbering, location, parents=()):
 
 
 def parse_docx(filename, content):
-    if Path(filename).suffix.lower() != ".docx" or not content or len(content) > MAX_FILE:
-        raise DocumentError("8 MiB 이하의 DOCX 문서를 선택해 주세요.")
+    if Path(filename).suffix.lower() != ".docx":
+        raise DocumentError("DOCX 문서를 선택해 주세요.")
+    if not content or len(content) > MAX_FILE:
+        raise DocumentError(FILE_SIZE_ERROR)
     try:
         with ZipFile(BytesIO(content)) as archive:
             names = checked_members(archive)

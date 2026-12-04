@@ -176,6 +176,25 @@ class PolicyPdfTests(TestCase):
         self.assertIn("결제 후 7일", result[1]["body"])
         self.assertEqual(result[1]["positions"], ["1쪽 · 3행", "1쪽 · 4행"])
 
+    def test_native_document_at_200_page_limit_keeps_last_page(self):
+        with pdfium.PdfDocument(SAMPLE) as source, pdfium.PdfDocument.new() as output:
+            output.import_pages(source, pages=[0] * 200)
+            stream = BytesIO()
+            output.save(stream)
+        sections = parse_policy("긴.pdf", stream.getvalue())
+        self.assertTrue(any(pos.startswith("200쪽 · ") for pos in sections[-1]["positions"]))
+
+    def test_accepts_exactly_16_mib_and_rejects_one_extra_byte(self):
+        prefix, marker, trailer = sample_page(0).rpartition(b"startxref")
+        self.assertTrue(marker)
+        size = 16 * 1024 * 1024
+        padding = b"%" + b"x" * (size - len(prefix + marker + trailer) - 2) + b"\n"
+        content = prefix + padding + marker + trailer
+        self.assertEqual(len(content), size)
+        self.assertIn("결제 후 7일", parse_policy("규정.pdf", content)[1]["body"])
+        with self.assertRaisesRegex(DocumentError, "16 MiB"):
+            parse_policy("규정.pdf", content + b"\n")
+
     def test_scan_table_and_partial_text_layer(self):
         cover, refund, card, contact = parse_policy("운영.pdf", SAMPLE.read_bytes())
         self.assertEqual(cover["heading"], "1쪽")

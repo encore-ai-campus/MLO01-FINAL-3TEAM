@@ -5,7 +5,9 @@ from zipfile import ZipFile
 
 from lxml import etree
 
-MAX_FILE = 8 * 1024 * 1024
+MAX_FILE_MIB = 16
+MAX_FILE = MAX_FILE_MIB * 1024 * 1024
+FILE_SIZE_ERROR = f"내용이 있는 {MAX_FILE_MIB} MiB 이하의 규정 파일을 선택해 주세요."
 MAX_EXPANDED = 32 * 1024 * 1024
 COLUMN_REVIEW = " (OCR · 단 경계 불명확 · 원문 확인)"
 COLUMN_REVIEW_MESSAGE = "스캔에서 좌우 조항의 경계를 확인하기 어렵습니다. 규정 원문을 확인해 주세요."

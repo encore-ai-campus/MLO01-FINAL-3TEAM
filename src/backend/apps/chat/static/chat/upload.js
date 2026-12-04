@@ -31,7 +31,7 @@ if (dropZone) {
     } else if (files.length !== 1) {
       error = '규정 파일 한 개를 선택해 주세요.';
     } else if (!file.size || file.size > Number(input.dataset.maxSize)) {
-      error = '내용이 있는 8 MiB 이하의 파일을 선택해 주세요.';
+      error = input.dataset.sizeError;
     }
     if (error) {
       input.value = '';
