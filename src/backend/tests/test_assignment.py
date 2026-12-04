@@ -322,7 +322,7 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (root,))
         with patch.object(softening, "request_softening", return_value={"title": "순화 제목", "body": "순화 본문"}) as rewrite:
             self.assertTrue(softening.process_one())
-            rewrite.assert_called_once_with("ORD-900 문의 제목", "문의 본문")
+            rewrite.assert_called_once_with("ORD-900 문의 제목", "문의 본문", event_id=UUID(root))
         self.assertEqual(stored_message(root), ("부정", "succeeded", "순화 제목", "순화 본문"))
         self.assertEqual(self.client.post(ticket_form, {"sentiment": "긍정"}).status_code, 302)
         detail = self.client.get(reverse("tickets:detail", args=[ticket]))

@@ -174,6 +174,47 @@ class SofteningRoutingTests(SimpleTestCase):
     def test_invalid_local_response_propagates_to_queue_retry(self):
         self.api.side_effect = TimeoutError()
         self.local_reply(self.polite, finish="length")
-        with self.assertRaisesRegex(ValueError, "incomplete softening response"):
+        with self.assertRaisesRegex(softening.RewriteError, "incomplete_completion"):
             softening.request_softening(**self.original)
         self.local.assert_called_once()
+
+    def test_keeps_numbered_counts_in_their_own_field_on_the_first_runpod_call(self):
+        source = {"title": "접수 9번", "body": "17번 문의하고 1,200회 확인했어요."}
+        reply = {**source, "body": "17 번 문의하고 1200회 확인했습니다."}
+        self.api.return_value = self.completed(reply)
+        self.assertEqual(softening.request_softening(**source), reply)
+        self.local.assert_not_called()
+        self.api.assert_called_once()
+        messages = self.api.call_args.kwargs["body"]["input"]["openai_input"]["messages"]
+        self.assertIn("17번, 1,200회", messages[0]["content"])
+        self.assertIn("9번", messages[0]["content"])
+        self.assertEqual(json.loads(messages[1]["content"]), source)
+
+    def test_rejection_logs_only_the_reason_field_and_event(self):
+        source = {"title": "기밀 제목", "body": "비공개 고객 메모 QA-47. 오늘 17번 문의하고 17번 확인했어요."}
+        for change, reason in (
+            ({"body": source["body"].replace("17번 문의하고 ", "")}, "number_missing"),
+            ({"body": source["body"].replace("17번", "18번")}, "number_changed"),
+            ({"body": source["body"] + " 81"}, "number_added"),
+            ({"body": source["body"].replace("17번", "17원")}, "count_unit_changed"),
+            ({"body": source["body"].replace("QA-", "AB-")}, "reference_changed"),
+            ({"body": source["body"].replace("오늘", "내일")}, "deadline_changed"),
+            ({"title": "Private"}, "language_changed"),
+        ):
+            with self.subTest(reason=reason):
+                self.api.return_value = self.completed(source | change)
+                self.local_reply(source)
+                with self.assertLogs(softening.LOGGER, "WARNING") as captured:
+                    self.assertEqual(softening.request_softening(**source, event_id="test-event"), source)
+                field = next(iter(change))
+                self.assertEqual(captured.records[0].getMessage(),
+                                 f"Discord softening fallback provider=runpod reason={reason} field={field} event=test-event")
+
+    def test_invalid_provider_output_cannot_leak_content_into_diagnostics(self):
+        self.api.side_effect = [ValueError("private customer text"), self.completed({"unexpected": "private output"})]
+        for reason in ("unexpected_response", "response_schema"):
+            self.local_reply(self.polite)
+            with self.assertLogs(softening.LOGGER, "WARNING") as captured:
+                softening.request_softening(**self.original)
+            self.assertEqual(captured.records[0].getMessage(),
+                             f"Discord softening fallback provider=runpod reason={reason} field=- event=None")

@@ -1,7 +1,9 @@
 import json
 import logging
 import re
+from collections import Counter
 from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import Request
 
 from django.conf import settings
@@ -17,6 +19,7 @@ RUNPOD_ADMISSION_TIMEOUT = 60
 MODEL_TIMEOUT = 60
 LOCAL_LEASE_SECONDS = MODEL_TIMEOUT + 30
 NUMBERS = re.compile(r"\d+(?:[.,]\d+)*")
+NUMBERED_COUNT = re.compile(r"(\d+(?:[.,]\d+)*)[ \t]*(번|회)")
 REFERENCES = re.compile(r"\b[A-Za-z]+-[A-Za-z0-9-]*\d[A-Za-z0-9-]*\b")
 HANGUL = re.compile(r"[가-힣]")
 KOREAN_QUANTITY = re.compile(r"(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:건|번|개|장|명|원)(?:\s*만)?")
@@ -52,7 +55,31 @@ def job_key(row):
     return tuple(row[field] for field in ("company_id", "event_id", "preprocess_version", "body_version"))
 
 
-def request_softening(title, body):
+class RewriteError(ValueError):
+    def __init__(self, reason, field="-"):
+        super().__init__(reason)
+        self.reason = reason
+        self.field = field
+
+
+def failure_reason(error):
+    # Only fixed codes enter logs. A JSON error or HTTP reason can contain response content.
+    if isinstance(error, RewriteError):
+        return error.reason, error.field
+    if isinstance(error, runpod.InvalidResponse):
+        return str(error), "-"
+    if isinstance(error, HTTPError):
+        return f"http_{error.code}", "-"
+    if isinstance(error, TimeoutError):
+        return "timeout", "-"
+    if isinstance(error, (OSError, HTTPException)):
+        return "connection_error", "-"
+    if isinstance(error, json.JSONDecodeError):
+        return "invalid_json", "-"
+    return "unexpected_response", "-"
+
+
+def request_softening(title, body, *, event_id=None):
     original = {"body": body}
     if title is not None:
         original["title"] = title
@@ -61,6 +88,14 @@ def request_softening(title, body):
         fields["title"]["maxLength"] = 50
     korean = bool(HANGUL.search(body))
     instructions = KOREAN_INSTRUCTIONS if korean else INSTRUCTIONS
+    for field, source in original.items():
+        counts = [match.group() for match in NUMBERED_COUNT.finditer(source)]
+        if counts:
+            instructions += (
+                f"\n{field}에서 다음 횟수·번호를 같은 행동이나 대상 옆에 숫자와 단위까지 그대로 쓰세요. "
+                "불만이나 과장 표현 속에 있어도 생략하거나 '여러 번'으로 바꾸지 마세요. "
+                + ", ".join(counts)
+            )
     blame = sorted({term.lower() for text in original.values() for term in BLAME.findall(text)})
     if blame:
         if korean:
@@ -79,13 +114,17 @@ def request_softening(title, body):
         except runpod.FAILURES as error:
             if isinstance(error, (OSError, HTTPException)):
                 runpod.readiness.invalidate()
-            LOGGER.warning("Discord softening falling back to Qwen from Runpod (%s)", type(error).__name__)
+            reason, field = failure_reason(error)
+            LOGGER.warning("Discord softening fallback provider=runpod reason=%s field=%s event=%s",
+                           reason, field, event_id)
         else:
-            LOGGER.info("Discord softening completed with Runpod Gemma")
+            LOGGER.info("Discord softening completed with Runpod Gemma event=%s", event_id)
             return rewritten
+    else:
+        LOGGER.info("Discord softening fallback provider=runpod reason=worker_not_ready event=%s", event_id)
 
     rewritten = validate_rewrite(local_rewrite(messages, schema), original, blame)
-    LOGGER.info("Discord softening completed with Ollama Qwen")
+    LOGGER.info("Discord softening completed with Ollama Qwen event=%s", event_id)
     return rewritten
 
 
@@ -100,40 +139,55 @@ def local_rewrite(messages, schema):
     with ollama.CLIENT.open(request, timeout=MODEL_TIMEOUT) as response:
         encoded = response.read(256 * 1024 + 1)
     if len(encoded) > 256 * 1024:
-        raise ValueError("softening response too large")
+        raise RewriteError("response_too_large")
     result = json.loads(encoded)
     if result["done_reason"] != "stop":
-        raise ValueError("incomplete softening response")
+        raise RewriteError("incomplete_completion")
     return json.loads(result["message"]["content"])
 
 
 def validate_rewrite(rewritten, original, blame):
     if not isinstance(rewritten, dict) or rewritten.keys() != original.keys():
-        raise ValueError("invalid softening fields")
+        raise RewriteError("field_set_mismatch")
     for key, source in original.items():
         value = rewritten[key]
         if not isinstance(value, str) or not value.strip() or "\0" in value:
-            raise ValueError("empty softening field")
+            raise RewriteError("invalid_field_text", key)
         # The model can keep this accusatory adverb while rewriting the rest of the sentence.
         value = value.strip().replace("엉망으로", "원활하지 않게")
         if key == "title" and (len(value) > 50 or len(value.splitlines()) != 1):
-            raise ValueError("invalid softened title")
-        if (numeric_tokens(source) != numeric_tokens(value)
-                or set(REFERENCES.findall(source)) != set(REFERENCES.findall(value))
-                or set(map(str.lower, DEADLINE.findall(source))) != set(map(str.lower, DEADLINE.findall(value)))
-                or {part.replace(" ", "") for part in KOREAN_QUANTITY.findall(source)}
-                != {part.replace(" ", "") for part in KOREAN_QUANTITY.findall(value)}):
-            raise ValueError("changed inquiry facts")
+            raise RewriteError("invalid_title", key)
+        before, after = numeric_tokens(source), numeric_tokens(value)
+        if before != after:
+            reason = "number_changed"
+            if not (after - before):
+                reason = "number_missing"
+            elif not (before - after):
+                reason = "number_added"
+            raise RewriteError(reason, key)
+        if count_tokens(source) != count_tokens(value):
+            raise RewriteError("count_unit_changed", key)
+        if Counter(REFERENCES.findall(source)) != Counter(REFERENCES.findall(value)):
+            raise RewriteError("reference_changed", key)
+        if Counter(DEADLINE.findall(source.lower())) != Counter(DEADLINE.findall(value.lower())):
+            raise RewriteError("deadline_changed", key)
+        if (Counter("".join(part.split()) for part in KOREAN_QUANTITY.findall(source))
+                != Counter("".join(part.split()) for part in KOREAN_QUANTITY.findall(value))):
+            raise RewriteError("quantity_changed", key)
         if bool(HANGUL.search(source)) != bool(HANGUL.search(value)):
-            raise ValueError("changed inquiry language")
+            raise RewriteError("language_changed", key)
         if {term.lower() for term in BLAME.findall(value)}.intersection(blame):
-            raise ValueError("blame remained in softened inquiry")
+            raise RewriteError("blame_retained", key)
         rewritten[key] = value
     return rewritten
 
 
 def numeric_tokens(text):
-    return {number.replace(",", "") for number in NUMBERS.findall(text)}
+    return Counter(number.replace(",", "") for number in NUMBERS.findall(text))
+
+
+def count_tokens(text):
+    return Counter((number.replace(",", ""), unit) for number, unit in NUMBERED_COUNT.findall(text))
 
 
 def claim():
@@ -180,11 +234,13 @@ def process_one():
         return did_work
     attempts = job["softening_attempt_count"] - job["softening_attempt_base"]
     try:
-        rewritten = request_softening(job["title"], job["body"])
-    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        rewritten = request_softening(job["title"], job["body"], event_id=job["event_id"])
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
         outcome = "failed" if attempts == MAX_ATTEMPTS else "pending"
         rewritten = {}
-        LOGGER.warning("Discord inquiry softening failed event=%s attempt=%s state=%s", job["event_id"], attempts, outcome)
+        reason, field = failure_reason(error)
+        LOGGER.warning("Discord inquiry softening failed event=%s attempt=%s state=%s reason=%s field=%s",
+                       job["event_id"], attempts, outcome, reason, field)
     else:
         outcome = "succeeded"
     # A newer lease can replace an expired worker while the model is responding.
