@@ -98,6 +98,14 @@ spec:
             {{- if $rollout.trafficEnabled }}
             - name: VOC_SENTIMENT_TRAEFIK_URL
               value: {{ $rollout.traefikURL | quote }}
+            {{- if ne .Values.worker.intelSentimentPercent nil }}
+            - name: VOC_INTEL_SENTIMENT_PERCENT
+              value: {{ .Values.worker.intelSentimentPercent | quote }}
+            - name: VOC_INTEL_SENTIMENT_ROLLOUT_NAME
+              value: vip-intel-identity-preview
+            - name: VOC_INTEL_SENTIMENT_TRAEFIK_URL
+              value: {{ printf "%s/vip-intel-identity-preview" (trimSuffix "/" $rollout.traefikURL) | quote }}
+            {{- end }}
             {{- if $rollout.includeReplays }}
             - name: VOC_GUARD_REPLAYS
               value: "1"

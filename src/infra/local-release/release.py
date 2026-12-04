@@ -347,6 +347,16 @@ def model_version(model):
     return model["version"]
 
 
+def apply_intel_profile(worker, rollout, path):
+    if path.is_file():
+        percent = int(path.read_text().strip())
+        if not 0 <= percent <= 100:
+            raise ValueError("Intel sentiment traffic percentage must be between 0 and 100")
+        if percent and not (rollout.get("enabled") and rollout.get("trafficEnabled")):
+            raise ReleaseDeferred("Intel sentiment needs the existing Mac Traefik fallback")
+        worker["intelSentimentPercent"] = percent
+
+
 def release_models(previous, sha, changed, undo):
     app = kube("argocd", "application", APP)
     old = app["spec"]["source"]
@@ -417,6 +427,7 @@ def release_models(previous, sha, changed, undo):
         import_image(image)
         cfg.setdefault("modelInit", {})["image"] = {"repository": "voc-model-init", "tag": tag}
     options = {**values.get("sentimentRollout", {}), **cfg.get("sentimentRollout", {})}
+    apply_intel_profile(worker, options, LIVE / "klue" / "intel-sentiment-percent")
     services = [(CLASSIFY, APP + "-" + model_version(model)) for lane, model in effective.items()
                 if not (lane == "canary" and options.get("trafficEnabled") and model.get("modelUri"))]
     if options.get("enabled"):

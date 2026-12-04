@@ -1,0 +1,110 @@
+{{- range $lane := list "stable" "canary" }}
+{{- $model := index $.Values $lane }}
+{{- $canary := eq $lane "canary" }}
+{{- $version := $.Values.stable.version }}
+{{- if $canary }}
+{{- if not (regexMatch "^models:/[A-Za-z0-9_.-]+/[1-9][0-9]*$" $model.modelUri) }}
+{{- fail "canary.modelUri must reference an immutable registered model version" }}
+{{- end }}
+{{- $version = printf "mlflow-%s" (sha256sum $model.modelUri | trunc 24) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: voc-model-{{ $lane }}
+  namespace: {{ $.Release.Namespace }}
+  labels: &selector
+    app.kubernetes.io/component: inference
+    app.kubernetes.io/name: voc-model
+    voc.model/slot: {{ $lane }}
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: *selector
+  template:
+    metadata:
+      labels:
+        <<: *selector
+        voc.model/version: {{ required "stable.version is required" $version | quote }}
+      annotations:
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+        prometheus.io/scrape: "true"
+        vip.inference/cpu-profile: torch-2-intra-1-interop-cpu4
+        vip.inference/identity: actual-intel-replicaset
+        {{- if $canary }}
+        voc.model/uri: {{ $model.modelUri | quote }}
+        voc.model/customer-features: {{ $model.customerFeatures | quote }}
+        {{- end }}
+    spec:
+      nodeSelector: {kubernetes.io/arch: amd64}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- if $canary }}
+        fsGroup: 10001
+        {{- end }}
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      {{- if $canary }}
+      initContainers:
+        - name: fetch-model
+          image: {{ required "modelInit.image is required" $.Values.modelInit.image | quote }}
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef: {name: {{ required "modelInit.artifactSecret is required" $.Values.modelInit.artifactSecret | quote }}}
+          env:
+            - {name: MODEL_URI, value: {{ $model.modelUri | quote }}}
+            - {name: MODEL_CUSTOMER_FEATURES, value: {{ $model.customerFeatures | quote }}}
+          volumeMounts:
+            - {name: model-files, mountPath: /model-volume}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 500m, memory: 768Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            readOnlyRootFilesystem: true
+      {{- end }}
+      containers:
+        - name: model
+          image: {{ required "model image is required" $model.image | quote }}
+          imagePullPolicy: Never
+          command: [python, -c]
+          args: ["import torch; torch.set_num_threads(2); torch.set_num_interop_threads(1); import uvicorn; uvicorn.run('server:app',host='0.0.0.0',port=8080)"]
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: MODEL_VERSION, value: {{ $version | quote }}}
+            - {name: MODEL_ANALYSIS_KINDS, value: "sentiment,category"}
+            - name: MODEL_REPLICA_SET
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['pod-template-hash']"}}
+            - {name: OMP_NUM_THREADS, value: "2"}
+            - {name: MKL_NUM_THREADS, value: "2"}
+            - {name: TOKENIZERS_PARALLELISM, value: "false"}
+          resources:
+            requests: {cpu: 500m, memory: 768Mi}
+            limits: {cpu: "4", memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            readOnlyRootFilesystem: true
+          startupProbe: {httpGet: {path: /readyz, port: http}, failureThreshold: 90, periodSeconds: 2}
+          readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /livez, port: http}, periodSeconds: 15}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if $canary }}
+            - {name: model-files, mountPath: /opt/model, readOnly: true, subPath: checkpoint}
+            {{- end }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        {{- if $canary }}
+        - {name: model-files, emptyDir: {}}
+        {{- end }}
+{{- end }}

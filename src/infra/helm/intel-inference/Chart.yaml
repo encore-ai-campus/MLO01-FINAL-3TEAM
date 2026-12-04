@@ -1,0 +1,4 @@
+apiVersion: v2
+name: intel-inference
+description: Intel inference workloads managed by Mac Argo CD
+version: 0.1.0
