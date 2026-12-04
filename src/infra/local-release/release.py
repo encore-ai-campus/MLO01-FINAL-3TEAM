@@ -792,17 +792,12 @@ def configure_softening_worker(profile, tag):
     for name in ("networks", "extra_hosts"):
         if name in web:
             worker[name] = copy.deepcopy(web[name])
-    # Legacy profiles sometimes keep database/signing settings in a shared env
-    # file with unrelated credentials. Project only the worker's inputs using
-    # Compose's own env_file precedence and interpolation.
-    if any(key not in env for key in shared_settings) and any(
-        Path(entry if isinstance(entry, str) else entry["path"]).name
-        not in ("training-read.env", "embedding.env", "runpod-skills.env") for entry in web.get("env_file", [])
-    ):
-        resolved = json.loads(read("docker", "compose", "-f", PROFILE, "config", "--format", "json", "web"))
-        effective = resolved["services"]["web"].get("environment", {})
-        worker["environment"].update({key: effective[key] for key in shared_settings
-                                      if key not in env and key in effective})
+    if web.get("env_file") and ("DATABASE_URL" not in env or "DJANGO_SECRET_KEY" not in env):
+        worker["env_file"] = [
+            entry for entry in web["env_file"]
+            if Path(entry if isinstance(entry, str) else entry["path"]).name
+            not in ("training-read.env", "embedding.env", "runpod-skills.env")
+        ]
     profile["services"][SOFTENING_WORKER] = worker
 
 
