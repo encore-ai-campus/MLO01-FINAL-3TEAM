@@ -1,0 +1,117 @@
+<section class="settings-link-group">
+  <nav class="settings-toolbar lineage-flow-picker" aria-label="AI 결과 유형">
+    {% if ai_can_policy %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=policy"{% if ai_kind == "policy" %} aria-current="page"{% endif %}>규정 답변</a>{% endif %}
+    {% if ai_can_summary %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=summary"{% if ai_kind == "summary" %} aria-current="page"{% endif %}>티켓 AI 요약</a>{% endif %}
+  </nav>
+  {% if ai_run %}
+    {% if ai_kind == "summary" %}
+      <h2>티켓 #{{ ai_run.ticket_number }} AI 요약</h2>
+      <p><a class="settings-inline-link" href="{% url 'tickets:detail' ai_run.ticket_id %}">티켓 상세 열기</a></p>
+      <p class="desk-sub">{{ ai_run.created_at|date:"Y/m/d H:i:s" }} · {{ ai_run.method_label|default:"생성 방식 기록 없음" }}</p>
+    {% else %}
+      <h2>{{ ai_run.question }}</h2>
+      <p class="desk-sub">규정 답변 · {{ ai_run.created_at|date:"Y/m/d H:i:s" }} · {{ ai_run.method_label|default:"검색 방식 기록 없음" }}</p>
+    {% endif %}
+    <p class="desk-sub ai-execution-id">실행 ID {{ ai_run.id }}</p>
+    <div class="mapping-panel mapping-panel-with-details ai-trace">
+      <nav class="ai-trace-graph" aria-label="규정 답변 근거 경로">
+        {% for key, label in ai_stages %}
+          <a class="desk-button" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}&amp;execution={{ ai_run.id }}&amp;ai_step={{ key }}"
+             {% if key == ai_stage %}aria-current="step"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <section class="mapping-inspector ai-trace-details" aria-label="선택한 단계 상세">
+        <h3>{{ ai_title }}</h3>
+        {% if ai_kind == "summary" %}
+          {% include "preferences/lineage_ai_summary.html" %}
+        {% elif ai_stage == "answer" %}
+          <p class="ai-trace-text">{{ ai_run.answer }}</p>
+        {% elif ai_stage == "citations" %}
+          {% for row in ai_run.citations %}
+            <article class="ai-trace-row"><strong>{{ row.title }} · {{ row.heading_path }}</strong>
+              <p class="desk-sub">v{{ row.version_no }} · {{ row.location }}</p><p class="ai-trace-text">{{ row.text }}</p>
+            </article>
+          {% empty %}<p>인용 기록 없음</p>{% endfor %}
+        {% else %}
+          {% for question, part in ai_run.parts.items %}
+          <article class="ai-trace-part">
+            {% if ai_run.parts|length > 1 %}<h4>{{ question }}</h4>{% endif %}
+            {% if ai_stage == "generation" %}
+              {% if part.model %}
+                <p class="desk-sub">{{ part.model.provider }} · {{ part.model.model }}</p>
+                <p class="desk-sub ai-execution-id">프롬프트 {{ part.model.prompt }} · {{ part.model.prompt_version }}</p>
+              {% endif %}
+              {% for row in part.generation %}
+                <div class="ai-trace-row"><strong>{{ row.number }}. {{ row.heading_path }}</strong>
+                  <p class="desk-sub">{{ row.title }} · {{ row.location }}</p><p class="ai-trace-text">{{ row.text }}</p>
+                </div>
+              {% empty %}<p>생성 입력 기록 없음</p>{% endfor %}
+            {% elif ai_stage == "search" %}
+              <p class="desk-sub">{{ part.method_label|default:"검색 방식 기록 없음" }}</p>
+              {% if part.method == "keyword" %}<p>키워드 검색으로 조항을 조회했습니다. 검색 청크 기록 없음</p>{% endif %}
+              {% for row in part.search %}
+                <div class="ai-trace-row"><strong>{{ row.rank }}. {{ row.heading_path }}</strong>
+                  <p class="desk-sub">{{ row.title }} · v{{ row.version_no }} · {{ row.position|default:row.source_locator }}</p>
+                  {% if row.chunk_id %}
+                    <p class="desk-sub ai-execution-id">{% if row.kind == "bm25" %}BM25{% else %}벡터{% endif %} · {{ row.chunk_id }}</p>
+                    <p class="ai-trace-text">{{ row.chunk_text }}</p>
+                  {% elif row.excerpt %}<p class="ai-trace-text">{{ row.excerpt }}</p>{% endif %}
+                </div>
+              {% empty %}<p>검색 후보 기록 없음</p>{% endfor %}
+            {% elif ai_stage == "parsed" %}
+              {% for row in part.parsed %}
+                <div class="ai-trace-row"><strong>{{ row.title }} · {{ row.heading_path }}</strong>
+                  <p class="desk-sub">v{{ row.version_no }} · {{ row.source_locator }}</p>
+                  <p class="ai-trace-text">{{ row.body_text }}</p>
+                </div>
+              {% empty %}<p>파싱 결과 기록 없음</p>{% endfor %}
+            {% elif ai_stage == "original" %}
+              <ul class="lineage-result-list">
+              {% for row in part.parsed %}
+                <li><a class="desk-button" href="?view=flow&amp;target=ai&amp;execution={{ ai_run.id }}&amp;ai_step=original&amp;section={{ row.section_id }}"
+                       {% if row.section_id == ai_original.section_id %}aria-current="true"{% endif %}>{{ row.title }} v{{ row.version_no }} · {{ row.heading_path }}</a></li>
+              {% endfor %}
+              </ul>
+            {% endif %}
+          </article>
+          {% empty %}{% if ai_stage != "original" %}<p>기록 없음</p>{% endif %}{% endfor %}
+          {% if ai_stage == "original" %}
+            {% if ai_original %}
+              <p>{{ ai_original.original_name }} · v{{ ai_original.version_no }} · {{ ai_original.source_locator }}</p>
+              {% if ai_original.pages|length > 1 %}
+                <nav class="settings-toolbar" aria-label="원본 PDF 페이지">
+                {% for page in ai_original.pages %}
+                  <a class="desk-button" href="?view=flow&amp;target=ai&amp;execution={{ ai_run.id }}&amp;ai_step=original&amp;section={{ ai_original.section_id }}&amp;pdf_page={{ page }}"
+                     {% if page == ai_pdf_page %}aria-current="page"{% endif %}>{{ page }}쪽</a>
+                {% endfor %}
+                </nav>
+              {% endif %}
+              <p><a class="settings-inline-link" href="{{ ai_original.original_url }}{% if ai_pdf_page %}#page={{ ai_pdf_page }}{% endif %}">원본 파일 열기{% if ai_pdf_page %} · {{ ai_pdf_page }}쪽{% endif %}</a></p>
+              {% if ai_original.source_format == "pdf" %}
+                <iframe class="ai-trace-pdf" title="원본 PDF{% if ai_pdf_page %} {{ ai_pdf_page }}쪽{% endif %}"
+                        src="{{ ai_original.original_url }}{% if ai_pdf_page %}#page={{ ai_pdf_page }}{% endif %}"></iframe>
+              {% endif %}
+            {% else %}<p>원본 문서 기록 없음</p>{% endif %}
+          {% endif %}
+        {% endif %}
+      </section>
+    </div>
+  {% else %}
+    <h2>{% if ai_kind == "summary" %}티켓 AI 요약 실행{% else %}규정 답변 실행{% endif %}</h2>
+    {% if ai_execution %}<p role="status">조회할 수 있는 실행 기록 없음</p><a class="settings-inline-link" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}">실행 목록으로</a>{% endif %}
+    <form method="get" class="settings-form lineage-search">
+      <input type="hidden" name="view" value="flow">
+      <input type="hidden" name="target" value="ai">
+      <input type="hidden" name="kind" value="{{ ai_kind }}">
+      <p><label for="policy-execution">실행 ID</label><input id="policy-execution" name="execution" maxlength="36" required></p>
+      <button class="desk-button" type="submit">조회</button>
+    </form>
+    {% if not ai_execution %}
+    <ul class="lineage-result-list">
+      {% for run in ai_recent %}
+        <li><a class="desk-button" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}&amp;execution={{ run.run_id }}">{% if ai_kind == "summary" %}티켓 #{{ run.ticket_number }}{% else %}{{ run.question }}{% endif %} · {{ run.created_at|date:"m/d H:i" }}</a></li>
+      {% empty %}<li>실행 기록 없음</li>{% endfor %}
+    </ul>
+    {% endif %}
+  {% endif %}
+</section>

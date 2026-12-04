@@ -3,7 +3,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from apps.skills.ollama import run_skill, skill_request
+from apps.skills.ollama import run_skill, skill_metadata, skill_request
 from apps.tickets.summary import DUE, EmptyInquiry, MAIL_HISTORY, REQUEST_WORDS, SENTENCE_BREAK, amounts
 
 from .korean import korean_prose, report_question
@@ -223,9 +223,12 @@ def include_context(text, sources, topic, rows, request, max_sentences, max_char
 
 
 @skill_request()
-def summarize(messages, channel):
+def summarize(messages, channel, *, audit=None):
     rows, partial, customer_chars = prepare(messages, channel)
     original_rows = rows
+    if audit is not None:
+        audit.update(prepared=original_rows, calls=[])
+    method = "model"
     max_sentences = 1 if customer_chars <= 150 else 2 if customer_chars <= 450 else 3
     customers = [r for r in rows if r["role"] == "customer"]
     foreign = {r["number"] for r in rows if not korean_prose(r["text"], r["text"])}
@@ -266,7 +269,12 @@ def summarize(messages, channel):
         if feedback:
             data["다시 쓰기"] = feedback
         try:
+            if audit is not None:
+                call = {"rows": rows}
+                audit["calls"].append(call)
             result = run_skill(SKILL, data, schema)
+            if audit is not None:
+                call["model"] = skill_metadata(SKILL)
             if untranslated:
                 last = customers[-1]["text"]
                 result = {**result, "summary": report_question(result.get("summary"), last)}
@@ -286,12 +294,14 @@ def summarize(messages, channel):
         elif untranslated and len(rows) == 1 and "original" in rows[0] and not partial:
             # For a single short turn, a checked Korean rendering can itself meet every summary
             # constraint. In particular, do not drop an order amount to make a shorter paragraph.
+            method = "translation"
             row = rows[0]
             candidate = {"summary": report_question(row["text"], row["original"]), "sources": [row["number"]]}
             text, evidence = validate_summary(candidate, by_number, request, max_sentences, max_chars)
         elif untranslated:
             raise ValueError("no valid Korean summary")
         else:
+            method = "extractive"
             text, evidence = source_summary(rows, target, max_sentences, max_chars)
     enriched, ids = include_context(text, evidence, topic, rows, request, max_sentences, max_chars)
     def korean_result(candidate, evidence_ids):
@@ -300,4 +310,6 @@ def summarize(messages, channel):
         text, evidence = enriched, ids
     elif not korean_result(text, evidence):
         raise ValueError("no valid Korean summary")
+    if audit is not None:
+        audit["method"] = method
     return {"mode": "summary", "text": text, "partial": partial, "evidence": evidence}

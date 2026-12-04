@@ -1,0 +1,51 @@
+{% if ai_stage == "summary" %}
+  <p class="ai-trace-text">{{ ai_run.text }}</p>
+  {% if ai_run.partial %}<p class="desk-sub">문의 일부를 바탕으로 요약했습니다.</p>{% endif %}
+{% elif ai_stage == "preprocess" %}
+  {% if ai_run.audit.prepared %}
+    <details class="ai-trace-row">
+      <summary>요약용으로 추린 문장</summary>
+      {% for row in ai_run.audit.prepared %}
+        <p class="ai-trace-text">{{ row.number }}. {% if row.role == "customer" %}고객{% else %}상담사{% endif %} · {{ row.text }}</p>
+      {% endfor %}
+    </details>
+  {% endif %}
+  {% for call in ai_run.audit.calls %}
+    <article class="ai-trace-row">
+      <h4>요약 요청 {{ forloop.counter }}</h4>
+      {% if call.model %}
+        <p class="desk-sub">{{ call.model.provider }} · {{ call.model.model }}</p>
+        <p class="desk-sub ai-execution-id">프롬프트 {{ call.model.prompt }} · {{ call.model.prompt_version }}</p>
+      {% else %}<p class="desk-sub">모델 정보 기록 없음</p>{% endif %}
+      {% for row in call.rows %}
+        <p class="ai-trace-text">{{ row.number }}. {% if row.role == "customer" %}고객{% else %}상담사{% endif %} · {{ row.text }}</p>
+        <p class="desk-sub ai-execution-id">입력 출처 {{ row.source_id }}</p>
+      {% endfor %}
+    </article>
+  {% empty %}<p>모델 입력 기록 없음</p>{% endfor %}
+{% else %}
+  {% for message in ai_run.messages %}
+    {% if ai_stage != "evidence" or message.cited %}
+    <article class="ai-trace-row">
+      <strong>{% if message.role == "customer" %}고객 문의{% else %}상담사 답변{% endif %}</strong>
+      <p class="desk-sub ai-execution-id">메시지 ID {{ message.message_id|default:"기록 없음" }}</p>
+      {% if ai_stage == "messages" or ai_stage == "evidence" %}
+        <p class="desk-sub">{{ message.body_source|default:"본문 출처 기록 없음" }} · 본문 버전 {{ message.body_version|default_if_none:"기록 없음" }}{% if message.preprocess_version %} · 전처리 버전 {{ message.preprocess_version }}{% endif %}</p>
+        <p class="ai-trace-text">{{ message.body }}</p>
+      {% elif ai_stage == "silver" %}
+        {% if message.silver_event_id %}
+          <p class="desk-sub ai-execution-id">이벤트 {{ message.silver_event_id }} · 스키마 v{{ message.schema_version }} · 본문 v{{ message.silver_body_version }}</p>
+          <p class="desk-sub">표준화 {{ message.standardized_at }}</p>
+          <p class="ai-trace-text">{{ message.silver_body }}</p>
+        {% else %}<p>해당 본문 버전의 Silver 기록 없음</p>{% endif %}
+      {% elif ai_stage == "bronze" %}
+        {% if message.bronze_event_id %}
+          <p class="desk-sub ai-execution-id">이벤트 {{ message.bronze_event_id }} · 원본 메시지 {{ message.source_message_id }}</p>
+          <p class="desk-sub">{{ message.source_channel_type }} · {{ message.origin }} · 수집 {{ message.received_at }}</p>
+          <p class="ai-trace-text">{{ message.original_excerpt|default:"원본 본문 미리보기 기록 없음" }}</p>
+        {% else %}<p>연결된 Bronze 기록 없음</p>{% endif %}
+      {% endif %}
+    </article>
+    {% endif %}
+  {% empty %}<p>입력 메시지 기록 없음</p>{% endfor %}
+{% endif %}

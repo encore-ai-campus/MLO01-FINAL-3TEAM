@@ -13,6 +13,7 @@ urlpatterns = [
     path("settings/policies/<uuid:version>/", views.preview, name="preview"),
     path("settings/policies/<uuid:version>/publish/", views.publish, name="publish"),
     path("api/policies/answer", views.answer_question, name="answer_question"),
+    path("api/policies/traces/<uuid:execution>/original/<uuid:version>", views.trace_original, name="trace_original"),
     path("api/policies/search", views.search, name="search"),
     path("api/policies/sections/<uuid:section>/answer", views.ask, name="ask"),
 ]

@@ -77,10 +77,14 @@ class PolicyAgentTests(TestCase):
                 return {"claims": [{"text": rows[0]["원문"], "lines": [1]}]}
             return {"lines": [1]}
         source = section("방문 접수한다.", "전자 접수한다.", "우편 접수한다.")
+        audit = {}
         with patch.object(agent, "run_skill", predict):
-            reply = agent.single_answer("접수 방법은?", [source])
+            reply = agent.single_answer("접수 방법은?", [source], audit=audit)
         self.assertEqual(reply["quotes"][0]["id"], 3)
         self.assertEqual(reply["quotes"][0]["text"], reply["answer"])
+        self.assertEqual([(row["number"], row["text"]) for row in audit["generation"]],
+                         [(1, reply["answer"])])
+        self.assertEqual(audit["generation"][0]["location"], reply["quotes"][0]["location"])
 
     def test_a_verified_but_reversed_prohibition_is_restored_from_the_source(self):
         rule = "파손된 보관함을 직접 열도록 요청하지 않는다."

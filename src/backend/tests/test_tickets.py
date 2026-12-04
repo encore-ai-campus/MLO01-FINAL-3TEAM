@@ -991,6 +991,15 @@ class TicketTests(unittest.TestCase):
         self.assertIn("상담 기록 sent", evidence)
         self.assertNotIn("상담 기록 failed", evidence)
         self.assertNotIn("상담 기록 None", evidence)
+        trace_url = response.json()["trace_url"]
+        trace = self.client.get(trace_url + "&ai_step=messages")
+        self.assertEqual(trace.status_code, 200)
+        self.assertIn("상담 기록 sent", trace.text)
+        self.assertNotIn("상담 기록 failed", trace.text)
+        self.assertNotIn("상담 기록 None", trace.text)
+        cited = self.client.get(trace_url + "&ai_step=evidence")
+        self.assertIn("도착 예정일을 알 수 없어", cited.text)
+        self.assertNotIn("상담 기록 sent", cited.text)
         self.assertEqual(self.client.post(reverse("tickets:summary", args=[self.tickets[-1]]),
                                           {"view": "handover"}).status_code, 404)
 

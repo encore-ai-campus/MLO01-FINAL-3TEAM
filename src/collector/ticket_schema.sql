@@ -82,6 +82,15 @@ CREATE TABLE IF NOT EXISTS public.ticket (
     FOREIGN KEY(company_id, assignee_id) REFERENCES public.staff_user(company_id, staff_user_id),
     FOREIGN KEY(domain_id, category_id) REFERENCES public.category(domain_id, category_id)
 );
+CREATE TABLE IF NOT EXISTS voc.ticket_summary_trace (
+    run_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    ticket_id uuid NOT NULL REFERENCES public.ticket(ticket_id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    payload jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_summary_trace_ticket
+    ON voc.ticket_summary_trace(ticket_id, created_at DESC);
+
 CREATE INDEX IF NOT EXISTS ticket_company_order ON public.ticket(company_id,created_at,ticket_number);
 CREATE INDEX IF NOT EXISTS ticket_assignee_order ON public.ticket(company_id,assignee_id,created_at,ticket_number);
 CREATE INDEX IF NOT EXISTS ticket_customer_history ON public.ticket(company_id,customer_id,created_at);

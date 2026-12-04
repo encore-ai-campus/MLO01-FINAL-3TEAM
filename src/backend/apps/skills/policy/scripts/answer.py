@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from apps.skills.ollama import run_skill
+from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.keywords import keywords
 from .document import COLUMN_REVIEW, COLUMN_REVIEW_MESSAGE
 
@@ -31,7 +31,7 @@ def source_window(question, lines, budget=BUDGET):
     return dict(sorted(selected.items())), True
 
 
-def answer(question, body, locations):
+def answer(question, body, locations, *, audit=None):
     if any(loc.endswith(COLUMN_REVIEW) for loc in locations):
         return {"answer": COLUMN_REVIEW_MESSAGE, "quotes": [], "partial": True}
     lines = body.splitlines()
@@ -43,6 +43,9 @@ def answer(question, body, locations):
               "properties": {"evidence": {"type": "array", "maxItems": 3,
                                           "items": {"type": "integer", "enum": list(visible)}}}}
     result = run_skill(SKILL, {"질문": question, "원문": visible}, schema)
+    if audit is not None:
+        audit["generation"] = [{"number": i, "text": text, "location": locations[i-1]} for i, text in visible.items()]
+        audit["model"] = skill_metadata(SKILL)
     indices = result.get("evidence")
     if (not isinstance(indices, list) or len(indices) > 3
             or any(type(i) is not int or i not in visible for i in indices)):
