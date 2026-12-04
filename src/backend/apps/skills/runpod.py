@@ -26,6 +26,10 @@ class NoRedirect(HTTPRedirectHandler):
 CLIENT = build_opener(ProxyHandler({}), NoRedirect())
 
 
+class InvalidResponse(ValueError):
+    """A fixed diagnostic code, safe to log without model or customer content."""
+
+
 def configured():
     return bool(settings.VOC_RUNPOD_API_KEY and re.fullmatch(r"[a-zA-Z0-9_-]+", settings.VOC_RUNPOD_ENDPOINT_ID))
 
@@ -37,7 +41,7 @@ def request(path, *, timeout, body=None):
     with CLIENT.open(req, timeout=timeout) as response:
         data = json.load(response)
     if not isinstance(data, dict):
-        raise ValueError("invalid Runpod response")
+        raise InvalidResponse("response_shape")
     return data
 
 
@@ -63,7 +67,7 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_t
     })
     job_id = submitted.get("id")
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
-        raise ValueError("invalid Runpod job ID")
+        raise InvalidResponse("invalid_job_id")
     result = submitted
     started = False
     try:
@@ -91,9 +95,9 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_t
         raise
     output = result.get("output")
     if result.get("status") != "COMPLETED" or not isinstance(output, list) or len(output) != 1:
-        raise ValueError("Runpod job did not produce a completion")
+        raise InvalidResponse("missing_job_completion")
     if not isinstance(output[0], dict):
-        raise ValueError("invalid Runpod output")
+        raise InvalidResponse("invalid_job_output")
     return output[0]
 
 
@@ -159,17 +163,17 @@ def generate(messages, schema, *, max_tokens=320, **job_options):
         result = request("openai/v1/chat/completions", timeout=job_options.get("inference_timeout", INFERENCE_TIMEOUT),
                          body=payload)
         if result.get("model") != settings.VOC_RUNPOD_MODEL:
-            raise ValueError("unexpected Runpod model")
+            raise InvalidResponse("model_mismatch")
     else:
         result = job("/v1/chat/completions", payload, **job_options)
     choices = result.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        raise ValueError("missing Runpod choices")
+        raise InvalidResponse("missing_choices")
     choice = choices[0]
     message = choice.get("message")
     if choice.get("finish_reason") != "stop" or not isinstance(message, dict) or not isinstance(message.get("content"), str):
-        raise ValueError("incomplete Runpod skill answer")
+        raise InvalidResponse("incomplete_completion")
     data = json.loads(message["content"])
     if not Draft202012Validator(schema).is_valid(data):
-        raise ValueError("invalid Runpod skill schema")
+        raise InvalidResponse("response_schema")
     return data
