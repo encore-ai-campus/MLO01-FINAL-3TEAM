@@ -1861,7 +1861,7 @@ class TicketTests(unittest.TestCase):
         mailbox = "recontact@example.test"
         root, grant = self.gmail_connection(company, mailbox)
 
-        def receive(thread, when, *, kind="gmail", sender_id=sender):
+        def receive(thread, when, *, kind="gmail", sender_id=sender, body="고객 재문의"):
             source = str(uuid4())
             room = "101" if kind == "discord" else None
             metadata = '{}' if room else '{"label_ids":[],"to_addresses":[]}'
@@ -1876,8 +1876,8 @@ class TicketTests(unittest.TestCase):
                 INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
                     source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,
                     body_version,occurred_at,received_at,source_metadata_json)
-                VALUES (4,%s,'tenant-1',%s,%s,%s,%s,%s,'customer_inquiry',%s,'고객 재문의',1,%s,clock_timestamp(),%s)
-            """, (source, kind, account, source, thread, room, sender_id, when, metadata))
+                VALUES (4,%s,'tenant-1',%s,%s,%s,%s,%s,'customer_inquiry',%s,%s,1,%s,clock_timestamp(),%s)
+            """, (source, kind, account, source, thread, room, sender_id, body, when, metadata))
             self.cur.execute("""
                 UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s RETURNING ticket_id
             """, (category, source))
@@ -1895,7 +1895,8 @@ class TicketTests(unittest.TestCase):
         detail_url = reverse("tickets:detail", args=[original])
         self.assertContainsHTML(self.client.get(detail_url), "자동 종료 예정")
 
-        incoming, source = receive("recontact-a", now - timedelta(minutes=10))
+        recontact_body = "배송 예정일을 다시 확인해 주세요."
+        incoming, source = receive("recontact-a", now - timedelta(minutes=10), body=recontact_body)
         self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, incoming))
         self.assertTrue(self.cur.fetchone()[0])
         self.cur.execute("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", (source,))
@@ -1906,7 +1907,8 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE ticket SET recontact_pending_at=NULL WHERE ticket_id=%s", (original,))
         self.cur.execute((SRC / "collector" / "ticket_recontact_schema.sql").read_text(encoding="utf-8"))
         detail = self.client.get(detail_url)
-        self.assertContainsHTML(detail, "추가 문의")
+        self.assertContainsHTML(detail, f"<span data-inquiry-body-text>{recontact_body}</span>")
+        self.assertNotIn("추가 문의 ·", detail.text)
         self.assertIn('data-ticket-status="재문의"', detail.text)
         number = self.client.get(f"/api/tickets/{original}").json()["ticket"]["ticket_number"]
         for status, included in (("재문의", True), ("미처리", True), ("신규", False)):
