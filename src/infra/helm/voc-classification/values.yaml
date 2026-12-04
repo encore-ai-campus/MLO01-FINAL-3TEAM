@@ -39,6 +39,7 @@ sentimentRollout:
 
 worker:
   enabled: false
+  intelSentimentPercent: null
   companyUUID: ""
   schemaMode: migrate
   feastSecret: ""

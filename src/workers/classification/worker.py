@@ -56,6 +56,8 @@ class Config:
     category_percent: int = 0
     guard_replays: bool = False
     rollout: SentimentRollout | None = None
+    intel_rollout: SentimentRollout | None = None
+    intel_percent: int = 0
 
     @classmethod
     def load(cls):
@@ -72,8 +74,40 @@ class Config:
                 namespace, name, os.getenv("VOC_SENTIMENT_TRAEFIK_URL", "").rstrip("/"),
                 features_configured=bool(os.getenv("FEAST_REGISTRY_URL") and os.getenv("FEAST_REDIS_CONNECTION")),
             )
+        intel_percent = int(os.getenv("VOC_INTEL_SENTIMENT_PERCENT", "0"))
+        if not 0 <= intel_percent <= 100:
+            raise ValueError("Intel pilot percentage must be 0..100")
+        intel = None
+        if os.getenv("VOC_INTEL_SENTIMENT_ROLLOUT_NAME"):
+            if not rollout or not rollout.url:
+                raise ValueError("Intel pilot requires the legacy Mac fallback")
+            name = os.environ["VOC_INTEL_SENTIMENT_ROLLOUT_NAME"]
+            url = os.environ["VOC_INTEL_SENTIMENT_TRAEFIK_URL"].rstrip("/")
+            if name != "vip-intel-identity-preview" or url != rollout.url + "/vip-intel-identity-preview":
+                raise ValueError("Unexpected Intel pilot destination")
+            intel = SentimentRollout(rollout.namespace, name, url,
+                                     features_configured=rollout.features_configured)
+        if intel_percent and intel is None:
+            raise ValueError("Intel pilot requires a configured rollout")
         return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, Release.load("STABLE"), Release.load("CANARY"),
-                   category_percent, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout)
+                   category_percent, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout, intel, intel_percent)
+
+    def sentiment_dispatch_target(self, event_id):
+        if self.intel_rollout and bucket(self.company, event_id) < self.intel_percent:
+            return self.intel_rollout
+        return self.rollout
+
+    def managed_target(self, job):
+        # Preserve the route selected when this job was queued. Failed Intel
+        # attempts remain visible; subsequent leased attempts use Mac fallback.
+        if self.intel_rollout:
+            if job["model_url"] == self.intel_rollout.url:
+                if self.intel_percent and job["attempt_count"] == 1:
+                    return self.intel_rollout
+                return self.rollout
+            if job["model_url"] != self.rollout.url:
+                raise PredictionError("unknown_rollout_endpoint")
+        return self.rollout
 
 
 def bucket(company, event):
@@ -214,7 +248,8 @@ def dispatch(cn, config):
         sentiment = row["analysis_kind"] == "sentiment"
         weighted = sentiment and config.rollout and config.rollout.url
         if weighted and (config.guard_replays or not is_replay(cn, row["event_id"])):
-            route, release = "traefik", Release(None, config.rollout.url)
+            selected = config.sentiment_dispatch_target(row["event_id"])
+            route, release = "traefik", Release(None, selected.url)
         else:
             configured = config.percent if sentiment else config.category_percent
             percent = routing_percent(cn, config, scope_key(row["analysis_kind"], ticket["domain_id"]), configured) if ticket else 0
@@ -467,6 +502,8 @@ def billed_cost(headers):
 
 
 def record_identity(job, rollout, headers):
+    for key in ("served_route", "served_version", "served_replica_set"):
+        job.pop(key, None)
     if not headers:
         return
     version = headers.get("X-Voc-Model-Version", "")
@@ -475,9 +512,17 @@ def record_identity(job, rollout, headers):
         job["served_version"] = version
     if DNS_LABEL.fullmatch(replica_hash):
         job["served_replica_set"] = replica_hash
-    if job.get("served_version") and job.get("served_replica_set"):
+    # The persisted replica_set is the real inference backend, not the relay.
+    # Never retain a previous route on a missing or invalid new identity.
+    gateway_hash = headers.get("X-Voc-Proxy-Replica-Set", "")
+    backend_cluster = headers.get("X-Voc-Backend-Cluster", "")
+    if DNS_LABEL.fullmatch(version) and DNS_LABEL.fullmatch(replica_hash):
         try:
-            job["served_route"] = rollout.identify(version, replica_hash)
+            if gateway_hash or backend_cluster:
+                job["served_route"] = rollout.identify_intel(
+                    version, replica_hash, gateway_hash, backend_cluster)
+            else:
+                job["served_route"] = rollout.identify(version, replica_hash)
         except (OSError, HTTPException, ValueError, KeyError):
             logging.warning("Unable to verify model identity request_id=%s", job["request_id"])
 
@@ -643,7 +688,16 @@ def process_one(cn, config):
     claimed, job = claim(cn, config)
     if job is not None:
         try:
-            label = predict(job, config.rollout) if job["route"] == "traefik" else predict(job)
+            if job["route"] == "traefik":
+                selected = config.managed_target(job)
+                if selected is None:
+                    raise PredictionError("rollout_unavailable")
+                # The persisted model_url remains the original dispatch choice.
+                # This attempt's actual identity is recorded by record_identity.
+                job["model_url"] = selected.url
+                label = predict(job, selected)
+            else:
+                label = predict(job)
         except PredictionError as exc:
             logging.warning("Inference failed request_id=%s code=%s", job["request_id"], exc.code)
             finish(cn, job, error=exc, config=config)

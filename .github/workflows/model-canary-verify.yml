@@ -21,6 +21,15 @@ jobs:
           python -m unittest discover -s src/ml/serving/model-init -v
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with: {version: v4.3.2}
+      - name: Validate remote inference manifests and identity gates
+        run: |
+          python -m unittest discover -s src/infra/intel-inference
+          python src/infra/intel-inference/analysis_template.py --prometheus-url http://prometheus:9090 >/dev/null
+          chart=src/infra/helm/intel-inference
+          values=(--set-string stable.image=fixture:stable,stable.version=fixture-v1,canary.image=fixture:canary,canary.modelUri=models:/fixture/2,modelInit.image=fixture:loader,modelInit.artifactSecret=fixture)
+          helm lint --strict "$chart" "${values[@]}"
+          helm template inference "$chart" "${values[@]}" >/dev/null
+          if helm template inference "$chart" "${values[@]}" --set-string canary.modelUri=models:/fixture/latest >/dev/null 2>&1; then exit 1; fi
       - name: Validate Helm chart and both routing limits
         env:
           CHART: src/infra/helm/voc-classification

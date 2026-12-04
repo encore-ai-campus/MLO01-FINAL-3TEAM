@@ -146,6 +146,16 @@ rules:
   - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get]
+  {{- if and $options.trafficEnabled (ne .Values.worker.intelSentimentPercent nil) }}
+  - apiGroups: [argoproj.io]
+    resources: [rollouts]
+    resourceNames: [vip-intel-identity-preview]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [vip-intel-identity-preview-stable, vip-intel-identity-preview-canary]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

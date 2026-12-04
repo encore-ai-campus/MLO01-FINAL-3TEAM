@@ -47,6 +47,7 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "feastSecret": {"type": "string"},
+        "intelSentimentPercent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
         "schemaMode": {"enum": ["migrate", "verify-schema"]},
         "companyUUID": {"type": "string", "pattern": "^(|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$"},
         "databaseSecret": {
