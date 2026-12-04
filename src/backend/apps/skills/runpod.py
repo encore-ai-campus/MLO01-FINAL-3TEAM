@@ -44,7 +44,8 @@ def request(path, *, timeout, body=None):
 FAILURES = (OSError, HTTPException, ValueError)
 
 
-def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, poll_interval=POLL_INTERVAL):
+def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_timeout=INFERENCE_TIMEOUT,
+        poll_interval=POLL_INTERVAL, require_ready=False):
     # lowPriority is important even after a positive probe: a worker may have
     # scaled down since the last health sample. Neither probes nor skills wake it.
     inputs = {"openai_route": route}
@@ -52,8 +53,8 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, poll_interv
         inputs["openai_input"] = payload
     deadline = monotonic() + admission_timeout
     submitted = request("run", timeout=min(admission_timeout, 2), body={
-        "input": inputs, "policy": {"lowPriority": True, "executionTimeout": INFERENCE_TIMEOUT * 1000,
-                                    "ttl": int((admission_timeout + INFERENCE_TIMEOUT + 5) * 1000)},
+        "input": inputs, "policy": {"lowPriority": True, "executionTimeout": inference_timeout * 1000,
+                                    "ttl": int((admission_timeout + inference_timeout + 5) * 1000)},
     })
     job_id = submitted.get("id")
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
@@ -62,8 +63,10 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, poll_interv
     started = False
     try:
         while result.get("status") in ("IN_QUEUE", "IN_PROGRESS"):
+            if result["status"] == "IN_QUEUE" and require_ready and not readiness.available():
+                raise ConnectionError("Runpod worker is no longer ready")
             if result["status"] == "IN_PROGRESS" and not started:
-                deadline = monotonic() + INFERENCE_TIMEOUT
+                deadline = monotonic() + inference_timeout
                 started = True
             remaining = deadline - monotonic()
             if remaining <= poll_interval:
@@ -90,7 +93,7 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, poll_interv
 
 
 class Readiness:
-    """Only the ASGI monitor performs discovery. Requests read an expiring local snapshot."""
+    """Each process's background monitor refreshes this expiring readiness snapshot."""
 
     def __init__(self):
         self.lock = Lock()
@@ -107,7 +110,7 @@ class Readiness:
             self.expires = 0.0
             self.retry_at = monotonic() + RETRY_SECONDS
 
-    def refresh(self):
+    def refresh(self, *, probe_timeout=MODEL_PROBE_TIMEOUT):
         with self.lock:
             if monotonic() < self.retry_at:
                 return
@@ -120,7 +123,7 @@ class Readiness:
             if running and not confirmed:
                 # /health's ready count includes cached workers, and running
                 # also includes booting ones. Verify the handler and served model.
-                models = job("/v1/models", admission_timeout=MODEL_PROBE_TIMEOUT, poll_interval=1).get("data")
+                models = job("/v1/models", admission_timeout=probe_timeout, poll_interval=1).get("data")
                 if not isinstance(models, list) or not any(
                     isinstance(model, dict) and model.get("id") == settings.VOC_RUNPOD_MODEL for model in models
                 ):
@@ -136,12 +139,15 @@ class Readiness:
 readiness = Readiness()
 
 
-def generate(messages, schema):
-    result = job("/v1/chat/completions", {
+def generate(messages, schema, *, max_tokens=320, **job_options):
+    payload = {
         "model": settings.VOC_RUNPOD_MODEL, "messages": messages, "stream": False,
-        "temperature": 0, "max_tokens": 320,
+        "temperature": 0,
         "response_format": {"type": "json_schema", "json_schema": {"name": "skill_result", "schema": schema}},
-    })
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    result = job("/v1/chat/completions", payload, **job_options)
     choices = result.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("missing Runpod choices")
