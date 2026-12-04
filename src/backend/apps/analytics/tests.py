@@ -24,13 +24,13 @@ PASSWORD = "AnalyticsFixture1!"
 class AnalyticsPageTests(TestCase):
     def setUp(self):
         base_dsn = os.environ["VOC_ANALYTICS_TEST_DSN"]
-        schema = "analytics_test_" + uuid4().hex
+        database = "analytics_test_" + uuid4().hex
         with closing(psycopg2.connect(base_dsn)) as cn, cn.cursor() as cursor:
             cn.autocommit = True
-            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-        self.addCleanup(self.drop_schema, base_dsn, schema)
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+        self.addCleanup(self.drop_database, base_dsn, database)
 
-        dsn = make_dsn(base_dsn, options=f"-c search_path={schema}")
+        dsn = make_dsn(base_dsn, dbname=database)
         cn = psycopg2.connect(dsn)
         cn.autocommit = True
         self.addCleanup(cn.close)
@@ -52,6 +52,10 @@ class AnalyticsPageTests(TestCase):
                 inquiry_state text, inquiry_decided_at timestamptz, manually_closed_at timestamptz
             );
             CREATE VIEW visible_ticket AS SELECT * FROM ticket WHERE visible;
+            CREATE SCHEMA voc;
+            CREATE VIEW voc.ticket_display AS
+                SELECT ticket_id, CASE WHEN sentiment='매우 부정' THEN '부정' ELSE sentiment END AS sentiment
+                FROM ticket;
             CREATE TABLE ticket_message (
                 ticket_message_id uuid PRIMARY KEY, ticket_id uuid, staff_user_id uuid,
                 sender_type text, message_type text, sent_at timestamptz,
@@ -80,10 +84,10 @@ class AnalyticsPageTests(TestCase):
         self.client = Client()
 
     @staticmethod
-    def drop_schema(dsn, schema):
+    def drop_database(dsn, database):
         with closing(psycopg2.connect(dsn)) as cn, cn.cursor() as cursor:
             cn.autocommit = True
-            cursor.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+            cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(database)))
 
     def staff(self, company, team, email, name, role):
         uid = str(uuid4())
@@ -146,9 +150,9 @@ class AnalyticsPageTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         metrics = {label: value for label, value, _, _ in response.context["metrics"]}
         self.assertEqual(metrics, {"신규 접수": 3, "답변완료": "—", "해결": 0, "24시간 이상 미처리": 1,
-                                  "부정·매우 부정 문의 비율": 100.0})
+                                  "부정 문의 비율": 100.0})
         self.assertEqual(response.context["sentiments"], [
-            ("긍정", 0, 0.0), ("중립", 0, 0.0), ("부정", 1, 50.0), ("매우 부정", 1, 50.0)])
+            ("긍정", 0, 0.0), ("중립", 0, 0.0), ("부정", 2, 100.0)])
         self.assertEqual(response.context["categories"], [("배송 지연", 2, 66.7), ("미분류", 1, 33.3)])
         self.assertEqual(response.context["category_increases"], [("배송 지연", 1, 2, 1)])
         hourly = response.context["hourly"]["table"]

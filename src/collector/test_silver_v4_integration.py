@@ -10,6 +10,7 @@ import time
 import uuid
 from datetime import timezone
 from pathlib import Path
+from urllib.request import urlopen
 
 
 RECEIVED = "2026-11-24T01:02:03.456789Z"
@@ -115,6 +116,14 @@ def wait_for(description, check, timeout=120):
             return result
         time.sleep(.15)
     raise AssertionError("Timed out waiting for " + description)
+
+
+def flink_running():
+    try:
+        with urlopen("http://jobmanager:8081/jobs/overview", timeout=2) as response:
+            return any(job["state"] == "RUNNING" for job in json.load(response)["jobs"])
+    except OSError:
+        return False
 
 
 def seed_v1():
@@ -391,6 +400,7 @@ if __name__ == "__main__":
         if sys.argv[1] == "--seed-v1":
             seed_v1()
         else:
+            wait_for("Flink standardization job", flink_running, timeout=180)
             check_pipeline(sys.argv[1] == "--check-migration")
     elif not sys.argv[1:]:
         run_isolated()

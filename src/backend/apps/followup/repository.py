@@ -45,9 +45,10 @@ def remove_track(cursor, company, staff, ticket):
 
 def tracks(cursor, company, staff):
     cursor.execute(f"""
-        SELECT t.ticket_id, t.ticket_number, t.title, {PROCESSING_STATUS_SQL} AS status, t.assignee_id, f.tracked_at,
+        SELECT t.ticket_id, t.ticket_number, display.title, {PROCESSING_STATUS_SQL} AS status, t.assignee_id, f.tracked_at,
                coalesce(s.name,s.email) AS assignee
         FROM followup_track f JOIN visible_ticket t USING(company_id,ticket_id)
+        JOIN voc.ticket_display display USING(ticket_id)
         LEFT JOIN staff_user s ON s.staff_user_id=t.assignee_id
         WHERE f.company_id=%s AND f.staff_user_id=%s
         ORDER BY f.tracked_at DESC, t.ticket_id
@@ -59,8 +60,9 @@ def notifications(cursor, company, staff, *, summary=False):
     query = """
         WITH tracked AS (
             SELECT t.ticket_id, t.company_id, t.customer_id, t.source_event_id,
-                   t.ticket_number, t.title, t.status, f.staff_user_id, f.tracked_at
+                   t.ticket_number, display.title, t.status, f.staff_user_id, f.tracked_at
             FROM followup_track f JOIN visible_ticket t USING(company_id,ticket_id)
+            JOIN voc.ticket_display display USING(ticket_id)
             WHERE f.company_id=%s AND f.staff_user_id=%s
         )
         SELECT m.ticket_message_id AS event_uuid, t.ticket_id, NULL::uuid AS related_ticket_uuid,
@@ -72,7 +74,7 @@ def notifications(cursor, company, staff, *, summary=False):
           AND author.staff_user_id<>t.staff_user_id AND m.created_at>=t.tracked_at
         UNION ALL
         SELECT n.event_id, t.ticket_id, next_ticket.ticket_id, 'customer_inquiry',
-               n.standardized_at, NULL, NULL, n.body_text, t.ticket_number, t.title
+               n.standardized_at, NULL, NULL, coalesce(message.body,n.body_text), t.ticket_number, t.title
         FROM tracked t
         JOIN voc.silver_message root ON root.event_id=t.source_event_id AND root.schema_version=4
         JOIN voc.silver_message n ON n.schema_version=4 AND n.message_kind='customer_inquiry'
@@ -82,6 +84,7 @@ def notifications(cursor, company, staff, *, summary=False):
         JOIN visible_ticket next_ticket ON next_ticket.source_event_id=n.event_id
             AND next_ticket.company_id=t.company_id AND next_ticket.customer_id=t.customer_id
             AND next_ticket.ticket_id<>t.ticket_id
+        LEFT JOIN voc.ticket_message_display message ON message.source_event_id=n.event_id
         WHERE n.standardized_at>=t.tracked_at
           AND coalesce(n.occurred_at,n.received_at)>coalesce(root.occurred_at,root.received_at)
           -- The closed Gmail thread rule is pending team agreement.
@@ -106,8 +109,8 @@ def source_exists(cursor, company, ticket, chat):
 
 def track_options(cursor, company, staff):
     cursor.execute("""
-        SELECT t.ticket_id, t.ticket_number, t.title
-        FROM visible_ticket t
+        SELECT t.ticket_id, t.ticket_number, display.title
+        FROM visible_ticket t JOIN voc.ticket_display display USING(ticket_id)
         WHERE t.company_id=%s AND NOT EXISTS (
             SELECT FROM followup_track f WHERE f.company_id=t.company_id
               AND f.ticket_id=t.ticket_id AND f.staff_user_id=%s
@@ -130,12 +133,13 @@ def add_contact(cursor, company, staff, data, *, reminders=False):
 def contacts(cursor, company, staff, can_read, can_chat, *, ident=None, filters=None, lock=False):
     query = """
         SELECT c.contact_id, c.ticket_id, c.chat_id, t.ticket_number,
-               coalesce(t.title, left(first_message.body, 100)) AS title,
+               coalesce(display.title, left(first_message.body, 100)) AS title,
                c.reminders_started_at, c.reminders_stopped_at,
                c.reason, c.scheduled_at, c.assignee_id, coalesce(a.name,a.email) AS assignee,
                c.contacted_at, c.completed_by_id, coalesce(p.name,p.email) AS completed_by, c.result
         FROM followup_contact c
         LEFT JOIN visible_ticket t USING (company_id,ticket_id)
+        LEFT JOIN voc.ticket_display display ON display.ticket_id=t.ticket_id
         LEFT JOIN LATERAL (
             SELECT body FROM chat_message WHERE chat_id=c.chat_id AND sender_type='customer'
             ORDER BY sent_at, chat_message_id LIMIT 1
@@ -159,7 +163,7 @@ def contacts(cursor, company, staff, can_read, can_chat, *, ident=None, filters=
             params.append(filters["source"] == "ticket")
         if filters["q"]:
             query += """
-                AND strpos(lower(concat_ws(' ', '#' || t.ticket_number, c.chat_id, t.title, first_message.body,
+                AND strpos(lower(concat_ws(' ', '#' || t.ticket_number, c.chat_id, display.title, first_message.body,
                                            c.reason, coalesce(a.name,a.email), coalesce(p.name,p.email), c.result)),
                            lower(%s)) > 0
             """

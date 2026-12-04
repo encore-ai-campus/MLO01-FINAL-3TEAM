@@ -29,6 +29,7 @@ DECLARE
     customer uuid;
     closed_ticket uuid;
     open_ticket uuid;
+    inquiry uuid := gen_random_uuid();
     relation regclass;
 BEGIN
     INSERT INTO public.domain(name) VALUES ('fixture') RETURNING domain_id INTO domain;
@@ -45,10 +46,29 @@ BEGIN
         VALUES (company,domain,channel,customer,'open','migration','succeeded','classifying',now(),now())
         RETURNING ticket_id INTO open_ticket;
 
+    INSERT INTO voc.bronze_message(event_id,source_company_id,source_channel_type,source_connection_id,
+                                   source_message_id,origin,received_at,context_json,raw_payload_json)
+        VALUES (inquiry,'fixture','discord','555','42','discord_gateway',now(),'{}','{}');
+    INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                                   source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,
+                                   body_text,body_version,received_at,source_metadata_json)
+        VALUES (4,inquiry,'fixture','discord','555','42','888','888','customer_inquiry','7','fixture body',1,now(),'{}');
+    INSERT INTO public.ticket_message(ticket_id,source_event_id,body,body_version,sender_type,message_type,created_at)
+        VALUES (open_ticket,inquiry,'fixture body',1,'customer','inquiry',now());
+    INSERT INTO voc.model_text_history(company_id,event_id,preprocess_version,body_version,silver_schema_version,model_text)
+        VALUES (company,inquiry,1,1,4,'fixture body');
+    INSERT INTO voc.ticket_message_analysis(company_id,event_id,preprocess_version,body_version)
+        VALUES (company,inquiry,1,1);
+
     SET LOCAL ROLE voc_live_classifier;
     ASSERT NOT voc.resolve_inquiry(company, closed_ticket), 'manually closed ticket was processed';
     ASSERT voc.resolve_inquiry(company, open_ticket), 'open ticket was skipped';
     ASSERT (SELECT inquiry_state='standalone' FROM public.visible_ticket WHERE ticket_id=open_ticket);
+    UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment='부정',
+        softening_state='pending',softening_ready_at=clock_timestamp()
+    WHERE event_id=inquiry AND sentiment_reviewed_at IS NULL;
+    ASSERT (SELECT sentiment='부정' FROM public.ticket WHERE ticket_id=open_ticket);
+    ASSERT NOT has_column_privilege(current_user,'voc.ticket_message_analysis','softened_body','UPDATE');
     FOREACH relation IN ARRAY ARRAY['public.ticket'::regclass, 'public.visible_ticket'::regclass] LOOP
         ASSERT has_column_privilege(current_user, relation, 'manually_closed_at', 'SELECT');
         ASSERT NOT has_column_privilege(current_user, relation, 'manually_closed_at', 'UPDATE');

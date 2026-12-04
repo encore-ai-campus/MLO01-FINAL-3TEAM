@@ -31,7 +31,10 @@ TICKET_FIELDS = """
 
 def read_ticket(cursor, company_id, ticket_id):
     cursor.execute(f"""
-        SELECT {TICKET_FIELDS} FROM visible_ticket t
+        SELECT {TICKET_FIELDS},display.sentiment AS displayed_sentiment,
+               display.sentiment_status AS displayed_sentiment_status,
+               CASE WHEN t.sentiment_base_status IS NULL THEN t.sentiment ELSE t.sentiment_base END AS sentiment_base
+        FROM visible_ticket t JOIN voc.ticket_display display USING(ticket_id)
         WHERE t.company_id=%s AND t.ticket_id=%s
     """, (company_id, ticket_id))
     return next(iter(fetch_rows(cursor)), None)
@@ -94,8 +97,9 @@ def save_manual_category(cursor, ticket_id, category_id):
 
 def save_manual_sentiment(cursor, ticket_id, sentiment):
     cursor.execute("""
-        UPDATE ticket SET sentiment=%s,sentiment_status='succeeded',updated_at=now() WHERE ticket_id=%s
-    """, (sentiment, ticket_id))
+        UPDATE ticket SET sentiment=%s,sentiment_base=%s,sentiment_status='succeeded',
+            sentiment_base_status='succeeded',updated_at=now() WHERE ticket_id=%s
+    """, (sentiment, sentiment, ticket_id))
 
 
 def reassign_team(cursor, ticket_id, team_id):

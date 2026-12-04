@@ -5,7 +5,9 @@ from zoneinfo import ZoneInfo
 from django import template
 from django.utils import timezone
 
-from ..presentation.forms import DEFAULT_LIST_SORT, DEFAULT_LIST_STATUSES, normalize_status_filters
+from ..presentation.forms import (
+    DEFAULT_LIST_SORT, DEFAULT_LIST_STATUSES, SENTIMENTS, normalize_sentiment, normalize_status_filters,
+)
 from ..status import PROCESSING_STATUSES
 
 register = template.Library()
@@ -18,7 +20,7 @@ SORT_LABELS = {
 }
 BADGES = {
     "신규": "red", "재문의": "amber", "답변완료": "green", "해결": "neutral",
-    "긍정": "green", "중립": "amber", "부정": "red", "매우 부정": "strong-red",
+    "긍정": "green", "중립": "amber", "부정": "red",
     "미배정": "neutral", "분류 대기": "neutral", "분석 중": "neutral", "분석 실패": "red",
     "분류 보류": "amber", "담당 부서 미등록": "amber",
 }
@@ -27,8 +29,9 @@ BADGES = {
 @register.filter
 def analysis_label(ticket, field):
     state = ticket.get(field + "_status")
-    if field == "sentiment" and state in ("running", "failed") and ticket.get(field):
-        return ticket[field]
+    value = normalize_sentiment(ticket.get(field)) if field == "sentiment" else ticket.get(field)
+    if field == "sentiment" and state in ("running", "failed") and value:
+        return value
     if state == "succeeded":
         if field == "category":
             reason = ticket.get("category_review_reason")
@@ -36,7 +39,7 @@ def analysis_label(ticket, field):
                 return "분류 보류"
             if reason == "no_team_mapping":
                 return "담당 부서 미등록"
-        return ticket.get(field) or ("미분류" if field == "category" else "결과 없음")
+        return value or ("미분류" if field == "category" else "결과 없음")
     return {"running": "분석 중", "failed": "분석 실패"}.get(state, "분류 대기")
 
 
@@ -140,11 +143,13 @@ def list_controls(query, options, page, page_size, total):
     definitions = [
         ("team", "담당 부서", [("unassigned", "미배정"), *option_rows("teams")]),
         ("status", "처리 상태", [(label, list_status_label(label)) for label in PROCESSING_STATUSES]),
-        ("sentiment", "감성", [(label, label) for label in ("긍정", "중립", "부정", "매우 부정")]),
+        ("sentiment", "감성", [(label, label) for label in SENTIMENTS]),
     ]
     labels, groups = [], []
     for name, caption, choices in definitions:
         values = query.getlist(name)
+        if name == "sentiment":
+            values = [normalize_sentiment(value) for value in values]
         selected = set(normalize_status_filters(values) if name == "status" else values)
         labels.extend(text for key, text in choices if key in selected)
         if name == "status" and not values:

@@ -24,7 +24,16 @@ def normalize_status_filters(values):
     return list(dict.fromkeys(
         status for value in values for status in LEGACY_STATUS_FILTERS.get(value, (value,))
     ))
-SENTIMENTS = ("긍정", "중립", "부정", "매우 부정")
+SENTIMENTS = ("긍정", "중립", "부정")
+
+
+class InquirySentimentForm(forms.Form):
+    sentiment = forms.ChoiceField(choices=[(value, value) for value in SENTIMENTS])
+    analysis_version = forms.RegexField(r"\A[1-9][0-9]*:[1-9][0-9]*\Z", max_length=21)
+
+
+def normalize_sentiment(value):
+    return "부정" if value == "매우 부정" else value
 
 
 @dataclass
@@ -73,6 +82,7 @@ def parse_query(data, *, default_statuses=(), default_sort="default"):
         filters["status"] = list(view_statuses) if view_statuses else normalize_status_filters(filters["status"])
         if not filters["status"] and "view" not in data:
             filters["status"] = list(default_statuses)
+        filters["sentiment"] = list(dict.fromkeys(normalize_sentiment(value) for value in filters["sentiment"]))
         if not set(filters["status"]).issubset(PROCESSING_STATUSES) or not set(filters["sentiment"]).issubset(SENTIMENTS):
             raise ValueError
     except ValueError:

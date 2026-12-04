@@ -5,6 +5,7 @@ from config.database import fetch_rows
 REQUEST_FROM = """
     FROM collab_request r
     JOIN visible_ticket t ON t.ticket_id=r.ticket_id
+    JOIN voc.ticket_display display ON display.ticket_id=t.ticket_id
     JOIN staff_user requester ON requester.staff_user_id=r.requester_id AND requester.company_id=t.company_id
     JOIN staff_user recipient ON recipient.staff_user_id=r.recipient_id AND recipient.company_id=t.company_id
 """
@@ -14,6 +15,7 @@ REPLY_JOIN = """
 LEGACY_FROM = """
     FROM ticket_event e JOIN event_type et USING(event_type_id)
     JOIN visible_ticket t USING(ticket_id)
+    JOIN voc.ticket_display display USING(ticket_id)
     JOIN staff_user recipient ON recipient.staff_user_id=e.recipient_id AND recipient.company_id=t.company_id
     LEFT JOIN staff_user requester ON requester.staff_user_id=e.actor_id AND requester.company_id=t.company_id
     WHERE t.company_id=%s AND e.recipient_id=%s AND et.code='ticket_transfer'
@@ -21,8 +23,8 @@ LEGACY_FROM = """
       AND (e.actor_id IS NULL OR requester.staff_user_id IS NOT NULL)
 """
 TICKET_COLUMNS = f"""
-    t.ticket_id, t.ticket_number, t.title, {PROCESSING_STATUS_SQL} AS ticket_status, t.created_at AS ticket_received_at,
-    t.sentiment, t.sentiment_status, t.category_status,
+    t.ticket_id, t.ticket_number, display.title, {PROCESSING_STATUS_SQL} AS ticket_status, t.created_at AS ticket_received_at,
+    display.sentiment, display.sentiment_status, t.category_status,
     (SELECT name FROM category WHERE category_id=t.category_id AND domain_id=t.domain_id) AS category
 """
 
@@ -158,19 +160,19 @@ def insert_reply(cursor, request_id, author, body):
 
 def notification_rows(cursor, scope):
     cursor.execute(f"""
-        SELECT 'transfer' AS kind, r.collab_request_id AS id, t.ticket_number, t.title,
+        SELECT 'transfer' AS kind, r.collab_request_id AS id, t.ticket_number, display.title,
                r.created_at AS occurred_at, r.read_at IS NULL AS unread,
                coalesce(requester.name, requester.email) AS author, left(r.memo, 180) AS body
         {REQUEST_FROM}
         WHERE t.company_id=%s AND r.recipient_id=%s AND r.request_type='transfer'
         UNION ALL
-        SELECT 'review', rep.collab_review_reply_id, t.ticket_number, t.title,
+        SELECT 'review', rep.collab_review_reply_id, t.ticket_number, display.title,
                rep.created_at, rep.read_at IS NULL, coalesce(recipient.name, recipient.email), left(rep.body, 180)
         {REQUEST_FROM}
         {REPLY_JOIN}
         WHERE t.company_id=%s AND r.requester_id=%s AND r.request_type='review'
         UNION ALL
-        SELECT 'transfer', e.ticket_event_id, t.ticket_number, t.title,
+        SELECT 'transfer', e.ticket_event_id, t.ticket_number, display.title,
                e.created_at, false, coalesce(requester.name, requester.email), left(e.transfer_reason, 180)
         {LEGACY_FROM}
     """, scope * 3)
@@ -179,11 +181,12 @@ def notification_rows(cursor, scope):
 
 def assignment_notice_rows(cursor, scope):
     cursor.execute("""
-        SELECT e.ticket_event_id AS id, t.ticket_id, t.ticket_number, t.title, e.created_at AS occurred_at,
+        SELECT e.ticket_event_id AS id, t.ticket_id, t.ticket_number, display.title, e.created_at AS occurred_at,
                e.detail_json->>'read_at' IS NULL AS unread, coalesce(author.name, author.email) AS author,
                left(e.transfer_reason, 180) AS reason
         FROM ticket_event e JOIN event_type et USING(event_type_id)
         JOIN visible_ticket t USING(ticket_id)
+        JOIN voc.ticket_display display USING(ticket_id)
         JOIN staff_user author ON author.staff_user_id=e.actor_id AND author.company_id=t.company_id
         WHERE t.company_id=%s AND e.recipient_id=%s AND et.code='ticket_self_assignment_notice'
     """, scope)

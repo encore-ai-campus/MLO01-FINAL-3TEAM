@@ -34,6 +34,7 @@ GIT_URL = "https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git"
 WEB = "voc-live-ticket-web"
 GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
+SOFTENING_WORKER = "discord-softening"
 CHART = "src/infra/helm/voc-classification"
 CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
                          "src/infra/argocd/voc-sentiment-controllers.yaml", "src/infra/canary-demo/klue")
@@ -665,6 +666,36 @@ def configure_ticket_embeddings(profile, tag):
             service["volumes"].append(dict(mount, read_only=True))
 
 
+def configure_softening_worker(profile, tag):
+    web = profile["services"]["web"]
+    env = web.setdefault("environment", {})
+    env.setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
+    worker = {
+        "image": tag,
+        "restart": "unless-stopped",
+        "init": True,
+        "command": ["python", "manage.py", "run_discord_softening"],
+        "environment": {key: env[key] for key in ("DATABASE_URL", "PGPASSWORD", "DJANGO_SECRET_KEY", "VOC_OLLAMA_URL")
+                        if key in env},
+        "secrets": [entry for entry in web.get("secrets", [])
+                    if (entry if isinstance(entry, str) else entry.get("target", entry["source"]))
+                    in ("postgres_password", "django_secret_key")],
+        "volumes": [entry for entry in web.get("volumes", [])
+                    if volume_target(entry) in ("/run/secrets/postgres_password", "/run/secrets/django_secret_key")],
+        "healthcheck": {"test": ["CMD", "test", "-f", "/tmp/discord-softening-ready"],
+                        "interval": "5s", "timeout": "2s", "retries": 12},
+    }
+    for name in ("networks", "extra_hosts"):
+        if name in web:
+            worker[name] = copy.deepcopy(web[name])
+    if web.get("env_file") and ("DATABASE_URL" not in env or "DJANGO_SECRET_KEY" not in env):
+        worker["env_file"] = [
+            entry for entry in web["env_file"]
+            if Path(entry if isinstance(entry, str) else entry["path"]).name not in ("training-read.env", "embedding.env")
+        ]
+    profile["services"][SOFTENING_WORKER] = worker
+
+
 def verify_lan():
     endpoints = (
         (WEB, "8000/tcp", lan.WEB_PORT, lan.WEB_URL + "/login/"),
@@ -761,7 +792,7 @@ for attempt in range(8):
 print('Dense embedding store and cosine index ready')"""
     run("docker", "exec", WEB, "python", "manage.py", "shell", "-v", "0", "-c", semantic_probe)
     running = read("docker","compose","-f",PROFILE,"ps","--status","running","--services").splitlines()
-    for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS):
+    for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS, SOFTENING_WORKER):
         if service not in running:
             raise RuntimeError(f"{service} is not running")
     domain = read("docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt", "-U", "voc", "-d", "voc",
@@ -817,7 +848,8 @@ def main(previous, sha):
         release_models(previous, sha, changed, undo)
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
-        web_services = ("web", "assign", "retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS)
+        web_services = ("web", "assign", "retraining-scheduler", "ticket-embeddings", "semantic-index",
+                        *EMBEDDING_WORKERS, SOFTENING_WORKER)
         existing = [name for name in web_services if name in profile["services"]]
         lan.configure_web(profile["services"]["web"])
         # A previous release can have loopback bindings in web.json even when an
@@ -832,7 +864,7 @@ def main(previous, sha):
             build(embedding_tag, "src/workers/embedding/Dockerfile", "src/workers/embedding")
         configure_ticket_embeddings(profile, embedding_tag)
         configure_semantic_services(profile, tag)
-        profile["services"]["web"]["environment"].setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
+        configure_softening_worker(profile, tag)
         undo.callback(compose, PROFILE, *existing)
         undo.callback(put, PROFILE, previous_profile)
         put(PROFILE, profile)
@@ -852,6 +884,7 @@ def main(previous, sha):
         for field in ("source", "ignoreDifferences", "syncPolicy"):
             local_app["spec"][field] = active_app[field]
         put(saved_app, local_app)
+        run("docker", "exec", WEB, "python", "manage.py", "run_discord_softening", "--enable")
         undo.pop_all()
 
 

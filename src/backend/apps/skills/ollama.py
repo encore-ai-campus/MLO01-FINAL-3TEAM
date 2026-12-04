@@ -6,6 +6,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from django.conf import settings
 
 CLIENT = build_opener(ProxyHandler({}))
+MODEL = "qwen2.5:1.5b"
 
 
 @lru_cache
@@ -16,7 +17,7 @@ def instructions(path):
 
 def run_skill(path, data, schema):
     payload = {
-        "model": "qwen2.5:1.5b", "stream": False, "format": schema,
+        "model": MODEL, "stream": False, "format": schema,
         "messages": [
             {"role": "system", "content": instructions(path)},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},

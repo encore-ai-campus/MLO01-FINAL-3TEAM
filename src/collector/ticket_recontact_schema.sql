@@ -145,6 +145,8 @@ BEGIN
     UPDATE public.ticket SET inquiry_state='linked',inquiry_target_id=target,
         inquiry_decided_by=decided_by,inquiry_decided_at=clock_timestamp(),updated_at=clock_timestamp()
     WHERE ticket_id=intake;
+    PERFORM voc.refresh_ticket_sentiment(intake);
+    PERFORM voc.refresh_ticket_sentiment(target);
     RETURN true;
 END $$;
 

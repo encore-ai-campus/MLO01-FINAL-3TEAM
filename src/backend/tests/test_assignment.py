@@ -20,6 +20,7 @@ from psycopg2.extensions import make_dsn
 from psycopg2.extras import Json
 
 from apps.assignment.management.commands.assign_classified_tickets import assign_form_tickets, assign_next
+from apps.tickets import softening
 from tests.database import use_database
 
 
@@ -220,6 +221,134 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
         self.result(first, self.categories[0])
         self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", first), self.staff[1])
+
+    def test_discord_sentiment_review_yields_only_to_new_negative_messages(self):
+        self.enable_discord()
+        self.cursor.execute("""
+            UPDATE voc.ticket_source_connection SET discord_message_analysis_from=clock_timestamp()
+            WHERE source_company_id=%s AND source_channel_type='discord'
+        """, (self.tenant,))
+        root = self.discord_message("800", "80", root="800")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.cursor.execute("""
+            UPDATE ticket SET assignee_id=%s,sentiment='긍정',sentiment_status='succeeded' WHERE ticket_id=%s
+        """, (self.staff[0], ticket))
+
+        def classify(event, sentiment):
+            self.cursor.execute("""
+                UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment=%s,
+                    softening_state=CASE WHEN %s='부정' THEN 'pending' END WHERE event_id=%s
+            """, (sentiment, sentiment, event))
+            self.assertEqual(self.cursor.rowcount, 1)
+
+        def verify_display(sentiment):
+            self.assertEqual(self.insert("SELECT sentiment FROM ticket WHERE ticket_id=%s", ticket), sentiment)
+            detail = self.client.get(f"/api/tickets/{ticket}/inquiry-display")
+            self.assertEqual(detail.status_code, 200, detail.content)
+            self.assertEqual(detail.json()["ticket"]["sentiment_label"], sentiment)
+            negative_list = self.client.get("/api/tickets", {"sentiment": "부정"})
+            self.assertEqual(negative_list.status_code, 200, negative_list.content)
+            self.assertEqual(ticket in [row["ticket_uuid"] for row in negative_list.json()["items"]],
+                             sentiment == "부정")
+
+        def review(sentiment):
+            response = self.client.post(f"/tickets/{ticket}/category/", {"sentiment": sentiment})
+            self.assertEqual(response.status_code, 302, response.content)
+            verify_display(sentiment)
+
+        old_negative = self.discord_message("801", "80", root="800")
+        old_pending = self.discord_message("802", "80", root="800")
+        classify(old_negative, "부정")
+        verify_display("부정")
+        review("긍정")
+        classify(old_pending, "부정")
+        verify_display("긍정")
+        classify(self.discord_message("803", "80", root="800"), "중립")
+        verify_display("긍정")
+        classify(self.discord_message("804", "80", root="800"), "부정")
+        verify_display("부정")
+        review("긍정")
+        review("중립")
+        classify(self.discord_message("805", "80", root="800"), "긍정")
+        verify_display("중립")
+        classify(self.discord_message("806", "80", root="800"), "부정")
+        verify_display("부정")
+        self.assertEqual(self.insert("""
+            SELECT array_agg(detail_json->>'sentiment_after' ORDER BY created_at)
+            FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=%s AND code='ticket_sentiment_changed'
+        """, ticket), ["긍정", "긍정", "중립"])
+
+    def test_message_sentiment_review_keeps_ticket_and_softening_in_sync(self):
+        self.enable_discord()
+        self.cursor.execute("UPDATE voc.ticket_source_connection SET discord_message_analysis_from=now() "
+                            "WHERE source_company_id=%s AND source_channel_type='discord'", (self.tenant,))
+        root = self.discord_message("900", "90", root="900")
+        self.cursor.execute("""
+            UPDATE voc.bronze_message SET context_json=context_json||'{"form_title":"ORD-900 문의 제목"}'::jsonb
+            WHERE event_id=%s
+        """, (root,))
+        followup = self.discord_message("901", "90", root="900")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment='긍정'
+            WHERE event_id IN (%s,%s)
+        """, (root, followup))
+        ticket_form = f"/tickets/{ticket}/category/"
+        self.assertEqual(self.client.post(ticket_form, {"sentiment": "중립"}).status_code, 302)
+
+        def review(event, sentiment, version="1:1", status=204):
+            message = self.insert("SELECT ticket_message_id FROM ticket_message WHERE source_event_id=%s", event)
+            response = self.client.post(f"/api/tickets/{ticket}/messages/{message}/sentiment", {
+                "sentiment": sentiment, "analysis_version": version,
+            }, content_type="application/json")
+            self.assertEqual(response.status_code, status, response.content)
+
+        def stored_sentiment():
+            return self.insert("SELECT sentiment FROM ticket WHERE ticket_id=%s", ticket)
+
+        def stored_message(event):
+            self.cursor.execute("""
+                SELECT sentiment,softening_state,softened_title,softened_body FROM voc.ticket_message_analysis
+                WHERE event_id=%s
+            """, (event,))
+            return self.cursor.fetchone()
+
+        review(root, "부정", version="1:2", status=409)
+        review(root, "부정")
+        self.assertEqual(stored_sentiment(), "부정")
+        self.assertEqual(stored_message(root), ("부정", "pending", None, None))
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (root,))
+        with patch.object(softening, "request_softening", return_value={"title": "순화 제목", "body": "순화 본문"}) as rewrite:
+            self.assertTrue(softening.process_one())
+            rewrite.assert_called_once_with("ORD-900 문의 제목", "문의 본문")
+        self.assertEqual(stored_message(root), ("부정", "succeeded", "순화 제목", "순화 본문"))
+        self.assertEqual(self.client.post(ticket_form, {"sentiment": "긍정"}).status_code, 302)
+        self.assertEqual(self.insert("""
+            SELECT detail_json->>'sentiment_before' FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=%s AND code='ticket_sentiment_changed' ORDER BY created_at DESC LIMIT 1
+        """, ticket), "부정")
+        review(root, "중립")
+        self.assertEqual(stored_message(root), ("중립", None, None, None))
+        self.cursor.execute("""
+            SELECT t.title,m.body FROM voc.ticket_display t JOIN voc.ticket_message_display m USING(ticket_id)
+            WHERE m.source_event_id=%s
+        """, (root,))
+        self.assertEqual(self.cursor.fetchone(), ("ORD-900 문의 제목", "문의 본문"))
+
+        review(followup, "부정")
+        self.assertEqual(stored_sentiment(), "부정")
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (followup,))
+        worked, job = softening.claim()
+        self.assertTrue(worked)
+        self.assertEqual((str(job["event_id"]), job["title"]), (followup, None))
+        review(followup, "중립")
+        with (patch.object(softening, "claim", return_value=(True, job)),
+              patch.object(softening, "request_softening", return_value={"body": "늦게 도착한 순화 본문"})):
+            self.assertTrue(softening.process_one())
+        self.assertEqual(stored_message(followup), ("중립", None, None, None))
+        self.assertEqual(stored_sentiment(), "긍정")
 
     def test_web_reply_to_discord_form_and_customer_followup(self):
         self.check_web_reply_round_trip(include_category=True)

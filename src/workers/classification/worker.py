@@ -182,6 +182,19 @@ def enforce_saved_limits(cn, key, stable_version, include_replays):
             WHERE company_id=%s AND scope_key=%s AND candidate_version=%s AND tripped_at IS NULL""", (reason,*key))
 
 
+def analysis_message(cn, job):
+    if job["analysis_kind"] != "sentiment":
+        return None
+    return cn.execute("""
+        SELECT m.ticket_id,a.sentiment_attempt_base
+        FROM voc.ticket_message_analysis a
+        JOIN public.ticket_message m ON m.source_event_id=a.event_id AND m.body_version=a.body_version
+        WHERE (a.company_id,a.event_id,a.preprocess_version,a.body_version)
+            =(%(company_id)s,%(event_id)s,%(preprocess_version)s,%(body_version)s)
+          AND (m.sender_type,m.message_type)=('customer','inquiry')
+    """, job).fetchone()
+
+
 def dispatch(cn, config):
     """Hand off an outbox row and mark it published atomically; never evaluate unscoped rows."""
     with cn.transaction():
@@ -193,8 +206,11 @@ def dispatch(cn, config):
         """, (config.company,)).fetchone()
         if row is None:
             return False
-        ticket = cn.execute("SELECT domain_id FROM public.ticket WHERE company_id=%s AND source_event_id=%s",
-                            (config.company, row["event_id"])).fetchone()
+        message = analysis_message(cn, row)
+        ticket = cn.execute("""
+            SELECT domain_id FROM public.ticket WHERE company_id=%s
+            AND ticket_id=coalesce(%s,(SELECT ticket_id FROM public.ticket WHERE source_event_id=%s))
+        """, (config.company, message["ticket_id"] if message else None, row["event_id"])).fetchone()
         sentiment = row["analysis_kind"] == "sentiment"
         weighted = sentiment and config.rollout and config.rollout.url
         if weighted and (config.guard_replays or not is_replay(cn, row["event_id"])):
@@ -204,7 +220,7 @@ def dispatch(cn, config):
             percent = routing_percent(cn, config, scope_key(row["analysis_kind"], ticket["domain_id"]), configured) if ticket else 0
             canary = bucket(config.company, row["event_id"]) < percent
             release = config.canary if canary else config.stable
-            if canary and release.uses_customer_features and not config.stable.uses_customer_features:
+            if not message and canary and release.uses_customer_features and not config.stable.uses_customer_features:
                 snapshot = cn.execute("""
                     SELECT 1 FROM voc.feature_snapshot
                     WHERE company_id=%(company_id)s AND silver_event_id=%(event_id)s
@@ -238,21 +254,53 @@ def current_ticket(cn, job):
     """, job).fetchone()
     if not silver or silver["body_version"] != job["body_version"] or silver["message_kind"] != "customer_inquiry":
         return None
+    message = analysis_message(cn, job)
     value, status = map(sql.Identifier, FIELDS[job["analysis_kind"]])
-    return cn.execute(sql.SQL("""
-        SELECT t.ticket_id,t.domain_id,t.{}::text AS current_value,t.{} AS current_status
-        FROM public.ticket t WHERE t.company_id=%(company_id)s AND t.source_event_id=%(event_id)s
+    ticket = cn.execute(sql.SQL("""
+        SELECT t.ticket_id,t.domain_id,t.source_event_id,
+               CASE WHEN %(analysis_kind)s='sentiment' AND t.sentiment_base_status IS NOT NULL
+                    THEN t.sentiment_base ELSE t.{}::text END AS current_value,
+               CASE WHEN %(analysis_kind)s='sentiment' THEN coalesce(t.sentiment_base_status,t.sentiment_status)
+                    ELSE t.{} END AS current_status,
+               CASE WHEN t.source_event_id=%(event_id)s THEN b.context_json->>'form_title' END AS sentiment_title
+        FROM public.ticket t LEFT JOIN voc.bronze_message b ON b.event_id=t.source_event_id
+        WHERE t.company_id=%(company_id)s AND t.ticket_id=coalesce(%(message_ticket_id)s,
+            (SELECT ticket_id FROM public.ticket WHERE source_event_id=%(event_id)s))
           AND (%(analysis_kind)s <> 'category' OR NOT t.is_category_manual)
           AND NOT EXISTS (SELECT FROM voc.model_text_history h WHERE h.company_id=t.company_id
-                AND h.event_id=t.source_event_id AND h.body_version=%(body_version)s
+                AND h.event_id=%(event_id)s AND h.body_version=%(body_version)s
                 AND h.preprocess_version>%(preprocess_version)s)
         FOR UPDATE OF t
-    """).format(value, status), job).fetchone()
+    """).format(value, status), {**job, "message_ticket_id": message["ticket_id"] if message else None}).fetchone()
+    if ticket is not None and message is not None:
+        ticket.update(message_analysis=True, sentiment_attempt_base=message["sentiment_attempt_base"])
+    return ticket
 
 
 def project(cn, job, ticket, value, status):
     if ticket is None:
         return False
+    if job["analysis_kind"] == "sentiment" and value == "매우 부정":
+        value = "부정"
+    if ticket.get("message_analysis"):
+        updated = cn.execute("""
+            UPDATE voc.ticket_message_analysis
+            SET sentiment_state=%(status)s,sentiment=%(value)s,
+                softening_state=CASE WHEN %(value)s='부정' THEN 'pending' END,
+                softening_ready_at=clock_timestamp()
+            WHERE (company_id,event_id,preprocess_version,body_version)
+                =(%(company_id)s,%(event_id)s,%(preprocess_version)s,%(body_version)s)
+              AND sentiment_reviewed_at IS NULL
+        """, {**job, "status": status, "value": value})
+        if not updated.rowcount:
+            return False
+        if ticket["source_event_id"] == job["event_id"]:
+            project_ticket(cn, job, ticket, value, status)
+        return status != "failed"
+    return project_ticket(cn, job, ticket, value, status)
+
+
+def project_ticket(cn, job, ticket, value, status):
     sentiment = job["analysis_kind"] == "sentiment"
     # current_ticket already holds the row lock. Read the manual event after acquiring it.
     if sentiment and cn.execute("""
@@ -270,9 +318,11 @@ def project(cn, job, ticket, value, status):
         return False
     if sentiment and status != "succeeded":
         value = ticket["current_value"]
-    field, state = map(sql.Identifier, FIELDS[job["analysis_kind"]])
+    field, state = map(sql.Identifier, ("sentiment_base", "sentiment_base_status") if sentiment else FIELDS[job["analysis_kind"]])
     cn.execute(sql.SQL("UPDATE public.ticket SET {}=%s, {}=%s, updated_at=clock_timestamp() WHERE ticket_id=%s")
                .format(field, state), (value, status, ticket["ticket_id"]))
+    if sentiment:
+        cn.execute("SELECT voc.refresh_ticket_sentiment(%s)", (ticket["ticket_id"],))
     cn.execute("""
         INSERT INTO voc.classification_projection(ticket_id,analysis_kind,request_id,value,status)
         VALUES (%s,%s,%s,%s,%s) ON CONFLICT(ticket_id,analysis_kind) DO UPDATE
@@ -332,7 +382,7 @@ def claim(cn, config):
                 observe_canary(cn, job, scope, True, config)
         if ticket is None and pause_withdrawn(cn, job):
             return True, None
-        if job["attempt_count"] >= MAX_ATTEMPTS:
+        if job["attempt_count"] - (ticket or {}).get("sentiment_attempt_base", 0) >= MAX_ATTEMPTS:
             applied = project(cn, job, ticket, None, "failed")
             terminate(cn, job, "failed", applied=applied)
             return True, None
@@ -376,17 +426,21 @@ def claim(cn, config):
             SELECT model_text FROM voc.model_text_history WHERE company_id=%(company_id)s AND event_id=%(event_id)s
               AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
         """, job).fetchone()
-        job.update(domain_id=str(ticket["domain_id"]), model_text=feature["model_text"])
+        job.update(domain_id=str(ticket["domain_id"]), model_text=feature["model_text"],
+                   message_analysis=ticket.get("message_analysis", False),
+                   sentiment_title=ticket["sentiment_title"])
         if job["uses_customer_features"] or (
             job["route"] == "traefik" and config.rollout.features_configured
         ):
             job["snapshot"] = cn.execute("""
                 SELECT feature_snapshot_id,title,body,unresolved_count,avg_first_reply_7d_ms / 1000 AS avg_first_reply_7d_seconds,available_at
                 FROM voc.feature_snapshot
-                WHERE company_id=%(company_id)s AND silver_event_id=%(event_id)s
-                  AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
-                  AND available_at<=clock_timestamp()
-            """, job).fetchone()
+                WHERE company_id=%(company_id)s AND available_at<=clock_timestamp()
+                  AND ((%(message_analysis)s AND silver_event_id=%(root_event_id)s)
+                       OR (NOT %(message_analysis)s AND (silver_event_id,preprocess_version,body_version)
+                          =(%(event_id)s,%(preprocess_version)s,%(body_version)s)))
+                ORDER BY available_at,feature_snapshot_id LIMIT 1
+            """, {**job, "root_event_id": ticket["source_event_id"]}).fetchone()
             if job["snapshot"] and job["route"] != "traefik":
                 cn.execute("""
                     UPDATE voc.classification_job SET feature_snapshot_id=%s WHERE request_id=%s
@@ -442,8 +496,11 @@ def customer_input(snapshot):
 
 def predict(job, rollout=None):
     request_id = str(job["request_id"])
+    message_analysis = job.get("message_analysis", False)
+    title = job.get("sentiment_title") if message_analysis else None
+    text = f"{title}\n{job['model_text']}" if title else job["model_text"]
     body = {"request_id": request_id, "analysis_kind": job["analysis_kind"],
-            "model_text": job["model_text"], "domain_id": job["domain_id"]}
+            "model_text": text, "domain_id": job["domain_id"]}
     requires_features = job.get("uses_customer_features", False)
     target = None
     stable = None
@@ -460,8 +517,13 @@ def predict(job, rollout=None):
             raise PredictionError("rollout_unavailable") from exc
     if requires_features:
         try:
-            body.update(customer_input(job.get("snapshot")))
-            job["used_feature_snapshot_id"] = job["snapshot"]["feature_snapshot_id"]
+            if message_analysis and not job.get("snapshot"):
+                body["customer_features"] = {"unresolved_count": None, "avg_first_reply_7d_seconds": None}
+            else:
+                body.update(customer_input(job.get("snapshot")))
+                job["used_feature_snapshot_id"] = job["snapshot"]["feature_snapshot_id"]
+            if message_analysis:
+                body.update(model_text=job["model_text"], title=title)
         except PredictionError:
             if not rollout:
                 raise
@@ -566,14 +628,14 @@ def finish(cn, job, label=None, error=None, *, config=None):
             terminate(cn, job, "succeeded", label=label, applied=applied)
         elif ticket is None:
             terminate(cn, job, "skipped")
-        elif job["attempt_count"] >= MAX_ATTEMPTS:
+        elif job["attempt_count"] - ticket.get("sentiment_attempt_base", 0) >= MAX_ATTEMPTS:
             applied = project(cn, job, ticket, None, "failed")
             terminate(cn, job, "failed", applied=applied)
         else:
             cn.execute("""
                 UPDATE voc.classification_job SET state='pending', ready_at=clock_timestamp()+%s*interval '1 second'
                 WHERE request_id=%s
-            """, (2 ** (job["attempt_count"] - 1), job["request_id"]))
+            """, (2 ** (job["attempt_count"] - ticket.get("sentiment_attempt_base", 0) - 1), job["request_id"]))
 
 
 def process_one(cn, config):

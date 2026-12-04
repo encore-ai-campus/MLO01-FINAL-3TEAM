@@ -13,8 +13,9 @@ from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
 from .. import actions, original_attachments, recontact, services
 from ..status import PROCESSING_STATUSES
+from ..templatetags.ticket_ui import analysis_label
 from . import action_forms
-from .forms import DEFAULT_LIST_SORT, DEFAULT_LIST_STATUSES, MemoForm, parse_query
+from .forms import DEFAULT_LIST_SORT, DEFAULT_LIST_STATUSES, SENTIMENTS, InquirySentimentForm, MemoForm, parse_query
 
 
 @require_GET
@@ -68,6 +69,34 @@ def detail(request, ticket_id, as_json=False):
     return render_detail(request, ticket_id, as_json=as_json)
 
 
+@require_GET
+def inquiry_display(request, ticket_id):
+    with services.open_desk(session_token(request)) as desk:
+        result = desk.inquiry_display(ticket_id)
+    result["ticket"]["sentiment_label"] = analysis_label(result["ticket"], "sentiment")
+    return JsonResponse(record_output(result), encoder=DeskJSONEncoder, headers={"Cache-Control": "private, no-store"})
+
+
+@require_GET
+def inquiry_original(request, ticket_id, message_id):
+    with services.open_desk(session_token(request)) as desk:
+        original = desk.inquiry_original(ticket_id, message_id, request.GET.get("field", "body"))
+    return JsonResponse({"text": original}, headers={"Cache-Control": "private, no-store"})
+
+
+@require_POST
+def retry_inquiry(request, ticket_id, message_id):
+    services.retry_inquiry(session_token(request), ticket_id, message_id)
+    return JsonResponse({"queued": True}, status=202)
+
+
+@require_POST
+def review_inquiry_sentiment(request, ticket_id, message_id):
+    services.review_inquiry_sentiment(session_token(request), ticket_id, message_id,
+                                      **validate_form(InquirySentimentForm, request))
+    return HttpResponse(status=204)
+
+
 def render_detail(request, ticket_id, *, as_json=False, followup_form=None, followup_error=None, status=200):
     with services.open_desk(session_token(request)) as desk:
         try:
@@ -109,6 +138,9 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
+        "can_review_inquiry": result["can_conduct"] and can_act
+        and ticket["status"] != "해결" and ticket["inquiry_state"] != "linked",
+        "inquiry_sentiments": SENTIMENTS,
         "can_self_assign": result["can_conduct"] and not is_assignee and not uncertain,
         "reply_available": reply_available and not gmail_route.get("error"), "gmail_route": gmail_route,
         "show_duplicate_candidates": bool(ticket["csv_import_kind"]) or ticket["channel"] not in ("gmail", "discord"),

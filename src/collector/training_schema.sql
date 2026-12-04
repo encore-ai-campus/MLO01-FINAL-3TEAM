@@ -218,7 +218,8 @@ BEGIN
     END IF;
 
     WITH current_input AS (
-        SELECT f.*,t.sentiment,t.category_id FROM voc.feature_snapshot f JOIN public.ticket t USING(ticket_id)
+        SELECT f.*,CASE WHEN t.sentiment_base_status IS NULL THEN t.sentiment ELSE t.sentiment_base END AS sentiment,
+               t.category_id FROM voc.feature_snapshot f JOIN public.ticket t USING(ticket_id)
         WHERE f.feature_snapshot_id=NEW.reviewed_feature_snapshot_id AND f.ticket_id=NEW.ticket_id
           AND f.available_at<=NEW.sent_at
     ), edits AS (
@@ -229,7 +230,9 @@ BEGIN
         JOIN public.staff_user staff ON staff.staff_user_id=e.actor_id AND staff.company_id=i.company_id
         JOIN public.event_type type USING(event_type_id)
         CROSS JOIN LATERAL (VALUES
-            ('sentiment','ticket_sentiment_changed',i.sentiment,e.detail_json->>'sentiment_before',e.detail_json->>'sentiment_after'),
+            ('sentiment','ticket_sentiment_changed',i.sentiment,
+             CASE WHEN e.detail_json ? 'sentiment_base_before' THEN e.detail_json->>'sentiment_base_before'
+                  ELSE e.detail_json->>'sentiment_before' END,e.detail_json->>'sentiment_after'),
             ('category','ticket_category_changed',i.category_id::text,e.detail_json->>'category_before',e.detail_json->>'category_after')
         ) label(kind,code,value,before,after)
         WHERE type.code=label.code AND e.detail_json->>'feature_uuid'=i.feature_snapshot_id::text

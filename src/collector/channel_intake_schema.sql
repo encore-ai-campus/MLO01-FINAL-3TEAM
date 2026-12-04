@@ -1,5 +1,4 @@
 -- Apply after schema.sql and ticket_schema.sql. A NULL start time disables automatic intake.
-ALTER TABLE voc.ticket_source_connection ADD COLUMN IF NOT EXISTS auto_customer_start_at timestamptz;
 ALTER TABLE voc.standardize_outbox ADD COLUMN IF NOT EXISTS auto_customer_confirmed_at timestamptz;
 
 -- Updating the intake policy does not remap already confirmed tickets.
