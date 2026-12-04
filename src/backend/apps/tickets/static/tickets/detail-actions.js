@@ -60,6 +60,43 @@ if (summaryToggle) {
 }
 
 const detail = document.querySelector(".ticket-detail");
+const receivedTooltip = detail?.querySelector("[data-received-tooltip]");
+if (receivedTooltip) {
+  let hoverTarget = null;
+  let revealTimer;
+
+  function hideReceivedTooltip() {
+    window.clearTimeout(revealTimer);
+    hoverTarget = null;
+    receivedTooltip.hidden = true;
+  }
+
+  detail.addEventListener("pointerover", event => {
+    const time = event.target.closest("time[data-received-tooltip-text]");
+    if (event.pointerType !== "mouse" || !time || time === hoverTarget) return;
+    hideReceivedTooltip();
+    hoverTarget = time;
+    revealTimer = window.setTimeout(() => {
+      if (!time.matches(":hover")) return;
+      receivedTooltip.textContent = time.dataset.receivedTooltipText;
+      receivedTooltip.hidden = false;
+      const {left, top, bottom} = time.getBoundingClientRect();
+      const width = receivedTooltip.offsetWidth;
+      const height = receivedTooltip.offsetHeight;
+      const gap = 6;
+      receivedTooltip.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - width - gap))}px`;
+      receivedTooltip.style.top = `${bottom + height + gap <= window.innerHeight
+        ? bottom + gap : Math.max(gap, top - height - gap)}px`;
+    }, 500);
+  });
+  detail.addEventListener("pointerout", event => {
+    if (hoverTarget?.contains(event.target) && !hoverTarget.contains(event.relatedTarget)) hideReceivedTooltip();
+  });
+  window.addEventListener("scroll", hideReceivedTooltip, {capture: true, passive: true});
+  window.addEventListener("resize", hideReceivedTooltip);
+  window.addEventListener("blur", hideReceivedTooltip);
+}
+
 detail?.addEventListener("click", event => {
   const opener = event.target.closest("[data-detail-dialog]");
   if (opener) {

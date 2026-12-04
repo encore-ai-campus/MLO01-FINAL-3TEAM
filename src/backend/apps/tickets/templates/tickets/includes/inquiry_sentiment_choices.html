@@ -1,0 +1,6 @@
+<div class="detail-inquiry-choices" role="group" aria-label="메시지 감성 선택">
+  {% for value in inquiry_sentiments %}
+    <button type="button" class="desk-button" data-inquiry-sentiment="{{ value }}" aria-pressed="false">{{ value }}</button>
+  {% endfor %}
+</div>
+<small class="detail-caption" data-inquiry-error role="status" hidden></small>
