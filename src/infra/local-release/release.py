@@ -210,10 +210,67 @@ def unchanged_paused_rollout(app, source, sha, services):
 def observed_pause():
     rollout = kube(CLASSIFY, "rollout", SENTIMENT)
     meta, state = rollout["metadata"], rollout.get("status", {})
-    if (state.get("phase") == "Paused" and meta.get("uid") and meta.get("generation") is not None
+    if (state.get("phase") == "Paused" and not state.get("abort") and not meta.get("deletionTimestamp")
+            and meta.get("uid") and meta.get("generation") is not None
             and str(state.get("observedGeneration")) == str(meta["generation"])):
         return meta["uid"], meta["generation"]
     return None
+
+
+def only_waiting_for_sentiment(tasks):
+    unfinished = [(r.get("group"), r.get("kind"), r.get("namespace"), r.get("name"),
+                   r.get("status"), r.get("hookPhase")) for r in tasks
+                  if r.get("hookPhase") != "Succeeded" or r.get("status") == "SyncFailed"]
+    return unfinished == [("argoproj.io", "Rollout", CLASSIFY, SENTIMENT, "Synced", "Running")]
+
+
+def recover_stale_sync(app, source, previous_pause):
+    """Terminate a superseded Argo CD apply, leaving Rollouts in control of traffic."""
+    active = app.get("operation") or {}
+    if not previous_pause or active.get("initiatedBy", {}).get("automated") is not True:
+        return
+    automated = app["spec"].get("syncPolicy", {}).get("automated")
+    if automated is None or automated.get("enabled") is False or app["metadata"].get("deletionTimestamp"):
+        return
+    status = app["status"]
+    state = status.get("operationState") or {}
+    result = state.get("syncResult") or {}
+    sync = active.get("sync") or {}
+    old = sync.get("revision") or ""
+    target = source["targetRevision"]
+    if (old == target or not re.fullmatch(r"[a-f0-9]{40}", old) or not re.fullmatch(r"[a-f0-9]{40}", target)
+            or state.get("phase") != "Running" or state.get("operation") != active
+            or result.get("revision") != old or sync.get("resources") or sync.get("manifests") or sync.get("dryRun")
+            or app["spec"]["source"] != source or status.get("sync", {}).get("comparedTo", {}).get("source") != source
+            or status["sync"].get("revision") != target or status.get("health", {}).get("status") != "Suspended"
+            or sync_failed(status)):
+        return
+    prior = result.get("source") or {}
+    tasks = result.get("resources") or []
+    # A new model template would start a different evaluation when the old sync is released.
+    rollouts = [r for r in status.get("resources", []) if r.get("group") == "argoproj.io"
+                and r["kind"] == "Rollout" and r.get("namespace") == CLASSIFY and r["name"] == SENTIMENT]
+    if (prior != sync.get("source") or prior.get("targetRevision") != old
+            or any(s.get("repoURL") != GIT_URL or s.get("path") != CHART for s in (prior, source))
+            or len(rollouts) != 1 or rollouts[0].get("status") != "Synced" or rollouts[0].get("requiresPruning")
+            or any(r.get("hookType") for r in tasks) or not only_waiting_for_sentiment(tasks)
+            or observed_pause() != previous_pause):
+        return
+    if subprocess.run(["git", "merge-base", "--is-ancestor", old, target], cwd=ROOT).returncode:
+        return
+    # Argo CD terminate-op sets precisely this phase. Fence it against a concurrent new operation.
+    version = app["metadata"]["resourceVersion"]
+    patch = [{"op": "test", "path": "/metadata/resourceVersion", "value": version},
+             {"op": "test", "path": "/operation/sync/revision", "value": old},
+             {"op": "replace", "path": "/status/operationState/phase", "value": "Terminating"}]
+    try:
+        run(*KUBE, "-n", "argocd", "patch", "application", APP, "--type=json", "--patch-file=/dev/stdin",
+            "-o", "name", data=json.dumps(patch))
+    except subprocess.CalledProcessError:
+        if kube("argocd", "application", APP)["metadata"]["resourceVersion"] == version:
+            raise
+        return  # Re-evaluate the new snapshot on the next poll.
+    print(f"Terminating superseded classification sync {old[:12]} for {target[:12]}", flush=True)
 
 
 def classification_applied(app, source, services, worker_image, previous_pause):
@@ -234,15 +291,9 @@ def classification_applied(app, source, services, worker_image, previous_pause):
     # finish if that Rollout is the sole unfinished sync task on this revision.
     result = operation.get("syncResult") or {}
     tasks = result.get("resources") or []
-    unfinished = [r for r in tasks if r.get("hookPhase") != "Succeeded" or r.get("status") == "SyncFailed"]
     if (not previous_pause or not worker_image or ("voc-traffic", TRAFFIC) not in services
             or operation.get("phase") != "Running" or result.get("revision") != sha
-            or result.get("source") != source or len(unfinished) != 1):
-        return False
-    task = unfinished[0]
-    if (task.get("group"), task.get("kind"), task.get("namespace"), task.get("name"),
-        task.get("status"), task.get("hookPhase")) != (
-            "argoproj.io", "Rollout", CLASSIFY, SENTIMENT, "Synced", "Running"):
+            or result.get("source") != source or not only_waiting_for_sentiment(tasks)):
         return False
     if not any(r.get("kind") == "Deployment" and r.get("namespace") == CLASSIFY and r.get("name") == APP + "-worker"
                and r.get("status") == "Synced" for r in status.get("resources") or []):
@@ -261,6 +312,7 @@ def wait_app(source, services, worker_image, previous_pause=None):
             if app["status"]["sync"]["status"] == "OutOfSync":
                 print(f"Classification applied {sha}; paused Rollout awaiting old model cleanup", flush=True)
             return
+        recover_stale_sync(app, source, previous_pause)
         time.sleep(4)
     raise RuntimeError(f"Classification did not synchronize {sha} with a ready worker and model services")
 

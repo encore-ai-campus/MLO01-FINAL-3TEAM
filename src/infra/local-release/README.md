@@ -79,6 +79,8 @@ docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker
 
 같은 카나리가 일시 정지된 채 분류 워커가 갱신되는 경우, 배포기는 목표 커밋·Helm 설정·워커 이미지가 적용됐는지 확인한다. Argo의 유일한 미완료 동기화 작업이 기존 감성 Rollout이고, 남은 차이가 차트의 `PruneLast=true` 이전 모델 Service 또는 Deployment뿐이면 활성 트래픽 경로의 준비 상태를 확인한 뒤 웹 배포를 계속한다. 이때 Argo는 `OutOfSync / Suspended`로 표시될 수 있다. 정리 작업과 트래픽 조정은 계속 Argo가 관리한다.
 
+새 커밋을 비교한 Argo CD가 이전 커밋의 자동 동기화에서 기존 감성 Rollout만 기다리고 있으면, 배포기가 그 동기화 작업을 종료하고 새 워커의 준비 상태를 확인한다. 이 복구는 두 커밋의 조상 관계, 같은 Rollout의 UID·세대, 새 커밋에서 해당 Rollout이 이미 동기화된 상태임을 확인한 뒤 실행한다. 후보 이미지나 정책이 바뀌어 Rollout 자체가 `OutOfSync`이면 기존 평가를 계속 유지한다.
+
 격리 검증 후 팀 k3s 접근, KLUE v1·v2 이미지, Agent와 내부 Prometheus 수신기를 확인한다.
 기존 모니터링 Compose의 `VOC_MONITOR_BRIDGE_IP`와 `VOC_MONITOR_NODE_CIDR`을 수집기 환경 파일에 넣는다.
 배포기에서 Helm을 사용할 수 있어야 한다.
