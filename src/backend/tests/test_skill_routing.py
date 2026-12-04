@@ -186,6 +186,30 @@ class SkillRoutingTests(SimpleTestCase):
                 state.refresh()
                 self.assertFalse(state.available())
 
+    def test_background_probe_survives_delayed_worker_admission(self):
+        clock = [100.0]
+
+        def gateway(path, **kwargs):
+            if path == "health":
+                return {"workers": {"running": 1}}
+            if path == "run":
+                policy = kwargs["body"]["policy"]
+                self.assertTrue(policy["lowPriority"])
+                self.assertGreaterEqual(policy["ttl"], (runpod.MODEL_PROBE_TIMEOUT + runpod.INFERENCE_TIMEOUT) * 1000)
+            else:
+                self.assertEqual(path, "status/probe")
+            if clock[0] < 124:
+                self.assertFalse(self.state.available())
+                return {"status": "IN_QUEUE", "id": "probe"}
+            return {"status": "COMPLETED", "id": "probe", "output": [self.models]}
+
+        self.api.side_effect = gateway
+        with patch.object(runpod, "monotonic", side_effect=lambda: clock[0]), patch.object(
+            runpod, "sleep", side_effect=lambda interval: clock.__setitem__(0, clock[0] + interval)
+        ):
+            self.state.refresh()
+            self.assertTrue(self.state.available())
+
     def test_missing_probe_updates_expire_and_concurrent_failure_wins(self):
         self.warm()
         with patch.object(runpod, "monotonic", return_value=self.state.expires + 1):

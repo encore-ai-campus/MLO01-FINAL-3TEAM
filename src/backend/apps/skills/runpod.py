@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 
 POLL_INTERVAL = 0.12
 ADMISSION_TIMEOUT = 1.5
+MODEL_PROBE_TIMEOUT = 30
 INFERENCE_TIMEOUT = 12
 HEALTH_INTERVAL = 4
 LEASE_SECONDS = 12
@@ -43,16 +44,16 @@ def request(path, *, timeout, body=None):
 FAILURES = (OSError, HTTPException, ValueError)
 
 
-def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT):
+def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, poll_interval=POLL_INTERVAL):
     # lowPriority is important even after a positive probe: a worker may have
     # scaled down since the last health sample. Neither probes nor skills wake it.
     inputs = {"openai_route": route}
     if payload is not None:
         inputs["openai_input"] = payload
     deadline = monotonic() + admission_timeout
-    submitted = request("run", timeout=admission_timeout, body={
+    submitted = request("run", timeout=min(admission_timeout, 2), body={
         "input": inputs, "policy": {"lowPriority": True, "executionTimeout": INFERENCE_TIMEOUT * 1000,
-                                    "ttl": (INFERENCE_TIMEOUT + 5) * 1000},
+                                    "ttl": int((admission_timeout + INFERENCE_TIMEOUT + 5) * 1000)},
     })
     job_id = submitted.get("id")
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
@@ -65,9 +66,9 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT):
                 deadline = monotonic() + INFERENCE_TIMEOUT
                 started = True
             remaining = deadline - monotonic()
-            if remaining <= POLL_INTERVAL:
+            if remaining <= poll_interval:
                 raise TimeoutError("Runpod job deadline exceeded")
-            sleep(POLL_INTERVAL)
+            sleep(poll_interval)
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError("Runpod job deadline exceeded")
@@ -119,7 +120,7 @@ class Readiness:
             if running and not confirmed:
                 # /health's ready count includes cached workers, and running
                 # also includes booting ones. Verify the handler and served model.
-                models = job("/v1/models", admission_timeout=4).get("data")
+                models = job("/v1/models", admission_timeout=MODEL_PROBE_TIMEOUT, poll_interval=1).get("data")
                 if not isinstance(models, list) or not any(
                     isinstance(model, dict) and model.get("id") == settings.VOC_RUNPOD_MODEL for model in models
                 ):
