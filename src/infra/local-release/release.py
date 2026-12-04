@@ -825,8 +825,9 @@ def configure_softening_worker(profile, tag):
         worker["env_file"] = [
             entry for entry in web["env_file"]
             if Path(entry if isinstance(entry, str) else entry["path"]).name
-            not in ("training-read.env", "embedding.env", "runpod-skills.env")
+            not in ("training-read.env", "embedding.env", "runpod-skills.env", "softening-canary.env")
         ]
+    worker.setdefault("env_file", []).append({"path": str(LIVE / "softening-canary.env"), "required": False})
     profile["services"][SOFTENING_WORKER] = worker
 
 

@@ -87,7 +87,10 @@ class SemanticReleaseTests(TestCase):
                         mounts = [release.volume_target(v) for v in service.get("volumes", [])]
                         self.assertEqual("/run/secrets/runpod_api_key" in mounts, consumer, name)
                     softening = profile["services"]["discord-softening"]
-                    self.assertEqual(softening["env_file"], [config])
+                    canary = {"path": str(root / "softening-canary.env"), "required": False}
+                    self.assertEqual(softening["env_file"], [canary, config])
+                    for name, service in profile["services"].items():
+                        self.assertEqual(canary in service.get("env_file", []), name == "discord-softening")
                     self.assertEqual(softening["secrets"], [key_secret])
                     self.assertEqual(softening["volumes"], ["/fixture:/run/secrets/runpod_api_key:ro"])
                     self.assertNotIn("CANARY_KUBE_TOKEN", softening["environment"])
@@ -106,7 +109,8 @@ class SemanticReleaseTests(TestCase):
                     release.configure_softening_worker(profile, tag)
                     release.configure_runpod_skills(profile)
                     worker = profile["services"]["discord-softening"]
-                    self.assertEqual(worker["env_file"], [shared, config])
+                    canary = {"path": str(root / "softening-canary.env"), "required": False}
+                    self.assertEqual(worker["env_file"], [shared, canary, config])
                     self.assertEqual(worker["environment"], {"DATABASE_URL": "current",
                                                            "VOC_OLLAMA_URL": web["environment"]["VOC_OLLAMA_URL"]})
                     self.assertEqual(worker["secrets"], ["postgres_password", "runpod_api_key"])

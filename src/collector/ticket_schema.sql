@@ -412,6 +412,7 @@ CREATE TABLE IF NOT EXISTS voc.ticket_message_analysis (
     CHECK ((softening_state IS NOT DISTINCT FROM 'succeeded')=(softened_body IS NOT NULL))
 );
 ALTER TABLE voc.ticket_message_analysis ADD COLUMN IF NOT EXISTS sentiment_reviewed_at timestamptz;
+ALTER TABLE voc.ticket_message_analysis ADD COLUMN IF NOT EXISTS softening_trace jsonb;
 CREATE INDEX IF NOT EXISTS ticket_message_softening_ready ON voc.ticket_message_analysis(softening_ready_at,event_id)
     WHERE softening_state IN ('pending','running');
 

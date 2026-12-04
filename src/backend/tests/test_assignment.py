@@ -320,10 +320,23 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(stored_sentiment(), "부정")
         self.assertEqual(stored_message(root), ("부정", "pending", None, None))
         self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (root,))
-        with patch.object(softening, "request_softening", return_value={"title": "순화 제목", "body": "순화 본문"}) as rewrite:
+        def canary_result(title, body, *, event_id, trace):
+            self.assertEqual((title, body, event_id), ("ORD-900 문의 제목", "문의 본문", UUID(root)))
+            trace.update(route="canary", model="rewrite-v1", input_title=title,
+                         fallbacks=[{"route": "gemma", "reason": "timeout", "field": "-"}])
+            return {"title": "순화 제목", "body": "순화 본문"}
+
+        with patch.object(softening, "request_softening", side_effect=canary_result) as rewrite:
             self.assertTrue(softening.process_one())
-            rewrite.assert_called_once_with("ORD-900 문의 제목", "문의 본문", event_id=UUID(root))
+            rewrite.assert_called_once()
         self.assertEqual(stored_message(root), ("부정", "succeeded", "순화 제목", "순화 본문"))
+        trace = self.client.get("/lineage/", {"view": "flow", "target": "ai", "kind": "softening", "ticket": ticket})
+        self.assertEqual(trace.status_code, 200)
+        for text in ("Canary · rewrite-v1", "Gemma 전환 사유", "ORD-900 문의 제목", "순화 본문"):
+            self.assertIn(text, trace.text)
+        self.assertEqual(self.client.get("/lineage/", {
+            "view": "flow", "target": "ai", "kind": "softening", "ticket": uuid4(),
+        }).status_code, 404)
         self.assertEqual(self.client.post(ticket_form, {"sentiment": "긍정"}).status_code, 302)
         detail = self.client.get(reverse("tickets:detail", args=[ticket]))
         self.assertEqual(detail.status_code, 200)

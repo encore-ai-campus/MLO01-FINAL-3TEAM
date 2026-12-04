@@ -84,6 +84,12 @@ if (widget) {
 
   function renderAnswer(data) {
     response.replaceChildren();
+    if (data.trace_url) {
+      const trace = element('a', '근거 추적');
+      trace.href = data.trace_url;
+      trace.className = 'desk-button';
+      response.append(trace);
+    }
     if (!data.parts) {
       showAnswer(data, response);
       return;

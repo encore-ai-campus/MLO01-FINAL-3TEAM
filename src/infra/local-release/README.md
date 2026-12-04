@@ -24,6 +24,8 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 상담 스킬의 Runpod 연결
 
+Discord 순화용 Canary는 감성 분류 서비스와 별도의 OpenAI 호환 생성 API를 사용한다. 운영 프로필의 `web.json` 옆 `softening-canary.env` 또는 기본 Compose의 `.local/softening-canary.env`를 순화 워커에만 연결한다. `VOC_SOFTENING_CANARY_URL`에 승인된 HTTPS 채팅 완료 URL, `VOC_SOFTENING_CANARY_MODEL`에 응답의 정확한 모델 ID, 인증이 필요하면 `VOC_SOFTENING_CANARY_API_KEY`를 설정한다. 설정되면 순화는 Gemma, Canary, 로컬 Qwen 순서로 검증된 응답을 사용한다.
+
 로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 배포부터 웹과 Discord 감정순화 워커에 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일에는 아래 Runpod 설정만 넣는다.
 
 ```dotenv

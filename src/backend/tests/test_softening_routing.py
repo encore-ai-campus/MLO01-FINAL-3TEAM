@@ -136,6 +136,38 @@ class SofteningRoutingTests(SimpleTestCase):
                 self.assertEqual(local["options"], {"num_ctx": 16384, "num_predict": 8192, "temperature": 0})
                 self.assertEqual(self.local.call_args.kwargs["timeout"], 60)
 
+    @override_settings(VOC_SOFTENING_CANARY_URL="https://canary.test/v1/chat/completions",
+                       VOC_SOFTENING_CANARY_MODEL="rewrite-v1", VOC_SOFTENING_CANARY_API_KEY="fixture")
+    def test_gemma_timeout_uses_verified_canary_and_records_route(self):
+        self.api.side_effect = TimeoutError()
+        reply = self.completed(self.polite)["output"][0] | {"model": "rewrite-v1"}
+        payload = BytesIO(json.dumps(reply).encode())
+        with patch.object(runpod.CLIENT, "open", return_value=payload) as canary:
+            trace = {}
+            self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
+        self.local.assert_not_called()
+        self.assertEqual(trace["route"], "canary")
+        self.assertEqual(trace["model"], "rewrite-v1")
+        self.assertEqual(trace["fallbacks"], [{"route": "gemma", "reason": "timeout", "field": "-"}])
+        canary.assert_called_once()
+        request = canary.call_args.args[0]
+        self.assertEqual(request.full_url, "https://canary.test/v1/chat/completions")
+        self.assertEqual(json.loads(request.data)["response_format"]["type"], "json_schema")
+
+    @override_settings(VOC_SOFTENING_CANARY_URL="https://canary.test/v1/chat/completions",
+                       VOC_SOFTENING_CANARY_MODEL="rewrite-v1")
+    def test_wrong_canary_model_uses_qwen_without_claiming_canary_success(self):
+        self.api.side_effect = TimeoutError()
+        self.local_reply(self.polite)
+        wrong_model = BytesIO(json.dumps({"model": "unapproved-model"}).encode())
+        with patch.object(runpod.CLIENT, "open", return_value=wrong_model) as canary:
+            trace = {}
+            self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
+        canary.assert_called_once()
+        self.local.assert_called_once()
+        self.assertEqual(trace["route"], "qwen")
+        self.assertEqual(trace["fallbacks"][-1], {"route": "canary", "reason": "model_mismatch", "field": "-"})
+
     def test_worker_lost_while_queued_cancels_and_switches_to_qwen(self):
         def gateway(path, **kwargs):
             if path == "run":

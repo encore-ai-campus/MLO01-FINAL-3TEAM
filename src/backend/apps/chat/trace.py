@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection, transaction
 from django.urls import reverse
+from django.utils import timezone
 
 from config.database import fetch_rows
 
@@ -49,13 +50,28 @@ def save(company, question, result, parts):
             VALUES (%s, %s::uuid[], %s::jsonb) RETURNING run_id
         """, (company, version_ids, json.dumps(payload, cls=DjangoJSONEncoder, ensure_ascii=False)))
         run = cursor.fetchone()[0]
-    return reverse("preferences:lineage") + "?" + urlencode({"view": "flow", "target": "ai", "execution": run})
+    return reverse("preferences:lineage") + "?" + urlencode({
+        "view": "flow", "target": "ai", "kind": "policy", "execution": run,
+    })
 
 
-def recent(cursor, company):
-    cursor.execute("SELECT run_id, created_at, payload ->> 'question' AS question" + AVAILABLE
-                   + " ORDER BY created_at DESC, run_id DESC LIMIT 10", (company,))
-    return fetch_rows(cursor)
+RUN_PAGE_SIZE = 10
+
+
+def search_runs(cursor, company, *, question="", day=None, page=1):
+    conditions = []
+    params = [company]
+    if question:
+        conditions.append(" AND strpos(lower(r.payload ->> 'question'), lower(%s)) > 0")
+        params.append(question)
+    if day:
+        conditions.append(" AND (r.created_at AT TIME ZONE %s)::date = %s")
+        params.extend((timezone.get_current_timezone_name(), day))
+    cursor.execute("SELECT r.run_id, r.created_at, r.payload ->> 'question' AS question" + AVAILABLE
+                   + "".join(conditions) + " ORDER BY r.created_at DESC, r.run_id DESC LIMIT %s OFFSET %s",
+                   (*params, RUN_PAGE_SIZE + 1, (page - 1) * RUN_PAGE_SIZE))
+    rows = fetch_rows(cursor)
+    return rows[:RUN_PAGE_SIZE], len(rows) > RUN_PAGE_SIZE
 
 
 def get(cursor, company, execution):
