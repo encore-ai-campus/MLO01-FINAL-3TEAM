@@ -1,0 +1,147 @@
+import json
+from io import BytesIO
+from unittest.mock import patch
+
+from django.test import SimpleTestCase, override_settings
+
+from apps.skills import ollama, runpod
+from apps.tickets import softening
+
+
+@override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="testing",
+                   VOC_RUNPOD_MODEL="google/gemma-4-e4b-it", VOC_OLLAMA_URL="http://local.test")
+class SofteningRoutingTests(SimpleTestCase):
+    original = {"title": "QA-42 중복 결제", "body": "주문 QA-42 결제가 5,000원씩 두 번 됐습니다. 한 건만 내일까지 취소하세요."}
+    polite = {"title": "QA-42 중복 결제", "body": "주문 QA-42 결제가 5,000원씩 두 번 됐습니다. 한 건만 내일까지 취소해 주세요."}
+
+    def setUp(self):
+        state = runpod.Readiness()
+        self.enterContext(patch.object(runpod, "readiness", state))
+        self.ready = self.enterContext(patch.object(state, "available", return_value=True))
+        self.api = self.enterContext(patch.object(runpod, "request"))
+        self.local = self.enterContext(patch.object(ollama.CLIENT, "open"))
+
+    def local_reply(self, data, finish="stop"):
+        content = {"done_reason": finish, "message": {"content": json.dumps(data, ensure_ascii=False)}}
+        self.local.return_value = BytesIO(json.dumps(content, ensure_ascii=False).encode())
+
+    def completed(self, data):
+        completion = {"finish_reason": "stop", "message": {"content": json.dumps(data, ensure_ascii=False)}}
+        return {"status": "COMPLETED", "id": "sample", "output": [{"choices": [completion]}]}
+
+    def use_virtual_clock(self):
+        self.now = 0
+
+        def advance(interval):
+            self.now += interval
+
+        self.enterContext(patch.object(runpod, "monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch.object(runpod, "sleep", side_effect=advance))
+
+    def test_warm_worker_finishes_delayed_softening_in_one_job(self):
+        self.use_virtual_clock()
+
+        def gateway(path, **kwargs):
+            if path == "run":
+                return {"status": "IN_QUEUE", "id": "sample"}
+            self.assertEqual(path, "status/sample")
+            if self.now < 52:
+                return {"status": "IN_QUEUE", "id": "sample"}
+            if self.now < 84:
+                return {"status": "IN_PROGRESS", "id": "sample"}
+            return self.completed(self.polite)
+
+        self.api.side_effect = gateway
+        self.assertEqual(softening.request_softening(**self.original), self.polite)
+        self.local.assert_not_called()
+        body = self.api.call_args_list[0].kwargs["body"]
+        self.assertIs(body["policy"]["lowPriority"], True)
+        self.assertEqual(body["policy"]["executionTimeout"], 60000)
+        self.assertGreaterEqual(body["policy"]["ttl"], 120000)
+        self.assertEqual(body["input"]["openai_route"], "/v1/chat/completions")
+        payload = body["input"]["openai_input"]
+        self.assertEqual(payload["model"], "google/gemma-4-e4b-it")
+        # The served model's context includes both the input and the completion.
+        self.assertNotIn("max_tokens", payload)
+        self.assertEqual(json.loads(payload["messages"][1]["content"]), self.original)
+
+    def test_cold_worker_sends_followup_without_title_directly_to_qwen(self):
+        self.ready.return_value = False
+        message = {"body": "Please refund my order by tomorrow."}
+        self.local_reply(message)
+        self.assertEqual(softening.request_softening(None, message["body"]), message)
+        self.api.assert_not_called()
+        self.local.assert_called_once()
+        req = self.local.call_args.args[0]
+        self.assertEqual(req.full_url, "http://local.test/api/chat")
+        payload = json.loads(req.data)
+        self.assertEqual(json.loads(payload["messages"][1]["content"]), message)
+        self.assertEqual(payload["format"]["required"], ["body"])
+        self.assertEqual(payload["messages"][0]["content"], softening.INSTRUCTIONS)
+
+    def test_remote_failures_send_original_messages_and_schema_to_qwen_once(self):
+        failures = [
+            TimeoutError(),
+            self.completed({"title": self.polite["title"]}),
+            self.completed({**self.polite, "body": self.polite["body"].replace("5,000", "50,000")}),
+            self.completed({**self.polite, "body": self.polite["body"].replace("내일", "오늘")}),
+        ]
+        for response in failures:
+            with self.subTest(response=response):
+                self.api.reset_mock()
+                self.local.reset_mock()
+                self.api.side_effect = [response]
+                self.local_reply(self.polite)
+                self.assertEqual(softening.request_softening(**self.original), self.polite)
+                self.api.assert_called_once()
+                self.local.assert_called_once()
+                remote = self.api.call_args.kwargs["body"]["input"]["openai_input"]
+                local = json.loads(self.local.call_args.args[0].data)
+                self.assertEqual(local["messages"], remote["messages"])
+                self.assertEqual(json.loads(local["messages"][1]["content"]), self.original)
+                self.assertEqual(local["format"], remote["response_format"]["json_schema"]["schema"])
+                self.assertEqual(local["model"], ollama.MODEL)
+                self.assertEqual(local["options"], {"num_ctx": 16384, "num_predict": 8192, "temperature": 0})
+                self.assertEqual(self.local.call_args.kwargs["timeout"], 60)
+
+    def test_worker_lost_while_queued_cancels_and_switches_to_qwen(self):
+        def gateway(path, **kwargs):
+            if path == "run":
+                self.ready.return_value = False
+            if path == "cancel/sample":
+                return {"id": "sample", "status": "CANCELLED"}
+            return {"id": "sample", "status": "IN_QUEUE"}
+
+        self.api.side_effect = gateway
+        self.local_reply(self.polite)
+        self.use_virtual_clock()
+        self.assertEqual(softening.request_softening(**self.original), self.polite)
+        self.assertLess(self.now, 3)
+        paths = [call.args[0] for call in self.api.call_args_list]
+        self.assertEqual(paths.count("run"), 1)
+        self.assertEqual(paths.count("cancel/sample"), 1)
+        self.local.assert_called_once()
+
+    def test_stuck_job_is_cancelled_once_and_local_model_completes_same_attempt(self):
+        self.use_virtual_clock()
+        for state in ("IN_QUEUE", "IN_PROGRESS"):
+            with self.subTest(state=state):
+                self.now = 0
+                self.api.reset_mock()
+                self.local.reset_mock()
+                self.api.return_value = {"id": "stuck", "status": state}
+                self.local_reply(self.polite)
+                self.assertEqual(softening.request_softening(**self.original), self.polite)
+                self.assertLessEqual(self.now, 60)
+                self.assertGreaterEqual(self.now, 59)
+                paths = [call.args[0] for call in self.api.call_args_list]
+                self.assertEqual(paths.count("run"), 1)
+                self.assertEqual(paths.count("cancel/stuck"), 1)
+                self.local.assert_called_once()
+
+    def test_invalid_local_response_propagates_to_queue_retry(self):
+        self.api.side_effect = TimeoutError()
+        self.local_reply(self.polite, finish="length")
+        with self.assertRaisesRegex(ValueError, "incomplete softening response"):
+            softening.request_softening(**self.original)
+        self.local.assert_called_once()
