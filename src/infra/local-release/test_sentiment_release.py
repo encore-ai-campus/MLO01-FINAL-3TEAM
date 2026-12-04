@@ -123,21 +123,25 @@ class SentimentReleaseTests(unittest.TestCase):
         worker = {"metadata": {"generation": 2}, "status": {
             "observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1,
         }}
-        app = {"status": {"sync": {"status": "Synced", "revision": "expected"}, "health": {"status": "Progressing"}}}
+        source = {"targetRevision": "expected"}
+        app = {"spec": {"source": source}, "status": {"health": {"status": "Progressing"}, "sync": {
+            "status": "Synced", "revision": "expected", "comparedTo": {"source": source}}}}
         with (patch.object(release, "kube", side_effect=[app, worker]),
               patch.object(release, "service_ready", return_value=True) as endpoints,
               patch.object(release.time, "sleep") as sleep):
-            release.wait_app("expected", [(release.CLASSIFY, release.SENTIMENT + "-stable")])
+            release.wait_app(source, [(release.CLASSIFY, release.SENTIMENT + "-stable")], None)
         endpoints.assert_called_once_with(release.CLASSIFY, release.SENTIMENT + "-stable")
         sleep.assert_not_called()
 
     def test_other_revision_does_not_finish_release(self):
-        app = {"status": {"sync": {"status": "Synced", "revision": "other"}}}
+        source = {"targetRevision": "expected"}
+        app = {"spec": {"source": source}, "status": {"sync": {
+            "status": "Synced", "revision": "other", "comparedTo": {"source": source}}}}
         with (patch.object(release, "kube", return_value=app),
               patch.object(release.time, "monotonic", side_effect=[0, 1, 361]),
               patch.object(release.time, "sleep"),
               self.assertRaisesRegex(RuntimeError, "did not synchronize expected")):
-            release.wait_app("expected", [])
+            release.wait_app(source, [], None)
 
     def test_web_release_preserves_paused_canary_and_checks_routes_with_traffic(self):
         before = {"models": {"stable": {"version": "s"}, "canary": {"version": "c"}},
@@ -151,11 +155,13 @@ class SentimentReleaseTests(unittest.TestCase):
         stale = {"namespace": release.CLASSIFY, "kind": "Service", "name": release.APP + "-old",
                  "status": "OutOfSync", "requiresPruning": True}
         app = {"spec": {"source": source}, "status": {"health": {"status": "Suspended"},
-               "sync": {"status": "OutOfSync", "revision": pin}, "resources": [resource, stale]}}
+               "sync": {"status": "OutOfSync", "revision": pin, "comparedTo": {"source": source}}, "resources": [resource, stale]}}
         routes = [{"name": release.SENTIMENT + "-stable", "weight": 90},
                   {"name": release.SENTIMENT + "-canary", "weight": 10}]
         weighted = {"spec": {"weighted": {"services": routes}}}
-        with (patch.object(release, "kube", side_effect=[app, weighted, app, weighted]),
+        old_model = {"items": [{"kind": "Service", "metadata": {"name": stale["name"],
+                     "labels": {"voc.model/version": "old"}, "annotations": {"argocd.argoproj.io/sync-options": "PruneLast=true"}}}]}
+        with (patch.object(release, "kube", side_effect=[app, old_model, weighted, app, old_model, weighted]),
               patch.object(release.Path, "read_text", return_value=json.dumps(before)),
               patch.object(release, "read", return_value=json.dumps(before)),
               patch.object(release.subprocess, "run", return_value=Mock(returncode=0)) as diff,
@@ -187,7 +193,7 @@ class SentimentReleaseTests(unittest.TestCase):
                 status["resources"] = [stale]
             elif mutation == "value":
                 wanted["helm"]["valuesObject"]["worker"]["image"] = {"tag": "new"}
-            with self.subTest(mutation=mutation), patch.object(release.subprocess, "run",
+            with self.subTest(mutation=mutation), patch.object(release, "kube", return_value=old_model), patch.object(release.subprocess, "run",
                     return_value=Mock(returncode=int(mutation == "chart"))):
                 self.assertFalse(release.unchanged_paused_rollout(case, wanted, target, []))
 
