@@ -24,7 +24,7 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 상담 스킬의 Runpod 연결
 
-로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 웹 배포부터 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일은 웹 컨테이너만 읽는다.
+로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 배포부터 웹과 Discord 감정순화 워커에 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일에는 아래 Runpod 설정만 넣는다.
 
 ```dotenv
 VOC_RUNPOD_ENDPOINT_ID=<endpoint-id>
@@ -35,6 +35,8 @@ VOC_RUNPOD_MODEL=google/gemma-4-e4b-it
 키에는 해당 엔드포인트의 상태 조회 및 요청 실행 권한이 필요하다. 자격 증명을 생략하면 Skills 1·2는 기존 Ollama를 사용한다. 웹은 백그라운드에서 상태를 조회하고, 실행 중인 워커가 보이면 모델 목록을 확인한다. 준비 확인과 추론은 모두 Runpod의 `lowPriority` 작업이어서 자동 증설을 유발하지 않는다. 유효한 준비 정보가 없으면 즉시 Qwen을 사용한다. 준비된 워커가 사라지거나 시간 제한, 원격 오류, 출력 형식 오류가 발생하면 같은 질문의 남은 호출도 Qwen을 사용한다. 운영자는 웹 설정 변경 없이 콘솔에서 Active workers를 조정할 수 있다.
 
 모델 목록 요청은 백그라운드에서 워커 배정을 최대 30초 기다린다. 그동안 들어온 상담 요청은 Qwen이 처리한다. 준비 확인 후 들어온 상담 요청은 Gemma 작업 배정을 최대 1.5초 기다리고, 배정이 확인되면 추론 결과를 최대 12초 기다린다.
+
+Discord 감정순화 워커는 준비된 Gemma가 있으면 작업 배정을 최대 60초, 배정 후 응답을 최대 60초 기다린다. 준비를 확인하지 못하면 바로 로컬 Qwen을 사용한다. 원격 요청 실패, 시간 초과 또는 금액·기한 등 원문 사실 검증 실패 시에는 같은 작업에서 원래 제목과 본문을 로컬 Qwen으로 처리한다. 워커 로그의 `Discord softening completed with` 항목에서 최종 모델을 확인할 수 있다.
 
 ## Discord 결과 알림
 

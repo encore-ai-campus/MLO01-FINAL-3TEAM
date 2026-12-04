@@ -59,13 +59,15 @@ class SemanticReleaseTests(TestCase):
                 self.assertEqual(index["networks"], ["semantic"])
                 self.assertNotIn("ports", index)
 
-    def test_runpod_credentials_only_reach_web_across_deployments(self):
+    def test_runpod_credentials_only_reach_web_and_softening_across_deployments(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             config = {"path": str(root / "runpod-skills.env"), "required": False}
-            web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing", "RUNPOD_API_KEY": "fixture"},
-                   "secrets": ["runpod_api_key"],
-                   "volumes": [{"type": "bind", "source": "/fixture", "target": "/run/secrets/runpod_api_key"}]}
+            runpod_env = {"RUNPOD_API_KEY": "fixture", "VOC_RUNPOD_ENDPOINT_ID": "example", "VOC_RUNPOD_MODEL": "test"}
+            key_secret = {"source": "llm_key", "target": "/run/secrets/runpod_api_key"}
+            web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing", "CANARY_KUBE_TOKEN": "private", **runpod_env},
+                   "env_file": ["./runpod-skills.env"], "secrets": [key_secret, "discord_token", "canary_kube_token"],
+                   "volumes": ["/fixture:/run/secrets/runpod_api_key:ro", "/private:/run/secrets/canary_kube_token:ro"]}
             profile = {"services": {"web": web, "assign": {}}}
             with patch.object(release, "LIVE", root):
                 for tag in ("first", "second"):
@@ -75,11 +77,40 @@ class SemanticReleaseTests(TestCase):
                     release.configure_softening_worker(profile, tag)
                     release.configure_runpod_skills(profile)
                     for name, service in profile["services"].items():
-                        self.assertEqual(service.get("env_file", []).count(config), int(name == "web"), name)
-                        self.assertEqual("RUNPOD_API_KEY" in service.get("environment", {}), name == "web", name)
-                        self.assertEqual("runpod_api_key" in service.get("secrets", []), name == "web", name)
+                        consumer = name in ("web", "discord-softening")
+                        self.assertEqual(service.get("env_file", []).count(config), int(consumer), name)
+                        self.assertNotIn("./runpod-skills.env", service.get("env_file", []))
+                        self.assertEqual({k: v for k, v in service.get("environment", {}).items() if k in runpod_env},
+                                         runpod_env if consumer else {}, name)
+                        self.assertEqual(key_secret in service.get("secrets", []), consumer, name)
                         mounts = [release.volume_target(v) for v in service.get("volumes", [])]
-                        self.assertEqual("/run/secrets/runpod_api_key" in mounts, name == "web", name)
+                        self.assertEqual("/run/secrets/runpod_api_key" in mounts, consumer, name)
+                    softening = profile["services"]["discord-softening"]
+                    self.assertEqual(softening["env_file"], [config])
+                    self.assertEqual(softening["secrets"], [key_secret])
+                    self.assertEqual(softening["volumes"], ["/fixture:/run/secrets/runpod_api_key:ro"])
+                    self.assertNotIn("CANARY_KUBE_TOKEN", softening["environment"])
+
+    def test_softening_preserves_legacy_credential_file_references_across_deployments(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = {"path": str(root / "shared.env"), "required": True}
+            Path(shared["path"]).write_text("DJANGO_SECRET_KEY='test-$value'\nPGPASSWORD='test-$value'\n")
+            config = {"path": str(root / "runpod-skills.env"), "required": False}
+            web = {"environment": {"DATABASE_URL": "current"}, "env_file": [shared, "training-read.env",
+                   "embedding.env", "runpod-skills.env"], "secrets": ["postgres_password", "runpod_api_key", "discord_token"]}
+            profile = {"services": {"web": web}}
+            with patch.object(release, "LIVE", root), patch.object(release, "read") as read:
+                for tag in ("first", "second"):
+                    release.configure_softening_worker(profile, tag)
+                    release.configure_runpod_skills(profile)
+                    worker = profile["services"]["discord-softening"]
+                    self.assertEqual(worker["env_file"], [shared, config])
+                    self.assertEqual(worker["environment"], {"DATABASE_URL": "current",
+                                                           "VOC_OLLAMA_URL": web["environment"]["VOC_OLLAMA_URL"]})
+                    self.assertEqual(worker["secrets"], ["postgres_password", "runpod_api_key"])
+                    self.assertNotIn("test-$value", json.dumps(profile))
+                read.assert_not_called()
 
     def test_verified_release_keeps_new_services_and_failed_release_restores_profile(self):
         for success in (True, False):

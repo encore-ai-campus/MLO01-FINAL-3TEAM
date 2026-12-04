@@ -156,7 +156,7 @@ services:
       dockerfile: backend/Dockerfile
     restart: unless-stopped
     init: true
-    env_file:
+    env_file: &runpod-skills-env
       - path: ./.local/runpod-skills.env
         required: false
     environment:
@@ -204,6 +204,7 @@ services:
     command: ["python", "manage.py", "run_discord_softening"]
     restart: unless-stopped
     init: true
+    env_file: *runpod-skills-env
     environment:
       DATABASE_URL: postgresql://voc@postgres/voc
       VOC_OLLAMA_URL: ${VOC_OLLAMA_URL:-http://host.docker.internal:11434}

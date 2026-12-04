@@ -7,13 +7,15 @@ from urllib.request import Request
 from django.conf import settings
 from django.db import connection, transaction
 
-from apps.skills import ollama
+from apps.skills import ollama, runpod
 from config.database import fetch_rows
 from config.http import DeskError
 
 LOGGER = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
-LEASE_SECONDS = 90
+RUNPOD_ADMISSION_TIMEOUT = 60
+MODEL_TIMEOUT = 60
+LOCAL_LEASE_SECONDS = MODEL_TIMEOUT + 30
 NUMBERS = re.compile(r"\d+(?:[.,]\d+)*")
 REFERENCES = re.compile(r"\b[A-Za-z]+-[A-Za-z0-9-]*\d[A-Za-z0-9-]*\b")
 HANGUL = re.compile(r"[가-힣]")
@@ -65,23 +67,47 @@ def request_softening(title, body):
             instructions += "\n다음 비난 표현을 빼고 같은 사실과 질문을 정중하게 쓰세요: " + ", ".join(blame)
         else:
             instructions += "\nReplace these hostile words with neutral wording and keep the same facts: " + ", ".join(blame)
+    schema = {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}
+    messages = [{"role": "system", "content": instructions},
+                {"role": "user", "content": json.dumps(original, ensure_ascii=False)}]
+    if runpod.readiness.available():
+        try:
+            # Let vLLM budget generation against its remaining context after tokenizing this inquiry.
+            candidate = runpod.generate(messages, schema, max_tokens=None, admission_timeout=RUNPOD_ADMISSION_TIMEOUT,
+                                        inference_timeout=MODEL_TIMEOUT, poll_interval=1, require_ready=True)
+            rewritten = validate_rewrite(candidate, original, blame)
+        except runpod.FAILURES as error:
+            if isinstance(error, (OSError, HTTPException)):
+                runpod.readiness.invalidate()
+            LOGGER.warning("Discord softening falling back to Qwen from Runpod (%s)", type(error).__name__)
+        else:
+            LOGGER.info("Discord softening completed with Runpod Gemma")
+            return rewritten
+
+    rewritten = validate_rewrite(local_rewrite(messages, schema), original, blame)
+    LOGGER.info("Discord softening completed with Ollama Qwen")
+    return rewritten
+
+
+def local_rewrite(messages, schema):
     payload = {
         "model": ollama.MODEL, "stream": False, "keep_alive": "5m",
         "options": {"num_ctx": 16384, "num_predict": 8192, "temperature": 0},
-        "format": {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields},
-        "messages": [{"role": "system", "content": instructions},
-                     {"role": "user", "content": json.dumps(original, ensure_ascii=False)}],
+        "format": schema, "messages": messages,
     }
     request = Request(settings.VOC_OLLAMA_URL.rstrip("/") + "/api/chat", data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json"})
-    with ollama.CLIENT.open(request, timeout=60) as response:
+    with ollama.CLIENT.open(request, timeout=MODEL_TIMEOUT) as response:
         encoded = response.read(256 * 1024 + 1)
     if len(encoded) > 256 * 1024:
         raise ValueError("softening response too large")
     result = json.loads(encoded)
     if result["done_reason"] != "stop":
         raise ValueError("incomplete softening response")
-    rewritten = json.loads(result["message"]["content"])
+    return json.loads(result["message"]["content"])
+
+
+def validate_rewrite(rewritten, original, blame):
     if not isinstance(rewritten, dict) or rewritten.keys() != original.keys():
         raise ValueError("invalid softening fields")
     for key, source in original.items():
@@ -135,11 +161,15 @@ def claim():
         if attempts >= MAX_ATTEMPTS:
             cursor.execute(f"UPDATE voc.ticket_message_analysis SET softening_state='failed' WHERE {JOB_KEY}", job_key(job))
             return True, None
+        # A worker may become ready between claiming the job and sending the request.
+        lease = LOCAL_LEASE_SECONDS
+        if runpod.configured():
+            lease += RUNPOD_ADMISSION_TIMEOUT + MODEL_TIMEOUT
         cursor.execute(f"""
             UPDATE voc.ticket_message_analysis SET softening_state='running',softening_attempt_count=softening_attempt_count+1,
                 softening_ready_at=clock_timestamp()+%s*interval '1 second'
             WHERE {JOB_KEY} RETURNING softening_attempt_count
-        """, (LEASE_SECONDS, *job_key(job)))
+        """, (lease, *job_key(job)))
         job["softening_attempt_count"] = cursor.fetchone()[0]
         return True, job
 

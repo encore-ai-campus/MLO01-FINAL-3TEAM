@@ -35,6 +35,7 @@ WEB = "voc-live-ticket-web"
 GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 SOFTENING_WORKER = "discord-softening"
+RUNPOD_ENV = ("RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL")
 CHART = "src/infra/helm/voc-classification"
 CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
                          "src/infra/argocd/voc-sentiment-controllers.yaml", "src/infra/canary-demo/klue")
@@ -638,7 +639,7 @@ def configure_training_services(profile, tag, directory):
     for key in ("environment", "env_file", "secrets", "volumes", "networks", "extra_hosts", "working_dir", "user"):
         if key in web:
             scheduler[key] = copy.deepcopy(web[key])
-    # The scheduler needs training inputs, but web-only credentials stay on the web.
+    # The scheduler only needs training inputs.
     token_mount = "/run/secrets/canary_kube_token"
     runpod_mount = "/run/secrets/runpod_api_key"
     web_secrets = {"discord_token", "canary_kube_token", token_mount, "runpod_api_key", runpod_mount}
@@ -650,7 +651,7 @@ def configure_training_services(profile, tag, directory):
         scheduler["volumes"] = [entry for entry in scheduler["volumes"]
                                 if volume_target(entry) not in (token_mount, GMAIL_REPLY_MOUNT, runpod_mount)]
     for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID", "TASK3_REPLY_CONNECTIONS",
-                 "CANARY_KUBE_TOKEN", "RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL"):
+                 "CANARY_KUBE_TOKEN", *RUNPOD_ENV):
         scheduler["environment"].pop(name, None)
     scheduler.update(command=["python", "manage.py", "run_retraining_scheduler"], restart="unless-stopped", init=True)
     for name in ("web", "assign", "retraining-scheduler"):
@@ -758,32 +759,33 @@ def configure_ticket_embeddings(profile, tag):
 
 
 def configure_runpod_skills(profile):
-    # Some generated services inherit the persisted web profile on the next
-    # deploy. Only web processes counselor skills and needs this credential.
-    path = str(LIVE / "runpod-skills.env")
-    for service in profile["services"].values():
+    # Services generated from a previous web profile can inherit its env_file.
+    path = LIVE / "runpod-skills.env"
+    for name, service in profile["services"].items():
         if "env_file" in service:
             service["env_file"] = [f for f in service["env_file"]
-                                   if (f if isinstance(f, str) else f["path"]) != path]
-    profile["services"]["web"].setdefault("env_file", []).append({"path": path, "required": False})
+                                   if (LIVE / (f if isinstance(f, str) else f["path"])) != path]
+        if name in ("web", SOFTENING_WORKER):
+            service.setdefault("env_file", []).append({"path": str(path), "required": False})
 
 
 def configure_softening_worker(profile, tag):
     web = profile["services"]["web"]
     env = web.setdefault("environment", {})
     env.setdefault("VOC_OLLAMA_URL", "http://host.docker.internal:11434")
+    shared_settings = ("DATABASE_URL", "PGPASSWORD", "DJANGO_SECRET_KEY", "VOC_OLLAMA_URL")
     worker = {
         "image": tag,
         "restart": "unless-stopped",
         "init": True,
         "command": ["python", "manage.py", "run_discord_softening"],
-        "environment": {key: env[key] for key in ("DATABASE_URL", "PGPASSWORD", "DJANGO_SECRET_KEY", "VOC_OLLAMA_URL")
-                        if key in env},
+        "environment": {key: env[key] for key in (*shared_settings, *RUNPOD_ENV) if key in env},
         "secrets": [entry for entry in web.get("secrets", [])
                     if (entry if isinstance(entry, str) else entry.get("target", entry["source"]))
-                    in ("postgres_password", "django_secret_key")],
+                    in ("postgres_password", "django_secret_key", "runpod_api_key", "/run/secrets/runpod_api_key")],
         "volumes": [entry for entry in web.get("volumes", [])
-                    if volume_target(entry) in ("/run/secrets/postgres_password", "/run/secrets/django_secret_key")],
+                    if volume_target(entry) in ("/run/secrets/postgres_password", "/run/secrets/django_secret_key",
+                                                "/run/secrets/runpod_api_key")],
         "healthcheck": {"test": ["CMD", "test", "-f", "/tmp/discord-softening-ready"],
                         "interval": "5s", "timeout": "2s", "retries": 12},
     }
@@ -793,7 +795,8 @@ def configure_softening_worker(profile, tag):
     if web.get("env_file") and ("DATABASE_URL" not in env or "DJANGO_SECRET_KEY" not in env):
         worker["env_file"] = [
             entry for entry in web["env_file"]
-            if Path(entry if isinstance(entry, str) else entry["path"]).name not in ("training-read.env", "embedding.env")
+            if Path(entry if isinstance(entry, str) else entry["path"]).name
+            not in ("training-read.env", "embedding.env", "runpod-skills.env")
         ]
     profile["services"][SOFTENING_WORKER] = worker
 
