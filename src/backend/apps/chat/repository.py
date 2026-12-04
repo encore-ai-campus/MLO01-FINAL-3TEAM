@@ -55,6 +55,13 @@ def delete_document(cursor, company, document, expected):
                    (company, document))
     if cursor.fetchone()[0] != expected:
         raise RevisionConflict
+    cursor.execute("""
+        SELECT version_id FROM knowledge.document_version
+        WHERE company_id=%s AND document_id=%s ORDER BY version_id FOR UPDATE
+    """, (company, document))
+    versions = [row[0] for row in cursor]
+    cursor.execute("DELETE FROM knowledge.answer_trace WHERE company_id=%s AND version_ids && %s::uuid[]",
+                   (company, versions))
     cursor.execute("DELETE FROM knowledge.document_version WHERE company_id=%s AND document_id=%s", (company, document))
     cursor.execute("DELETE FROM knowledge.document WHERE company_id=%s AND document_id=%s", (company, document))
     return True
@@ -208,7 +215,7 @@ def search(cursor, company, question, today):
 def active_sections(cursor, company, sections, today):
     cursor.execute("""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from,
-               s.heading_path, s.source_locator, s.body_text, s.source_positions
+               v.version_id, v.original_name, v.source_format, s.heading_path, s.source_locator, s.body_text, s.source_positions
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id, rank)
         JOIN knowledge.section s ON s.section_id=hit.id
         JOIN knowledge.document_version v USING(version_id)
@@ -258,24 +265,26 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit):
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6):
     cursor.execute("""
         SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
-               ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span
+               ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span,
+               c.chunk_id, substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS chunk_text
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
         JOIN voc.embedding_chunk c ON c.chunk_id=hit.id
     """ + ACTIVE_CHUNKS + " ORDER BY hit.rank LIMIT %s", (hits, company, model, revision, today, today, limit))
     return fetch_rows(cursor)
 
 
-def answer_candidates(cursor, company, question, today, hits, model, revision, limit):
+def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *, audit=None):
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit) if hits else []
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
+    lexical = []
     if dense:
         lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit)
         lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit) if lexical_hits else []
         ranked = hybrid_candidates(dense, lexical) if lexical else dense[:6]
         for match in dense + lexical:
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
-        items = [{k: v for k, v in row.items() if k != "hit_span"} for row in ranked]
+        items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
         method = "hybrid" if lexical else "semantic"
     else:
         items = search(cursor, company, question, today)
@@ -293,6 +302,14 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
                 first_position, last_position = positions[first - 1], positions[last - 1]
                 location = first_position if first == last else f"{first_position} ~ {last_position}"
                 source["dense_passage"] = (rank, location)
+    if audit is not None:
+        parsed_ids = list(dict.fromkeys(row["section_id"] for row in [*items, *dense, *lexical]))
+        audit["parsed"] = active_sections(cursor, company, parsed_ids, today) if parsed_ids else []
+        audit["search"] = (
+            [{"kind": kind, "rank": rank, **row} for kind, rows in (("semantic", dense), ("bm25", lexical))
+             for rank, row in enumerate(rows, 1)]
+            if dense else [{"kind": "keyword", "rank": rank, **row} for rank, row in enumerate(items, 1)]
+        )
     return items, sources, method
 
 

@@ -1,6 +1,7 @@
 import json
 import logging
 from http.client import HTTPException
+from io import BytesIO
 
 from asgiref.sync import sync_to_async
 
@@ -8,12 +9,13 @@ from django import forms
 from django.core.handlers.asgi import ASGIRequest
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import DatabaseError, connection, transaction
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import FileResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
@@ -29,7 +31,7 @@ from apps.skills.policy.scripts.parse_pdf import MAX_PAGES
 from apps.skills.policy.scripts.parse_policy import FORMATS, UNSUPPORTED_FORMAT, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, navigation, repository
+from . import access, navigation, repository, trace
 
 
 class FileForm(forms.Form):
@@ -261,6 +263,22 @@ def search(request):
     return JsonResponse({"items": items})
 
 
+@require_GET
+@xframe_options_sameorigin
+def trace_original(request, execution, version):
+    with read_snapshot() as cursor:
+        actor = counselor(request, cursor)
+        if "lineage" in actor["restricted_menu_codes"]:
+            raise DeskError(403, "LINEAGE_FORBIDDEN", "데이터 리니지에 접근할 권한이 없습니다.")
+        item = trace.original(cursor, actor["company_id"], execution, version)
+    if not item:
+        raise missing()
+    filename, source_format, content = item
+    pdf = source_format == "pdf"
+    return FileResponse(BytesIO(bytes(content)), filename=filename, as_attachment=not pdf,
+                        content_type="application/pdf" if pdf else "application/octet-stream")
+
+
 @require_POST
 def ask(request, section):
     with read_snapshot() as cursor:
@@ -270,16 +288,22 @@ def ask(request, section):
     if not item:
         raise missing()
     review = needs_review(item)
+    audit = {"method": "selected", "parsed": [item.copy()]}
     positions = item.pop("source_positions")
     try:
         if review:
             result = {"answer": REVIEW_MESSAGE, "quotes": [], "partial": True}
         else:
-            result = answer(question, item["body_text"], positions)
+            with skill_request():
+                result = answer(question, item["body_text"], positions, audit=audit)
     except (OSError, HTTPException, ValueError):
         # The selected, authorized source is useful even when local inference is unavailable.
         result = {"answer": "요약을 생성하지 못했습니다. 아래 규정 원문을 확인해 주세요.", "quotes": []}
-    return JsonResponse({**result, "source": item})
+    citation_source = {key: item[key] for key in ("section_id", "title", "heading_path", "version_no")}
+    for quote in result["quotes"]:
+        quote.update(citation_source)
+    result["candidate_method"] = "selected"
+    return JsonResponse({**trace_result(actor, question, result, {question: audit}), "source": item})
 
 
 def policy_hits(question, company, versions):
@@ -312,9 +336,9 @@ async def async_frames(frames):
 @require_POST
 def answer_question(request):
     with read_snapshot() as cursor:
-        company = counselor(request, cursor)["company_id"]
+        actor = counselor(request, cursor)
         question = validate_form(QuestionForm, request)["question"]
-    events = answer_events(request, company, question)
+    events = traced_answer_events(request, actor, question)
     if "application/x-ndjson" in request.headers.get("Accept", ""):
         frames = progress_frames(events)
         return StreamingHttpResponse(async_frames(frames) if isinstance(request, ASGIRequest) else frames,
@@ -324,7 +348,30 @@ def answer_question(request):
     return JsonResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
-def answer_events(request, company, question):
+def trace_result(actor, question, result, audit):
+    if "lineage" in actor["restricted_menu_codes"]:
+        return result
+    try:
+        url = trace.save(actor["company_id"], question, result, audit)
+    except DatabaseError:
+        logging.getLogger(__name__).exception("Policy answer trace could not be saved")
+        return result
+    return {**result, "trace_url": url} if url else result
+
+
+def traced_answer_events(request, actor, question):
+    audit = {}
+    company = actor["company_id"]
+    for event in answer_events(request, company, question, audit=audit):
+        if "result" in event:
+            actor = current_actor(session_token(request))
+            if actor["company_id"] != company or not actor["can_lookup_policy"]:
+                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+            event = {"result": trace_result(actor, question, event["result"], audit)}
+        yield event
+
+
+def answer_events(request, company, question, *, audit=None):
     yield {"stage": "plan"}
     # ASGI may advance each frame in a separate context. Keep the choice on
     # this generator and release the context variable before every yield.
@@ -336,6 +383,8 @@ def answer_events(request, company, question):
         yield {"result": {"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify", "candidate_method": "clarify"}}
         return
     clauses = [part for part in parts if plan[part] == "policy"]
+    if audit is not None:
+        audit.update({part: {} for part in parts})
     yield {"stage": "search"}
     with read_snapshot() as cursor:
         if counselor(request, cursor)["company_id"] != company:
@@ -358,13 +407,15 @@ def answer_events(request, company, question):
         today = timezone.localdate()
         matches = {
             part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
-                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT)
+                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+                                               audit=audit[part] if audit is not None else None)
             for part in clauses
         }
     yield {"stage": "compose"}
     peers = comparison_peers(question)
     with skill_request(route):
-        answers = {part: safe_answer(part, sources, peer=peers.get(part)) for part, (_, sources, _) in matches.items()}
+        answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
+                   for part, (_, sources, _) in matches.items()}
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
     yield {"stage": "verify"}
@@ -386,6 +437,8 @@ def answer_events(request, company, question):
     for part in parts:
         block = answers[part]
         block["candidate_method"] = methods[part]
+        if audit is not None:
+            audit[part]["method"] = methods[part]
         if block.get("unavailable") and part in matches:
             block["items"] = [item for item in matches[part][0] if str(item["section_id"]) in valid]
     result = combine_answers({part: answers[part] for part in parts})

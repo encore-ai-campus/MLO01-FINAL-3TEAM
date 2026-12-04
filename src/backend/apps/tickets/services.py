@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from contextlib import contextmanager
 from http.client import HTTPException
@@ -6,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
 from apps.assignment.repository import record_manual_event
@@ -16,7 +17,7 @@ from apps.skills.handover.scripts.summarize import summarize as summarize_handov
 from config.database import read_snapshot
 from config.http import DeskError
 
-from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, softening, summary
+from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, softening, summary, summary_trace
 
 
 def review_inquiry_sentiment(token, ticket_id, message_id, *, sentiment, analysis_version):
@@ -154,7 +155,11 @@ class TicketDesk:
         if handover:
             source["messages"] = repository.handover_messages(self._cursor, self.actor["company_id"], ticket_id)
             if not any(row["role"] == "customer" for row in source["messages"]):
-                source["messages"].insert(0, {"role": "customer", "source_id": str(ticket_id), "body": source["body"]})
+                fallback = {key: source[key] for key in ("body", "source_event_id", "message_id", "body_version",
+                                                        "preprocess_version", "silver_schema_version", "body_source")}
+                source["messages"].insert(0, {**fallback, "role": "customer", "source_id": str(ticket_id)})
+            if not {"tickets", "lineage"}.intersection(self.actor["restricted_menu_codes"]):
+                summary_trace.capture_layers(self._cursor, source["messages"])
         return source
 
     def detail(self, ticket_id, with_controls=False, *, all_quick_replies=False):
@@ -297,11 +302,13 @@ def _stored_similar_tickets(token, ticket_id):
 def summarize_ticket(token, ticket_id, *, handover=False):
     with open_desk(token) as desk:
         source = desk.summary_source(ticket_id, handover)
+        company = desk.actor["company_id"]
     # Release the read transaction before waiting for inference.
+    audit = {}
     try:
-        if handover:
-            return summarize_handover(source["messages"], source["channel"])
-        return summary.summarize_inquiry(source["body"], source["channel"], settings.VOC_OLLAMA_URL)
+        if not handover:
+            return summary.summarize_inquiry(source["body"], source["channel"], settings.VOC_OLLAMA_URL)
+        result = summarize_handover(source["messages"], source["channel"], audit=audit)
     except summary.EmptyInquiry:
         raise DeskError(422, "SUMMARY_QUOTED_ONLY", "인용된 메일을 제외하면 요약할 본문이 없습니다.") from None
     except (OSError, HTTPException):
@@ -309,3 +316,14 @@ def summarize_ticket(token, ticket_id, *, handover=False):
     except ValueError:
         message = "한국어 요약을 생성하지 못했습니다. 다시 시도해 주세요." if handover else "모델이 유효한 요약을 만들지 못했습니다."
         raise DeskError(502, "SUMMARY_INVALID", message) from None
+
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            actor = current_actor(token, cursor)
+            if actor["company_id"] == company and summary_trace.can_access(cursor, actor):
+                url = summary_trace.save(cursor, company, ticket_id, result, source["messages"], audit)
+                if url:
+                    result["trace_url"] = url
+    except DatabaseError:
+        logging.getLogger(__name__).exception("Ticket summary trace could not be saved")
+    return result

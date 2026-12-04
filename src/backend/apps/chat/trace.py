@@ -1,0 +1,103 @@
+"""Read and persist the sources used by a completed policy answer."""
+import json
+import re
+from urllib.parse import urlencode
+
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import connection, transaction
+from django.urls import reverse
+
+from config.database import fetch_rows
+
+AVAILABLE = """
+    FROM knowledge.answer_trace r
+    WHERE r.company_id=%s AND NOT EXISTS (
+        SELECT 1 FROM unnest(r.version_ids) version(id)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM knowledge.document_version v
+            WHERE v.company_id=r.company_id AND v.version_id=version.id AND v.published_at IS NOT NULL
+        )
+    )
+"""
+STAGES = (
+    ("answer", "최종 답변"),
+    ("citations", "최종 인용 조항"),
+    ("generation", "생성에 전달된 조항"),
+    ("search", "검색 청크"),
+    ("parsed", "파싱 결과"),
+    ("original", "원본 문서"),
+)
+METHODS = {"hybrid": "벡터 + BM25 검색", "semantic": "벡터 검색", "keyword": "키워드 검색",
+           "selected": "직접 선택한 조항", "catalog": "규정 목록 조회", "clarify": "추가 질문 필요", "mixed": "항목별 검색 방식 혼합"}
+
+
+def save(company, question, result, parts):
+    version_ids = list(dict.fromkeys(row["version_id"] for part in parts.values() for row in part.get("parsed", [])))
+    payload = {"question": question, "answer": result["answer"], "citations": result["quotes"],
+               "method": result.get("candidate_method"), "parts": parts}
+    with transaction.atomic(), connection.cursor() as cursor:
+        if version_ids:
+            cursor.execute("""
+                SELECT version_id FROM knowledge.document_version
+                WHERE company_id=%s AND version_id=ANY(%s::uuid[]) AND published_at IS NOT NULL
+                ORDER BY version_id FOR KEY SHARE
+            """, (company, version_ids))
+            if cursor.rowcount != len(version_ids):
+                return None
+        cursor.execute("""
+            INSERT INTO knowledge.answer_trace(company_id, version_ids, payload)
+            VALUES (%s, %s::uuid[], %s::jsonb) RETURNING run_id
+        """, (company, version_ids, json.dumps(payload, cls=DjangoJSONEncoder, ensure_ascii=False)))
+        run = cursor.fetchone()[0]
+    return reverse("preferences:lineage") + "?" + urlencode({"view": "flow", "target": "ai", "execution": run})
+
+
+def recent(cursor, company):
+    cursor.execute("SELECT run_id, created_at, payload ->> 'question' AS question" + AVAILABLE
+                   + " ORDER BY created_at DESC, run_id DESC LIMIT 10", (company,))
+    return fetch_rows(cursor)
+
+
+def get(cursor, company, execution):
+    cursor.execute("SELECT run_id, created_at, payload::text" + AVAILABLE + " AND r.run_id=%s", (company, execution))
+    row = cursor.fetchone()
+    if not row:
+        return None
+    run_id, created_at, payload = row
+    return {"id": run_id, "created_at": created_at, **json.loads(payload)}
+
+
+def original(cursor, company, execution, version):
+    cursor.execute("""
+        SELECT v.original_name, v.source_format, v.original_docx
+        FROM knowledge.answer_trace r
+        JOIN knowledge.document_version v ON v.company_id=r.company_id AND v.version_id=ANY(r.version_ids)
+        WHERE r.company_id=%s AND r.run_id=%s AND v.version_id=%s AND v.published_at IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM unnest(r.version_ids) ref(id)
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM knowledge.document_version source
+                  WHERE source.company_id=r.company_id AND source.version_id=ref.id
+                    AND source.published_at IS NOT NULL
+              )
+          )
+    """, (company, execution, version))
+    return cursor.fetchone()
+
+
+def prepare(run):
+    run["method_label"] = METHODS.get(run.get("method"))
+    for part in run["parts"].values():
+        part["method_label"] = METHODS.get(part.get("method"))
+        parsed = {row["section_id"]: row for row in part.get("parsed", [])}
+        for hit in part.get("search", []):
+            if hit.get("hit_span") and (section := parsed.get(hit["section_id"])):
+                _, _, first, last = hit["hit_span"]
+                positions = section["source_positions"]
+                if 1 <= first <= last <= len(positions):
+                    hit["position"] = " ~ ".join(dict.fromkeys((positions[first-1], positions[last-1])))
+        for row in parsed.values():
+            pages = dict.fromkeys(int(match[1]) for location in [row["source_locator"], *row["source_positions"]]
+                                  if (match := re.match(r"^(\d+)쪽", location)))
+            row["pages"] = list(pages)
+            row["original_url"] = reverse("policy:trace_original", args=[run["id"], row["version_id"]])

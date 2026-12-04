@@ -311,16 +311,27 @@ def keyword_similar_tickets(cursor, company_id, ticket_id, text):
 
 def summary_source(cursor, company_id, ticket_id):
     cursor.execute(f"""
-        SELECT {PROCESSING_STATUS_SQL} AS status, ch.type AS channel, COALESCE(
-            (SELECT d.body FROM voc.ticket_message_display d WHERE d.source_event_id=t.source_event_id AND d.analysis_state IS NOT NULL),
-            (SELECT h.model_text FROM voc.model_text_history h
-             WHERE h.company_id=t.company_id AND h.event_id=t.source_event_id
-             ORDER BY h.body_version DESC, h.preprocess_version DESC LIMIT 1),
-            (SELECT string_agg(d.body, E'\\n' ORDER BY m.created_at,m.ticket_message_id)
-             FROM ticket_message m JOIN voc.ticket_message_display d USING(ticket_message_id) WHERE m.ticket_id=t.ticket_id
-               AND m.sender_type='customer' AND m.message_type='inquiry')
-        ) AS body
+        SELECT {PROCESSING_STATUS_SQL} AS status, ch.type AS channel,
+               COALESCE(d.body,h.model_text,inquiries.body) AS body, t.source_event_id,
+               coalesce(d.ticket_message_id, root.ticket_message_id) AS message_id,
+               CASE WHEN d.body IS NOT NULL THEN d.body_version ELSE h.body_version END AS body_version,
+               CASE WHEN d.body IS NOT NULL THEN d.preprocess_version ELSE h.preprocess_version END AS preprocess_version,
+               CASE WHEN d.body IS NOT NULL THEN 4 ELSE h.silver_schema_version END AS silver_schema_version,
+               CASE WHEN d.body IS NOT NULL THEN d.analysis_state
+                    WHEN h.model_text IS NOT NULL THEN '모델 전처리 본문' END AS body_source
         FROM visible_ticket t JOIN channel ch ON ch.channel_id=t.channel_id AND ch.company_id=t.company_id
+        LEFT JOIN public.ticket_message root ON root.source_event_id=t.source_event_id AND root.ticket_id=t.ticket_id
+        LEFT JOIN voc.ticket_message_display d ON d.source_event_id=t.source_event_id AND d.analysis_state IS NOT NULL
+        LEFT JOIN LATERAL (
+            SELECT model_text,body_version,preprocess_version,silver_schema_version FROM voc.model_text_history
+            WHERE company_id=t.company_id AND event_id=t.source_event_id
+            ORDER BY body_version DESC, preprocess_version DESC LIMIT 1
+        ) h ON true
+        LEFT JOIN LATERAL (
+            SELECT string_agg(d.body, E'\\n' ORDER BY m.created_at,m.ticket_message_id) AS body
+            FROM ticket_message m JOIN voc.ticket_message_display d USING(ticket_message_id) WHERE m.ticket_id=t.ticket_id
+              AND m.sender_type='customer' AND m.message_type='inquiry'
+        ) inquiries ON true
         WHERE t.company_id=%s AND t.ticket_id=%s
     """, (company_id, ticket_id))
     return next(iter(fetch_rows(cursor)), None)
@@ -328,12 +339,21 @@ def summary_source(cursor, company_id, ticket_id):
 
 def handover_messages(cursor, company_id, ticket_id):
     cursor.execute("""
-        SELECT m.ticket_message_id AS source_id, m.sender_type AS role,
-               CASE WHEN d.analysis_state IS NOT NULL THEN d.body ELSE coalesce(nullif(h.model_text,''),d.body) END AS body
+        SELECT m.ticket_message_id AS source_id, m.ticket_message_id AS message_id,
+               m.sender_type AS role, m.source_event_id,
+               CASE WHEN d.analysis_state IS NOT NULL THEN d.body ELSE coalesce(nullif(h.model_text,''),d.body) END AS body,
+               CASE WHEN d.analysis_state IS NOT NULL THEN d.body_version
+                    WHEN nullif(h.model_text,'') IS NOT NULL THEN h.body_version ELSE m.body_version END AS body_version,
+               CASE WHEN d.analysis_state IS NOT NULL THEN d.preprocess_version
+                    WHEN nullif(h.model_text,'') IS NOT NULL THEN h.preprocess_version END AS preprocess_version,
+               CASE WHEN d.analysis_state IS NULL AND nullif(h.model_text,'') IS NOT NULL THEN h.silver_schema_version
+                    WHEN m.source_event_id IS NOT NULL AND m.body_version IS NOT NULL THEN 4 END AS silver_schema_version,
+               coalesce(d.analysis_state, CASE WHEN nullif(h.model_text,'') IS NOT NULL THEN '모델 전처리 본문'
+                                               ELSE '티켓 메시지 본문' END) AS body_source
         FROM visible_ticket t JOIN ticket_message m USING(ticket_id)
         JOIN voc.ticket_message_display d USING(ticket_message_id)
         LEFT JOIN LATERAL (
-          SELECT model_text FROM voc.model_text_history
+          SELECT model_text,body_version,preprocess_version,silver_schema_version FROM voc.model_text_history
           WHERE company_id=t.company_id AND event_id=m.source_event_id AND m.sender_type='customer'
           ORDER BY body_version DESC, preprocess_version DESC LIMIT 1
         ) h ON true

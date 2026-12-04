@@ -1,5 +1,16 @@
 CREATE SCHEMA IF NOT EXISTS knowledge;
 
+CREATE TABLE IF NOT EXISTS knowledge.answer_trace (
+    run_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_id uuid NOT NULL REFERENCES public.company(company_id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    version_ids uuid[] NOT NULL,
+    payload jsonb NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_answer_trace_company
+    ON knowledge.answer_trace(company_id, created_at DESC, run_id DESC);
+
 CREATE TABLE IF NOT EXISTS knowledge.document (
     document_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     company_id uuid NOT NULL REFERENCES public.company(company_id),

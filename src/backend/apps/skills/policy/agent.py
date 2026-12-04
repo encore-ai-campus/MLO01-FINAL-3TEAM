@@ -4,7 +4,7 @@ from http.client import HTTPException
 from pathlib import Path
 from textwrap import wrap
 
-from apps.skills.ollama import run_skill
+from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
@@ -110,9 +110,9 @@ def question_parts(question):
     return list(plan_question(question))
 
 
-def safe_answer(question, sources, *, peer=None):
+def safe_answer(question, sources, *, peer=None, audit=None):
     try:
-        return single_answer(question, sources, peer=peer)
+        return single_answer(question, sources, peer=peer, audit=audit)
     except (OSError, HTTPException, ValueError):
         return {"answer": "이 부분의 답변을 생성하기 어렵습니다. 관련 조항을 확인해 주세요.",
                 "quotes": [], "unavailable": True}
@@ -156,7 +156,7 @@ def line_ids(ids, allowed):
     return list(dict.fromkeys(ids))
 
 
-def single_answer(question, sources, *, peer=None):
+def single_answer(question, sources, *, peer=None, audit=None):
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
         return {**empty, "answer": REVIEW_MESSAGE}
@@ -195,6 +195,10 @@ def single_answer(question, sources, *, peer=None):
               "properties": {"claims": {"type": "array", "maxItems": 1, "items": claim_schema}}}
     payload = {**request, "자료": display}
     draft = run_skill(INSTRUCTIONS, payload, schema)
+    if audit is not None:
+        audit["generation"] = [{**evidence[source], "number": number}
+                               for number, source in enumerate(source_ids, 1)]
+        audit["model"] = skill_metadata(INSTRUCTIONS)
     claims = draft.get("claims")
     if not isinstance(claims, list) or len(claims) > 1:
         raise ValueError("invalid_policy_claims")

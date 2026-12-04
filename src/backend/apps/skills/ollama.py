@@ -4,6 +4,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
+from hashlib import sha256
 from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
@@ -19,6 +20,7 @@ current_route = ContextVar("counselor_skill_route", default=None)
 class SkillRoute:
     def __init__(self):
         self.remote = runpod.readiness.available()
+        self.model_used = None
 
 
 @contextmanager
@@ -36,12 +38,22 @@ def instructions(path):
     return body.strip()
 
 
+def skill_metadata(path):
+    route = current_route.get()
+    if not route or not route.model_used:
+        return {}
+    provider, model = route.model_used
+    return {"provider": provider, "model": model, "prompt": path.name,
+            "prompt_version": sha256(instructions(path).encode()).hexdigest()}
+
+
 def run_skill(path, data, schema):
     messages = [
         {"role": "system", "content": instructions(path)},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
     ]
     route = current_route.get() or SkillRoute()
+    route.model_used = None
     if route.remote and runpod.readiness.available():
         try:
             result = runpod.generate(messages, schema)
@@ -49,6 +61,7 @@ def run_skill(path, data, schema):
             runpod.readiness.invalidate()
             logger.warning("Runpod skill unavailable, using Ollama (%s)", type(error).__name__)
         else:
+            route.model_used = ("Runpod", settings.VOC_RUNPOD_MODEL)
             logger.info("Skill %s/%s provider=runpod model=%s", path.parent.name, path.name, settings.VOC_RUNPOD_MODEL)
             return result
     route.remote = False
@@ -69,5 +82,6 @@ def run_skill(path, data, schema):
     data = json.loads(message["content"])
     if not isinstance(data, dict):
         raise ValueError("invalid skill response")
-    logger.info("Skill %s/%s provider=ollama model=%s", path.parent.name, path.name, MODEL)
+    route.model_used = ("Ollama", result.get("model") or MODEL)
+    logger.info("Skill %s/%s provider=ollama model=%s", path.parent.name, path.name, route.model_used[1])
     return data

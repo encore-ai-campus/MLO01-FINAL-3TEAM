@@ -9,6 +9,9 @@ from django.views.decorators.http import require_GET
 from apps.accounts.presentation.views import session_token
 from apps.accounts.roles import can_engineer
 from apps.accounts.services import current_actor
+from apps.chat import trace as policy_trace
+from apps.tickets import summary_trace
+from config.database import read_snapshot
 from config.http import DeskError
 
 from .. import lineage, lineage_assets, result_lineage
@@ -47,8 +50,46 @@ class LineageSearchForm(forms.Form):
         return query
 
 
+def ai_result(request):
+    with read_snapshot() as cursor:
+        actor = current_actor(session_token(request), cursor)
+        can_policy = actor.get("can_lookup_policy") and "lineage" not in actor["restricted_menu_codes"]
+        can_summary = summary_trace.can_access(cursor, actor)
+        kind = request.GET.get("kind") or ("policy" if can_policy else "summary")
+        if not ((kind == "policy" and can_policy) or (kind == "summary" and can_summary)):
+            raise DeskError(403, "LINEAGE_FORBIDDEN", "AI 결과 추적에 접근할 권한이 없습니다.")
+        source = summary_trace if kind == "summary" else policy_trace
+        execution = request.GET.get("execution")
+        try:
+            run = source.get(cursor, actor["company_id"], UUID(execution)) if execution else None
+        except ValueError:
+            run = None
+        recent = [] if execution else source.recent(cursor, actor["company_id"])
+    stages = dict(source.STAGES)
+    stage = request.GET.get("ai_step")
+    if stage not in stages:
+        stage = next(iter(stages))
+    original = page_number = None
+    if run and kind == "policy":
+        policy_trace.prepare(run)
+        originals = {row["section_id"]: row for part in run["parts"].values() for row in part.get("parsed", [])}
+        original = originals.get(request.GET.get("section")) or next(iter(originals.values()), None)
+        if original and original["pages"]:
+            page_number = next((number for number in original["pages"] if str(number) == request.GET.get("pdf_page")),
+                               original["pages"][0])
+    return render(request, "preferences/lineage.html", {
+        "actor": actor, "active": "lineage", "view": "flow", "target": "ai",
+        "ai_only": not can_engineer(actor.get("role")),
+        "ai_kind": kind, "ai_can_policy": can_policy, "ai_can_summary": can_summary,
+        "ai_run": run, "ai_stage": stage, "ai_stages": source.STAGES, "ai_title": stages[stage],
+        "ai_execution": execution, "ai_recent": recent, "ai_original": original, "ai_pdf_page": page_number,
+    }, status=404 if execution and not run else 200)
+
+
 @require_GET
 def page(request):
+    if request.GET.get("view", "flow") == "flow" and request.GET.get("target") == "ai":
+        return ai_result(request)
     actor = current_actor(session_token(request))
     if not can_engineer(actor.get("role")):
         raise DeskError(403, "LINEAGE_FORBIDDEN", "데이터 리니지에 접근할 권한이 없습니다.")
