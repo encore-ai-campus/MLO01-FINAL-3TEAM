@@ -110,15 +110,16 @@ class CollectionTests(unittest.TestCase):
             modal = Inquiry(form)
             self.assertEqual([item.text for item in modal.children], ["제목", "문의 내용"])
             self.assertTrue(modal.subject.required and modal.details.required)
-            modal.subject._refresh_state(interaction, {"value": "  문의 제목 "})
+            modal.subject._refresh_state(interaction, {"value": "  배송 문의 #123! "})
             modal.details._refresh_state(interaction, {"value": "  문의 본문 "})
             await modal.on_submit(interaction)
 
         asyncio.run(submit())
+        self.assertEqual(form.parent.create_thread.await_args.kwargs["name"], "배송 문의 #123!")
         thread.send.assert_awaited_once()
         self.assertEqual(thread.send.await_args.args, ("문의 본문",))
         event = self.store.pending()
-        self.assertEqual(event["context"]["form_title"], "문의 제목")
+        self.assertEqual(event["context"]["form_title"], "배송 문의 #123!")
         self.assertNotIn("form_category_id", event["context"])
         event["verified_message_kind"] = "customer_inquiry"
         record = {"source_message_id": "1001"}
