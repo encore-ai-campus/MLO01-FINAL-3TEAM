@@ -23,8 +23,11 @@ DEBUG = False
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "handlers": {"softening_console": {"class": "logging.StreamHandler"}},
-    "loggers": {"apps.tickets.softening": {"handlers": ["softening_console"], "level": "INFO", "propagate": False}},
+    "handlers": {"model_console": {"class": "logging.StreamHandler"}},
+    "loggers": {
+        name: {"handlers": ["model_console"], "level": "INFO", "propagate": False}
+        for name in ("apps.tickets.softening", "apps.skills.ollama")
+    },
 }
 VOC_TICKET_EMBEDDING_URL = os.getenv("VOC_TICKET_EMBEDDING_URL", "http://ticket-embeddings:8080")
 VOC_POC_RANDOM_ASSIGNMENT = os.getenv("VOC_POC_RANDOM_ASSIGNMENT") == "1"
@@ -48,6 +51,7 @@ VOC_OLLAMA_URL = os.getenv("VOC_OLLAMA_URL", "http://127.0.0.1:11434")
 VOC_RUNPOD_ENDPOINT_ID = os.getenv("VOC_RUNPOD_ENDPOINT_ID", "").strip()
 VOC_RUNPOD_API_KEY = secret("RUNPOD_API_KEY", "runpod_api_key")
 VOC_RUNPOD_MODEL = os.getenv("VOC_RUNPOD_MODEL", "google/gemma-4-e4b-it")
+VOC_RUNPOD_TRANSPORT = os.getenv("VOC_RUNPOD_TRANSPORT", "queue").strip().lower()
 EMBEDDING_DOCUMENT_URL = os.getenv("VOC_EMBEDDING_DOCUMENT_URL", "")
 EMBEDDING_TICKET_QUERY_URL = os.getenv("VOC_EMBEDDING_TICKET_QUERY_URL", "")
 EMBEDDING_TICKET_QUERY_FORMAT = os.getenv("VOC_EMBEDDING_TICKET_QUERY_FORMAT", "common")

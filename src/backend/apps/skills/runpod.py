@@ -44,6 +44,11 @@ def request(path, *, timeout, body=None):
 FAILURES = (OSError, HTTPException, ValueError)
 
 
+def has_running_worker():
+    workers = request("health", timeout=1).get("workers")
+    return isinstance(workers, dict) and type(workers.get("running")) is int and workers["running"] > 0
+
+
 def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_timeout=INFERENCE_TIMEOUT,
         poll_interval=POLL_INTERVAL, require_ready=False):
     # lowPriority is important even after a positive probe: a worker may have
@@ -110,19 +115,19 @@ class Readiness:
             self.expires = 0.0
             self.retry_at = monotonic() + RETRY_SECONDS
 
-    def refresh(self, *, probe_timeout=MODEL_PROBE_TIMEOUT):
+    def refresh(self, *, probe_timeout=None):
         with self.lock:
             if monotonic() < self.retry_at:
                 return
             generation = self.generation
             confirmed = monotonic() < self.expires
         try:
-            health = request("health", timeout=1)
-            workers = health.get("workers")
-            running = isinstance(workers, dict) and type(workers.get("running")) is int and workers["running"] > 0
+            running = has_running_worker()
             if running and not confirmed:
                 # /health's ready count includes cached workers, and running
                 # also includes booting ones. Verify the handler and served model.
+                if probe_timeout is None:
+                    probe_timeout = 60 if settings.VOC_RUNPOD_TRANSPORT == "openai" else MODEL_PROBE_TIMEOUT
                 models = job("/v1/models", admission_timeout=probe_timeout, poll_interval=1).get("data")
                 if not isinstance(models, list) or not any(
                     isinstance(model, dict) and model.get("id") == settings.VOC_RUNPOD_MODEL for model in models
@@ -147,7 +152,16 @@ def generate(messages, schema, *, max_tokens=320, **job_options):
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
-    result = job("/v1/chat/completions", payload, **job_options)
+    if settings.VOC_RUNPOD_TRANSPORT == "openai":
+        # This API has no lowPriority flag. Recheck capacity before sending a normal job.
+        if not readiness.available() or not has_running_worker():
+            raise ConnectionError("Runpod worker unavailable")
+        result = request("openai/v1/chat/completions", timeout=job_options.get("inference_timeout", INFERENCE_TIMEOUT),
+                         body=payload)
+        if result.get("model") != settings.VOC_RUNPOD_MODEL:
+            raise ValueError("unexpected Runpod model")
+    else:
+        result = job("/v1/chat/completions", payload, **job_options)
     choices = result.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("missing Runpod choices")

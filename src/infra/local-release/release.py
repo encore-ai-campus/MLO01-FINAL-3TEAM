@@ -35,7 +35,7 @@ WEB = "voc-live-ticket-web"
 GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 SOFTENING_WORKER = "discord-softening"
-RUNPOD_ENV = ("RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL")
+RUNPOD_ENV = ("RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL", "VOC_RUNPOD_TRANSPORT")
 CHART = "src/infra/helm/voc-classification"
 CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
                          "src/infra/argocd/voc-sentiment-controllers.yaml", "src/infra/canary-demo/klue")
