@@ -101,7 +101,7 @@ class DiscordForms:
         thread = None
         recorded = False
         try:
-            thread = await self.parent.create_thread(name=f"문의-{interaction.id}",
+            thread = await self.parent.create_thread(name=title,
                                                      type=discord.ChannelType.private_thread, invitable=False)
             starter = await thread.send(details, allowed_mentions=discord.AllowedMentions.none())
             raw = await self.client.http.get_message(thread.id, starter.id)

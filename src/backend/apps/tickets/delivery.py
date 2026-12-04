@@ -18,8 +18,9 @@ TEAM_DISCORD_TOKEN = Path('/run/secrets/discord_token')
 
 
 class DeliveryError(Exception):
-    def __init__(self, status):
+    def __init__(self, status, *, http_status=None):
         self.status = status
+        self.http_status = http_status
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -27,21 +28,21 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request_json(url, data=None, content_type=None, authorization=None):
+def request_json(url, data=None, content_type=None, authorization=None, *, method=None):
     headers = {'User-Agent': 'VoC-Flow/1.0'}
     if content_type:
         headers['Content-Type'] = content_type
     if authorization:
         headers['Authorization'] = authorization
     try:
-        with build_opener(NoRedirect()).open(Request(url, data, headers), timeout=10) as response:
+        with build_opener(NoRedirect()).open(Request(url, data, headers, method=method), timeout=10) as response:
             result = json.load(response)
             if not isinstance(result, dict):
                 raise DeliveryError('unknown')
             return result
     except HTTPError as exc:
         rejected = 400 <= exc.code < 500 and exc.code != 408
-        raise DeliveryError('failed' if rejected else 'unknown') from None
+        raise DeliveryError('failed' if rejected else 'unknown', http_status=exc.code) from None
     except (URLError, OSError, ValueError, HTTPException):
         raise DeliveryError('unknown') from None
 

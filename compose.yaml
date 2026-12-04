@@ -199,6 +199,18 @@ services:
       interval: 15s
       timeout: 5s
       retries: 4
+  discord-thread-closure:
+    build: *desk-build
+    command: ["python", "manage.py", "run_discord_thread_closure"]
+    restart: unless-stopped
+    init: true
+    environment:
+      DATABASE_URL: postgresql://voc@postgres/voc
+      TASK3_REPLY_CONNECTIONS:
+      VOC_DISCORD_REPLY_SOURCE_COMPANY: ${VOC_COMPANY:-encore}
+      VOC_DISCORD_REPLY_PARENT_ID: ${DISCORD_CHANNEL_ID}
+    secrets: [postgres_password, django_secret_key, discord_token]
+    depends_on: *initialized
   discord-softening:
     build: *desk-build
     command: ["python", "manage.py", "run_discord_softening"]

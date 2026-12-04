@@ -98,6 +98,9 @@ ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS csv_import_kind text;
 ALTER TABLE public.ticket ALTER COLUMN source_event_id DROP NOT NULL;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS recontact_pending_at timestamptz;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS manually_closed_at timestamptz;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS discord_close_notice_id text;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS discord_closed_sync_at timestamptz;
+ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS discord_close_retry_at timestamptz;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS is_category_manual boolean NOT NULL DEFAULT false;
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS category_review_reason text
     CHECK (category_review_reason IN ('classification_abstained','no_team_mapping'));
@@ -555,6 +558,7 @@ DECLARE
     form_category uuid;
     team_form boolean;
     pending_reply uuid;
+    form_closed boolean;
 BEGIN
     SELECT * INTO STRICT s FROM voc.silver_message WHERE event_id=source_id AND schema_version=4;
     -- A route can be registered concurrently with the arrival of its first message.
@@ -598,7 +602,14 @@ BEGIN
             END IF;
         END IF;
         IF issue IS NULL AND team_form AND capture->>'form_root'<>s.source_message_id THEN
-            SELECT t.ticket_id INTO projected_ticket_id
+            SELECT t.ticket_id,
+                (t.manually_closed_at IS NOT NULL OR t.inquiry_state IS NOT DISTINCT FROM 'linked'
+                 OR (t.status='답변완료' AND EXISTS (
+                    SELECT FROM public.ticket_message m WHERE m.ticket_id=t.ticket_id
+                    AND m.message_type='reply' AND m.delivery_status='sent' AND m.linked_ticket_id IS NULL
+                    GROUP BY m.ticket_id HAVING max(m.sent_at)+interval '72 hours'<=now()
+                 )))
+            INTO projected_ticket_id,form_closed
             FROM voc.bronze_message root
             JOIN public.ticket t ON t.source_event_id=root.event_id
             WHERE (root.source_company_id,root.source_channel_type,root.source_connection_id,root.source_message_id)
@@ -606,8 +617,15 @@ BEGIN
               AND (root.context_json->>'form_root',root.context_json->>'channel_id',root.context_json->>'form_requester',
                    voc.source_intake_room(root.context_json->>'channel_id',root.context_json))
                   =(root.source_message_id,s.source_channel_id,s.sender_ref,intake_room)
-              AND (t.company_id,t.channel_id)=(destination.company_id,destination.channel_id);
+              AND (t.company_id,t.channel_id)=(destination.company_id,destination.channel_id)
+            FOR UPDATE OF t;
             IF FOUND THEN
+                IF form_closed AND NOT EXISTS (SELECT FROM public.ticket_message WHERE source_event_id=source_id) THEN
+                    INSERT INTO voc.ticket_projection_issue(event_id,reason) VALUES (source_id,'discord_form_closed')
+                    ON CONFLICT (event_id) DO UPDATE SET reason=excluded.reason
+                    WHERE voc.ticket_projection_issue.reason IS DISTINCT FROM excluded.reason;
+                    RETURN;
+                END IF;
                 INSERT INTO public.ticket_message(ticket_id,source_event_id,body,body_version,sender_type,message_type,created_at)
                 VALUES (projected_ticket_id,source_id,s.body_text,s.body_version,'customer','inquiry',coalesce(s.occurred_at,s.received_at))
                 ON CONFLICT(source_event_id) DO NOTHING;

@@ -102,6 +102,16 @@ class TrainingServicesTest(TestCase):
         scheduler = profile["services"]["retraining-scheduler"]
         self.assertEqual(scheduler["secrets"], ["postgres_password"])
         self.assertNotIn("VOC_DISCORD_REPLY_SOURCE_COMPANY", scheduler["environment"])
+        web["environment"].update(DATABASE_URL="local-test", DJANGO_SECRET_KEY="test",
+                                  ARGO_WORKFLOWS_TOKEN="unused")
+        web["secrets"].append("canary_kube_token")
+        release.configure_discord_closure(profile, "test")
+        worker = profile["services"][release.DISCORD_CLOSURE_WORKER]
+        self.assertEqual(worker["command"], ["python", "manage.py", "run_discord_thread_closure"])
+        self.assertEqual(worker["environment"]["VOC_DISCORD_REPLY_PARENT_ID"], "10")
+        self.assertEqual(worker["environment"]["VOC_DISCORD_REPLY_SOURCE_COMPANY"], "encore")
+        self.assertEqual(worker["secrets"], ["postgres_password", "discord_token"])
+        self.assertNotIn("ARGO_WORKFLOWS_TOKEN", worker["environment"])
 
     def test_canary_kubernetes_token_stays_on_web_across_releases(self):
         token_path = "/run/secrets/canary_kube_token"

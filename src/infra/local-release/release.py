@@ -35,6 +35,7 @@ WEB = "voc-live-ticket-web"
 GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 SOFTENING_WORKER = "discord-softening"
+DISCORD_CLOSURE_WORKER = "discord-thread-closure"
 RUNPOD_ENV = ("RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL", "VOC_RUNPOD_TRANSPORT")
 CHART = "src/infra/helm/voc-classification"
 CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
@@ -831,6 +832,35 @@ def configure_softening_worker(profile, tag):
     profile["services"][SOFTENING_WORKER] = worker
 
 
+def configure_discord_closure(profile, tag):
+    web = profile["services"]["web"]
+    env = web["environment"]
+    settings = ("DATABASE_URL", "PGPASSWORD", "DJANGO_SECRET_KEY", "TASK3_REPLY_CONNECTIONS",
+                "VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID")
+    worker = {
+        "image": tag,
+        "restart": "unless-stopped",
+        "init": True,
+        "command": ["python", "manage.py", "run_discord_thread_closure"],
+        "environment": {key: env[key] for key in settings if key in env},
+    }
+    secrets = {"postgres_password", "django_secret_key", "discord_token"}
+    worker["secrets"] = [entry for entry in web.get("secrets", [])
+                         if (entry if isinstance(entry, str) else entry.get("target", entry["source"])) in secrets]
+    worker["volumes"] = [entry for entry in web.get("volumes", [])
+                         if volume_target(entry) in {"/run/secrets/" + name for name in secrets}]
+    for name in ("networks", "extra_hosts"):
+        if name in web:
+            worker[name] = copy.deepcopy(web[name])
+    if web.get("env_file") and ("DATABASE_URL" not in env or "DJANGO_SECRET_KEY" not in env):
+        worker["env_file"] = [
+            entry for entry in web["env_file"]
+            if Path(entry if isinstance(entry, str) else entry["path"]).name
+            not in ("training-read.env", "embedding.env", "runpod-skills.env")
+        ]
+    profile["services"][DISCORD_CLOSURE_WORKER] = worker
+
+
 def verify_lan():
     endpoints = (
         (WEB, "8000/tcp", lan.WEB_PORT, lan.WEB_URL + "/login/"),
@@ -927,7 +957,7 @@ for attempt in range(8):
 print('Dense embedding store and cosine index ready')"""
     run("docker", "exec", WEB, "python", "manage.py", "shell", "-v", "0", "-c", semantic_probe)
     running = read("docker","compose","-f",PROFILE,"ps","--status","running","--services").splitlines()
-    for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS, SOFTENING_WORKER):
+    for service in ("retraining-scheduler", "ticket-embeddings", "semantic-index", *EMBEDDING_WORKERS, SOFTENING_WORKER, DISCORD_CLOSURE_WORKER):
         if service not in running:
             raise RuntimeError(f"{service} is not running")
     domain = read("docker", "exec", "encore-voc-collector-postgres-1", "psql", "-XAt", "-U", "voc", "-d", "voc",
@@ -984,7 +1014,7 @@ def main(previous, sha):
         release_training(sha, changed, undo)
         profile = json.loads(PROFILE.read_bytes())
         web_services = ("web", "assign", "retraining-scheduler", "ticket-embeddings", "semantic-index",
-                        *EMBEDDING_WORKERS, SOFTENING_WORKER)
+                        *EMBEDDING_WORKERS, SOFTENING_WORKER, DISCORD_CLOSURE_WORKER)
         existing = [name for name in web_services if name in profile["services"]]
         lan.configure_web(profile["services"]["web"])
         # A previous release can have loopback bindings in web.json even when an
@@ -992,6 +1022,7 @@ def main(previous, sha):
         previous_profile = copy.deepcopy(profile)
         configure_training_services(profile, tag, directory)
         configure_discord_replies(profile)
+        configure_discord_closure(profile, tag)
         configure_gmail_replies(profile)
         embedding_tag = profile["services"].get("ticket-embeddings", {}).get("image")
         if not embedding_tag or changed("src/workers/embedding"):

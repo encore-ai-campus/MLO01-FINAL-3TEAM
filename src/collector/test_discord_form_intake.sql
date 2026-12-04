@@ -76,4 +76,58 @@ BEGIN
     END LOOP;
     ASSERT (SELECT count(*)=3 FROM public.ticket WHERE company_id=shop);
 END $$;
+
+DO $$
+DECLARE
+    guild constant text := '1567812692176019546';
+    parent constant text := '1574583810085879871';
+    shop uuid;
+    shop_domain uuid;
+    channel uuid;
+    event uuid;
+    target uuid;
+    sample record;
+BEGIN
+    INSERT INTO public.domain(name) VALUES ('Discord closure test') RETURNING domain_id INTO shop_domain;
+    INSERT INTO public.company(email_domain,name,domain_id) VALUES ('discord-closure.test','Closure test',shop_domain)
+        RETURNING company_id INTO shop;
+    INSERT INTO public.channel(company_id,name,type) VALUES (shop,'문의하기','discord') RETURNING channel_id INTO channel;
+    INSERT INTO voc.ticket_source_connection(source_company_id,source_channel_type,source_connection_id,source_channel_id,
+                                              company_id,channel_id,auto_customer_start_at)
+    VALUES ('discord-closure','discord',guild,parent,shop,channel,clock_timestamp()-interval '1 hour');
+
+    FOR sample IN SELECT * FROM (VALUES
+        ('700','700','710','root'), ('701','700','710','open'), ('702','700','710','manual'),
+        ('800','800','810','root'), ('801','800','810','expired')
+    ) AS cases(message_id,root_id,thread_id,closure)
+    LOOP
+        IF sample.closure='manual' THEN
+            UPDATE public.ticket SET manually_closed_at=now() WHERE ticket_id=target;
+        ELSIF sample.closure='expired' THEN
+            INSERT INTO public.ticket_message(ticket_id,body,sender_type,message_type,delivery_status,sent_at,created_at)
+            VALUES (target,'이전 답변','staff','reply','sent',now()-interval '73 hours',now()-interval '73 hours');
+            UPDATE public.ticket SET status='답변완료' WHERE ticket_id=target;
+        END IF;
+        event := gen_random_uuid();
+        INSERT INTO voc.bronze_message(event_id,source_company_id,source_channel_type,source_connection_id,
+            source_message_id,origin,received_at,context_json,raw_payload_json)
+        VALUES (event,'discord-closure','discord',guild,sample.message_id,'discord_history',now(),
+            jsonb_build_object('channel_id',sample.thread_id,'is_thread',true,'form_parent',parent,
+                'form_requester','500','form_root',sample.root_id,'form_title','종료 시연'), '{}');
+        INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+            source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,body_version,
+            received_at,source_metadata_json)
+        VALUES (4,event,'discord-closure','discord',guild,sample.message_id,sample.thread_id,sample.thread_id,
+                'customer_inquiry','500','문의 본문',1,now(),'{}');
+        IF sample.closure='root' THEN
+            SELECT ticket_id INTO STRICT target FROM public.ticket WHERE source_event_id=event;
+        ELSIF sample.closure='open' THEN
+            ASSERT (SELECT ticket_id=target FROM public.ticket_message WHERE source_event_id=event);
+        ELSE
+            ASSERT NOT EXISTS(SELECT FROM public.ticket_message WHERE source_event_id=event);
+            ASSERT NOT EXISTS(SELECT FROM public.ticket WHERE source_event_id=event);
+            ASSERT EXISTS(SELECT FROM voc.ticket_projection_issue WHERE event_id=event AND reason='discord_form_closed');
+        END IF;
+    END LOOP;
+END $$;
 ROLLBACK;
