@@ -357,6 +357,24 @@ def apply_intel_profile(worker, rollout, path):
         worker["intelSentimentPercent"] = percent
 
 
+def release_intel_chart(sha):
+    app = kube("argocd", "application", "voc-intel-inference")
+    spec = app["spec"]
+    source = spec["source"]
+    if (spec["project"] != "intel-inference" or source["repoURL"] != GIT_URL
+            or source["path"] != "src/infra/helm/intel-inference"
+            or spec["destination"] != {"namespace": "voc-inference", "server": "https://host.docker.internal:16553"}):
+        raise RuntimeError("Unexpected Intel Application destination or chart")
+    if source["targetRevision"] == sha:
+        return
+    patch = [
+        {"op": "test", "path": "/metadata/resourceVersion", "value": app["metadata"]["resourceVersion"]},
+        {"op": "replace", "path": "/spec/source/targetRevision", "value": sha},
+    ]
+    run(*KUBE, "-n", "argocd", "patch", "application", "voc-intel-inference", "--type=json",
+        "--patch-file=/dev/stdin", "-o", "name", data=json.dumps(patch))
+
+
 def release_models(previous, sha, changed, undo):
     app = kube("argocd", "application", APP)
     old = app["spec"]["source"]
@@ -1002,6 +1020,8 @@ def main(previous, sha):
             local_app["spec"][field] = active_app[field]
         put(saved_app, local_app)
         run("docker", "exec", WEB, "python", "manage.py", "run_discord_softening", "--enable")
+        if changed("src/infra/helm/intel-inference") and (LIVE / "klue/intel-sentiment-percent").is_file():
+            release_intel_chart(sha)
         undo.pop_all()
 
 

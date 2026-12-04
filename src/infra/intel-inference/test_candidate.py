@@ -134,7 +134,18 @@ class CandidateTests(unittest.TestCase):
                 "read_resource",
                 side_effect=[self.source, self.target, worker, self.source],
             ),
+            patch.object(candidate, "worker_drained", return_value=True) as drained,
             patch.object(candidate.subprocess, "run") as write,
         ):
+            drained.return_value = False
+            self.assertIn("drained", candidate.sync(True))
+            write.assert_not_called()
+            candidate.read_resource.side_effect = [
+                self.source,
+                self.target,
+                worker,
+                self.source,
+            ]
+            drained.return_value = True
             self.assertIn("Submitted", candidate.sync(True))
             write.assert_called_once()

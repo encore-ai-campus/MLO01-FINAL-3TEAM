@@ -41,12 +41,19 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--minutes", type=int, default=120)
     cli.add_argument(
+        "--check-drained",
+        action="store_true",
+        help="Only report whether any assigned Intel work is still pending or running",
+    )
+    cli.add_argument(
         "--replica",
         action="append",
-        required=True,
+        default=[],
         help="Verified Intel ReplicaSet hash during the observation window; repeat per revision",
     )
     args = cli.parse_args()
+    if not args.check_drained and not args.replica:
+        cli.error("provide at least one verified Intel ReplicaSet")
     if args.minutes <= 0:
         cli.error("minutes must be positive")
     password = os.environ.get("PGPASSWORD_FILE")
@@ -58,6 +65,17 @@ def main():
         **credentials,
     ) as db:
         db.execute("SET TRANSACTION READ ONLY")
+        if args.check_drained:
+            pending = db.execute(
+                "SELECT EXISTS (SELECT 1 FROM voc.classification_job "
+                "WHERE company_id=%s AND model_url=%s AND state IN ('pending','running')) AS pending",
+                (
+                    os.environ["DEMO_COMPANY_UUID"],
+                    os.environ["VOC_INTEL_SENTIMENT_TRAEFIK_URL"].rstrip("/"),
+                ),
+            ).fetchone()["pending"]
+            print(json.dumps({"drained": not pending}))
+            return
         result = db.execute(
             QUERY,
             {

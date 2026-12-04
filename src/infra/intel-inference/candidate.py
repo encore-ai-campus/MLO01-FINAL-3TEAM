@@ -113,6 +113,28 @@ def read_resource(namespace, kind, name):
     )
 
 
+def worker_drained():
+    result = subprocess.check_output(
+        KUBE
+        + [
+            "-n",
+            "voc-live-ml",
+            "exec",
+            "-i",
+            "deployment/" + SOURCE_APP + "-worker",
+            "-c",
+            "worker",
+            "--",
+            "python",
+            "-",
+            "--check-drained",
+        ],
+        input=Path(__file__).with_name("traffic_report.py").read_bytes(),
+        timeout=20,
+    )
+    return json.loads(result).get("drained") is True
+
+
 def sync(apply=False):
     source = read_resource("argocd", "application", SOURCE_APP)
     target = read_resource("argocd", "application", TARGET_APP)
@@ -145,6 +167,8 @@ def sync(apply=False):
         return (
             "Candidate queued until the Mac worker has converged at zero Intel intake"
         )
+    if not worker_drained():
+        return "Candidate queued until pending and running Intel jobs have drained"
     refreshed = read_resource("argocd", "application", SOURCE_APP)
     if refreshed["metadata"]["generation"] != source["metadata"]["generation"]:
         return "Approved candidate changed while checking the worker; retry"
