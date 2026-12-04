@@ -22,7 +22,7 @@
   outline: 2px solid var(--map-accent);
   outline-offset: -2px;
 }
-.mapping-tabs button, .mapping-reset {
+.mapping-tabs button, .mapping-tabs .mapping-tab-link, .mapping-reset {
   padding: 7px 12px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -31,11 +31,14 @@
   font-size: 13px;
   font-weight: 650;
 }
-.mapping-tabs [aria-pressed=true], .mapping-reset {
+.mapping-tabs .mapping-tab-link { text-decoration: none; }
+.mapping-tabs .mapping-tab-link:focus-visible { outline: 2px solid var(--map-accent); outline-offset: -2px; }
+.mapping-tabs [aria-pressed=true], .mapping-tab-link[aria-current=true], .mapping-reset {
   border-color: var(--map-border);
   background: #fff;
   color: #1847c2;
 }
+.mapping-toolbar-actions [data-map-event-records][aria-pressed=true],
 .lineage-flow-picker .desk-button[aria-current="page"],
 .mapping-dataset-actions .desk-button[aria-current="true"],
 .mapping-dataset-actions .desk-button[aria-pressed="true"],

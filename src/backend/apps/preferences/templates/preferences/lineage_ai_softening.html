@@ -9,30 +9,40 @@
 {% if softening_ticket %}
   <h3>티켓 #{{ softening_ticket.ticket_number }}</h3>
   {% for row in softening_ticket.results %}
-    <article class="desk-card ai-trace-row">
-      <h4>{{ row.state_label }} · 본문 v{{ row.body_version }} · 전처리 v{{ row.preprocess_version }}</h4>
-      <p class="desk-sub ai-execution-id">메시지 {{ row.ticket_message_id }} · 시도 {{ row.softening_attempt_count }}회{% if row.trace.recorded_at %} · {{ row.trace.recorded_at }}{% endif %}</p>
-      <dl>
-        <dt>응답 경로 · 모델</dt><dd>{{ row.route_label|default:"기록 없음" }}{% if row.trace.model %} · {{ row.trace.model }}{% endif %}</dd>
-        {% for fallback in row.trace.fallbacks %}
-          <dt>{{ fallback.label }} 전환 사유</dt><dd>{{ fallback.reason }}{% if fallback.field != "-" %} · {{ fallback.field }}{% endif %}</dd>
-        {% endfor %}
-        {% if row.trace.error %}<dt>마지막 실패 사유</dt><dd>{{ row.trace.error.reason }}</dd>{% endif %}
-      </dl>
-      <div class="lineage-comparison">
-        <section>
-          <h4>순화 입력</h4>
-          {% if "input_title" in row.trace %}
-            {% if row.trace.input_title %}<p><strong>{{ row.trace.input_title }}</strong></p>{% endif %}
-          {% elif row.current_original_title %}<p><strong>{{ row.current_original_title }}</strong> <small>현재 원본 제목</small></p>{% endif %}
-          <p class="ai-trace-text">{{ row.input_body }}</p>
-        </section>
-        <section>
-          <h4>저장된 순화 결과</h4>
-          {% if row.softened_title %}<p><strong>{{ row.softened_title }}</strong></p>{% endif %}
-          <p class="ai-trace-text">{{ row.softened_body|default:"기록 없음" }}</p>
-        </section>
-      </div>
+    <article class="lineage-rewrite-run" aria-labelledby="softening-run-{{ forloop.counter }}">
+      <header class="lineage-rewrite-meta">
+        <h4 id="softening-run-{{ forloop.counter }}">{{ row.state_label }}</h4>
+        <p class="desk-sub">본문 v{{ row.body_version }} · 전처리 v{{ row.preprocess_version }} · 시도 {{ row.softening_attempt_count }}회</p>
+        <p class="desk-sub ai-execution-id">메시지 {{ row.ticket_message_id }}{% if row.trace.recorded_at %} · {{ row.trace.recorded_at }}{% endif %}</p>
+      </header>
+      <ol class="mapping-viewport lineage-rewrite-flow" aria-label="감정순화 처리 경로">
+        <li class="lineage-rewrite-node">
+          <h5 class="mapping-card-top">순화 입력</h5>
+          <dl>
+            {% if "input_title" in row.trace %}
+              {% if row.trace.input_title %}<div><dt>제목</dt><dd>{{ row.trace.input_title }}</dd></div>{% endif %}
+            {% elif row.current_original_title %}<div><dt>현재 원본 제목</dt><dd>{{ row.current_original_title }}</dd></div>{% endif %}
+            <div><dt>본문</dt><dd class="ai-trace-text">{{ row.input_body }}</dd></div>
+          </dl>
+        </li>
+        <li class="lineage-rewrite-node lineage-rewrite-model">
+          <h5 class="mapping-card-top">모델 실행</h5>
+          <dl>
+            {% for fallback in row.trace.fallbacks %}
+              <div><dt>{{ fallback.label }} 전환 사유</dt><dd>{{ fallback.reason }}{% if fallback.field != "-" %} · {{ fallback.field }}{% endif %}</dd></div>
+            {% endfor %}
+            <div><dt>응답 경로 · 모델</dt><dd><strong>{{ row.route_label|default:"기록 없음" }}{% if row.trace.model %} · {{ row.trace.model }}{% endif %}</strong></dd></div>
+            {% if row.trace.error %}<div><dt>마지막 실패 사유</dt><dd>{{ row.trace.error.reason }}</dd></div>{% endif %}
+          </dl>
+        </li>
+        <li class="lineage-rewrite-node">
+          <h5 class="mapping-card-top">저장된 순화 결과</h5>
+          <dl>
+            {% if row.softened_title %}<div><dt>제목</dt><dd>{{ row.softened_title }}</dd></div>{% endif %}
+            <div><dt>본문</dt><dd class="ai-trace-text">{{ row.softened_body|default:"기록 없음" }}</dd></div>
+          </dl>
+        </li>
+      </ol>
     </article>
   {% empty %}<p>이 티켓의 감정순화 기록 없음</p>{% endfor %}
 {% elif softening_query %}

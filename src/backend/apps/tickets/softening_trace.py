@@ -26,7 +26,7 @@ def recent(cursor, company):
     return fetch_rows(cursor)
 
 
-def get(cursor, company, query):
+def get(cursor, company, query, *, current_only=False):
     ticket_id = number = None
     if re.fullmatch(r"#?[0-9]{1,8}", query):
         number = query.removeprefix("#").zfill(8)
@@ -43,6 +43,10 @@ def get(cursor, company, query):
     ticket = next(iter(fetch_rows(cursor)), None)
     if not ticket:
         return None
+    current = """
+        JOIN voc.ticket_message_display d ON (d.ticket_message_id,d.body_version,d.preprocess_version)=
+                                            (m.ticket_message_id,a.body_version,a.preprocess_version)
+    """ if current_only else ""
     cursor.execute("""
         SELECT m.ticket_message_id,m.source_event_id,a.body_version,a.preprocess_version,a.softening_state,
                a.softening_attempt_count,a.softened_title,a.softened_body,a.softening_trace::text AS trace_json,
@@ -56,6 +60,7 @@ def get(cursor, company, query):
           ON (h.company_id,h.event_id,h.body_version,h.preprocess_version)=
              (a.company_id,a.event_id,a.body_version,a.preprocess_version)
         JOIN voc.bronze_message b ON b.event_id=m.source_event_id
+    """ + current + """
         WHERE t.company_id=%s AND t.ticket_id=%s
           AND m.sender_type='customer' AND m.message_type='inquiry' AND a.softening_state IS NOT NULL
         ORDER BY m.created_at,m.ticket_message_id,a.body_version DESC,a.preprocess_version DESC

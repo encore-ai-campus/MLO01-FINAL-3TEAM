@@ -1,9 +1,7 @@
 <section class="settings-link-group">
-  <nav class="settings-toolbar lineage-flow-picker" aria-label="AI 결과 유형">
-    {% if ai_can_policy %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=policy"{% if ai_kind == "policy" %} aria-current="page"{% endif %}>규정 답변</a>{% endif %}
-    {% if ai_can_summary %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=summary"{% if ai_kind == "summary" %} aria-current="page"{% endif %}>티켓 AI 요약</a>{% endif %}
-    {% if ai_can_softening %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=softening"{% if ai_kind == "softening" %} aria-current="page"{% endif %}>티켓 감정순화</a>{% endif %}
-  </nav>
+  {% if summary_ticket and can_open_ticket_analysis %}
+    <a class="settings-inline-link" href="?view=flow&amp;target=ticket&amp;q={{ summary_ticket }}">티켓 분석으로</a>
+  {% endif %}
   {% if ai_kind == "softening" %}
     {% include "preferences/lineage_ai_softening.html" %}
   {% elif ai_run %}
@@ -15,11 +13,20 @@
       <h2>{{ ai_run.question }}</h2>
       <p class="desk-sub">규정 답변 · {{ ai_run.created_at|date:"Y/m/d H:i:s" }} · {{ ai_run.method_label|default:"검색 방식 기록 없음" }}</p>
     {% endif %}
-    <p class="desk-sub ai-execution-id">실행 ID {{ ai_run.id }}</p>
+    {% if ai_kind == "policy" %}
+      <div class="settings-form lineage-search ai-run-actions">
+        <p><label for="rag-run-id">실행 ID</label><input id="rag-run-id" type="text" value="{{ ai_run.id }}" readonly></p>
+        <button class="desk-button" type="button" data-rag-copy>복사</button>
+        <a class="desk-button" href="{{ policy_list_url }}">실행 목록으로</a>
+        <span role="status" data-rag-copy-status></span>
+      </div>
+    {% else %}
+      <p class="desk-sub ai-execution-id">실행 ID {{ ai_run.id }}</p>
+    {% endif %}
     <div class="mapping-panel mapping-panel-with-details ai-trace">
       <nav class="ai-trace-graph" aria-label="규정 답변 근거 경로">
         {% for key, label in ai_stages %}
-          <a class="desk-button" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}&amp;execution={{ ai_run.id }}&amp;ai_step={{ key }}"
+          <a class="desk-button" href="{% if ai_kind == "policy" %}{{ policy_list_url }}{% else %}?view=flow&amp;target=ai&amp;kind={{ ai_kind }}{% endif %}&amp;execution={{ ai_run.id }}&amp;ai_step={{ key }}{% if summary_ticket %}&amp;ticket={{ summary_ticket }}{% endif %}"
              {% if key == ai_stage %}aria-current="step"{% endif %}>{{ label }}</a>
         {% endfor %}
       </nav>
@@ -71,7 +78,7 @@
             {% elif ai_stage == "original" %}
               <ul class="lineage-result-list">
               {% for row in part.parsed %}
-                <li><a class="desk-button" href="?view=flow&amp;target=ai&amp;execution={{ ai_run.id }}&amp;ai_step=original&amp;section={{ row.section_id }}"
+                <li><a class="desk-button" href="{{ policy_list_url }}&amp;execution={{ ai_run.id }}&amp;ai_step=original&amp;section={{ row.section_id }}"
                        {% if row.section_id == ai_original.section_id %}aria-current="true"{% endif %}>{{ row.title }} v{{ row.version_no }} · {{ row.heading_path }}</a></li>
               {% endfor %}
               </ul>
@@ -84,7 +91,7 @@
               {% if ai_original.pages|length > 1 %}
                 <nav class="settings-toolbar" aria-label="원본 PDF 페이지">
                 {% for page in ai_original.pages %}
-                  <a class="desk-button" href="?view=flow&amp;target=ai&amp;execution={{ ai_run.id }}&amp;ai_step=original&amp;section={{ ai_original.section_id }}&amp;pdf_page={{ page }}"
+                  <a class="desk-button" href="{{ policy_list_url }}&amp;execution={{ ai_run.id }}&amp;ai_step=original&amp;section={{ ai_original.section_id }}&amp;pdf_page={{ page }}"
                      {% if page == ai_pdf_page %}aria-current="page"{% endif %}>{{ page }}쪽</a>
                 {% endfor %}
                 </nav>
@@ -99,20 +106,53 @@
         {% endif %}
       </section>
     </div>
+  {% elif ai_kind == "policy" %}
+    <h2>규정 답변 실행</h2>
+    {% if ai_execution %}<p role="status">조회할 수 있는 실행 기록 없음</p>{% endif %}
+    <form method="get" class="settings-form lineage-search">
+      <input type="hidden" name="view" value="flow">
+      <input type="hidden" name="target" value="ai">
+      <input type="hidden" name="kind" value="policy">
+      <p>{{ policy_search.question.label_tag }}{{ policy_search.question }}</p>
+      <p>{{ policy_search.date.label_tag }}{{ policy_search.date }}</p>
+      <button class="desk-button" type="submit">검색</button>
+      {% if policy_filtered or policy_search.errors %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=policy">초기화</a>{% endif %}
+    </form>
+    {% if policy_search.errors %}<div role="alert">{{ policy_search.errors }}</div>{% endif %}
+    {% if ai_execution %}
+      <a class="settings-inline-link" href="{{ policy_list_url }}">실행 목록으로</a>
+    {% elif not policy_search.errors %}
+      <ul class="lineage-result-list">
+        {% for run in policy_runs %}
+          <li><a class="desk-button" href="{{ policy_list_url }}&amp;execution={{ run.run_id }}">
+            {{ run.question }} · {{ run.created_at|date:"Y/m/d H:i" }}
+          </a></li>
+        {% empty %}
+          <li>{% if policy_filtered %}검색 조건에 맞는 실행 기록 없음{% else %}실행 기록 없음{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% if policy_previous_url or policy_next_url %}
+        <nav class="settings-toolbar" aria-label="규정 답변 실행 페이지">
+          {% if policy_previous_url %}<a class="desk-button" href="{{ policy_previous_url }}">이전</a>{% endif %}
+          {% if policy_next_url %}<a class="desk-button" href="{{ policy_next_url }}">다음</a>{% endif %}
+        </nav>
+      {% endif %}
+    {% endif %}
   {% else %}
-    <h2>{% if ai_kind == "summary" %}티켓 AI 요약 실행{% else %}규정 답변 실행{% endif %}</h2>
-    {% if ai_execution %}<p role="status">조회할 수 있는 실행 기록 없음</p><a class="settings-inline-link" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}">실행 목록으로</a>{% endif %}
+    <h2>티켓 AI 요약 실행</h2>
+    {% if ai_execution %}<p role="status">조회할 수 있는 실행 기록 없음</p><a class="settings-inline-link" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}{% if summary_ticket %}&amp;ticket={{ summary_ticket }}{% endif %}">실행 목록으로</a>{% endif %}
     <form method="get" class="settings-form lineage-search">
       <input type="hidden" name="view" value="flow">
       <input type="hidden" name="target" value="ai">
       <input type="hidden" name="kind" value="{{ ai_kind }}">
+      {% if summary_ticket %}<input type="hidden" name="ticket" value="{{ summary_ticket }}">{% endif %}
       <p><label for="policy-execution">실행 ID</label><input id="policy-execution" name="execution" maxlength="36" required></p>
       <button class="desk-button" type="submit">조회</button>
     </form>
     {% if not ai_execution %}
     <ul class="lineage-result-list">
       {% for run in ai_recent %}
-        <li><a class="desk-button" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}&amp;execution={{ run.run_id }}">{% if ai_kind == "summary" %}티켓 #{{ run.ticket_number }}{% else %}{{ run.question }}{% endif %} · {{ run.created_at|date:"m/d H:i" }}</a></li>
+        <li><a class="desk-button" href="?view=flow&amp;target=ai&amp;kind={{ ai_kind }}&amp;execution={{ run.run_id }}{% if summary_ticket %}&amp;ticket={{ summary_ticket }}{% endif %}">티켓 #{{ run.ticket_number }} · {{ run.created_at|date:"m/d H:i" }}</a></li>
       {% empty %}<li>실행 기록 없음</li>{% endfor %}
     </ul>
     {% endif %}

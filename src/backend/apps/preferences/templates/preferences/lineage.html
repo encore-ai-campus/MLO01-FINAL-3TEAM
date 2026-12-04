@@ -3,8 +3,8 @@
 {% block title %}데이터 리니지{% endblock %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}?v=3">
-  {% if view == "flow" %}<link rel="stylesheet" href="{% static 'preferences/lineage-map.css' %}?v=5">{% endif %}
+  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}?v=7">
+  {% if view == "flow" %}<link rel="stylesheet" href="{% static 'preferences/lineage-map.css' %}?v=7">{% endif %}
   {% if view == "validation" or view == "quality" %}<link rel="stylesheet" href="{% static 'preferences/queue-monitoring.css' %}">{% endif %}
 {% endblock %}
 {% block settings_page_class %} settings-page-wide{% endblock %}
@@ -33,10 +33,10 @@
   {% if not ai_only %}
   <a class="desk-button" href="?view=flow"{% if not target %} aria-current="page"{% endif %}>전체 매핑</a>
   <a class="desk-button" href="?view=flow&amp;target=model"{% if target == "model" %} aria-current="page"{% endif %}>모델 버전</a>
-  <a class="desk-button" href="?view=flow&amp;target=ticket"{% if target == "ticket" %} aria-current="page"{% endif %}>티켓 분류</a>
+  <a class="desk-button" href="?view=flow&amp;target=ticket"{% if target == "ticket" %} aria-current="page"{% endif %}>티켓 분석</a>
   <a class="desk-button" href="?view=flow&amp;target=assets"{% if target == "assets" %} aria-current="page"{% endif %}>뷰 · Grafana</a>
   {% endif %}
-  {% if target == 'ai' or actor.can_lookup_policy or actor.can_read %}<a class="desk-button" href="?view=flow&amp;target=ai"{% if target == "ai" %} aria-current="page"{% endif %}>AI 결과 추적</a>{% endif %}
+  {% if actor.can_lookup_policy %}<a class="desk-button" href="?view=flow&amp;target=ai&amp;kind=policy"{% if ai_kind == "policy" %} aria-current="page"{% endif %}>RAG 답변 추적</a>{% endif %}
 </nav>
 {% endif %}
 {% if view == "replay" %}
@@ -93,28 +93,28 @@
 {% elif event or view == "flow" and not target %}
   {% if ticket_view and event.ticket_id %}
     <section class="settings-link-group">
-      <h2>티켓 #{{ event.ticket_number }} 분류 적용 이력</h2>
-      {% if ai_can_softening %}<p><a class="settings-inline-link" href="?view=flow&amp;target=ai&amp;kind=softening&amp;ticket={{ event.ticket_id }}">이 티켓의 감정순화 기록</a></p>{% endif %}
+      <h2>티켓 #{{ event.ticket_number }}</h2>
       {% if classification_missing %}<p role="status">이 티켓에 적용된 분류 결과를 찾을 수 없습니다.</p>{% endif %}
+      {% if view != "flow" %}
+      <h3>분류 적용 이력</h3>
       <ul class="lineage-result-list">
         {% for item in classification_results %}
-        <li><a class="desk-button" href="{{ result_query }}&amp;q={{ q|urlencode }}&amp;classification={{ item.request_id }}{% if view == "flow" %}#lineage-map{% else %}#trace-node-classification{% endif %}"
+        <li><a class="desk-button" href="{{ result_query }}&amp;q={{ q|urlencode }}&amp;classification={{ item.request_id }}#trace-node-classification"
               {% if item.request_id|stringformat:"s" == classification|stringformat:"s" %}aria-current="true"{% endif %}>
           {% if item.analysis_kind == "category" %}카테고리{% else %}감성{% endif %} · {{ item.label|default_if_none:"미분류" }} · {{ item.finished_at|date:"Y/m/d H:i:s" }}
         </a></li>
         {% empty %}<li>이 티켓에 적용된 분류 이력이 없습니다.</li>
         {% endfor %}
       </ul>
+      {% endif %}
     </section>
     {% if graph and view != "flow" %}{% include "preferences/lineage_result_graph.html" %}{% endif %}
   {% endif %}
   {% if view == "flow" %}
+    {% if ticket_view and event.ticket_id %}<div data-ticket-workspace>{% endif %}
     {% include "preferences/lineage_map.html" %}
+    {% if ticket_view and event.ticket_id %}</div>{% endif %}
     {% if not event %}
-      <nav class="settings-toolbar" aria-label="이벤트 운영 기록">
-        <a class="desk-button" href="?view=flow&amp;target=ticket">티켓 번호·이벤트 UUID 조회</a>
-        <a class="desk-button" href="?view=replay">Kafka 재전송 검증</a>
-      </nav>
       <details class="desk-card lineage-stage">
         <summary>원천 필드 변환 규칙</summary>
         {% for item in steps %}
@@ -203,6 +203,6 @@
     {% else %}<script defer src="{% static 'preferences/queue-validation.js' %}"></script>{% endif %}
   {% elif view != "quality" %}
     <script defer src="{% static 'preferences/lineage-navigation.js' %}?v=2"></script>
-    {% if view == "flow" %}<script defer src="{% static 'preferences/lineage-map.js' %}?v=5"></script>{% endif %}
+    {% if view == "flow" %}<script defer src="{% static 'preferences/lineage-map.js' %}?v=9"></script>{% endif %}
   {% endif %}
 {% endblock %}

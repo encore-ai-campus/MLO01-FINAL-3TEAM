@@ -100,8 +100,11 @@ def map_data(context):
                 "sentiment_label_id": member["sentiment_label_id"], "category_label_id": member["category_label_id"],
                 "as_of_at": member["as_of_at"],
             }
+    analysis_label = ""
     if result:
+        analysis_label = "감정분석" if result["analysis_kind"] == "sentiment" else "카테고리 분류"
         records["job"] = {
+            "분석 유형": analysis_label,
             "request_id": result["request_id"], "body_version": result["body_version"],
             "preprocess_version": result["preprocess_version"], "label": result["label"],
             "finished_at": result["finished_at"], "feature_snapshot_id": result["feature_snapshot_id"],
@@ -113,8 +116,34 @@ def map_data(context):
                 "attempt_no": result["attempt_no"], "served_route": result["served_route"],
             }
 
+    if row := context.get("softening_run"):
+        trace = row["trace"]
+        keys = {"event_id": row["source_event_id"], "body_version": row["body_version"],
+                "preprocess_version": row["preprocess_version"]}
+        records["softening_input"] = {
+            **keys, "실행 당시 입력 제목": trace.get("input_title"), "model_text": row["input_body"],
+        }
+        records["softening_result"] = {
+            **keys, "softening_state": row["state_label"], "응답 경로": row["route_label"],
+            "응답 모델": trace.get("model"), "시도 횟수": row["softening_attempt_count"],
+            "기록 시각": trace.get("recorded_at"),
+            "모델 전환 이력": " / ".join(f'{attempt["label"]}: {attempt["reason"]} ({attempt["field"]})'
+                                      for attempt in trace.get("fallbacks", [])),
+            "마지막 실패 사유": (trace.get("error") or {}).get("reason"),
+            "순화 전 제목": trace.get("input_title"), "순화 전 본문": row["input_body"],
+            "softened_title": row["softened_title"], "softened_body": row["softened_body"],
+        }
+
+    initial = "ingest"
+    if context.get("show_softening"):
+        initial = "softening"
+    elif result:
+        initial = "classification"
+    elif context.get("target") == "model":
+        initial = "model"
     return {
-        "records": records, "initial": "classification" if result else "model" if context.get("target") == "model" else "ingest",
+        "records": records, "initial": initial, "analysisLabel": analysis_label,
+        "hasClassification": bool(context.get("analysis_models")),
         "selected": bool(event or model), "historicalSilverMissing": bool(source and source["masked_silver"] is None),
         "purpose": context["purpose"], "snapshotFinalized": snapshot_finalized,
     }

@@ -73,10 +73,12 @@ VISIBLE = """
 """
 
 
-def recent(cursor, company):
+def recent(cursor, company, *, ticket=None):
+    scope = " AND t.ticket_id=%s" if ticket else ""
+    params = (company, ticket) if ticket else (company,)
     cursor.execute("""
         SELECT r.run_id,r.created_at,t.ticket_number
-    """ + VISIBLE + " ORDER BY r.created_at DESC,r.run_id DESC LIMIT 10", (company,))
+    """ + VISIBLE + scope + " ORDER BY r.created_at DESC,r.run_id DESC LIMIT 10", params)
     return fetch_rows(cursor)
 
 

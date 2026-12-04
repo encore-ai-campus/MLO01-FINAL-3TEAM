@@ -140,10 +140,10 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None)
             LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
             LEFT JOIN public.ticket t ON t.source_event_id=b.event_id AND t.company_id=%s
             LEFT JOIN public.ticket_message m ON m.ticket_id=t.ticket_id AND m.source_event_id=b.event_id
-            WHERE (b.event_id::text=%s OR t.ticket_number=%s)
+            WHERE (b.event_id::text=%s OR t.ticket_number=%s OR t.ticket_id::text=%s)
               AND """ + EVENT_COMPANY_SCOPE + """
             ORDER BY b.received_at DESC LIMIT 1
-        """, (include_titles, include_titles, company, query, query.removeprefix("#").zfill(8), company))
+        """, (include_titles, include_titles, company, query, query.removeprefix("#").zfill(8), query, company))
         event = next(iter(fetch_rows(cursor)), None)
         if not event:
             return {"notice": "소속 회사에서 해당 수집 이벤트를 찾을 수 없습니다. 수집 이벤트가 없는 티켓은 추적할 수 없습니다."}

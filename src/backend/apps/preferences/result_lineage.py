@@ -99,17 +99,30 @@ def classification_trace(company, event, selection):
         cursor.execute("SELECT to_regclass('voc.classification_job'), to_regclass('voc.classification_attempt')")
         if not all(cursor.fetchone()):
             return {}
-        scope = """
-            FROM voc.classification_job j
-            WHERE j.company_id=%s AND j.event_id=%s AND j.state='succeeded' AND j.applied
+        scope = "WHERE j.company_id=%s AND j.event_id=%s AND j.state='succeeded' AND j.applied"
+        attempt = """
+            LEFT JOIN LATERAL (
+                SELECT attempt_no,served_version,served_route FROM voc.classification_attempt
+                WHERE request_id=j.request_id AND outcome='succeeded'
+                ORDER BY attempt_no DESC LIMIT 1
+            ) a ON true
         """
         values = (company, event["event_id"])
         cursor.execute("""
-            SELECT j.request_id,j.analysis_kind,j.label,j.finished_at
+            SELECT j.request_id,j.analysis_kind,j.label,j.finished_at FROM voc.classification_job j
         """ + scope + " ORDER BY j.finished_at DESC,j.request_id LIMIT 25", values)
         results = fetch_rows(cursor)
+        cursor.execute("""
+            SELECT DISTINCT ON (j.analysis_kind) j.analysis_kind,j.request_id,j.label,
+                   a.served_version,a.served_route
+            FROM voc.classification_job j
+        """ + attempt + scope + """
+            ORDER BY j.analysis_kind,j.finished_at DESC NULLS LAST,j.request_id
+        """, values)
+        overview = {"classification_results": results,
+                    "analysis_models": {row["analysis_kind"]: row for row in fetch_rows(cursor)}}
         if not selection:
-            return {"classification_results": results}
+            return overview
 
         cursor.execute("""
             SELECT j.request_id,j.analysis_kind,j.label,j.finished_at,j.body_version,j.preprocess_version,
@@ -117,16 +130,10 @@ def classification_trace(company, event, selection):
                    coalesce(a.served_route,j.route) AS served_route,a.attempt_no,h.silver_schema_version
             FROM voc.classification_job j
             JOIN voc.model_text_history h USING(company_id,event_id,preprocess_version,body_version)
-            LEFT JOIN LATERAL (
-                SELECT attempt_no,served_version,served_route FROM voc.classification_attempt
-                WHERE request_id=j.request_id AND outcome='succeeded'
-                ORDER BY attempt_no DESC LIMIT 1
-            ) a ON true
-            WHERE j.company_id=%s AND j.event_id=%s AND j.state='succeeded' AND j.applied AND j.request_id=%s
-        """, (*values, str(selection)))
+        """ + attempt + scope + " AND j.request_id=%s", (*values, str(selection)))
         result = first_row(cursor)
         if not result:
-            return {"classification_results": results, "classification_missing": True}
+            return {**overview, "classification_missing": True}
         feature = None
         if result["feature_snapshot_id"]:
             cursor.execute("""
@@ -141,7 +148,7 @@ def classification_trace(company, event, selection):
             feature = first_row(cursor)
         source = source_input(cursor, company, event["event_id"], result["silver_schema_version"],
                               result["body_version"], result["preprocess_version"], event["event_id"])
-        return {"classification_results": results, "result": result, "source": source, "inference_feature": feature}
+        return {**overview, "result": result, "source": source, "inference_feature": feature}
 
 
 def source_input(cursor, company, event_id, schema, body, preprocess, bronze_id):

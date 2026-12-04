@@ -21,8 +21,8 @@ class LineageAccessTests(SimpleTestCase):
         response = self.client.get("/lineage/?step=silver")
         self.assertContains(response, 'data-map-graph')
         self.assertContains(response, 'Gmail MIME 본문 추출')
-        self.assertContains(response, "티켓 번호·이벤트 UUID 조회")
-        self.assertContains(response, 'href="?view=replay"')
+        self.assertNotContains(response, "티켓 번호·UUID 조회")
+        self.assertNotContains(response, 'href="?view=replay"')
         self.assertNotContains(response, 'data-lineage-step="bronze"')
 
 
@@ -335,6 +335,86 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("secret current payload", html)
         self.assertNotIn("original private snippet", html)
         self.assertNotIn("served-v3", foreign.content.decode())
+
+    def test_ticket_analysis_shows_served_model_before_selecting_a_classification(self):
+        ticket = lineage.event_trace(self.company, "00000012", 1)["event"]["ticket_id"]
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            page = Client().get("/lineage/", {"view": "flow", "target": "ticket", "q": str(ticket)})
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('aria-current="page">티켓 분석', page.text)
+        self.assertIn("적용 모델", page.text)
+        self.assertIn("served-v3", page.text)
+        self.assertNotIn("assigned-v2", page.text)
+        self.assertNotIn("분류 적용 이력", page.text)
+        self.assertIn("실행 이력 확인", page.text)
+        request_url = f"classification={self.classification}"
+        self.assertIn(f'{request_url}">실행 이력 확인</a>', page.text)
+        self.assertIn(f'{request_url}">티켓 분류 결과</a>', page.text)
+
+    def test_ticket_softening_graph_only_exposes_the_selected_revision_to_readers(self):
+        message = str(uuid4())
+        current = {
+            "ticket_message_id": message, "source_event_id": self.event, "body_version": 2,
+            "preprocess_version": 1, "route_label": "Canary", "state_label": "순화됨",
+            "trace": {"model": "current-model"}, "softening_attempt_count": 1,
+            "input_body": "current input", "softened_title": None, "softened_body": "current result",
+        }
+        historic = {**current, "body_version": 1, "input_body": "historic input",
+                    "softened_body": "historic result", "trace": {"model": "historic-model"}}
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "can_read": True}
+        route = {"view": "flow", "target": "ticket", "q": "12", "panel": "softening",
+                 "softening_run": f"{message}.1.1"}
+        with (
+            patch("apps.preferences.presentation.lineage.current_actor", return_value=actor),
+            patch("apps.preferences.presentation.lineage.summary_trace.can_access", return_value=False),
+            patch("apps.preferences.presentation.lineage.softening_trace.get",
+                  side_effect=lambda *args, current_only=False: {"results": [current] if current_only else [current, historic]}),
+        ):
+            response = Client().get("/lineage/", route)
+            actor["restricted_menu_codes"] = ["tickets"]
+            restricted = Client().get("/lineage/", route)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('"initial": "softening"', response.text)
+        self.assertIn("historic result", response.text)
+        self.assertNotIn("current result", response.text)
+        self.assertNotIn("historic input", restricted.text)
+        self.assertNotIn("historic result", restricted.text)
+
+    def test_rag_search_filters_by_korean_date_and_keeps_the_company_and_visibility_scope(self):
+        matching, earlier, foreign, hidden, other = (str(uuid4()) for _ in range(5))
+        with closing(psycopg2.connect(self.dsn)) as conn, conn, conn.cursor() as cursor:
+            cursor.execute("""
+                CREATE SCHEMA knowledge;
+                CREATE TABLE knowledge.document_version (company_id uuid, version_id uuid, published_at timestamptz);
+                CREATE TABLE knowledge.answer_trace (company_id uuid, run_id uuid, version_ids uuid[],
+                                                     payload jsonb, created_at timestamptz);
+            """)
+            cursor.executemany("""
+                INSERT INTO knowledge.answer_trace VALUES (%s,%s,%s::uuid[],%s::jsonb,%s::timestamptz)
+            """, [
+                (self.company, matching, [], '{"question":"환불 예외","answer":"답변 내용","parts":{}}', "2026-12-03 15:00+00"),
+                (self.company, earlier, [], '{"question":"환불 이전"}', "2026-12-03 14:59+00"),
+                (self.foreign, foreign, [], '{"question":"환불 다른 회사"}', "2026-12-04 01:00+00"),
+                (self.company, hidden, [str(uuid4())], '{"question":"환불 비공개"}', "2026-12-04 01:00+00"),
+                (self.company, other, [], '{"question":"배송"}', "2026-12-04 01:00+00"),
+            ])
+        actor = {"role": "engineer", "company_id": self.company, "can_lookup_policy": True,
+                 "visible_sidebar": [], "restricted_menu_codes": []}
+        query = {"view": "flow", "target": "ai", "kind": "policy", "question": "환불", "date": "2026-12-04"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            client = Client()
+            listing = client.get("/lineage/", query)
+            detail = client.get("/lineage/", {**query, "execution": matching})
+            private_detail = client.get("/lineage/", {**query, "execution": hidden})
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn(matching, listing.text)
+        for excluded in (earlier, foreign, hidden, other):
+            self.assertNotIn(excluded, listing.text)
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn("답변 내용", detail.text)
+        self.assertIn("date=2026-12-04", detail.text)
+        self.assertEqual(private_detail.status_code, 404)
 
     def test_quality_counts_saved_and_unlinked_review_by_company(self):
         result = lineage.quality_report(self.company, 1)

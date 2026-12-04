@@ -1,3 +1,4 @@
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django import forms
@@ -25,7 +26,7 @@ class LineageSearchForm(forms.Form):
     view = forms.ChoiceField(choices=(("flow", "데이터 흐름"), ("event", "이벤트 추적"),
                                       ("replay", "재전송 검증"), ("quality", "데이터 품질"), ("model", "모델 학습 이력")))
     mode = forms.ChoiceField(choices=(("source", "원천 이벤트 재전송"), ("flink", "Flink 요청 재전송")))
-    q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False,
+    q = forms.CharField(label="티켓 번호·UUID 또는 이벤트 UUID", max_length=36, required=False,
                         widget=forms.TextInput(attrs={"placeholder": "예: #00000042"}))
     page = forms.IntegerField(min_value=1, max_value=100000, initial=1)
     model_page = forms.IntegerField(min_value=1, max_value=100000)
@@ -33,7 +34,7 @@ class LineageSearchForm(forms.Form):
     purpose = forms.ChoiceField(choices=(("train", "학습"), ("eval", "평가")))
     feature = forms.UUIDField(required=False)
     classification = forms.UUIDField(required=False)
-    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분류"), ("assets", "뷰 · Grafana")), required=False)
+    target = forms.ChoiceField(choices=(("model", "모델 버전"), ("ticket", "티켓 분석"), ("assets", "뷰 · Grafana")), required=False)
     asset_source = forms.RegexField(lineage_assets.PROJECT_RELATION, max_length=128, required=False)
     asset_column = forms.RegexField(r"[a-z_][a-z_0-9]*\Z", max_length=63, required=False)
 
@@ -46,8 +47,14 @@ class LineageSearchForm(forms.Form):
             try:
                 return str(UUID(query))
             except ValueError:
-                raise forms.ValidationError("티켓 번호 또는 올바른 이벤트 UUID를 입력해 주세요.") from None
+                raise forms.ValidationError("티켓 번호 또는 올바른 티켓·이벤트 UUID를 입력해 주세요.") from None
         return query
+
+
+class PolicyRunSearchForm(forms.Form):
+    question = forms.CharField(label="질문", max_length=400, required=False)
+    date = forms.DateField(label="실행 날짜", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    run_page = forms.IntegerField(min_value=1, max_value=100000, required=False, widget=forms.HiddenInput)
 
 
 def ai_result(request):
@@ -64,6 +71,8 @@ def ai_result(request):
                   "ai_can_softening": can_softening}
         if kind == "softening":
             query = request.GET.get("ticket", "").strip()
+            if can_engineer(actor.get("role")):
+                return redirect(request.path + trace_url(view="flow", target="ticket", q=query, panel="softening"))
             ticket = softening_trace.get(cursor, actor["company_id"], query) if query else None
             recent = [] if query else softening_trace.recent(cursor, actor["company_id"])
         else:
@@ -83,7 +92,19 @@ def ai_execution(request, actor, cursor, access):
         run = source.get(cursor, actor["company_id"], UUID(execution)) if execution else None
     except ValueError:
         run = None
-    recent = [] if execution else source.recent(cursor, actor["company_id"])
+    summary_ticket = request.GET.get("ticket", "") if kind == "summary" else ""
+    if summary_ticket:
+        try:
+            summary_ticket = UUID(summary_ticket)
+        except ValueError:
+            raise DeskError(404, "LINEAGE_TICKET_NOT_FOUND", "조회할 수 있는 티켓 기록 없음") from None
+        if run and str(run["ticket_id"]) != str(summary_ticket):
+            run = None
+    recent = []
+    if kind == "policy":
+        access.update(policy_runs_context(request, cursor, actor["company_id"], execution))
+    elif not execution:
+        recent = summary_trace.recent(cursor, actor["company_id"], ticket=summary_ticket)
     stages = dict(source.STAGES)
     stage = request.GET.get("ai_step")
     if stage not in stages:
@@ -102,7 +123,29 @@ def ai_execution(request, actor, cursor, access):
         **access,
         "ai_run": run, "ai_stage": stage, "ai_stages": source.STAGES, "ai_title": stages[stage],
         "ai_execution": execution, "ai_recent": recent, "ai_original": original, "ai_pdf_page": page_number,
+        "summary_ticket": summary_ticket, "can_open_ticket_analysis": can_engineer(actor.get("role")),
     }, status=404 if execution and not run else 200)
+
+
+def policy_runs_context(request, cursor, company, execution):
+    base_url = trace_url(view="flow", target="ai", kind="policy")
+    form = PolicyRunSearchForm(request.GET)
+    if not form.is_valid():
+        return {"policy_search": form, "policy_list_url": base_url, "policy_runs": []}
+
+    selection = form.cleaned_data
+    question, day, page = selection["question"], selection["date"], selection["run_page"] or 1
+    filters = {key: value for key, value in (("question", question), ("date", day)) if value}
+    base_url += "&" + urlencode(filters) if filters else ""
+    runs, has_next = [], False
+    if not execution:
+        runs, has_next = policy_trace.search_runs(cursor, company, question=question, day=day, page=page)
+    return {
+        "policy_search": form, "policy_runs": runs, "policy_filtered": bool(filters),
+        "policy_list_url": base_url + (f"&run_page={page}" if page > 1 else ""),
+        "policy_previous_url": f"{base_url}&run_page={page - 1}" if page > 1 else "",
+        "policy_next_url": f"{base_url}&run_page={page + 1}" if has_next and page < 100000 else "",
+    }
 
 
 @require_GET
@@ -156,8 +199,27 @@ def page(request):
                 if ticket_view and event and event["ticket_id"]:
                     trace = result_lineage.classification_trace(company, event, selection["classification"])
                     context.update(trace, **classification_graph(trace, event["ticket_number"]))
-                    if view == "flow" and not trace.get("result"):
-                        context.update(result_lineage.ticket_input(company, event, context["features"]))
+                    if view == "flow":
+                        with read_snapshot() as cursor:
+                            context["ai_can_summary"] = summary_trace.can_access(cursor, actor)
+                            if context["ai_can_softening"]:
+                                ticket_id = str(event["ticket_id"])
+                                ticket = softening_trace.get(cursor, company, ticket_id, current_only=True)
+                                context["ticket_softening_runs"] = ticket["results"] if ticket else []
+                                if request.GET.get("panel") == "softening":
+                                    history = softening_trace.get(cursor, company, ticket_id)
+                                    runs = history["results"] if history else []
+                                    current = context["ticket_softening_runs"]
+                                    for run in [*runs, *current]:
+                                        run["key"] = f'{run["ticket_message_id"]}.{run["body_version"]}.{run["preprocess_version"]}'
+                                    default = current[0]["key"] if current else runs[0]["key"] if runs else None
+                                    key = request.GET.get("softening_run")
+                                    selected = next((run for run in runs if run["key"] == key), None)
+                                    if selected is None:
+                                        selected = next((run for run in runs if run["key"] == default), None)
+                                    context.update(show_softening=True, softening_history=runs, softening_run=selected)
+                        if not trace.get("result"):
+                            context.update(result_lineage.ticket_input(company, event, context["features"]))
             elif model_view:
                 if view == "flow":
                     model_page = selection["model_page"]

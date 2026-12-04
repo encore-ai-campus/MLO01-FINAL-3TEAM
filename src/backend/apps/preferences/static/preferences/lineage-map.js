@@ -11,6 +11,9 @@ function mountLineageMapping(explorer, updateModel) {
   const inline = explorer.querySelector('[data-map-inline]');
   const eventTab = explorer.querySelector('[data-map-event-records]');
   const eventPanel = explorer.querySelector('[data-map-event-panel]');
+  const softeningTab = explorer.querySelector('[data-map-softening-tab]');
+  const softeningHistory = explorer.querySelector('[data-map-softening-history]');
+  const panel = viewport.closest('.mapping-panel');
   const reset = explorer.querySelector('[data-map-reset]');
   const tabs = [...explorer.querySelectorAll('[data-map-view]')];
   const modelList = document.querySelector('[data-map-model-list]');
@@ -33,8 +36,10 @@ function mountLineageMapping(explorer, updateModel) {
     eval: ['voc.training_dataset', '평가에 사용한 데이터', ['dataset_id', 'dataset_version', 'row_count']],
     snapshot_file: ['Parquet 스냅샷', '학습·평가 데이터 파일', ['snapshot_ref', 'sha256', 'row_count']],
     samples: ['데이터셋 구성 행', '저장된 모델 입력', []],
-    job: ['voc.classification_job', '티켓 분류 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
-    attempt: ['voc.classification_attempt', '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
+    job: ['voc.classification_job', (data.analysisLabel || '티켓 분류') + ' 요청', ['request_id', 'body_version', 'preprocess_version', 'label']],
+    attempt: ['voc.classification_attempt', data.analysisLabel ? data.analysisLabel + ' 응답 모델' : '실제 응답 모델', ['request_id', 'attempt_no', 'served_version']],
+    softening_input: ['voc.model_text_history', '순화 입력', ['event_id', 'body_version', 'preprocess_version', 'model_text']],
+    softening_result: ['voc.ticket_message_analysis', '순화 실행 · 저장 결과', ['event_id', 'softening_state', 'softening_trace', 'softened_title', 'softened_body']],
     ...assetMap?.nodes,
   };
 
@@ -67,6 +72,9 @@ function mountLineageMapping(explorer, updateModel) {
     join('input', 'job', '분류가 참조한 본문과 전처리 버전', [['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'job')),
     join('feature', 'job', '분류가 참조한 피처 스냅샷', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('job'), true),
     join('job', 'attempt', '분류 요청에 실제 응답한 모델 확인', [['request_id', 'request_id']], has('attempt') && records.attempt.attempt_no !== null),
+    join('softening_input', 'softening_result', '순화가 사용한 본문과 전처리 버전',
+      [['event_id', 'event_id'], ['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']],
+      has('softening_input') && has('softening_result')),
     ...(assetMap?.links ?? []),
   ];
 
@@ -75,8 +83,8 @@ function mountLineageMapping(explorer, updateModel) {
       ticket: [752, 22], message: [998, 22], input: [752, 244], feature: [998, 244] }],
     model: ['피처 저장에서 모델 등록까지', { feature: [14, 108], item: [260, 132], dataset: [506, 132],
       run: [752, 132], model: [998, 132] }],
-    classification: ['수집 원문에서 적용된 분류 결과까지', { bronze: [14, 142], silver: [260, data.historicalSilverMissing ? 16 : 142],
-      input: [506, 142], ...(has('feature') ? { feature: [506, 310] } : {}), job: [752, 142], attempt: [998, 142] }],
+    classification: [data.analysisLabel ? data.analysisLabel + ' 실행 이력' : '티켓 분류 결과', { input: [14, 52], job: [260, 52], attempt: [506, 52] }],
+    softening: ['원문 순화 실행 이력', { softening_input: [14, 52], softening_result: [260, 52] }],
   };
 
   const describe = value => value == null || value === '' ? '기록 없음' : String(value);
@@ -90,12 +98,18 @@ function mountLineageMapping(explorer, updateModel) {
   let datasetOpen = modelFocused && (inspectDataset || params.has('feature'));
   let selection = modelFocused
     ? (inspectDataset && !has('item') ? { id: data.purpose, column: datasetColumn } : { id: 'model' })
-    : undefined;
+    : focusForView();
   let layoutWidth = 0;
   let fullSize = false;
   let inlineRequest;
   let disposeInline;
   let revealDownstream = Boolean(assetMap?.downstream) && !reducedMotion.matches;
+
+  function focusForView() {
+    if (currentView === 'classification' && has('job')) return { id: has('attempt') ? 'attempt' : 'job' };
+    if (currentView === 'softening') return { id: 'softening_result' };
+    return undefined;
+  }
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -173,17 +187,20 @@ function mountLineageMapping(explorer, updateModel) {
   function showEventRecords(show, updateURL = false) {
     if (!eventPanel) return;
     eventPanel.hidden = !show;
-    viewport.closest('.mapping-panel').hidden = show;
-    reset.hidden = show;
+    panel.hidden = show;
+    if (softeningHistory) softeningHistory.hidden = show || currentView !== 'softening';
+    softeningTab?.removeAttribute('aria-current');
+    if (!show && currentView === 'softening') softeningTab?.setAttribute('aria-current', 'true');
     eventTab.setAttribute('aria-pressed', String(show));
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(!show && tab.dataset.mapView === currentView));
     if (show) clearInlineColumn();
     if (!updateURL) return;
     const url = new URL(location.href);
     if (show) url.searchParams.set('panel', 'processing');
+    else if (currentView === 'softening') url.searchParams.set('panel', 'softening');
     else url.searchParams.delete('panel');
     if (url.hash === '#lineage-processing') url.hash = '';
-    if (url.href !== location.href) history.pushState(null, '', url);
+    if (url.href !== location.href) history.pushState(history.state, '', url);
   }
 
   async function showInlineColumn(source, column) {
@@ -273,6 +290,12 @@ function mountLineageMapping(explorer, updateModel) {
     }
     explorer.querySelector('[data-map-show-run]')?.setAttribute('aria-pressed', String(selection?.id === 'run' && !datasetOpen));
     if (datasetOpen) return;
+    if (currentView === 'classification' && !has('job')) {
+      details.replaceChildren(element('h3', '분류 실행 상세'),
+        element('p', data.hasClassification ? '위 적용 모델 카드에서 실행 이력 확인을 누르면 해당 분류의 기록을 볼 수 있습니다.'
+          : '이 티켓에 적용된 분류 실행 기록이 없습니다.'));
+      return;
+    }
     if (!selection) {
       if (currentView === 'assets') {
         details.replaceChildren(element('h3', '연결 상세'),
@@ -327,18 +350,24 @@ function mountLineageMapping(explorer, updateModel) {
     details.replaceChildren(element('h3', field));
     if (id && records[id]) {
       const record = records[id];
-      const fields = column && Object.hasOwn(record, column) ? [[column, record[column]]] : Object.entries(record);
+      const traceFields = ['응답 경로', '응답 모델', '시도 횟수', '기록 시각', '모델 전환 이력', '마지막 실패 사유'];
+      const fields = id === 'softening_result' && column === 'softening_trace'
+        ? traceFields.map(key => [key, record[key]])
+        : column && Object.hasOwn(record, column) ? [[column, record[column]]] : Object.entries(record);
       const list = element('dl', null, 'mapping-values');
       for (const [key, value] of fields) {
         const sql = currentView === 'assets' && /SQL|PromQL/.test(key);
-        const item = element('dd', sql ? null : describe(value));
+        const item = element('dd', sql ? null : describe(value),
+          currentView === 'softening' && /본문|model_text|softened_body/.test(key) ? 'ai-trace-text' : undefined);
         if (sql) item.append(element('pre', describe(value), 'mapping-query'));
         list.append(element('dt', key), item);
       }
       details.append(list);
     } else if (id && data.selected) {
-      details.append(element('p', id === 'silver' && data.historicalSilverMissing
-        ? '당시 Silver 본문 기록을 조회할 수 없습니다.' : '이 선택에 연결된 기록이 없습니다.'));
+      const missing = currentView === 'softening' ? '이 티켓의 원문 순화 기록이 없습니다.'
+        : id === 'silver' && data.historicalSilverMissing ? '당시 Silver 본문 기록을 조회할 수 없습니다.'
+        : '이 선택에 연결된 기록이 없습니다.';
+      details.append(element('p', missing));
     }
     if (id === 'model' && !records.model) {
       if (!modelChoices.length) {
@@ -418,9 +447,13 @@ function mountLineageMapping(explorer, updateModel) {
 
   function render() {
     layoutWidth = viewport.clientWidth;
+    const compactWidth = { classification: 702, softening: 456 };
     const graphWidth = currentView === 'assets'
       ? Math.max(layoutWidth, new Set(Object.values(assetMap.positions).map(([x]) => x)).size * 320)
-      : 1194;
+      : (modelFocused ? 1194 : compactWidth[currentView] ?? 1194);
+    if (softeningHistory) softeningHistory.hidden = currentView !== 'softening' || panel.hidden;
+    if (currentView === 'softening') softeningTab?.setAttribute('aria-current', 'true');
+    else softeningTab?.removeAttribute('aria-current');
     const activeDatasetY = data.purpose === 'train' ? 22 : 390;
     const [title, positions] = modelFocused ? ['모델 버전에서 학습 데이터까지', {
       model: [14, 210], run: [260, 210], train: [506, 22], eval: [506, 390],
@@ -438,7 +471,7 @@ function mountLineageMapping(explorer, updateModel) {
     explorer.querySelector('[data-map-heading]').textContent = title;
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mapView === currentView));
     const displayed = links.filter(link => positions[link.from] && positions[link.to]
-      && (link.from !== 'bronze' || link.to !== 'silver' || currentView === 'classification' || modelFocused)
+      && (link.from !== 'bronze' || link.to !== 'silver' || modelFocused)
       && (link.from !== 'bronze' || link.to !== 'input' || data.historicalSilverMissing));
     const bypasses = new Map();
     if (currentView === 'assets') {
@@ -587,12 +620,13 @@ function mountLineageMapping(explorer, updateModel) {
       showEventRecords(false, true);
       modelFocused = false;
       datasetOpen = false;
-      selection = undefined;
+      selection = focusForView();
       viewport.scrollLeft = 0;
       render();
     });
   }
   reset.addEventListener('click', () => {
+    showEventRecords(false, true);
     clearInlineColumn();
     modelFocused = currentView === 'model' && Boolean(samples);
     datasetOpen = false;
@@ -616,7 +650,7 @@ function mountLineageMapping(explorer, updateModel) {
     new URL(location.href).searchParams.get('panel') === 'processing' || location.hash === '#lineage-processing',
   );
   if (eventTab) {
-    eventTab.addEventListener('click', () => showEventRecords(true, true));
+    eventTab.addEventListener('click', () => showEventRecords(eventPanel.hidden, true));
     window.addEventListener('popstate', restoreEventTab);
     restoreEventTab();
   }
@@ -636,11 +670,29 @@ function mountLineageMapping(explorer, updateModel) {
 }
 
 (() => {
-  const workspace = document.querySelector('[data-model-workspace]');
-  let request;
-  let dispose = mountLineageMapping(document.querySelector('.mapping-explorer'), updateModel);
+  const copy = document.querySelector('[data-rag-copy]');
+  copy?.addEventListener('click', async () => {
+    const input = document.getElementById('rag-run-id');
+    const status = document.querySelector('[data-rag-copy-status]');
+    try {
+      await navigator.clipboard.writeText(input.value);
+      status.textContent = '실행 ID 복사됨';
+    } catch {
+      input.focus();
+      input.select();
+      status.textContent = '선택한 실행 ID를 복사하세요.';
+    }
+  });
 
-  async function updateModel(href, focusId, fromHistory = false) {
+  const workspace = document.querySelector('[data-model-workspace], [data-ticket-workspace]');
+  const ticketWorkspace = workspace?.hasAttribute('data-ticket-workspace');
+  const workspaceSelector = ticketWorkspace ? '[data-ticket-workspace]' : '[data-model-workspace]';
+  let ticketMappingURL = location.href;
+  if (ticketWorkspace) history.replaceState({ ...history.state, ticketMappingURL }, '');
+  let request;
+  let dispose = mountLineageMapping(document.querySelector('.mapping-explorer'), updateWorkspace);
+
+  async function updateWorkspace(href, focusId, fromHistory = false) {
     if (!workspace) {
       location.assign(href);
       return;
@@ -654,19 +706,35 @@ function mountLineageMapping(explorer, updateModel) {
       const html = await response.text();
       if (pending.signal.aborted) return;
       const incoming = new DOMParser().parseFromString(html, 'text/html');
-      const replacement = incoming.querySelector('[data-model-workspace]');
-      if (!replacement || !response.ok) throw new Error('Model workspace unavailable');
+      const replacement = incoming.querySelector(workspaceSelector);
+      if (!replacement || !response.ok) throw new Error('Lineage workspace unavailable');
       const replacesFocus = workspace.contains(document.activeElement);
       const activeLink = replacesFocus && document.activeElement.closest('a')?.href;
+      const scrollY = window.scrollY;
       dispose();
+      if (ticketWorkspace) {
+        const processing = workspace.querySelector('[data-map-event-panel]');
+        const incomingProcessing = replacement.querySelector('[data-map-event-panel]');
+        if (processing && incomingProcessing) {
+          // Keep the processing controls mounted while updating their links for the selected execution.
+          for (const link of incomingProcessing.querySelectorAll('[data-lineage-step]')) {
+            const current = processing.querySelector(`[data-lineage-step="${CSS.escape(link.dataset.lineageStep)}"]`);
+            if (current) current.href = link.href;
+          }
+          incomingProcessing.replaceWith(processing);
+        }
+      }
       workspace.replaceChildren(...replacement.childNodes);
-      if (!fromHistory && new URL(href, location.href).href !== location.href) history.pushState(null, '', href);
+      if (ticketWorkspace) ticketMappingURL = new URL(href, location.href).href;
+      if (!fromHistory && new URL(href, location.href).href !== location.href) {
+        history.pushState(ticketWorkspace ? { ticketMappingURL } : null, '', href);
+      }
       for (const choice of document.querySelectorAll('[data-map-model-version]')) {
         const selected = new URL(choice.href).searchParams.get('run') === new URL(location.href).searchParams.get('run');
         if (selected) choice.setAttribute('aria-current', 'true');
         else choice.removeAttribute('aria-current');
       }
-      dispose = mountLineageMapping(workspace.querySelector('.mapping-explorer'), updateModel);
+      dispose = mountLineageMapping(workspace.querySelector('.mapping-explorer'), updateWorkspace);
       const matchingLink = activeLink && [...workspace.querySelectorAll('a')].find(link => link.href === activeLink);
       const selectedRow = workspace.querySelector('.mapping-sample [aria-current="true"]');
       const rows = selectedRow?.closest('.mapping-sample-list');
@@ -676,6 +744,7 @@ function mountLineageMapping(explorer, updateModel) {
       const focus = focusId ? document.getElementById(focusId)
         : matchingLink || selectedRow || workspace.querySelector('[data-map-samples]:not([hidden])');
       if (replacesFocus) focus?.focus({ preventScroll: true });
+      if (ticketWorkspace) window.scrollTo({ top: scrollY, behavior: 'instant' });
     } catch {
       if (!pending.signal.aborted) {
         if (fromHistory) location.reload();
@@ -688,12 +757,21 @@ function mountLineageMapping(explorer, updateModel) {
 
   if (workspace) {
     document.addEventListener('click', event => {
-      const link = event.target.closest('a[data-map-model-version], a[data-model-update]');
+      const selector = ticketWorkspace ? 'a[data-map-softening-tab], a[data-map-softening-link], a[data-map-classification-link]'
+        : 'a[data-map-model-version], a[data-model-update]';
+      const link = event.target.closest(selector);
       if (!link || event.defaultPrevented || event.button !== 0
         || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      updateModel(link.href);
+      if (ticketWorkspace && link.getAttribute('aria-current') === 'true') return;
+      updateWorkspace(link.href, link.id || undefined);
     });
-    window.addEventListener('popstate', () => updateModel(location.href, undefined, true));
+    window.addEventListener('popstate', event => {
+      if (!ticketWorkspace) {
+        updateWorkspace(location.href, undefined, true);
+      } else if (event.state?.ticketMappingURL && event.state.ticketMappingURL !== ticketMappingURL) {
+        updateWorkspace(event.state.ticketMappingURL, undefined, true);
+      }
+    });
   }
 })();
