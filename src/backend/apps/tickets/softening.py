@@ -23,6 +23,7 @@ BLAME = re.compile(r"엉망|개판|멍청|\b(?:ridiculous|idiot|stupid|incompete
 INSTRUCTIONS = (
     "Edit the wording of every sentence in place. Keep the original language and sentence order. "
     "Copy sentences that are already polite word for word. Do not omit a sentence. "
+    "Replace all profanity with respectful wording. "
     "For example, change 'This is ridiculous.' to 'I am concerned about the issue.' "
     "Change 'You still have not fixed the issue!' to 'The issue is still unresolved.' "
     "Change 'When is the refund due?' to 'Could you tell me when the refund is due?' "
@@ -33,6 +34,7 @@ KOREAN_INSTRUCTIONS = (
     "문장마다 말투를 교정하세요. 원문의 문장 순서를 지키고 모든 문장을 한 문장씩 남기세요. "
     "이미 정중한 문장은 그대로 복사하세요. 무례한 문장만 아래 예시처럼 바꾸세요.\n"
     "높임말로 마무리해도 상대를 비난하는 문장은 그대로 복사하지 마세요.\n"
+    "욕설은 모두 필터링 해야한다. 욕설은 정중한 표현으로 바꾸세요.\n"
     "'아직 처리 안 됐잖아요.' → '아직 처리되지 않았습니다.'\n"
     "'왜 이렇게 엉망으로 처리하시나요?' → '처리 과정에서 문제가 발생한 이유를 알려 주세요.'\n"
     "'5,000원씩 두 번 결제됐어요.' → '5,000원씩 두 번 결제됐어요.'\n"

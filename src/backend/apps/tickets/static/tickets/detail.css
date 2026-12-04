@@ -23,13 +23,13 @@
 }
 
 .detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.detail-meta > span { padding: 5px 8px; border-radius: 6px; background: var(--desk-soft); font-size: 12px; font-weight: 600; }
+.detail-meta > span, .detail-message-sentiment { padding: 5px 8px; border-radius: 6px; background: var(--desk-soft); font-size: 12px; font-weight: 600; }
 .detail-state[data-ticket-status="신규"] { background: #fbe9e6; color: #a6312a; }
 .detail-state[data-ticket-status="재문의"] { background: #fff2d9; color: #7a4d00; }
 .detail-state[data-ticket-status="해결"] { background: #ededed; color: #505050; }
-.detail-state[data-ticket-status="답변완료"], .detail-meta [data-emotion="긍정"] { background: #e9f3eb; color: #2e6240; }
-.detail-meta :is([data-emotion="부정"], [data-emotion="매우 부정"], [data-emotion="분석 실패"]) { background: #fbe9e6; color: #a6312a; }
-.detail-meta [data-emotion="중립"] { background: #fbefd9; color: #805819; }
+.detail-state[data-ticket-status="답변완료"], :is(.detail-meta, .detail-inquiry-controls) [data-emotion="긍정"] { background: #e9f3eb; color: #2e6240; }
+:is(.detail-meta, .detail-inquiry-controls) :is([data-emotion="부정"], [data-emotion="매우 부정"], [data-emotion="분석 실패"]) { background: #fbe9e6; color: #a6312a; }
+:is(.detail-meta, .detail-inquiry-controls) [data-emotion="중립"] { background: #fbefd9; color: #805819; }
 .ticket-conversation {
   padding: 14px; margin-top: 14px; border: 1px solid var(--desk-line);
   border-radius: 12px; background: var(--paper); overflow-wrap: anywhere;
