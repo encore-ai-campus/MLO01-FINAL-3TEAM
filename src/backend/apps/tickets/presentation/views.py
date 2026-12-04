@@ -139,6 +139,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
         "can_review_inquiry": result["can_conduct"] and can_act
+        and (ticket["analysis_enabled"] or ticket["title_analysis_state"])
         and ticket["status"] != "해결" and ticket["inquiry_state"] != "linked",
         "inquiry_sentiments": SENTIMENTS,
         "can_self_assign": result["can_conduct"] and not is_assignee and not uncertain,

@@ -51,6 +51,12 @@
     }
     const badge = panel.querySelector("[data-softened-label]");
     if (badge) badge.hidden = state !== "순화됨";
+    const sentimentBadge = panel.querySelector("[data-inquiry-sentiment-badge]");
+    if (sentimentBadge) {
+      sentimentBadge.dataset.emotion = sentiment;
+      sentimentBadge.textContent = sentiment;
+      sentimentBadge.hidden = !sentiment;
+    }
     const retry = panel.querySelector("[data-inquiry-retry]");
     if (retry) {
       retry.hidden = !canRetry || !failed(state);
