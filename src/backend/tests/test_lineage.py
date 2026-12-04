@@ -17,12 +17,14 @@ from tests.database import use_database
 
 
 class LineageAccessTests(SimpleTestCase):
-    def test_steps_render_connected_panels_without_scroll_fragments(self):
+    def test_default_mapping_uses_one_graph_and_keeps_field_rules_accessible(self):
         response = self.client.get("/lineage/?step=silver")
-        self.assertContains(response, 'data-lineage-step="bronze"')
-        self.assertContains(response, 'id="lineage-stage-bronze"')
-        self.assertContains(response, 'data-lineage-panel="silver"')
-        self.assertNotContains(response, '#lineage-stage')
+        self.assertContains(response, 'data-map-graph')
+        self.assertContains(response, 'Gmail MIME 본문 추출')
+        self.assertContains(response, "티켓 번호·이벤트 UUID 조회")
+        self.assertContains(response, 'href="?view=replay"')
+        self.assertNotContains(response, 'data-lineage-step="bronze"')
+
 
     def test_quality_tab_keeps_the_session_company_and_uses_local_counts(self):
         with self.settings(VOC_GRAFANA_URL="https://grafana.example.test"):
@@ -104,7 +106,6 @@ class LineageAccessTests(SimpleTestCase):
         navigation = re.search(r'<nav class="settings-toolbar lineage-tabs".*?</nav>', flow.text, re.S)[0]
         self.assertNotIn("이벤트 추적", navigation)
         self.assertNotIn("재전송 검증", navigation)
-        self.assertContains(flow, 'aria-current="step"')
         self.assertContains(flow, 'settings-page-wide')
         self.assertNotContains(flow, "이벤트 추적하기")
         self.assertContains(flow, "ticket_message.body / body_version")
@@ -289,6 +290,37 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("evaluation-v2", wrong_dataset.content.decode())
         self.assertNotIn('data-trace-node="source"', wrong_dataset.content.decode())
 
+    def test_model_mapping_exposes_dataset_actions_and_run_details(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/", {"view": "flow", "target": "model", "run": "내 회사"})
+        html = response.content.decode()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("등록 모델 버전", html)
+        self.assertIn('aria-current="true">내 회사 v3', html)
+        self.assertNotIn("모델 버전 목록", html)
+        self.assertNotIn("다른 회사 v3", html)
+        self.assertLess(html.index("학습 구성 행"), html.index("data-map-graph"))
+        self.assertLess(html.index("평가 구성 행"), html.index("data-map-graph"))
+        self.assertLess(html.index("학습 실행 상세"), html.index("data-map-graph"))
+        mapping = json.loads(re.search(r'<script id="lineage-map-data" type="application/json">(.*?)</script>', html)[1])
+        self.assertIn("감성 Macro F1", mapping["records"]["run"])
+        self.assertIn("카테고리 Macro F1", mapping["records"]["run"])
+
+    def test_model_dataset_only_links_to_visible_tickets_when_actor_can_read(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "can_read": True}
+        query = {"view": "flow", "target": "model", "run": "내 회사", "purpose": "train", "inspect": "dataset"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            allowed = Client().get("/lineage/", query)
+            actor["can_read"] = False
+            restricted = Client().get("/lineage/", query)
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(restricted.status_code, 200)
+        self.assertIn("현재 티켓 열기", allowed.text)
+        self.assertIn("historic masked input", allowed.text)
+        self.assertNotIn("현재 티켓 열기", restricted.text)
+        self.assertNotIn("historic masked input", restricted.text)
+
     def test_classification_trace_uses_the_applied_attempt_and_its_historic_input(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
@@ -399,14 +431,16 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("?view=flow&amp;target=ticket", entry.text)
         self.assertIn('data-map-view="ingest"', entry.text)
         self.assertIn("data-map-model-version", models.text)
-        self.assertIn("&amp;focus=model#lineage-map", models.text)
+        self.assertIn('data-map-model-version href="?view=flow&amp;target=model&amp;run=', models.text)
         for response in (model, ticket):
             self.assertEqual(response.status_code, 200)
             self.assertIn('href="?view=flow" aria-current="page"', response.text)
             self.assertIn('id="lineage-map-data"', response.text)
         self.assertIn("target=model", model.text)
         self.assertIn("target=ticket", ticket.text)
-        self.assertIn('href="#lineage-processing" data-open-lineage-records', ticket.text)
+        self.assertIn('data-map-event-records aria-controls="mapping-event-records"', ticket.text)
+        self.assertIn("원본과 변환 결과 비교", ticket.text)
+        self.assertEqual(ticket.text.count('id="lineage-processing"'), 1)
         self.assertIn('href="?view=replay&amp;q=00000012"', ticket.text)
         model_map, ticket_map, eval_map = [
             json.loads(re.search(r'id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])
@@ -445,6 +479,22 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("실제 평가 입력", evaluation.text)
         self.assertNotIn("historic masked input", evaluation.text)
         self.assertNotIn("historic masked input", hidden.text)
+
+    def test_ticket_picker_shows_at_most_five_recent_tickets_without_pagination(self):
+        company = str(uuid4())
+        with closing(psycopg2.connect(self.dsn)) as db, db, db.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO public.ticket(ticket_id,company_id,ticket_number,title,created_at,source_event_id)
+                VALUES (%s,%s,%s,'샘플',now() + %s * interval '1 second',%s)
+            """, [(str(uuid4()), company, f"{i:08}", i, str(uuid4())) for i in range(1, 8)])
+        actor = {"role": "engineer", "company_id": company}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            response = Client().get("/lineage/?view=flow&target=ticket&page=2")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(re.findall(r">#(\d{8})</a>", response.text),
+                         ["00000007", "00000006", "00000005", "00000004", "00000003"])
+        self.assertNotIn('aria-label="조회 페이지"', response.text)
+        self.assertIn('name="q"', response.text)
 
     def test_asset_lineage_uses_postgres_dependencies_and_grafana_queries(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
@@ -508,6 +558,23 @@ class LineageDatabaseTests(TestCase):
         timings = [node[0] for node in graphs[1]["nodes"].values()]
         self.assertIn("단계별 처리 시간", timings)
         self.assertNotIn("voc_monitor.body_check", timings)
+
+    def test_ticket_column_graph_fragment_reuses_column_dependencies_and_access_check(self):
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": []}
+        query = {"view": "flow", "target": "assets", "source": "voc.silver_message",
+                 "column": "body_text", "inline": "1"}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            client = Client()
+            ticket = client.get("/lineage/?view=flow&target=ticket&q=12")
+            fragment = client.get("/lineage/", query)
+            actor["role"] = "agent"
+            forbidden = client.get("/lineage/", query)
+        self.assertIn("data-map-inline", ticket.text)
+        self.assertEqual(fragment.status_code, 200)
+        self.assertIn('id="lineage-map-downstream"', fragment.text)
+        self.assertIn("voc_monitor.body_check", fragment.text)
+        self.assertNotIn("<!doctype html>", fragment.text.lower())
+        self.assertEqual(forbidden.status_code, 403)
 
     def test_engineer_cannot_override_the_session_company(self):
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "name": "운영자"}

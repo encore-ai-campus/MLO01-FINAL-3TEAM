@@ -5,6 +5,8 @@
   margin-block: 14px 20px;
   scroll-margin-top: 18px;
 }
+.mapping-inline { margin-top: 16px; }
+.mapping-inline > p:empty { display: none; }
 .mapping-toolbar, .mapping-toolbar-actions, .mapping-panel-head, .mapping-legend, .mapping-tabs {
   display: flex;
   align-items: center;
@@ -35,7 +37,9 @@
   color: #1847c2;
 }
 .lineage-flow-picker .desk-button[aria-current="page"],
-.mapping-samples .desk-button[aria-current="page"] {
+.mapping-dataset-actions .desk-button[aria-current="true"],
+.mapping-dataset-actions .desk-button[aria-pressed="true"],
+[data-map-model-version][aria-current="true"] {
   border-color: #a6bdff;
   background: #edf3ff;
   color: #153db3;
@@ -45,6 +49,31 @@
   border-radius: 12px;
   overflow: hidden;
   background: #fff;
+}
+.mapping-panel-with-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(17rem, 30%, 25rem);
+  align-items: start;
+  overflow: clip;
+}
+.mapping-panel-with-details .mapping-panel-head { grid-column: 1 / -1; }
+.mapping-inspector { min-width: 0; }
+.mapping-panel-with-details .mapping-inspector {
+  position: sticky;
+  inset-block-start: 4.5rem;
+  max-block-size: calc(100dvh - 5rem);
+  overflow: auto;
+  border-block-start: 1px solid var(--map-border);
+  border-inline-start: 1px solid var(--map-border);
+}
+@container (max-width: 790px) {
+  .mapping-panel-with-details { grid-template-columns: minmax(0, 1fr); }
+  .mapping-panel-with-details .mapping-inspector {
+    position: static;
+    max-block-size: none;
+    border-inline-start: 0;
+    border-block-start: 0;
+  }
 }
 .mapping-panel-head { padding: 14px 16px; }
 .mapping-panel-head h2 { margin: 0; font-size: 16px; }
@@ -63,9 +92,9 @@
   border-block: 1px solid var(--map-border);
   background: #f8faff radial-gradient(#d5deee 1px, transparent 1px) 0 0 / 16px 16px;
 }
-.mapping-graph { position: relative; width: 1194px; height: 476px; margin-inline: auto; }
+.mapping-graph { position: relative; margin-inline: auto; }
 .mapping-graph canvas { position: absolute; inset: 0; pointer-events: none; }
-.mapping-graph.mapping-model-summary { margin-inline-start: 0; }
+.mapping-dataset-actions .desk-button { color: #1743b3; }
 .mapping-card {
   position: absolute;
   width: 181px;
@@ -123,27 +152,22 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.mapping-details > a { display: inline-block; margin-top: 8px; }
+.mapping-details > a { display: inline-block; margin: 8px 12px 0 0; }
 .mapping-model-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .mapping-samples.settings-link-group {
-  position: absolute;
   margin: 0;
-  padding: 12px;
-  border: 1px solid #aebfdc;
-  border-radius: 9px;
-  background: #fff;
+  padding: 14px 16px;
 }
 .mapping-samples h2 { margin: 0; font-size: 15px; }
 .mapping-samples .settings-toolbar { gap: 4px; margin: 7px 0; }
-.mapping-samples .desk-button { min-height: auto; padding: 4px 6px; font-size: 11px; white-space: normal; }
-.mapping-samples .desk-sub { font-size: 11px; }
+.mapping-samples .desk-button { white-space: normal; }
 .mapping-dataset-metadata {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
   gap: 2px 8px;
   margin: 8px 0;
-  font-size: 11px;
+  font-size: 13px;
 }
 .mapping-dataset-metadata dt { color: #536584; }
 .mapping-dataset-metadata dd {
@@ -158,17 +182,18 @@
   font-weight: 700;
   box-shadow: inset 0 0 0 1px #9cb5ff;
 }
-.mapping-sample-list { display: grid; gap: 8px; margin-top: 8px; }
+.mapping-sample-list { display: grid; gap: 8px; margin-top: 8px; max-height: 25rem; overflow: auto; }
 .mapping-sample { padding: 8px; border: 1px solid #e1e8f2; border-radius: 6px; background: #fafbfd; }
+.mapping-sample:has([aria-current="true"]) { border-color: #416be0; background: #edf3ff; }
 .mapping-sample header { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
-.mapping-sample h3 { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
-.mapping-sample a { flex: none; font-size: 11px; }
-.mapping-sample-body { margin: 6px 0; color: #263c59; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mapping-sample small { color: #536584; font-size: 10px; }
+.mapping-sample h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.mapping-current-ticket { display: block; margin-top: 4px; font-size: 13px; }
+.mapping-sample-body { margin: 6px 0; color: #263c59; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mapping-sample small { color: #536584; font-size: 12px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .mapping-reveal canvas { animation: mapping-draw 650ms 140ms ease-out both; }
-  .mapping-reveal .mapping-card:not(.mapping-model-root), .mapping-reveal .mapping-edge, .mapping-reveal .mapping-samples {
+  .mapping-reveal .mapping-card, .mapping-reveal .mapping-edge {
     animation: mapping-appear 280ms var(--map-delay, 0ms) ease-out backwards;
   }
   @keyframes mapping-draw {

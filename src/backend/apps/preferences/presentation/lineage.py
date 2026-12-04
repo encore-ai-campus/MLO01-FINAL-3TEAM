@@ -25,6 +25,7 @@ class LineageSearchForm(forms.Form):
     q = forms.CharField(label="티켓 번호 또는 이벤트 UUID", max_length=36, required=False,
                         widget=forms.TextInput(attrs={"placeholder": "예: #00000042"}))
     page = forms.IntegerField(min_value=1, max_value=100000, initial=1)
+    model_page = forms.IntegerField(min_value=1, max_value=100000)
     run = forms.CharField(max_length=250, required=False)
     purpose = forms.ChoiceField(choices=(("train", "학습"), ("eval", "평가")))
     feature = forms.UUIDField(required=False)
@@ -61,6 +62,7 @@ def page(request):
         return render(request, "preferences/lineage.html", context)
     form = LineageSearchForm({"view": request.GET.get("view", "flow"),
                               "q": request.GET.get("q", ""), "page": request.GET.get("page", "1"),
+                              "model_page": request.GET.get("model_page", request.GET.get("page", "1") if not request.GET.get("run") else "1"),
                               "mode": request.GET.get("mode", "source"),
                               "run": request.GET.get("run", ""), "purpose": request.GET.get("purpose", "train"),
                               "feature": request.GET.get("feature", ""),
@@ -77,13 +79,19 @@ def page(request):
         model_view = view == "model" or (view == "flow" and target == "model")
         ticket_view = view == "event" or (view == "flow" and target == "ticket")
         result_query = trace_url(view=view, **({"target": target} if view == "flow" and target else {}))
+        if view == "flow" and model_view and selection["model_page"] > 1:
+            result_query += f'&model_page={selection["model_page"]}'
         context.update(model_view=model_view, ticket_view=ticket_view, result_query=result_query)
         company = actor["company_id"]
         context["previous_page"] = selection["page"] - 1
         context["next_page"] = selection["page"] + 1
         try:
             if ticket_view or view == "replay":
-                context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
+                if view == "flow" and not selection["q"]:
+                    context.update(lineage.event_trace(company, "", 1, include_titles=False, recent_limit=5))
+                    context["previous_page"] = 0
+                else:
+                    context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
                 event = context.get("event")
                 if ticket_view and event and event["ticket_id"]:
                     trace = result_lineage.classification_trace(company, event, selection["classification"])
@@ -91,15 +99,26 @@ def page(request):
                     if view == "flow" and not trace.get("result"):
                         context.update(result_lineage.ticket_input(company, event, context["features"]))
             elif model_view:
+                if view == "flow":
+                    model_page = selection["model_page"]
+                    history = lineage.model_history(company, model_page, registered_only=True)
+                    context.update(
+                        model_choices=history.get("runs", []),
+                        model_previous_page=model_page - 1,
+                        model_next_page=model_page + 1 if history.get("has_next") else None,
+                        model_list_notice=history.get("notice"),
+                    )
                 if selection["run"]:
                     trace = result_lineage.model_trace(
                         company, selection["run"], selection["purpose"], selection["feature"], selection["page"],
                         show_input=view == "flow" and bool(actor.get("can_read")),
                     )
                     context.update(trace, **model_graph(trace, selection["purpose"], result_query))
-                elif view == "flow":
-                    context.update(lineage.model_history(company, selection["page"], registered_only=True))
-                else:
+                    if view == "flow" and trace.get("model") and not any(
+                        choice["workflow_ref"] == selection["run"] for choice in context["model_choices"]
+                    ):
+                        context["off_list_model"] = trace["model"]
+                elif view != "flow":
                     context.update(lineage.model_history(company, selection["page"]))
             elif view == "quality":
                 context["days"] = "7" if request.GET.get("days") == "7" else "1"
@@ -122,6 +141,9 @@ def page(request):
             context["mapping"] = map_data(context)
             if "asset_map" in context:
                 context["mapping"].update(initial="assets", assetMap=context["asset_map"])
+                if target == "assets" and selection["asset_source"] and request.GET.get("inline") == "1":
+                    context["inline_asset"] = True
+                    return render(request, "preferences/lineage_map.html", context)
     else:
         status = 400
 
