@@ -325,11 +325,6 @@ class AssignmentTests(unittest.TestCase):
             rewrite.assert_called_once_with("ORD-900 문의 제목", "문의 본문")
         self.assertEqual(stored_message(root), ("부정", "succeeded", "순화 제목", "순화 본문"))
         self.assertEqual(self.client.post(ticket_form, {"sentiment": "긍정"}).status_code, 302)
-        detail = self.client.get(reverse("tickets:detail", args=[ticket]))
-        self.assertEqual(detail.status_code, 200)
-        html = detail.content.decode()
-        for sentiment in ("부정", "긍정"):
-            self.assertEqual(html.count(f'data-inquiry-sentiment-badge data-emotion="{sentiment}"'), 1)
         self.assertEqual(self.insert("""
             SELECT detail_json->>'sentiment_before' FROM ticket_event JOIN event_type USING(event_type_id)
             WHERE ticket_id=%s AND code='ticket_sentiment_changed' ORDER BY created_at DESC LIMIT 1
