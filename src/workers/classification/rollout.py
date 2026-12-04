@@ -66,8 +66,50 @@ class SentimentRollout:
             return None
         replica = self.replica_set(state, replica_hash)
         if replica and self.version(replica) == version:
-            return route
+            metadata = replica["spec"]["template"]["metadata"]
+            # Gateway revisions must present both identities. A gateway hash
+            # alone is never an acceptable inference backend identity.
+            if not metadata.get("annotations", {}).get("vip.inference/backend-cluster"):
+                return route
         return None
+
+    def identify_intel(self, version, backend_hash, gateway_hash, backend_cluster):
+        """Resolve the actual backend hash against the active Rollout contract.
+
+        Intel gateway verifies backend headers before returning a prediction.
+        Verify the separate gateway revision, its readiness and service binding,
+        and the immutable version/hash pins in the controller-owned template.
+        """
+        if backend_cluster != "intel" or not all(DNS_LABEL.fullmatch(x or "") for x in
+                                                   (version, backend_hash, gateway_hash)):
+            return None
+        state = self.state()
+        status = state["status"]
+        if gateway_hash == status.get("stableRS"):
+            route = "stable"
+        elif gateway_hash == status.get("currentPodHash") and not status.get("abort"):
+            route = "canary"
+        else:
+            return None
+        replica = self.replica_set(state, gateway_hash)
+        if not replica or not replica.get("status", {}).get("readyReplicas") or self.version(replica) != version:
+            return None
+        template = replica["spec"]["template"]
+        annotations = template["metadata"].get("annotations", {})
+        if (annotations.get("vip.inference/backend-cluster") != "intel"
+                or annotations.get("vip.inference/backend-replica-set") != backend_hash):
+            return None
+        gateways = [c for c in template["spec"]["containers"] if c.get("name") == "gateway"]
+        if len(gateways) != 1:
+            return None
+        env = {e["name"]: e.get("value") for e in gateways[0].get("env", [])}
+        if (env.get("EXPECTED_MODEL_VERSION") != version
+                or env.get("EXPECTED_INTEL_REPLICA_SET") != backend_hash):
+            return None
+        service = self.get(f"/api/v1/namespaces/{self.namespace}/services/{self.name}-{route}")
+        if service["spec"]["selector"].get(HASH_LABEL) != gateway_hash:
+            return None
+        return route
 
     @staticmethod
     def version(replica):

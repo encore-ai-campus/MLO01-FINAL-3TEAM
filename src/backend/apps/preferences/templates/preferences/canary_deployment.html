@@ -99,7 +99,12 @@
       <section class="desk-card canary-apply-card">
         <h2>Canary 배포 상태</h2>
         <dl class="canary-versions">
-          <div><dt>현재 Stable</dt><dd data-stable-model>{{ snapshot.stable|default:"—" }}</dd></div>
+          <div>
+            <dt>현재 Stable</dt>
+            <dd><span data-stable-model>{{ snapshot.stable|default:"—" }}</span>
+              <span class="canary-model-role" data-model-role="stable" data-stable-badge{% if not snapshot.stable %} hidden{% endif %}>Stable</span>
+            </dd>
+          </div>
           <div><dt>현재 Canary</dt><dd data-current-model>{{ snapshot.canary|default:"—" }}</dd></div>
           <div><dt>선택한 모델</dt><dd data-selected-model>—</dd></div>
         </dl>
@@ -125,5 +130,5 @@
   </template>
 </div>
 {{ snapshot|json_script:"canary-snapshot" }}
-<script type="module" src="{% static 'preferences/canary-deployment.mjs' %}"></script>
+<script type="module" src="{% static 'preferences/canary-deployment.mjs' %}?v=2"></script>
 {% endblock %}

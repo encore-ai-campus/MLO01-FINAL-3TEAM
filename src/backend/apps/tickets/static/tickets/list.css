@@ -43,6 +43,9 @@
 .ticket-table tbody td, .ticket-table tbody th { height: 44px; }
 .ticket-table tbody tr { position: relative; }
 .ticket-table tbody tr:hover, .ticket-table tbody tr:focus-within { background: var(--desk-soft); }
+.ticket-table .ticket-detail-link { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+.ticket-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ticket-title-softened { flex: none; font-size: 11px; font-weight: 400; color: var(--desk-muted); }
 .ticket-table .ticket-detail-link::after { content: ""; position: absolute; inset: 0; }
 .ticket-table tbody tr:last-child > * { border-bottom: 0; }
 .ticket-table time { white-space: nowrap; }

@@ -292,6 +292,12 @@ class Deployment:
             return False
         updated = copy.deepcopy(deployment.values)
         stable_values = updated["models"].setdefault("stable", {})
+        if updated["models"].get("category") is None:
+            category = copy.deepcopy(stable_values)
+            if category.pop("modelUri", None):
+                category.pop("customerFeatures", None)
+            category.pop("deploymentRequest", None)
+            updated["models"]["category"] = category
         stable_values.pop("deploymentRequest", None)
         stable_values.update(promoted)
         updated["sentimentRollout"]["model"] = "stable"

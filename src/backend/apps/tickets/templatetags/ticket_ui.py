@@ -192,3 +192,8 @@ def list_status_label(status):
 @register.filter
 def message_time(value):
     return local_time(value).strftime("%H:%M")
+
+
+@register.filter
+def message_full_time(value):
+    return local_time(value).strftime("%Y/%m/%d %H:%M:%S")

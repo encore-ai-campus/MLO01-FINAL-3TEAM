@@ -55,6 +55,15 @@ seccompProfile:
       key: {{ .Values.worker.databaseSecret.key | quote }}
 {{- end -}}
 
+{{- define "voc.categoryModel" -}}
+{{- $category := deepCopy .Values.models.stable -}}
+{{- if $category.modelUri -}}
+{{- $_ := unset $category "customerFeatures" -}}
+{{- end -}}
+{{- $category = mergeOverwrite $category (.Values.models.category | default dict) -}}
+{{- toYaml (omit $category "modelUri" "deploymentRequest") -}}
+{{- end -}}
+
 {{- define "voc.modelPodSpec" -}}
 {{- $registry := not (empty .model.modelUri) -}}
 {{- $image := ternary .root.Values.modelInit.servingImage .model.image $registry -}}
@@ -111,9 +120,11 @@ containers:
       - name: MODEL_BACKEND
         value: {{ .model.backend | quote }}
       {{- end }}
-      {{- if .rollout }}
+      {{- if or .rollout .analysisKinds }}
       - name: MODEL_ANALYSIS_KINDS
-        value: {{ ternary "sentiment,category" "sentiment" $registry | quote }}
+        value: {{ .analysisKinds | default "sentiment" | quote }}
+      {{- end }}
+      {{- if .rollout }}
       - name: MODEL_REPLICA_SET
         valueFrom:
           fieldRef: {fieldPath: "metadata.labels['rollouts-pod-template-hash']"}

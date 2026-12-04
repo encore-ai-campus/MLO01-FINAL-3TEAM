@@ -180,10 +180,12 @@ def inquiry_display(cursor, company_id, ticket_id):
         return None
     cursor.execute("""
         SELECT m.ticket_message_id,d.body,d.analysis_state,d.sentiment AS message_sentiment,m.created_at,
+               coalesce(source.occurred_at,source.received_at) AS source_received_at,
                nullif(concat_ws(':',d.preprocess_version,d.body_version),'') AS analysis_version,
                m.source_event_id IS DISTINCT FROM t.source_event_id AS is_recontact
         FROM public.visible_ticket t JOIN public.ticket_message m USING(ticket_id)
         JOIN voc.ticket_message_display d USING(ticket_message_id)
+        LEFT JOIN voc.silver_message source ON source.event_id=m.source_event_id AND source.schema_version=4
         WHERE t.ticket_id=%s AND t.company_id=%s AND (m.sender_type,m.message_type)=('customer','inquiry')
         ORDER BY m.created_at,m.ticket_message_id
     """, (str(ticket_id), company_id))
@@ -413,7 +415,11 @@ def list_tickets(cursor, company_id, assignee_id, query):
     cursor.execute("SELECT count(*) " + filtered, params)
     total = cursor.fetchone()[0]
     page = min(query.page, max(1, (total + query.page_size - 1) // query.page_size))
-    cursor.execute("SELECT " + TICKET_COLUMNS + filtered + " ORDER BY " + SORTS[query.sort]
+    title_softening = """display.title_analysis_state='순화됨' AND EXISTS (
+        SELECT FROM voc.ticket_message_display source
+        WHERE source.ticket_message_id=display.title_message_id AND source.title IS NOT NULL
+    ) AS title_softened"""
+    cursor.execute("SELECT " + TICKET_COLUMNS + ", " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
                    + ", t.ticket_number ASC LIMIT %s OFFSET %s",
                    [*params, query.page_size, (page - 1) * query.page_size])
     return {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}

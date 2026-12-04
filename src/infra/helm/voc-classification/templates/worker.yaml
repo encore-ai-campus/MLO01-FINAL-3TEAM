@@ -1,6 +1,8 @@
 {{- if .Values.worker.enabled }}
 {{- $rollout := .Values.sentimentRollout }}
 {{- $stable := include "voc.modelVersion" .Values.models.stable }}
+{{- $category := include "voc.categoryModel" . | fromYaml }}
+{{- $categoryVersion := include "voc.modelVersion" $category }}
 {{- $canary := ternary .Values.models.canary.version (include "voc.modelVersion" .Values.models.canary) $rollout.trafficEnabled }}
 {{- $directCanaryFeatures := and (not $rollout.trafficEnabled) .Values.models.canary.customerFeatures }}
 {{- $rolloutFeatures := and $rollout.trafficEnabled (index .Values.models $rollout.model).customerFeatures }}
@@ -69,6 +71,12 @@ spec:
               value: http://{{ include "voc.modelName" (dict "root" . "version" $canary) }}:8080
             - name: STABLE_MODEL_VERSION
               value: {{ $stable | quote }}
+            - name: CATEGORY_URL
+              value: http://{{ include "voc.modelName" (dict "root" . "version" $categoryVersion) }}:8080
+            - name: CATEGORY_MODEL_VERSION
+              value: {{ $categoryVersion | quote }}
+            - name: CATEGORY_CUSTOMER_FEATURES
+              value: {{ ternary "1" "0" ($category.customerFeatures | default false) | quote }}
             - name: CANARY_MODEL_VERSION
               value: {{ $canary | quote }}
             {{- if or .Values.models.stable.customerFeatures $directCanaryFeatures }}
@@ -77,7 +85,7 @@ spec:
             - name: CANARY_CUSTOMER_FEATURES
               value: {{ ternary "1" "0" ($directCanaryFeatures | default false) | quote }}
             {{- end }}
-            {{- if or .Values.worker.feastSecret .Values.models.stable.customerFeatures $directCanaryFeatures $rolloutFeatures }}
+            {{- if or .Values.worker.feastSecret .Values.models.stable.customerFeatures $category.customerFeatures $directCanaryFeatures $rolloutFeatures }}
             - name: FEAST_REGISTRY_URL
               valueFrom:
                 secretKeyRef: {name: {{ required "worker.feastSecret is required for customer features" .Values.worker.feastSecret | quote }}, key: FEAST_REGISTRY_URL}
@@ -87,8 +95,6 @@ spec:
             {{- end }}
             - name: SENTIMENT_CANARY_PERCENT
               value: {{ ternary 0 .Values.routing.sentiment.canaryPercent $rollout.trafficEnabled | quote }}
-            - name: CATEGORY_CANARY_PERCENT
-              value: {{ ternary 0 .Values.routing.category.canaryPercent $rollout.enabled | quote }}
             {{- if $rollout.enabled }}
             - name: VOC_SENTIMENT_ROLLOUT_NAME
               value: {{ include "voc.sentimentName" . | quote }}
@@ -98,6 +104,14 @@ spec:
             {{- if $rollout.trafficEnabled }}
             - name: VOC_SENTIMENT_TRAEFIK_URL
               value: {{ $rollout.traefikURL | quote }}
+            {{- if ne .Values.worker.intelSentimentPercent nil }}
+            - name: VOC_INTEL_SENTIMENT_PERCENT
+              value: {{ .Values.worker.intelSentimentPercent | quote }}
+            - name: VOC_INTEL_SENTIMENT_ROLLOUT_NAME
+              value: vip-intel-identity-preview
+            - name: VOC_INTEL_SENTIMENT_TRAEFIK_URL
+              value: {{ printf "%s/vip-intel-identity-preview" (trimSuffix "/" $rollout.traefikURL) | quote }}
+            {{- end }}
             {{- if $rollout.includeReplays }}
             - name: VOC_GUARD_REPLAYS
               value: "1"

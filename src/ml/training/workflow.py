@@ -11,7 +11,7 @@ import mlflow
 from mlflow.models import ModelSignature
 from mlflow.types import ColSpec, Schema
 
-from voc_models.features import MODEL_FIELDS, PREPROCESS_VERSION
+from voc_models.features import NUMERIC_FIELDS
 from workers.classification.online_features import register
 
 from .datasets import (
@@ -134,7 +134,6 @@ def train(cn, args, progress=NO_PROGRESS):
         with tempfile.TemporaryDirectory() as folder, mlflow.start_run(run_id=run_id):
             output = Path(folder)
             mlflow.log_params({**options, "base_model_uri": record["base_model_uri"],
-                "preprocess_version": PREPROCESS_VERSION, "input_features": ",".join(MODEL_FIELDS),
                 "domain_config_sha256": checksum(canonical(config).encode())})
             if record["label_cutoff_at"] is not None:
                 mlflow.log_param("label_cutoff", record["label_cutoff_at"].isoformat())
@@ -143,13 +142,18 @@ def train(cn, args, progress=NO_PROGRESS):
                     _metadata_frame(dataset), source=dataset["snapshot_ref"],
                     name=dataset["dataset_version"], digest=dataset["sha256"][:32],
                 ), context=context)
-            mlflow.log_dict({"training": _dataset_ref(train_set), "evaluation": _dataset_ref(eval_set),
-                "features": list(MODEL_FIELDS), "preprocess_version": PREPROCESS_VERSION}, "datasets.json")
             from .model import fit
 
             review_counts = {}
             metrics = fit(record["base_model_uri"], str(train_set["company_id"]),
                 train_rows, eval_rows, config, output, progress=progress, review_counts=review_counts, **options)
+            input_schema = json.loads((output / "input_features.json").read_text(encoding="utf-8"))
+            mlflow.log_params({
+                "input_features": ",".join(input_schema["features"]),
+                "preprocess_version": input_schema["preprocess_version"],
+            })
+            mlflow.log_dict({"training": _dataset_ref(train_set), "evaluation": _dataset_ref(eval_set),
+                **input_schema}, "datasets.json")
             mlflow.log_metrics(metrics)
             mlflow.log_dict(review_counts, "evaluation-counts.json")
             here = Path(__file__).resolve().parent
@@ -160,9 +164,9 @@ def train(cn, args, progress=NO_PROGRESS):
                     artifacts={"checkpoint": str(output)},
                     signature=ModelSignature(inputs=Schema([
                         ColSpec("string", "analysis_kind"), ColSpec("string", "domain_id"),
-                        ColSpec("string", "body"), ColSpec("string", "title", required=False),
-                        ColSpec("double", "unresolved_count", required=False),
-                        ColSpec("double", "avg_first_reply_7d_seconds", required=False),
+                        ColSpec("string", "body"),
+                        *[ColSpec("double" if name in NUMERIC_FIELDS else "string", name, required=False)
+                          for name in input_schema["features"] if name != "body"],
                     ])), pip_requirements=["mlflow==3.6.0", "torch==2.9.1", "transformers==4.57.3"],
                 )
                 cn.execute("""
@@ -208,8 +212,9 @@ def register_candidate(cn, ref, progress=NO_PROGRESS):
             if v.tags.get("workflow_ref") == ref or (
                 v.run_id == run["mlflow_run_id"] and v.source == run["logged_model_uri"]
             )), None)
+        params = client.get_run(run["mlflow_run_id"]).data.params
         tags = {"workflow_ref": ref, "base_model_uri": run["base_model_uri"],
-                "input_features": ",".join(MODEL_FIELDS), "preprocess_version": PREPROCESS_VERSION}
+                "input_features": params["input_features"], "preprocess_version": params["preprocess_version"]}
         for purpose in ("train", "eval"):
             dataset = cn.execute("""
                 SELECT dataset_version,snapshot_ref,company_id FROM voc.training_dataset WHERE dataset_id=%s

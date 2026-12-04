@@ -32,7 +32,7 @@ def request_json(url, token, payload=None, *, method=None):
         return json.load(response)
 
 
-def available_models(company):
+def model_choices(company):
     url = settings.MLFLOW_TRACKING_URI.rstrip("/") + "/api/2.0/mlflow/model-versions/search"
     models = []
     query = {"max_results": 100}
@@ -48,25 +48,33 @@ def available_models(company):
             else:
                 continue
             name, number = version["name"], str(version["version"])
-            if version.get("status") == "READY" and re.fullmatch(r"[A-Za-z0-9_.-]+/[1-9][0-9]*", f"{name}/{number}"):
-                endpoint = settings.MLFLOW_TRACKING_URI.rstrip("/") + "/api/2.0/mlflow/model-versions/get-download-uri"
-                try:
-                    uri = request_json(endpoint + "?" + urlencode({"name": name, "version": number}),
-                                       settings.MLFLOW_TRACKING_TOKEN)["artifact_uri"]
-                except HTTPError as error:
-                    if error.code == 404:
-                        continue
+            if version.get("status") != "READY" or not re.fullmatch(r"[A-Za-z0-9_.-]+/[1-9][0-9]*", f"{name}/{number}"):
+                continue
+            body_only = role == "multitask" and tags.get("input_features") == "body"
+            endpoint = settings.MLFLOW_TRACKING_URI.rstrip("/") + "/api/2.0/mlflow/model-versions/get-download-uri"
+            try:
+                uri = request_json(endpoint + "?" + urlencode({"name": name, "version": number}),
+                                   settings.MLFLOW_TRACKING_TOKEN)["artifact_uri"]
+            except HTTPError as error:
+                if error.code != 404:
                     raise
-                if training_inputs.model_files_available(uri, role):
-                    models.append((name, int(number), label))
+                trainable = False
+            else:
+                trainable = training_inputs.model_files_available(uri, role, body_only=body_only)
+            if trainable or body_only:
+                models.append((name, int(number), label if trainable else "추론 전용", trainable))
         token = result.get("next_page_token")
         if not token:
             break
         query["page_token"] = token
     return [
-        (f"models:/{name}/{version}", f"{name} · v{version} ({label})")
-        for name, version, label in sorted(models, key=lambda item: (item[0], -item[1]))
+        (f"models:/{name}/{version}", f"{name} · v{version} ({label})", trainable)
+        for name, version, label, trainable in sorted(models, key=lambda item: (item[0], -item[1]))
     ]
+
+
+def available_models(company):
+    return [(value, label) for value, label, trainable in model_choices(company) if trainable]
 
 
 def argo_request(path="", payload=None, query=None, *, method=None):
@@ -126,9 +134,11 @@ def check_training_slot(company, name, parameters):
 def submit(actor, selection):
     company, staff = actor["company_id"], actor["staff_user_id"]
     name = workflow_name(actor, selection)
+    base_name = selection["model"].removeprefix("models:/").partition("/")[0]
+    model_name = base_name if base_name in {"voc-klue-bert", "voc-ax-encoder"} else settings.VOC_TRAINING_MODEL_NAME
     parameters = {
         "company": str(company), "eval-dataset": selection["eval_dataset"], "base-model-uri": selection["model"],
-        "label-cutoff": selection["as_of_at"].isoformat(), "model-name": settings.VOC_TRAINING_MODEL_NAME,
+        "label-cutoff": selection["as_of_at"].isoformat(), "model-name": model_name,
     }
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('voc-training-submit/' || %s::text,0))", (str(company),))

@@ -41,7 +41,6 @@ services:
       STABLE_URL: http://stable-model:8080
       CANARY_URL: http://canary-model:8080
       SENTIMENT_CANARY_PERCENT: ${SENTIMENT_CANARY_PERCENT:-0}
-      CATEGORY_CANARY_PERCENT: ${CATEGORY_CANARY_PERCENT:-0}
     secrets: [postgres_password]
     depends_on:
       init-db-topics: {condition: service_completed_successfully}
