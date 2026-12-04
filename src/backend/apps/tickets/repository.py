@@ -415,7 +415,11 @@ def list_tickets(cursor, company_id, assignee_id, query):
     cursor.execute("SELECT count(*) " + filtered, params)
     total = cursor.fetchone()[0]
     page = min(query.page, max(1, (total + query.page_size - 1) // query.page_size))
-    cursor.execute("SELECT " + TICKET_COLUMNS + filtered + " ORDER BY " + SORTS[query.sort]
+    title_softening = """display.title_analysis_state='순화됨' AND EXISTS (
+        SELECT FROM voc.ticket_message_display source
+        WHERE source.ticket_message_id=display.title_message_id AND source.title IS NOT NULL
+    ) AS title_softened"""
+    cursor.execute("SELECT " + TICKET_COLUMNS + ", " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
                    + ", t.ticket_number ASC LIMIT %s OFFSET %s",
                    [*params, query.page_size, (page - 1) * query.page_size])
     return {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}
