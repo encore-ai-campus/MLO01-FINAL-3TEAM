@@ -19,6 +19,7 @@ from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor
 from apps.semantic import client as semantic
+from apps.skills.ollama import SkillRoute, skill_request
 from apps.skills.policy.catalog import catalog_answer
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
 from apps.skills.policy.scripts.answer import answer
@@ -325,7 +326,11 @@ def answer_question(request):
 
 def answer_events(request, company, question):
     yield {"stage": "plan"}
-    plan = plan_question(question)
+    # ASGI may advance each frame in a separate context. Keep the choice on
+    # this generator and release the context variable before every yield.
+    route = SkillRoute()
+    with skill_request(route):
+        plan = plan_question(question)
     parts = list(plan)
     if len(parts) > MAX_PARTS:
         yield {"result": {"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify", "candidate_method": "clarify"}}
@@ -358,7 +363,8 @@ def answer_events(request, company, question):
         }
     yield {"stage": "compose"}
     peers = comparison_peers(question)
-    answers = {part: safe_answer(part, sources, peer=peers.get(part)) for part, (_, sources, _) in matches.items()}
+    with skill_request(route):
+        answers = {part: safe_answer(part, sources, peer=peers.get(part)) for part, (_, sources, _) in matches.items()}
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
     yield {"stage": "verify"}

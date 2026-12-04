@@ -3,7 +3,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from apps.skills.ollama import run_skill
+from apps.skills.ollama import run_skill, skill_request
 from apps.tickets.summary import DUE, EmptyInquiry, MAIL_HISTORY, REQUEST_WORDS, SENTENCE_BREAK, amounts
 
 from .korean import korean_prose, report_question
@@ -222,6 +222,7 @@ def include_context(text, sources, topic, rows, request, max_sentences, max_char
     return text, list(dict.fromkeys(sources))
 
 
+@skill_request()
 def summarize(messages, channel):
     rows, partial, customer_chars = prepare(messages, channel)
     original_rows = rows

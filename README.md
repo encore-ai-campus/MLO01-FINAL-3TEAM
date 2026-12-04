@@ -146,6 +146,8 @@ ollama create voc-ticket-summary:qwen2.5-1.5b-v2 -f src/ml/ticket-summary/Modelf
 
 기존 한 줄 요약 API는 `voc-ticket-summary:qwen2.5-1.5b-v2`를 사용한다.
 
+인수인계 요약과 사내 규정 답변은 Runpod를 연결하면 준비된 Gemma를 먼저 호출한다. 워커가 꺼져 있거나 응답에 실패하면 기존 로컬 Qwen으로 처리한다. [웹 전용 설정 방법](src/infra/local-release/README.md#상담-스킬의-runpod-연결)
+
 Mac에서 직접 실행한 Django는 기본적으로 `http://127.0.0.1:11434`에 연결한다. Docker Desktop의 Compose 및 Mac 시연 배포에서는 `http://host.docker.internal:11434`를 쓴다. 다른 구성에서는 웹 서비스의 `VOC_OLLAMA_URL`로 주소를 설정한다.
 
 ### 개발 환경

@@ -22,6 +22,20 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 설치 시 실행 중인 Django 이미지의 Git SHA를 최초 비교 기준으로 저장한다. Mac에 로그인한 상태에서 Docker Desktop이 실행되고 LAN 주소가 192.168.0.16이어야 한다. 절전 중에 병합된 변경은 다시 깨어난 뒤 최신 성공한 develop으로 따라간다.
 
+## 상담 스킬의 Runpod 연결
+
+로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 웹 배포부터 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일은 웹 컨테이너만 읽는다.
+
+```dotenv
+VOC_RUNPOD_ENDPOINT_ID=<endpoint-id>
+RUNPOD_API_KEY=<endpoint-scoped-key>
+VOC_RUNPOD_MODEL=google/gemma-4-e4b-it
+```
+
+키에는 해당 엔드포인트의 상태 조회 및 요청 실행 권한이 필요하다. 자격 증명을 생략하면 Skills 1·2는 기존 Ollama를 사용한다. 웹은 백그라운드에서 상태를 조회하고, 실행 중인 워커가 보이면 모델 목록을 확인한다. 준비 확인과 추론은 모두 Runpod의 `lowPriority` 작업이어서 자동 증설을 유발하지 않는다. 유효한 준비 정보가 없으면 즉시 Qwen을 사용한다. 준비된 워커가 사라지거나 시간 제한, 원격 오류, 출력 형식 오류가 발생하면 같은 질문의 남은 호출도 Qwen을 사용한다. 운영자는 웹 설정 변경 없이 콘솔에서 Active workers를 조정할 수 있다.
+
+모델 목록 요청은 백그라운드에서 워커 배정을 최대 30초 기다린다. 그동안 들어온 상담 요청은 Qwen이 처리한다. 준비 확인 후 들어온 상담 요청은 Gemma 작업 배정을 최대 1.5초 기다리고, 배정이 확인되면 추론 결과를 최대 12초 기다린다.
+
 ## Discord 결과 알림
 
 기존 배포기가 설치된 Mac에서 아래 명령을 한 번 실행한다. URL은 입력 시 숨겨지며, 같은 URL을 GitHub Actions Secret과 Mac의 소유자 전용 파일에 등록한다. 기존 GitHub 조회 토큰의 권한은 그대로 유지된다. 실행 중인 서비스와 LaunchAgent를 재시작하지 않으며 다음 점검부터 알림이 적용된다.
