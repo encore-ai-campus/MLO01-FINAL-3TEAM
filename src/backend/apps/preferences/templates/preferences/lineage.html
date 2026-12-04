@@ -3,8 +3,8 @@
 {% block title %}데이터 리니지{% endblock %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}">
-  {% if view == "flow" %}<link rel="stylesheet" href="{% static 'preferences/lineage-map.css' %}">{% endif %}
+  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}?v=2">
+  {% if view == "flow" %}<link rel="stylesheet" href="{% static 'preferences/lineage-map.css' %}?v=5">{% endif %}
   {% if view == "validation" or view == "quality" %}<link rel="stylesheet" href="{% static 'preferences/queue-monitoring.css' %}">{% endif %}
 {% endblock %}
 {% block settings_page_class %} settings-page-wide{% endblock %}
@@ -53,17 +53,36 @@
   <button class="desk-button" type="submit">조회</button>
 </form>
 {% endif %}
-{% if notice %}<p class="desk-sub" role="status">{{ notice }}</p>{% endif %}
-{% if view == "replay" and event %}
+{% if notice and not model_view or notice and view != "flow" %}<p class="desk-sub" role="status">{{ notice }}</p>{% endif %}
+{% if view == "flow" and model_view %}
+  <section class="settings-link-group">
+    <h2>등록 모델 버전</h2>
+    {% if model_list_notice %}<p role="status">{{ model_list_notice }}</p>{% endif %}
+    <ul class="lineage-result-list" data-map-model-list{% if not model_previous_page and not model_next_page %} data-map-complete-list{% endif %}>
+      {% for choice in model_choices %}
+      <li><a class="desk-button" data-map-model-version href="{{ result_query }}&amp;run={{ choice.workflow_ref|urlencode }}"{% if choice.workflow_ref == run %} aria-current="true"{% endif %}>{{ choice.model_name }} v{{ choice.registry_version }}</a></li>
+      {% empty %}{% if not off_list_model %}<li>등록 모델 버전이 없습니다.</li>{% endif %}{% endfor %}
+      {% if off_list_model %}
+      <li><a class="desk-button" data-map-model-version href="{{ result_query }}&amp;run={{ run|urlencode }}" aria-current="true">{{ off_list_model.model_name }} v{{ off_list_model.registry_version }}</a></li>
+      {% endif %}
+    </ul>
+    {% if model_previous_page or model_next_page %}
+    <nav class="settings-toolbar" aria-label="등록 모델 버전 페이지">
+      {% if model_previous_page %}<a class="desk-button" href="?view=flow&amp;target=model&amp;model_page={{ model_previous_page }}">이전</a>{% endif %}
+      {% if model_next_page %}<a class="desk-button" href="?view=flow&amp;target=model&amp;model_page={{ model_next_page }}">다음</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+  <div data-model-workspace>
+    {% if notice %}<p class="desk-sub" role="status">{{ notice }}</p>{% endif %}
+    {% include "preferences/lineage_map.html" %}
+  </div>
+{% elif view == "replay" and event %}
   {% include "preferences/lineage_replay.html" %}
 {% elif model_view and run and model %}
   <a class="settings-inline-link" href="{{ result_query }}">모델 버전 목록</a>
-  {% if view == "flow" %}
-    {% include "preferences/lineage_map.html" %}
-  {% else %}
-    {% include "preferences/lineage_result_graph.html" %}
-    {% include "preferences/lineage_dataset_rows.html" %}
-  {% endif %}
+  {% include "preferences/lineage_result_graph.html" %}
+  {% include "preferences/lineage_dataset_rows.html" %}
 {% elif event or view == "flow" and not target %}
   {% if ticket_view and event.ticket_id %}
     <section class="settings-link-group">
@@ -83,10 +102,18 @@
   {% endif %}
   {% if view == "flow" %}
     {% include "preferences/lineage_map.html" %}
-    <details class="desk-card lineage-stage"{% if event %} data-lineage-records{% endif %}>
-      <summary>{% if event %}수집·처리 기록{% else %}적재 단계와 필드 정의{% endif %}</summary>
-      {% include "preferences/lineage_flow.html" %}
-    </details>
+    {% if not event %}
+      <nav class="settings-toolbar" aria-label="이벤트 운영 기록">
+        <a class="desk-button" href="?view=flow&amp;target=ticket">티켓 번호·이벤트 UUID 조회</a>
+        <a class="desk-button" href="?view=replay">Kafka 재전송 검증</a>
+      </nav>
+      <details class="desk-card lineage-stage">
+        <summary>원천 필드 변환 규칙</summary>
+        {% for item in steps %}
+          {% include "preferences/lineage_stage.html" with panel=item selected=item.key %}
+        {% endfor %}
+      </details>
+    {% endif %}
   {% else %}
     {% include "preferences/lineage_flow.html" %}
   {% endif %}
@@ -98,15 +125,6 @@
     <tbody>{% for ticket in tickets %}<tr><td>{% if ticket.source_event_id %}<a class="settings-inline-link" href="{{ result_query }}&amp;mode={{ mode }}&amp;q={{ ticket.ticket_number|urlencode }}">#{{ ticket.ticket_number }}</a>{% else %}#{{ ticket.ticket_number }}{% endif %}</td><td>{{ ticket.title|default:"—" }}</td><td>{{ ticket.created_at|date:"Y/m/d H:i" }}</td></tr>{% empty %}<tr><td colspan="3">조회할 티켓이 없습니다.</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
-{% elif view == "flow" and model_view and not notice %}
-<section class="settings-link-group">
-  <h2>등록 모델 버전</h2>
-  <ul class="lineage-result-list" data-map-model-list{% if not previous_page and not has_next %} data-map-complete-list{% endif %}>
-    {% for run in runs %}
-      <li><a class="desk-button" data-map-model-version href="{{ result_query }}&amp;run={{ run.workflow_ref|urlencode }}&amp;focus=model#lineage-map">{{ run.model_name }} v{{ run.registry_version }}</a></li>
-    {% empty %}<li>등록 모델 버전이 없습니다.</li>{% endfor %}
-  </ul>
-</section>
 {% elif model_view and not notice %}
 <section class="settings-link-group">
   <h2>모델 학습 이력</h2>
@@ -115,7 +133,7 @@
   <details class="desk-card">
     <summary>{{ run.workflow_ref }} · {{ run.model_name|default:"모델 미등록" }}{% if run.registry_version %} v{{ run.registry_version }}{% endif %}</summary>
     {% if run.registry_version %}
-    <p><a class="settings-inline-link" href="{{ result_query }}&amp;run={{ run.workflow_ref|urlencode }}">모델 리니지 보기</a></p>
+    <p><a class="settings-inline-link" href="?view=flow&amp;target=model&amp;run={{ run.workflow_ref|urlencode }}">모델 리니지 보기</a></p>
     {% endif %}
     <div class="settings-table-wrap"><table class="desk-table">
       <caption>학습 데이터와 모델 연결</caption>
@@ -135,7 +153,7 @@
   {% empty %}<p role="status">등록된 학습 이력이 없습니다.</p>{% endfor %}
 </section>
 {% endif %}
-{% if view == "flow" and target and not model and not event %}
+{% if view == "flow" and target and not model_view and not event %}
   {% if target == "assets" and asset_source %}
     <p><a class="settings-inline-link" href="?view=flow">테이블 다시 선택</a></p>
   {% endif %}
@@ -176,7 +194,7 @@
     {% elif tab == "processing" %}<script defer src="{% static 'preferences/queue-processing.js' %}"></script>
     {% else %}<script defer src="{% static 'preferences/queue-validation.js' %}"></script>{% endif %}
   {% elif view != "quality" %}
-    <script defer src="{% static 'preferences/lineage-navigation.js' %}"></script>
-    {% if view == "flow" %}<script defer src="{% static 'preferences/lineage-map.js' %}"></script>{% endif %}
+    <script defer src="{% static 'preferences/lineage-navigation.js' %}?v=2"></script>
+    {% if view == "flow" %}<script defer src="{% static 'preferences/lineage-map.js' %}?v=5"></script>{% endif %}
   {% endif %}
 {% endblock %}

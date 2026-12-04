@@ -333,12 +333,12 @@
 .lineage-graph-row {
   display: flex;
   align-items: center;
-  width: max-content;
-  min-width: 100%;
+  min-width: 0;
 }
 
 .lineage-graph-branches {
   display: grid;
+  min-width: 0;
   gap: 10px;
   position: relative;
   padding-left: 20px;
@@ -371,7 +371,9 @@
 }
 
 .lineage-graph-member > p {
-  flex: 0 0 11rem;
+  flex: 0 1 11rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   padding-inline: 8px;
   font-size: .82rem;
@@ -381,7 +383,8 @@
   display: grid;
   align-content: center;
   gap: 5px;
-  flex: 0 0 11rem;
+  flex: 0 1 11rem;
+  min-width: 0;
   min-height: 62px;
   padding: 8px 10px;
   border: 1px solid #cdd6e1;
@@ -427,7 +430,8 @@
   display: grid;
   place-items: center;
   align-self: center;
-  flex: 0 0 5.5rem;
+  flex: 0 1 5.5rem;
+  min-width: 0;
   min-height: 44px;
   color: #234472;
   text-align: center;
@@ -460,6 +464,17 @@
   border-radius: 4px;
   background: #f5f8fd;
   font-size: .7rem;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 800px) {
+  .lineage-graph-row { flex-direction: column; align-items: stretch; }
+  .lineage-graph-node, .lineage-graph-edge, .lineage-graph-member > p { flex: auto; }
+  .lineage-graph-branches { padding: 0; gap: 0; }
+  .lineage-graph-branches::before, .lineage-graph-branches::after { display: none; }
+  .lineage-graph-edge { width: 100%; }
+  .lineage-graph-edge::before { inset: 0 auto 0 50%; border-top: 0; border-left: 1px solid #7185a3; }
+  .lineage-graph-edge::after { top: 2px; left: calc(50% - 3px); transform: rotate(135deg); }
 }
 
 .lineage-graph-edge:hover span,

@@ -1,13 +1,17 @@
-(() => {
-  const explorer = document.querySelector('.mapping-explorer');
-  if (!explorer) return;
-  const data = JSON.parse(explorer.querySelector('#lineage-map-data').textContent);
+function mountLineageMapping(explorer, updateModel) {
+  if (!explorer) return () => {};
+  const data = JSON.parse(explorer.querySelector(':scope > script[type="application/json"]').textContent);
   const { assetMap } = data;
   const records = { ...data.records, ...assetMap?.records };
   const viewport = explorer.querySelector('[data-map-viewport]');
   const graph = explorer.querySelector('[data-map-graph]');
   const details = explorer.querySelector('[data-map-details]');
-  const samplesTemplate = explorer.querySelector('[data-map-samples]');
+  const samples = explorer.querySelector('[data-map-samples]');
+  const zoom = explorer.querySelector('[data-map-zoom]');
+  const inline = explorer.querySelector('[data-map-inline]');
+  const eventTab = explorer.querySelector('[data-map-event-records]');
+  const eventPanel = explorer.querySelector('[data-map-event-panel]');
+  const reset = explorer.querySelector('[data-map-reset]');
   const tabs = [...explorer.querySelectorAll('[data-map-view]')];
   const modelList = document.querySelector('[data-map-model-list]');
   const modelChoices = [...(modelList?.querySelectorAll('[data-map-model-version]') ?? [])];
@@ -59,7 +63,7 @@
       data.snapshotFinalized),
     join('item', 'samples', '선택한 입력의 데이터셋 구성 행', [], has('item'), true),
     join('samples', data.purpose, '이 데이터셋에 포함된 실제 입력', [],
-      Boolean(samplesTemplate?.content.querySelector('.mapping-sample'))),
+      Boolean(samples?.querySelector('.mapping-sample'))),
     join('input', 'job', '분류가 참조한 본문과 전처리 버전', [['body_version', 'body_version'], ['preprocess_version', 'preprocess_version']], sameRevision('input', 'job')),
     join('feature', 'job', '분류가 참조한 피처 스냅샷', [['feature_snapshot_id', 'feature_snapshot_id']], has('feature') && has('job'), true),
     join('job', 'attempt', '분류 요청에 실제 응답한 모델 확인', [['request_id', 'request_id']], has('attempt') && records.attempt.attempt_no !== null),
@@ -73,22 +77,24 @@
       run: [752, 132], model: [998, 132] }],
     classification: ['수집 원문에서 적용된 분류 결과까지', { bronze: [14, 142], silver: [260, data.historicalSilverMissing ? 16 : 142],
       input: [506, 142], ...(has('feature') ? { feature: [506, 310] } : {}), job: [752, 142], attempt: [998, 142] }],
-    ...(assetMap ? { assets: [assetMap.title, assetMap.positions] } : {}),
   };
 
   const describe = value => value == null || value === '' ? '기록 없음' : String(value);
   const mapKey = (id, column) => id + '.' + column;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const memberY = data.purpose === 'train' ? 74 : 270;
-  const samplesX = 752;
   let currentView = data.initial;
-  const focusOnLoad = currentView === 'model' && has('model') && params.get('focus') === 'model';
   const inspectDataset = params.get('inspect') === 'dataset';
   const requestedColumn = params.get('column');
   const datasetColumn = assets[data.purpose][2].includes(requestedColumn) ? requestedColumn : undefined;
-  let modelFocused = focusOnLoad && (inspectDataset || reducedMotion.matches);
-  let selection = modelFocused ? (inspectDataset ? { id: data.purpose, column: datasetColumn } : { id: 'model' }) : undefined;
+  let modelFocused = Boolean(samples);
+  let datasetOpen = modelFocused && (inspectDataset || params.has('feature'));
+  let selection = modelFocused
+    ? (inspectDataset && !has('item') ? { id: data.purpose, column: datasetColumn } : { id: 'model' })
+    : undefined;
   let layoutWidth = 0;
+  let fullSize = false;
+  let inlineRequest;
+  let disposeInline;
   let revealDownstream = Boolean(assetMap?.downstream) && !reducedMotion.matches;
 
   function element(tag, text, className) {
@@ -101,9 +107,9 @@
   function selectModel(value) {
     if (!has('model')) {
       if (!modelList) {
-        location.assign('?view=flow&target=model&pick=model#lineage-map');
+        location.assign('?view=flow&target=model');
       } else if (modelChoices.length === 1 && modelList.hasAttribute('data-map-complete-list')) {
-        location.assign(modelChoices[0].href);
+        updateModel(modelChoices[0].href);
       } else {
         selection = value;
         render();
@@ -112,11 +118,9 @@
       return;
     }
 
-    const before = !modelFocused ? graph.querySelector('#mapping-model').closest('.mapping-card').getBoundingClientRect() : null;
     modelFocused = true;
     selection = value;
-    if (before) viewport.scrollLeft = 0;
-    render(before);
+    render();
   }
 
   function control(text, label, className, id, value, pressed) {
@@ -127,6 +131,13 @@
     button.setAttribute('aria-pressed', String(pressed));
     button.addEventListener('click', () => {
       const [assetName, assetKind] = assets[value.id] ?? [];
+      if (inline && value.column && /^(public|voc|voc_monitor)\./.test(assetName)) {
+        selection = value;
+        render();
+        document.getElementById(button.id)?.focus({ preventScroll: true });
+        showInlineColumn(assetName, value.column);
+        return;
+      }
       if (value.id && (
         currentView === 'ingest' || (currentView === 'assets' && !assetMap.downstream && assetKind === 'PostgreSQL 테이블')
       )) {
@@ -135,10 +146,12 @@
         location.assign('?' + query + '#lineage-map');
         return;
       }
-      if (modelFocused && (value.id === 'train' || value.id === 'eval') && value.id !== data.purpose) {
-        location.assign(datasetURL(value.id, 'lineage-map', value.column));
+      const datasetNode = modelFocused && (value.id === 'train' || value.id === 'eval');
+      if (datasetNode && value.id !== data.purpose) {
+        updateModel(datasetURL(value.id, value.column), button.id);
         return;
       }
+      datasetOpen = datasetNode || (modelFocused && value.id === 'samples');
       if (currentView === 'model' && value.id === 'model') {
         selectModel(value);
         if (!has('model')) return;
@@ -151,10 +164,60 @@
     return button;
   }
 
-  function datasetURL(purpose, anchor, column) {
+  function clearInlineColumn() {
+    inlineRequest?.abort();
+    disposeInline?.();
+    if (inline) inline.hidden = true;
+  }
+
+  function showEventRecords(show, updateURL = false) {
+    if (!eventPanel) return;
+    eventPanel.hidden = !show;
+    viewport.closest('.mapping-panel').hidden = show;
+    reset.hidden = show;
+    eventTab.setAttribute('aria-pressed', String(show));
+    for (const tab of tabs) tab.setAttribute('aria-pressed', String(!show && tab.dataset.mapView === currentView));
+    if (show) clearInlineColumn();
+    if (!updateURL) return;
+    const url = new URL(location.href);
+    if (show) url.searchParams.set('panel', 'processing');
+    else url.searchParams.delete('panel');
+    if (url.hash === '#lineage-processing') url.hash = '';
+    if (url.href !== location.href) history.pushState(null, '', url);
+  }
+
+  async function showInlineColumn(source, column) {
+    clearInlineColumn();
+    const pending = new AbortController();
+    inlineRequest = pending;
+    const status = inline.querySelector('[data-map-inline-status]');
+    const body = inline.querySelector('[data-map-inline-body]');
+    const query = new URLSearchParams({ view: 'flow', target: 'assets', source, column, inline: '1' });
+    inline.hidden = false;
+    inline.setAttribute('aria-busy', 'true');
+    body.replaceChildren();
+    status.textContent = `${source}.${column}의 하류 연결을 조회하고 있습니다.`;
+    try {
+      const response = await fetch('?' + query, { signal: pending.signal });
+      if (!response.ok) throw new Error('Column graph unavailable');
+      const html = await response.text();
+      if (pending.signal.aborted) return;
+      const parsed = new DOMParser().parseFromString(html, 'text/html');
+      const mapping = parsed.querySelector('#lineage-map-downstream');
+      if (!mapping) throw new Error('Column graph missing');
+      body.replaceChildren(mapping);
+      disposeInline = mountLineageMapping(mapping, updateModel);
+      status.textContent = '';
+    } catch {
+      if (!pending.signal.aborted) status.textContent = '하류 연결을 조회할 수 없습니다. 컬럼을 다시 선택해 주세요.';
+    } finally {
+      if (inlineRequest === pending) inline.removeAttribute('aria-busy');
+    }
+  }
+
+  function datasetURL(purpose, column) {
     const params = new URLSearchParams(location.search);
     params.set('purpose', purpose);
-    params.set('focus', 'model');
     params.set('inspect', 'dataset');
     if (column) params.set('column', column);
     else params.delete('column');
@@ -162,13 +225,14 @@
       params.delete('feature');
       params.delete('page');
     }
-    return '?' + params + '#' + anchor;
+    return '?' + params;
   }
 
   function datasetLink(purpose) {
     const link = element('a', purpose === 'train' ? '학습 데이터셋 구성 행 보기' : '평가 데이터셋 구성 행 보기',
       'settings-inline-link');
-    link.href = purpose === data.purpose ? '#trace-rows-heading' : datasetURL(purpose, 'trace-rows-heading');
+    link.href = datasetURL(purpose);
+    link.dataset.modelUpdate = '';
     return link;
   }
 
@@ -201,6 +265,14 @@
   }
 
   function showDetails(trace, connected) {
+    details.hidden = datasetOpen;
+    if (samples) samples.hidden = !datasetOpen;
+    for (const link of explorer.querySelectorAll('[data-map-purpose]')) {
+      if (datasetOpen && link.dataset.mapPurpose === data.purpose) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    }
+    explorer.querySelector('[data-map-show-run]')?.setAttribute('aria-pressed', String(selection?.id === 'run' && !datasetOpen));
+    if (datasetOpen) return;
     if (!selection) {
       if (currentView === 'assets') {
         details.replaceChildren(element('h3', '연결 상세'),
@@ -218,6 +290,25 @@
     }
 
     const { id, column, link } = selection;
+    if (modelFocused && id === 'run' && !column) {
+      const run = records.run;
+      const model = records.model;
+      const metric = value => value == null ? '기록 없음' : Number(value).toFixed(3);
+      const entries = [
+        ['시작 모델', describe(run['시작 모델'])],
+        ['학습 데이터', describe(records.train.dataset_version)],
+        ['평가 데이터', describe(records.eval.dataset_version)],
+        ['감성 Macro F1', metric(run['감성 Macro F1'])],
+        ['카테고리 Macro F1', metric(run['카테고리 Macro F1'])],
+        ['실행 ID', describe(run.workflow_ref)],
+        ['MLflow 실행 ID', describe(run.mlflow_run_id)],
+      ];
+      const list = element('dl', null, 'mapping-values');
+      for (const [label, value] of entries) list.append(element('dt', label), element('dd', value));
+      details.replaceChildren(element('h3', '학습 실행 상세'),
+        element('p', `${model.model_name} v${model.registry_version}`), list);
+      return;
+    }
     if (modelFocused && id === 'model') {
       const model = records.model;
       const train = records.train;
@@ -258,13 +349,16 @@
         for (const choice of modelChoices) {
           const link = element('a', choice.textContent, 'desk-button');
           link.href = choice.href;
+          link.dataset.modelUpdate = '';
           choices.append(link);
         }
         details.append(choices);
       }
       return;
     }
-    if (modelFocused && (id === 'train' || id === 'eval')) details.append(datasetLink(id));
+    if (modelFocused && (id === 'train' || id === 'eval' || id === 'samples')) {
+      details.append(datasetLink(id === 'samples' ? data.purpose : id));
+    }
     const panelUrl = assetMap?.urls[id ?? link?.to];
     if (panelUrl) {
       const panelLink = element('a', 'Grafana에서 패널 보기', 'settings-inline-link');
@@ -297,61 +391,95 @@
     details.append(list);
   }
 
-  function render(previousBox) {
+  function assetPositions(width) {
+    const positions = {};
+    const original = assetMap.positions;
+    const tiers = [...new Set(Object.values(original).map(([x]) => x))].sort((a, b) => a - b);
+    const center = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+    for (const [index, tier] of tiers.entries()) {
+      const ids = Object.keys(original).filter(id => original[id][0] === tier);
+      const preferred = id => {
+        const incoming = assetMap.links.filter(link => link.to === id && positions[link.from]);
+        if (incoming.length) return center(incoming.map(link => positions[link.from][1]));
+        const outgoing = assetMap.links.filter(link => link.from === id && original[link.to][0] > tier);
+        return outgoing.length ? center(outgoing.map(link => original[link.to][1])) : original[id][1];
+      };
+      const ordered = ids.map(id => [id, preferred(id)]).sort((a, b) => a[1] - b[1]);
+      let nextY = 22;
+      const x = tiers.length === 1 ? (width - 181) / 2 : 14 + index * (width - 209) / (tiers.length - 1);
+      for (const [id, preferredY] of ordered) {
+        const y = Math.max(nextY, preferredY);
+        positions[id] = [x, y];
+        nextY = y + 94;
+      }
+    }
+    return positions;
+  }
+
+  function render() {
     layoutWidth = viewport.clientWidth;
-    const sampleWidth = Math.max(210, Math.min(layoutWidth - 24, Math.max(400, layoutWidth - samplesX - 16)));
-    const sampleRight = samplesX + sampleWidth;
+    const graphWidth = currentView === 'assets'
+      ? Math.max(layoutWidth, new Set(Object.values(assetMap.positions).map(([x]) => x)).size * 320)
+      : 1194;
+    const activeDatasetY = data.purpose === 'train' ? 22 : 390;
     const [title, positions] = modelFocused ? ['모델 버전에서 학습 데이터까지', {
-      model: [20, 162], run: [260, 162], train: [506, 74], eval: [506, 270],
-      snapshot_file: [260, 355],
-      samples: [samplesX, data.purpose === 'train' ? 50 : 115],
-      ...(has('item') ? { item: [sampleRight + 50, memberY], feature: [sampleRight + 296, memberY] } : {}),
-    }] : views[currentView];
-    const enteringModel = Boolean(previousBox) && !reducedMotion.matches;
-    const reveal = enteringModel || revealDownstream;
+      model: [14, 210], run: [260, 210], train: [506, 22], eval: [506, 390],
+      snapshot_file: [752, 210], samples: [752, activeDatasetY],
+      ...(has('item') ? {
+        item: [998, activeDatasetY], feature: [998, 580],
+        ...(has('input') ? { input: [752, 580] } : {}),
+        ...(has('silver') ? { silver: [506, 580] } : {}),
+        ...(has('bronze') ? { bronze: [260, 580] } : {}),
+      } : {}),
+    }] : currentView === 'assets' ? [assetMap.title, assetPositions(graphWidth)] : views[currentView];
+    const reveal = revealDownstream;
     revealDownstream = false;
-    graph.classList.toggle('mapping-model-summary', modelFocused);
     graph.classList.toggle('mapping-reveal', reveal);
     explorer.querySelector('[data-map-heading]').textContent = title;
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.mapView === currentView));
     const displayed = links.filter(link => positions[link.from] && positions[link.to]
-      && (link.from !== 'bronze' || link.to !== 'silver' || currentView === 'classification')
+      && (link.from !== 'bronze' || link.to !== 'silver' || currentView === 'classification' || modelFocused)
       && (link.from !== 'bronze' || link.to !== 'input' || data.historicalSilverMissing));
+    const bypasses = new Map();
+    if (currentView === 'assets') {
+      const columns = new Set(Object.values(positions).map(([x]) => x));
+      for (const link of displayed) {
+        const from = positions[link.from][0];
+        const to = positions[link.to][0];
+        if ([...columns].some(x => x > Math.min(from, to) && x < Math.max(from, to))) {
+          bypasses.set(link, 22 + bypasses.size * 34);
+        }
+      }
+      if (bypasses.size) {
+        for (const position of Object.values(positions)) position[1] += bypasses.size * 34;
+      }
+    }
     const trace = selection?.column ? columnTrace(displayed) : null;
+    const otherDataset = data.purpose === 'train' ? 'eval' : 'train';
     const connected = new Set(modelFocused && selection?.id === 'model'
-      ? displayed.filter(link => link.confirmed && link.from !== 'eval' && link.to !== 'eval')
+      ? displayed.filter(link => link.confirmed && link.from !== otherDataset && link.to !== otherDataset)
       : trace ? trace.connections.keys() : displayed.filter(link => selection?.link
         ? link === selection.link : [link.from, link.to].includes(selection?.id)));
     const activeIds = new Set([...connected].flatMap(link => [link.from, link.to]));
     if (selection?.id) activeIds.add(selection.id);
     const cards = new Map();
     const canvas = element('canvas');
-    canvas.width = currentView === 'assets' ? Math.max(...Object.values(positions).map(([x]) => x)) + 210
-      : modelFocused ? sampleRight + (has('item') ? 498 : 16) : 1194;
-    canvas.height = currentView === 'assets' ? Math.max(180, ...Object.values(positions).map(([, y]) => y + 95))
-      : modelFocused ? 550 : 476;
-    graph.style.width = canvas.width + 'px';
-    graph.style.height = canvas.height + 'px';
+    canvas.width = graphWidth;
+    graph.style.width = graphWidth + 'px';
+    zoom.hidden = graphWidth <= layoutWidth;
+    zoom.setAttribute('aria-pressed', String(fullSize && !zoom.hidden));
+    graph.style.zoom = fullSize ? 1 : Math.min(1, layoutWidth / graphWidth);
     canvas.setAttribute('aria-hidden', 'true');
     graph.replaceChildren(canvas);
 
-    for (const [id, [x, y]] of Object.entries(positions)) {
-      if (id === 'samples') {
-        const samples = samplesTemplate.content.firstElementChild.cloneNode(true);
-        if (selection?.id === data.purpose && selection.column) {
-          for (const value of samples.querySelectorAll('[data-map-dataset-field]')) {
-            if (value.dataset.mapDatasetField === selection.column) value.setAttribute('aria-current', 'true');
-          }
-        }
-        samples.style.left = x + 'px';
-        samples.style.top = y + 'px';
-        samples.style.width = sampleWidth + 'px';
-        if (enteringModel) samples.style.setProperty('--map-delay', '280ms');
-        cards.set(id, samples);
-        graph.append(samples);
-        graph.style.height = Math.max(canvas.height, y + samples.offsetHeight + 24) + 'px';
-        continue;
+    for (const value of samples?.querySelectorAll('[data-map-dataset-field]') ?? []) {
+      if (selection?.id === data.purpose && value.dataset.mapDatasetField === selection.column) {
+        value.setAttribute('aria-current', 'true');
+      } else {
+        value.removeAttribute('aria-current');
       }
+    }
+    for (const [id, [x, y]] of Object.entries(positions)) {
       const [name, kind, columns] = assets[id];
       const active = activeIds.has(id);
       const card = element('article', null, `mapping-card${active ? ' is-active' : selection ? ' is-dim' : ''}`);
@@ -365,6 +493,7 @@
       if (modelFocused && id === 'model') header.append(element('small', `${record.model_name} v${record.registry_version}`));
       else if (modelFocused && (id === 'train' || id === 'eval')) header.append(element('small', record.dataset_version));
       else if (id === 'snapshot_file') header.append(element('small', record['저장 상태']));
+      else if (id === 'samples') header.append(element('small', '구성 행 열기'));
       else if (data.selected) header.append(element('small', record ? 'DB 기록 확인' : '연결 기록 없음'));
       const fields = element('div', null, 'mapping-columns');
       for (const column of columns) {
@@ -377,15 +506,17 @@
       cards.set(id, card);
       graph.append(card);
     }
-    if (enteringModel) {
-      const card = cards.get('model');
-      const current = card.getBoundingClientRect();
-      card.animate([
-        { transform: `translate(${previousBox.left - current.left}px, ${previousBox.top - current.top}px) scale(.87)` },
-        { transform: 'translate(0, 0) scale(1)' },
-      ], { duration: 460, easing: 'cubic-bezier(.2,.8,.2,1)' });
-    }
+    canvas.height = Math.max(122, ...[...cards].map(([id, card]) => positions[id][1] + card.offsetHeight + 24));
+    graph.style.height = canvas.height + 'px';
 
+    const portY = (link, side, other) => {
+      const id = link[side];
+      if (currentView !== 'assets' && !modelFocused) return positions[id][1] + 34;
+      const edges = displayed.filter(edge => edge[side] === id)
+        .sort((a, b) => positions[a[other]][1] - positions[b[other]][1]);
+      const height = cards.get(id).offsetHeight;
+      return positions[id][1] + height * (edges.indexOf(link) + 1) / (edges.length + 1);
+    };
     const ctx = canvas.getContext('2d');
     for (const link of displayed) {
       const [x1, y1] = positions[link.from];
@@ -395,14 +526,15 @@
       const reversed = x1 > x2;
       const width = cards.get(link.from).offsetWidth;
       const [startX, startY] = vertical ? [x1 + width / 2, verticalUp ? y1 : y1 + cards.get(link.from).offsetHeight]
-        : [reversed ? x1 : x1 + width, link.from === 'samples' ? y2 + 34 : y1 + 34];
+        : [reversed ? x1 : x1 + width, portY(link, 'from', 'to')];
       const [endX, endY] = vertical ? [startX, verticalUp ? y2 + cards.get(link.to).offsetHeight : y2]
-        : [reversed ? x2 + cards.get(link.to).offsetWidth : x2, y2 + 34];
+        : [reversed ? x2 + cards.get(link.to).offsetWidth : x2, portY(link, 'to', 'from')];
       const midX = (startX + endX) / 2;
       const passesTicket = link.from === 'silver' && link.to === 'message';
-      const midY = passesTicket
+      const bypassY = bypasses.get(link);
+      const midY = bypassY ?? (passesTicket
         ? positions.ticket[1] + cards.get('ticket').offsetHeight + 30
-        : (startY + endY) / 2;
+        : (startY + endY) / 2);
       const active = connected.has(link);
       ctx.strokeStyle = active ? '#2254d6' : selection ? '#b5c2d5' : '#6580aa';
       ctx.fillStyle = ctx.strokeStyle;
@@ -410,7 +542,15 @@
       ctx.setLineDash(link.reference ? [5, 4] : []);
       ctx.beginPath();
       ctx.moveTo(startX, startY);
-      if (passesTicket) {
+      if (bypassY !== undefined) {
+        // A direct link over intermediate cards needs its own lane above their column.
+        const sign = reversed ? -1 : 1;
+        const exitX = startX + 32 * sign;
+        const entryX = endX - 32 * sign;
+        ctx.bezierCurveTo(exitX, startY, exitX, bypassY, exitX + 16 * sign, bypassY);
+        ctx.lineTo(entryX - 16 * sign, bypassY);
+        ctx.bezierCurveTo(entryX, bypassY, entryX, endY, endX, endY);
+      } else if (passesTicket) {
         ctx.quadraticCurveTo(startX + 50, midY, midX, midY);
         ctx.bezierCurveTo(endX - 25, midY, endX - 32, endY, endX, endY);
       } else {
@@ -429,8 +569,10 @@
       const badge = control(link.reference ? '↔' : vertical ? (verticalUp ? '↑' : '↓') : reversed ? '←' : '→', link.label,
         'mapping-edge' + (active ? ' is-active' : selection ? ' is-dim' : ''),
         'edge-' + link.from + '-' + link.to, { link }, selection?.link === link);
-      badge.style.left = midX - 14 + 'px';
-      badge.style.top = midY - 14 + 'px';
+      const assetCurve = currentView === 'assets' && !vertical && bypassY === undefined;
+      // On dense joins keep the button near its source, along the same curve as the line.
+      badge.style.left = (assetCurve ? 0.216 * startX + 0.720 * midX + 0.064 * endX : midX) - 14 + 'px';
+      badge.style.top = (assetCurve ? 0.648 * startY + 0.352 * endY : midY) - 14 + 'px';
       if (reveal) badge.style.setProperty('--map-delay', Math.round(midX / 3) + 'ms');
       badge.title = link.label;
       graph.append(badge);
@@ -440,33 +582,118 @@
 
   for (const tab of tabs) {
     tab.addEventListener('click', () => {
+      clearInlineColumn();
       currentView = tab.dataset.mapView;
+      showEventRecords(false, true);
       modelFocused = false;
+      datasetOpen = false;
       selection = undefined;
       viewport.scrollLeft = 0;
       render();
     });
   }
-  explorer.querySelector('[data-map-reset]').addEventListener('click', () => {
-    modelFocused = false;
+  reset.addEventListener('click', () => {
+    clearInlineColumn();
+    modelFocused = currentView === 'model' && Boolean(samples);
+    datasetOpen = false;
     selection = undefined;
     render();
   });
+  zoom.addEventListener('click', () => {
+    fullSize = !fullSize;
+    render();
+  });
+  explorer.querySelector('[data-map-show-run]')?.addEventListener('click', () => {
+    currentView = 'model';
+    modelFocused = true;
+    datasetOpen = false;
+    selection = { id: 'run' };
+    render();
+    details.focus({ preventScroll: true });
+  });
   render();
-  if (samplesTemplate) {
-    new ResizeObserver(() => {
-      if (modelFocused && viewport.clientWidth !== layoutWidth) {
-        const activeId = document.activeElement?.id;
-        render();
-        if (activeId) document.getElementById(activeId)?.focus({ preventScroll: true });
-      }
-    }).observe(viewport);
+  const restoreEventTab = () => showEventRecords(
+    new URL(location.href).searchParams.get('panel') === 'processing' || location.hash === '#lineage-processing',
+  );
+  if (eventTab) {
+    eventTab.addEventListener('click', () => showEventRecords(true, true));
+    window.addEventListener('popstate', restoreEventTab);
+    restoreEventTab();
   }
-  if (focusOnLoad && !modelFocused) {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (currentView === 'model' && !selection) selectModel({ id: 'model' });
-    }));
-  } else if (currentView === 'model' && !has('model') && params.get('pick') === 'model') {
-    selectModel({ id: 'model' });
+  const resize = new ResizeObserver(() => {
+    if (viewport.clientWidth && viewport.clientWidth !== layoutWidth) {
+      const activeId = document.activeElement?.id;
+      render();
+      if (activeId) document.getElementById(activeId)?.focus({ preventScroll: true });
+    }
+  });
+  resize.observe(viewport);
+  return () => {
+    if (eventTab) window.removeEventListener('popstate', restoreEventTab);
+    clearInlineColumn();
+    resize.disconnect();
+  };
+}
+
+(() => {
+  const workspace = document.querySelector('[data-model-workspace]');
+  let request;
+  let dispose = mountLineageMapping(document.querySelector('.mapping-explorer'), updateModel);
+
+  async function updateModel(href, focusId, fromHistory = false) {
+    if (!workspace) {
+      location.assign(href);
+      return;
+    }
+    request?.abort();
+    const pending = new AbortController();
+    request = pending;
+    workspace.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(href, { signal: pending.signal });
+      const html = await response.text();
+      if (pending.signal.aborted) return;
+      const incoming = new DOMParser().parseFromString(html, 'text/html');
+      const replacement = incoming.querySelector('[data-model-workspace]');
+      if (!replacement || !response.ok) throw new Error('Model workspace unavailable');
+      const replacesFocus = workspace.contains(document.activeElement);
+      const activeLink = replacesFocus && document.activeElement.closest('a')?.href;
+      dispose();
+      workspace.replaceChildren(...replacement.childNodes);
+      if (!fromHistory && new URL(href, location.href).href !== location.href) history.pushState(null, '', href);
+      for (const choice of document.querySelectorAll('[data-map-model-version]')) {
+        const selected = new URL(choice.href).searchParams.get('run') === new URL(location.href).searchParams.get('run');
+        if (selected) choice.setAttribute('aria-current', 'true');
+        else choice.removeAttribute('aria-current');
+      }
+      dispose = mountLineageMapping(workspace.querySelector('.mapping-explorer'), updateModel);
+      const matchingLink = activeLink && [...workspace.querySelectorAll('a')].find(link => link.href === activeLink);
+      const selectedRow = workspace.querySelector('.mapping-sample [aria-current="true"]');
+      const rows = selectedRow?.closest('.mapping-sample-list');
+      if (rows) {
+        rows.scrollTop += selectedRow.getBoundingClientRect().top - rows.getBoundingClientRect().top - 8;
+      }
+      const focus = focusId ? document.getElementById(focusId)
+        : matchingLink || selectedRow || workspace.querySelector('[data-map-samples]:not([hidden])');
+      if (replacesFocus) focus?.focus({ preventScroll: true });
+    } catch {
+      if (!pending.signal.aborted) {
+        if (fromHistory) location.reload();
+        else location.assign(href);
+      }
+    } finally {
+      if (request === pending) workspace.removeAttribute('aria-busy');
+    }
+  }
+
+  if (workspace) {
+    document.addEventListener('click', event => {
+      const link = event.target.closest('a[data-map-model-version], a[data-model-update]');
+      if (!link || event.defaultPrevented || event.button !== 0
+        || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      updateModel(link.href);
+    });
+    window.addEventListener('popstate', () => updateModel(location.href, undefined, true));
   }
 })();

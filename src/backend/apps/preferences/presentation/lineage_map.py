@@ -74,6 +74,8 @@ def map_data(context):
         records["run"] = {
             "workflow_ref": model["workflow_ref"], "mlflow_run_id": model["mlflow_run_id"],
             "train_dataset_id": model["train_id"], "eval_dataset_id": model["eval_id"],
+            "시작 모델": model["base_model_uri"],
+            "감성 Macro F1": model["sentiment_macro_f1"], "카테고리 Macro F1": model["category_macro_f1"],
         }
         for key, title in (("train", "학습"), ("eval", "평가")):
             records[key] = {

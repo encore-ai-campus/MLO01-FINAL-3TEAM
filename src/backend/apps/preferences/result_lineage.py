@@ -35,6 +35,7 @@ def model_trace(company, run, purpose, feature, page, *, show_input=False):
     with read_snapshot() as cursor:
         cursor.execute("""
             SELECT m.model_name,m.registry_version,m.artifact_ref,r.workflow_ref,r.mlflow_run_id,r.base_model_uri,
+                   r.sentiment_macro_f1,r.category_macro_f1,
                    train.dataset_id AS train_id,train.dataset_version AS train_version,
                    train.row_count AS train_count,train.sha256 AS train_sha,
                    train.snapshot_ref AS train_snapshot_ref,train.finalized_at AS train_finalized_at,
@@ -55,10 +56,11 @@ def model_trace(company, run, purpose, feature, page, *, show_input=False):
             LEFT JOIN public.visible_ticket visible ON visible.ticket_id=t.ticket_id AND visible.company_id=t.company_id
         """ if show_input else ""
         input_fields = """
+               visible.ticket_id AS visible_ticket_id,
                CASE WHEN visible.ticket_id IS NOT NULL THEN f.title END AS input_title,
                CASE WHEN visible.ticket_id IS NOT NULL THEN left(f.body,600) END AS input_body,
                CASE WHEN visible.ticket_id IS NOT NULL THEN length(f.body)>600 ELSE false END AS input_truncated
-        """ if show_input else "NULL AS input_title,NULL AS input_body,false AS input_truncated"
+        """ if show_input else "NULL AS visible_ticket_id,NULL AS input_title,NULL AS input_body,false AS input_truncated"
         cursor.execute("""
             SELECT f.feature_snapshot_id,f.body_version,f.preprocess_version,t.ticket_number,i.as_of_at,
                    f.seed_ref,

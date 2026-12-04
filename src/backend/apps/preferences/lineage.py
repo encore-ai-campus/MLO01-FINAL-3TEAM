@@ -102,15 +102,17 @@ EVENT_COMPANY_SCOPE = """
               )))
 """
 
-def event_trace(company, query, page, *, include_titles=True):
+def event_trace(company, query, page, *, include_titles=True, recent_limit=None):
     with read_snapshot() as cursor:
         if not query:
             cursor.execute("""
                 SELECT ticket_number, CASE WHEN %s THEN title END AS title, created_at, source_event_id
                 FROM public.ticket WHERE company_id=%s
-                ORDER BY created_at DESC, ticket_id DESC LIMIT 26 OFFSET %s
-            """, (include_titles, company, (page - 1) * 25))
+                ORDER BY created_at DESC, ticket_id DESC LIMIT %s OFFSET %s
+            """, (include_titles, company, recent_limit or 26, 0 if recent_limit else (page - 1) * 25))
             rows = fetch_rows(cursor)
+            if recent_limit:
+                return {"tickets": rows}
             return {"tickets": rows[:25], "has_next": len(rows) > 25}
 
         # Scope the source through its ticket or registered source connection before reading it.

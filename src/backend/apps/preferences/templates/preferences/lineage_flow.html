@@ -9,7 +9,7 @@
   <ol class="lineage-track">
     {% for item in steps %}
     <li{% if event and not item.status %} class="lineage-unrecorded"{% endif %}>
-      <a href="{{ result_query|default:'?view=flow' }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;step={{ item.key }}" data-lineage-step="{{ item.key }}"
+      <a href="{{ result_query|default:'?view=flow' }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}{% if classification %}&amp;classification={{ classification }}{% endif %}{% if view == 'flow' and ticket_view %}&amp;panel=processing{% endif %}&amp;step={{ item.key }}" data-lineage-step="{{ item.key }}"
          {% if item.key == stage.key %}aria-current="step"{% endif %} aria-controls="lineage-stage-{{ item.key }}">
         <span>{{ item.layer }}</span>
         <strong>{{ item.title }}</strong>
