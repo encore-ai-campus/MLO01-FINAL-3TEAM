@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=31">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=32">{% endblock %}
 {% block content %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title"{% if ticket.analysis_enabled or ticket.title_analysis_state %} data-inquiry-display-url="{% url 'tickets:inquiry-display' ticket.ticket_id %}"{% endif %}>
   <div class="ticket-detail-body">
@@ -54,7 +54,7 @@
                   {% if message.message_type == 'memo' %}<button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ message.linked_ticket_id }}">#{{ message.linked_ticket_number }}</button>가 연결되었습니다.{% else %}이 문의는 <button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ message.linked_ticket_id }}">#{{ message.linked_ticket_number }}</button>에서 답변드리겠습니다.{% endif %}
                 {% else %}{{ message.body }}{% endif %}</p>
                 {% if message.sender_type == 'customer' and message.message_type == 'inquiry' %}
-                  {% if ticket.analysis_enabled or message.analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=message.analysis_state allow_retry=can_conduct mark_softened=True current_sentiment=message.message_sentiment %}{% endif %}
+                  {% if ticket.analysis_enabled or message.analysis_state or message.message_sentiment %}{% include 'tickets/includes/inquiry_controls.html' with state=message.analysis_state allow_retry=can_conduct mark_softened=True current_sentiment=message.message_sentiment %}{% endif %}
                 {% endif %}
                 {% if message.attachments %}
                   <ul class="detail-message-files">
@@ -173,5 +173,5 @@
 </section>
 <script src="{% static 'tickets/detail-actions.js' %}?v=17" defer></script>
 <script src="{% static 'tickets/detail-composer.js' %}?v=3" defer></script>
-<script src="{% static 'tickets/inquiry-softening.js' %}?v=3" defer></script>
+<script src="{% static 'tickets/inquiry-softening.js' %}?v=4" defer></script>
 {% endblock %}
