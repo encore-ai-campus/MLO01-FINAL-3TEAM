@@ -117,7 +117,14 @@ class CaptureStore:
     def discord_form_threads(self, company, guild_id, parent_id):
         with self.connect() as db:
             return db.execute("""SELECT thread_id,root_message_id,requester_id,NULLIF(category_id,'') FROM discord_form_intake
-                                 WHERE company_id=? AND guild_id=? AND parent_id=?""",
+                                 WHERE company_id=? AND guild_id=? AND parent_id=?
+                                   AND NOT EXISTS (
+                                       SELECT 1 FROM capture_outbox AS deletion
+                                       WHERE deletion.company_id=discord_form_intake.company_id
+                                         AND deletion.channel='discord'
+                                         AND deletion.connection_id=discord_form_intake.guild_id
+                                         AND deletion.source_message_id='thread-delete-'||discord_form_intake.thread_id
+                                   )""",
                               (company, guild_id, parent_id)).fetchall()
 
     def contains(self, ident):
