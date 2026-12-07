@@ -222,6 +222,60 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.store.pending()["source_message_id"], "thread-delete-12")
         self.assertEqual(set(service.threads), {"11"})
 
+    def test_restart_excludes_only_durably_deleted_form_threads(self):
+        guild_id = "3003"
+        parent_id = "10"
+        bindings = {}
+        for room, root in (("11", "1001"), ("12", "1002"), ("13", "1003"),
+                           ("14", "1004"), ("15", "1005"), ("16", "1006")):
+            event = make_event("discord", guild_id, root, "discord_history", {})
+            self.store.stage_discord_form(event, parent_id, room, "2002", None)
+            self.store.published(event["event_id"])
+            bindings[room] = (root, "2002", None)
+            self.store.initialize(Scope(COMPANY, "discord", guild_id, room), Checkpoint(root))
+
+        service = sources.DiscordForms(None, self.store, int(parent_id))
+        service.guild_id = guild_id
+        service.threads = dict(bindings)
+
+        async def delete(room):
+            await service.capture_deletion({"guild_id": guild_id, "target_id": room,
+                                            "user_id": "2002",
+                                            "action_type": sources.discord.AuditLogAction.thread_delete.value})
+
+        # One deletion has already been published; one is still in the outbox.
+        asyncio.run(delete("11"))
+        first = self.store.pending()
+        self.assertEqual(first["source_message_id"], "thread-delete-11")
+        self.store.published(first["event_id"])
+        asyncio.run(delete("12"))
+        second = self.store.pending()
+        self.assertEqual(second["source_message_id"], "thread-delete-12")
+
+        # Same source identity in a different guild, company or channel must
+        # never exclude this guild's still-active inquiry.
+        foreign = [make_event("discord", "3004", "thread-delete-13",
+                              "discord_form_thread_delete", {}),
+                   make_event("gmail", guild_id, "thread-delete-15", "gmail_api", {})]
+        with patch("collector.events.COMPANY", "other-company"):
+            foreign.append(make_event("discord", guild_id, "thread-delete-14",
+                                      "discord_form_thread_delete", {}))
+        for event in foreign:
+            self.store.stage(event)
+            self.store.published(event["event_id"])
+
+        reopened = CaptureStore(self.root)
+        self.assertCountEqual(reopened.discord_form_threads(COMPANY, guild_id, parent_id),
+                              [(room, *bindings[room]) for room in ("13", "14", "15", "16")])
+        self.assertEqual(reopened.pending()["event_id"], second["event_id"])
+        # The recovery filter must not erase any binding, deletion or cursor.
+        with reopened.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM discord_form_intake").fetchone()[0], 6)
+            self.assertEqual(db.execute("SELECT count(*) FROM capture_outbox").fetchone()[0], 11)
+        for room, (root, _, _) in bindings.items():
+            self.assertEqual(reopened.checkpoint(Scope(COMPANY, "discord", guild_id, room)),
+                             Checkpoint(root))
+
     def test_concurrent_receipt_and_publish_ack_crash(self):
         event = self.discord_event(1001)
         with ThreadPoolExecutor(max_workers=4) as pool:
