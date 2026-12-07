@@ -148,7 +148,7 @@ class Readiness:
 readiness = Readiness()
 
 
-def generate(messages, schema, *, max_tokens=320, **job_options):
+def generate(messages, schema, *, max_tokens=320, with_model=False, **job_options):
     payload = {
         "model": settings.VOC_RUNPOD_MODEL, "messages": messages, "stream": False,
         "temperature": 0,
@@ -156,19 +156,22 @@ def generate(messages, schema, *, max_tokens=320, **job_options):
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
-    if settings.VOC_RUNPOD_TRANSPORT == "openai":
+    direct = settings.VOC_RUNPOD_TRANSPORT == "openai"
+    if direct:
         # This API has no lowPriority flag. Recheck capacity before sending a normal job.
         if not readiness.available() or not has_running_worker():
             raise ConnectionError("Runpod worker unavailable")
         result = request("openai/v1/chat/completions", timeout=job_options.get("inference_timeout", INFERENCE_TIMEOUT),
                          body=payload)
-        if result.get("model") != settings.VOC_RUNPOD_MODEL:
-            raise InvalidResponse("model_mismatch")
     else:
         result = job("/v1/chat/completions", payload, **job_options)
-        if result.get("model") and result["model"] != settings.VOC_RUNPOD_MODEL:
-            raise InvalidResponse("model_mismatch")
-    return decode_completion(result, schema)
+    if not isinstance(result, dict):
+        raise InvalidResponse("response_shape")
+    model = result.get("model")
+    if (direct or model) and model != payload["model"]:
+        raise InvalidResponse("model_mismatch")
+    completion = decode_completion(result, schema)
+    return (completion, model or None) if with_model else completion
 
 
 def decode_completion(result, schema):

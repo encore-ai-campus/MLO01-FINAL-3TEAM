@@ -322,17 +322,27 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (root,))
         def canary_result(title, body, *, event_id, trace):
             self.assertEqual((title, body, event_id), ("ORD-900 문의 제목", "문의 본문", UUID(root)))
-            trace.update(route="canary", model="rewrite-v1", input_title=title,
+            trace.update(route="canary", model="rewrite-v1", requested_model="rewrite-v1", input_title=title,
                          fallbacks=[{"route": "gemma", "reason": "timeout", "field": "-"}])
             return {"title": "순화 제목", "body": "순화 본문"}
 
-        with patch.object(softening, "request_softening", side_effect=canary_result) as rewrite:
+        with (
+            patch.object(softening, "request_softening", side_effect=canary_result) as rewrite,
+            self.assertLogs(softening.LOGGER, level="INFO") as logs,
+        ):
             self.assertTrue(softening.process_one())
             rewrite.assert_called_once()
+        self.assertIn("body_version=1 preprocess_version=1 attempt=1 route=canary model='rewrite-v1'", logs.output[0])
         self.assertEqual(stored_message(root), ("부정", "succeeded", "순화 제목", "순화 본문"))
+        self.cursor.execute("""
+            SELECT softening_trace FROM voc.ticket_message_analysis WHERE event_id=%s AND body_version=1 AND preprocess_version=1
+        """, (root,))
+        saved = self.cursor.fetchone()[0]
+        self.assertEqual((saved["route"], saved["model"], saved["requested_model"]), ("canary", "rewrite-v1", "rewrite-v1"))
+        self.assertTrue(saved["recorded_at"])
         trace = self.client.get("/lineage/", {"view": "flow", "target": "ai", "kind": "softening", "ticket": ticket})
         self.assertEqual(trace.status_code, 200)
-        for text in ("Canary · rewrite-v1", "Gemma 전환 사유", "ORD-900 문의 제목", "순화 본문"):
+        for text in ("Canary · rewrite-v1", "요청 모델", "Gemma 전환 사유", "ORD-900 문의 제목", "순화 본문"):
             self.assertIn(text, trace.text)
         self.assertEqual(self.client.get("/lineage/", {
             "view": "flow", "target": "ai", "kind": "softening", "ticket": uuid4(),

@@ -125,7 +125,8 @@ def map_data(context):
         }
         records["softening_result"] = {
             **keys, "softening_state": row["state_label"], "응답 경로": row["route_label"],
-            "응답 모델": trace.get("model"), "시도 횟수": row["softening_attempt_count"],
+            "응답 모델": trace.get("model"), "요청 모델": trace.get("requested_model"),
+            "시도 횟수": row["softening_attempt_count"],
             "기록 시각": trace.get("recorded_at"),
             "모델 전환 이력": " / ".join(f'{attempt["label"]}: {attempt["reason"]} ({attempt["field"]})'
                                       for attempt in trace.get("fallbacks", [])),
