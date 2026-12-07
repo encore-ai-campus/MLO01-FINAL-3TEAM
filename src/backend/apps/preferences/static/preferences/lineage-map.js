@@ -13,6 +13,9 @@ function mountLineageMapping(explorer, updateModel) {
   const eventPanel = explorer.querySelector('[data-map-event-panel]');
   const softeningTab = explorer.querySelector('[data-map-softening-tab]');
   const softeningHistory = explorer.querySelector('[data-map-softening-history]');
+  const summaryTab = explorer.querySelector('[data-map-summary-tab]');
+  const summaryPanel = explorer.querySelector('[data-map-summary-panel]');
+  let summaryOpen = Boolean(summaryPanel);
   const panel = viewport.closest('.mapping-panel');
   const reset = explorer.querySelector('[data-map-reset]');
   const tabs = [...explorer.querySelectorAll('[data-map-view]')];
@@ -187,18 +190,25 @@ function mountLineageMapping(explorer, updateModel) {
   function showEventRecords(show, updateURL = false) {
     if (!eventPanel) return;
     eventPanel.hidden = !show;
-    panel.hidden = show;
-    if (softeningHistory) softeningHistory.hidden = show || currentView !== 'softening';
+    panel.hidden = show || summaryOpen;
+    if (summaryPanel) summaryPanel.hidden = show || !summaryOpen;
+    if (softeningHistory) softeningHistory.hidden = panel.hidden || currentView !== 'softening';
+    summaryTab?.removeAttribute('aria-current');
     softeningTab?.removeAttribute('aria-current');
-    if (!show && currentView === 'softening') softeningTab?.setAttribute('aria-current', 'true');
+    if (!show && summaryOpen) summaryTab?.setAttribute('aria-current', 'true');
+    if (!panel.hidden && currentView === 'softening') softeningTab?.setAttribute('aria-current', 'true');
     eventTab.setAttribute('aria-pressed', String(show));
-    for (const tab of tabs) tab.setAttribute('aria-pressed', String(!show && tab.dataset.mapView === currentView));
+    for (const tab of tabs) tab.setAttribute('aria-pressed', String(!panel.hidden && tab.dataset.mapView === currentView));
     if (show) clearInlineColumn();
     if (!updateURL) return;
     const url = new URL(location.href);
     if (show) url.searchParams.set('panel', 'processing');
-    else if (currentView === 'softening') url.searchParams.set('panel', 'softening');
-    else url.searchParams.delete('panel');
+    else if (summaryOpen) url.searchParams.set('panel', 'summary');
+    else {
+      if (currentView === 'softening') url.searchParams.set('panel', 'softening');
+      else url.searchParams.delete('panel');
+      for (const key of ['summary_run', 'summary_step', 'summary_page']) url.searchParams.delete(key);
+    }
     if (url.hash === '#lineage-processing') url.hash = '';
     if (url.href !== location.href) history.pushState(history.state, '', url);
   }
@@ -616,6 +626,7 @@ function mountLineageMapping(explorer, updateModel) {
   for (const tab of tabs) {
     tab.addEventListener('click', () => {
       clearInlineColumn();
+      summaryOpen = false;
       currentView = tab.dataset.mapView;
       showEventRecords(false, true);
       modelFocused = false;
@@ -626,6 +637,7 @@ function mountLineageMapping(explorer, updateModel) {
     });
   }
   reset.addEventListener('click', () => {
+    summaryOpen = false;
     showEventRecords(false, true);
     clearInlineColumn();
     modelFocused = currentView === 'model' && Boolean(samples);
@@ -645,10 +657,14 @@ function mountLineageMapping(explorer, updateModel) {
     render();
     details.focus({ preventScroll: true });
   });
-  render();
-  const restoreEventTab = () => showEventRecords(
-    new URL(location.href).searchParams.get('panel') === 'processing' || location.hash === '#lineage-processing',
-  );
+  if (!summaryOpen) render();
+  const restoreEventTab = () => {
+    const urlPanel = new URL(location.href).searchParams.get('panel');
+    const processing = urlPanel === 'processing' || location.hash === '#lineage-processing';
+    if (!processing) summaryOpen = Boolean(summaryPanel && urlPanel === 'summary');
+    showEventRecords(processing);
+    if (!panel.hidden && !layoutWidth) render();
+  };
   if (eventTab) {
     eventTab.addEventListener('click', () => showEventRecords(eventPanel.hidden, true));
     window.addEventListener('popstate', restoreEventTab);
@@ -757,7 +773,8 @@ function mountLineageMapping(explorer, updateModel) {
 
   if (workspace) {
     document.addEventListener('click', event => {
-      const selector = ticketWorkspace ? 'a[data-map-softening-tab], a[data-map-softening-link], a[data-map-classification-link]'
+      const selector = ticketWorkspace
+        ? 'a[data-map-softening-tab], a[data-map-softening-link], a[data-map-classification-link], a[data-map-summary-link]'
         : 'a[data-map-model-version], a[data-model-update]';
       const link = event.target.closest(selector);
       if (!link || event.defaultPrevented || event.button !== 0

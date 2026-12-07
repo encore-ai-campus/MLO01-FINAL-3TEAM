@@ -385,6 +385,58 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("historic input", restricted.text)
         self.assertNotIn("historic result", restricted.text)
 
+    def test_ticket_summary_panel_lists_only_its_runs_and_keeps_stage_and_permission_scope(self):
+        ticket = lineage.event_trace(self.company, "00000012", 1)["event"]["ticket_id"]
+        other_ticket, other_run = str(uuid4()), str(uuid4())
+        with closing(psycopg2.connect(self.dsn)) as conn, conn, conn.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE voc.ticket_summary_trace(run_id uuid, ticket_id uuid, created_at timestamptz, payload jsonb)
+            """)
+            cursor.execute("""
+                INSERT INTO public.ticket(ticket_id,company_id,ticket_number,title) VALUES (%s,%s,'00000013','Same company')
+            """, (other_ticket, self.company))
+            run_ids = [str(uuid4()) for _ in range(11)]
+            cursor.executemany("""
+                INSERT INTO voc.ticket_summary_trace VALUES (%s,%s,now()+%s*interval '1 second',%s::jsonb)
+            """, [
+                (run, str(ticket), index, json.dumps({
+                    "method": "model", "text": f"Summary text {index}",
+                    "audit": {"result_model": {"model": "verified-summary-model", "provider": "runpod"}},
+                    "messages": [{"cited": True, "role": "customer", "source_id": str(run), "body": "Captured text",
+                                  "body_version": 2, "silver_body": "Saved Silver",
+                                  "bronze_event_id": self.event, "original_excerpt": "Saved Bronze"}],
+                }))
+                for index, run in enumerate(run_ids)
+            ] + [(other_run, other_ticket, 99, '{"method":"model","text":"Other ticket content"}')])
+
+        actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "restricted_menu_codes": []}
+        query = {"view": "flow", "target": "ticket", "q": "12"}
+        client = Client()
+        with (
+            patch("apps.preferences.presentation.lineage.current_actor", return_value=actor),
+            patch("apps.preferences.presentation.lineage.summary_trace.can_access", return_value=True) as access,
+        ):
+            overview = client.get("/lineage/", query)
+            panel = client.get("/lineage/", {**query, "panel": "summary"})
+            second = client.get("/lineage/", {**query, "panel": "summary", "summary_page": "2"})
+            detail = client.get("/lineage/", {**query, "panel": "summary", "summary_run": run_ids[2], "summary_step": "bronze"})
+            foreign = client.get("/lineage/", {**query, "panel": "summary", "summary_run": other_run})
+            access.return_value = False
+            restricted = client.get("/lineage/", {**query, "panel": "summary", "summary_run": run_ids[-1]})
+
+        self.assertEqual(overview.status_code, 200)
+        self.assertIn("verified-summary-model", overview.text)
+        self.assertNotIn("Summary text", overview.text)
+        self.assertIn("Summary text 10", panel.text)
+        self.assertIn("summary_page=2", panel.text)
+        self.assertNotIn(str(other_run), panel.text)
+        self.assertNotIn('name="execution"', panel.text)
+        self.assertIn("Summary text 0", second.text)
+        self.assertIn("Saved Bronze", detail.text)
+        self.assertNotIn("Other ticket content", foreign.text)
+        self.assertNotIn("data-map-summary-panel", restricted.text)
+        self.assertNotIn("verified-summary-model", restricted.text)
+
     def test_rag_search_filters_by_korean_date_and_keeps_the_company_and_visibility_scope(self):
         matching, earlier, foreign, hidden, other = (str(uuid4()) for _ in range(5))
         with closing(psycopg2.connect(self.dsn)) as conn, conn, conn.cursor() as cursor:

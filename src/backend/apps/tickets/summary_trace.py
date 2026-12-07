@@ -73,22 +73,30 @@ VISIBLE = """
 """
 
 
-def recent(cursor, company, *, ticket=None):
+def recent(cursor, company, *, ticket=None, limit=10, offset=0):
     scope = " AND t.ticket_id=%s" if ticket else ""
     params = (company, ticket) if ticket else (company,)
     cursor.execute("""
-        SELECT r.run_id,r.created_at,t.ticket_number
-    """ + VISIBLE + scope + " ORDER BY r.created_at DESC,r.run_id DESC LIMIT 10", params)
-    return fetch_rows(cursor)
+        SELECT r.run_id,r.created_at,t.ticket_number,r.payload->>'method' AS method,
+               r.payload#>>'{audit,result_model,model}' AS model,
+               r.payload#>>'{audit,result_model,provider}' AS provider
+    """ + VISIBLE + scope + " ORDER BY r.created_at DESC,r.run_id DESC LIMIT %s OFFSET %s",
+                   (*params, limit, offset))
+    rows = fetch_rows(cursor)
+    for row in rows:
+        row["method_label"] = METHODS.get(row["method"])
+    return rows
 
 
-def get(cursor, company, execution):
+def get(cursor, company, execution, *, ticket=None):
+    scope = " AND t.ticket_id=%s" if ticket else ""
+    params = (company, execution, ticket) if ticket else (company, execution)
     cursor.execute("""
         SELECT r.run_id AS id,r.created_at,t.ticket_id,t.ticket_number,r.payload::text
-    """ + VISIBLE + " AND r.run_id=%s", (company, execution))
+    """ + VISIBLE + " AND r.run_id=%s" + scope, params)
     row = next(iter(fetch_rows(cursor)), None)
     if not row:
         return None
     row.update(json.loads(row.pop("payload")))
-    row["method_label"] = METHODS.get(row["method"])
+    row["method_label"] = METHODS.get(row.get("method"))
     return row
