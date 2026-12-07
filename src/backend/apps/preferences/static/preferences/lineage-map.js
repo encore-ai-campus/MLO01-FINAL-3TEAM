@@ -350,7 +350,7 @@ function mountLineageMapping(explorer, updateModel) {
     details.replaceChildren(element('h3', field));
     if (id && records[id]) {
       const record = records[id];
-      const traceFields = ['응답 경로', '응답 모델', '시도 횟수', '기록 시각', '모델 전환 이력', '마지막 실패 사유'];
+      const traceFields = ['응답 경로', '응답 모델', '요청 모델', '시도 횟수', '기록 시각', '모델 전환 이력', '마지막 실패 사유'];
       const fields = id === 'softening_result' && column === 'softening_trace'
         ? traceFields.map(key => [key, record[key]])
         : column && Object.hasOwn(record, column) ? [[column, record[column]]] : Object.entries(record);

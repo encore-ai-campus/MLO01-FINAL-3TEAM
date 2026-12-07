@@ -32,6 +32,7 @@
               <div><dt>{{ fallback.label }} 전환 사유</dt><dd>{{ fallback.reason }}{% if fallback.field != "-" %} · {{ fallback.field }}{% endif %}</dd></div>
             {% endfor %}
             <div><dt>응답 경로 · 모델</dt><dd><strong>{{ row.route_label|default:"기록 없음" }}{% if row.trace.model %} · {{ row.trace.model }}{% endif %}</strong></dd></div>
+            {% if row.trace.requested_model %}<div><dt>요청 모델</dt><dd>{{ row.trace.requested_model }}</dd></div>{% endif %}
             {% if row.trace.error %}<div><dt>마지막 실패 사유</dt><dd>{{ row.trace.error.reason }}</dd></div>{% endif %}
           </dl>
         </li>

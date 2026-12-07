@@ -361,7 +361,7 @@ class LineageDatabaseTests(TestCase):
             "input_body": "current input", "softened_title": None, "softened_body": "current result",
         }
         historic = {**current, "body_version": 1, "input_body": "historic input",
-                    "softened_body": "historic result", "trace": {"model": "historic-model"}}
+                    "softened_body": "historic result", "trace": {"requested_model": "unconfirmed-model"}}
         actor = {"role": "engineer", "company_id": self.company, "visible_sidebar": [], "can_read": True}
         route = {"view": "flow", "target": "ticket", "q": "12", "panel": "softening",
                  "softening_run": f"{message}.1.1"}
@@ -377,6 +377,10 @@ class LineageDatabaseTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('"initial": "softening"', response.text)
         self.assertIn("historic result", response.text)
+        mapping = json.loads(re.search(r'<script id="lineage-map-data" type="application/json">(.*?)</script>', response.text)[1])
+        run = mapping["records"]["softening_result"]
+        self.assertIsNone(run["응답 모델"])
+        self.assertEqual(run["요청 모델"], "unconfirmed-model")
         self.assertNotIn("current result", response.text)
         self.assertNotIn("historic input", restricted.text)
         self.assertNotIn("historic result", restricted.text)

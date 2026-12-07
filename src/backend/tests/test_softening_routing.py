@@ -21,8 +21,8 @@ class SofteningRoutingTests(SimpleTestCase):
         self.api = self.enterContext(patch.object(runpod, "request"))
         self.local = self.enterContext(patch.object(ollama.CLIENT, "open"))
 
-    def local_reply(self, data, finish="stop"):
-        content = {"done_reason": finish, "message": {"content": json.dumps(data, ensure_ascii=False)}}
+    def local_reply(self, data, finish="stop", model=None):
+        content = {"done_reason": finish, "message": {"content": json.dumps(data, ensure_ascii=False)}, "model": model}
         self.local.return_value = BytesIO(json.dumps(content, ensure_ascii=False).encode())
 
     def completed(self, data):
@@ -43,7 +43,10 @@ class SofteningRoutingTests(SimpleTestCase):
         answer = self.completed(self.polite)["output"][0]
         answer["model"] = "google/gemma-4-e4b-it"
         self.api.side_effect = [{"workers": {"running": 1}}, answer]
-        self.assertEqual(softening.request_softening(**self.original), self.polite)
+        trace = {}
+        self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
+        self.assertEqual((trace["route"], trace["model"], trace["requested_model"]),
+                         ("gemma", answer["model"], answer["model"]))
         self.local.assert_not_called()
         self.assertEqual([call.args[0] for call in self.api.call_args_list], ["health", "openai/v1/chat/completions"])
         payload = self.api.call_args.kwargs["body"]
@@ -84,7 +87,10 @@ class SofteningRoutingTests(SimpleTestCase):
             return self.completed(self.polite)
 
         self.api.side_effect = gateway
-        self.assertEqual(softening.request_softening(**self.original), self.polite)
+        trace = {}
+        self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
+        self.assertEqual((trace["route"], trace["model"], trace["requested_model"]),
+                         ("gemma", None, "google/gemma-4-e4b-it"))
         self.local.assert_not_called()
         body = self.api.call_args_list[0].kwargs["body"]
         self.assertIs(body["policy"]["lowPriority"], True)
@@ -148,6 +154,7 @@ class SofteningRoutingTests(SimpleTestCase):
         self.local.assert_not_called()
         self.assertEqual(trace["route"], "canary")
         self.assertEqual(trace["model"], "rewrite-v1")
+        self.assertEqual(trace["requested_model"], "rewrite-v1")
         self.assertEqual(trace["fallbacks"], [{"route": "gemma", "reason": "timeout", "field": "-"}])
         canary.assert_called_once()
         request = canary.call_args.args[0]
@@ -158,15 +165,23 @@ class SofteningRoutingTests(SimpleTestCase):
                        VOC_SOFTENING_CANARY_MODEL="rewrite-v1")
     def test_wrong_canary_model_uses_qwen_without_claiming_canary_success(self):
         self.api.side_effect = TimeoutError()
-        self.local_reply(self.polite)
+        self.local_reply(self.polite, model="qwen3:4b-resolved")
         wrong_model = BytesIO(json.dumps({"model": "unapproved-model"}).encode())
         with patch.object(runpod.CLIENT, "open", return_value=wrong_model) as canary:
             trace = {}
             self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
         canary.assert_called_once()
         self.local.assert_called_once()
-        self.assertEqual(trace["route"], "qwen")
+        self.assertEqual((trace["route"], trace["model"], trace["requested_model"]),
+                         ("qwen", "qwen3:4b-resolved", ollama.MODEL))
         self.assertEqual(trace["fallbacks"][-1], {"route": "canary", "reason": "model_mismatch", "field": "-"})
+
+    def test_qwen_response_without_model_keeps_requested_model_separate(self):
+        self.ready.return_value = False
+        self.local_reply(self.polite)
+        trace = {}
+        self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
+        self.assertEqual((trace["route"], trace["model"], trace["requested_model"]), ("qwen", None, ollama.MODEL))
 
     def test_worker_lost_while_queued_cancels_and_switches_to_qwen(self):
         def gateway(path, **kwargs):

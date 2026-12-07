@@ -111,8 +111,10 @@ def request_softening(title, body, *, event_id=None, trace=None):
     if runpod.readiness.available():
         try:
             # Let vLLM budget generation against its remaining context after tokenizing this inquiry.
-            candidate = runpod.generate(messages, schema, max_tokens=None, admission_timeout=RUNPOD_ADMISSION_TIMEOUT,
-                                        inference_timeout=MODEL_TIMEOUT, poll_interval=1, require_ready=True)
+            candidate, served_model = runpod.generate(
+                messages, schema, max_tokens=None, with_model=True, admission_timeout=RUNPOD_ADMISSION_TIMEOUT,
+                inference_timeout=MODEL_TIMEOUT, poll_interval=1, require_ready=True,
+            )
             rewritten = validate_rewrite(candidate, original, blame)
         except runpod.FAILURES as error:
             if isinstance(error, (OSError, HTTPException)):
@@ -122,8 +124,7 @@ def request_softening(title, body, *, event_id=None, trace=None):
             LOGGER.warning("Discord softening fallback provider=runpod reason=%s field=%s event=%s",
                            reason, field, event_id)
         else:
-            attempts.update(route="gemma", model=settings.VOC_RUNPOD_MODEL)
-            LOGGER.info("Discord softening completed with Runpod Gemma event=%s", event_id)
+            attempts.update(route="gemma", model=served_model, requested_model=settings.VOC_RUNPOD_MODEL)
             return rewritten
     else:
         attempts["fallbacks"].append({"route": "gemma", "reason": "worker_not_ready", "field": "-"})
@@ -131,20 +132,19 @@ def request_softening(title, body, *, event_id=None, trace=None):
 
     if canary_configured():
         try:
-            rewritten = validate_rewrite(canary_rewrite(messages, schema), original, blame)
+            candidate, served_model = canary_rewrite(messages, schema)
+            rewritten = validate_rewrite(candidate, original, blame)
         except runpod.FAILURES as error:
             reason, field = failure_reason(error)
             attempts["fallbacks"].append({"route": "canary", "reason": reason, "field": field})
             LOGGER.warning("Discord softening fallback provider=canary reason=%s field=%s event=%s", reason, field, event_id)
         else:
-            attempts.update(route="canary", model=settings.VOC_SOFTENING_CANARY_MODEL)
-            LOGGER.info("Discord softening completed with Canary event=%s", event_id)
+            attempts.update(route="canary", model=served_model, requested_model=settings.VOC_SOFTENING_CANARY_MODEL)
             return rewritten
 
     rewritten, model = local_rewrite(messages, schema)
     rewritten = validate_rewrite(rewritten, original, blame)
-    attempts.update(route="qwen", model=model)
-    LOGGER.info("Discord softening completed with Ollama Qwen event=%s", event_id)
+    attempts.update(route="qwen", model=model, requested_model=ollama.MODEL)
     return rewritten
 
 
@@ -173,7 +173,7 @@ def canary_rewrite(messages, schema):
     result = json.loads(content)
     if not isinstance(result, dict) or result.get("model") != model:
         raise runpod.InvalidResponse("model_mismatch")
-    return runpod.decode_completion(result, schema)
+    return runpod.decode_completion(result, schema), result["model"]
 
 
 def local_rewrite(messages, schema):
@@ -191,7 +191,9 @@ def local_rewrite(messages, schema):
     result = json.loads(encoded)
     if result["done_reason"] != "stop":
         raise RewriteError("incomplete_completion")
-    return json.loads(result["message"]["content"]), result.get("model") or ollama.MODEL
+    model = result.get("model")
+    served_model = (model.strip() or None) if isinstance(model, str) else None
+    return json.loads(result["message"]["content"]), served_model
 
 
 def validate_rewrite(rewritten, original, blame):
@@ -304,6 +306,11 @@ def process_one():
             WHERE {JOB_KEY} AND softening_state='running' AND softening_attempt_count=%s
         """, (outcome, rewritten.get("title"), rewritten.get("body"), json.dumps(trace), 2 ** (attempts - 1),
               *job_key(job), job["softening_attempt_count"]))
+        saved = cursor.rowcount
+    if saved and outcome == "succeeded":
+        LOGGER.info("Discord softening saved event=%s body_version=%s preprocess_version=%s attempt=%s route=%s model=%r",
+                    job["event_id"], job["body_version"], job["preprocess_version"], job["softening_attempt_count"],
+                    trace["route"], trace["model"])
     return True
 
 
