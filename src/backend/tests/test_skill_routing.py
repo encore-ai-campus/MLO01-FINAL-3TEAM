@@ -152,9 +152,12 @@ class SkillRoutingTests(SimpleTestCase):
         data = [{"summary": line, "topic": "", "sources": [1]}, {"evidence": [1]}]
         self.api.side_effect = [{"id": "job", "status": "COMPLETED", "output": [chat(json.dumps(item))]}
                                 for item in data]
+        audit = {}
         result = handover.summarize([{"role": "customer", "body": "지난주 결제했는데 환불이 가능한지 궁금합니다.",
-                                      "source_id": "source"}], "discord")
+                                      "source_id": "source"}], "discord", audit=audit)
         self.assertEqual(result["text"], line)
+        self.assertEqual(audit["result_model"]["model"], "google/gemma-4-e4b-it")
+        self.assertEqual(audit["result_model"]["provider"], "Runpod")
         result = policy.answer("환불 기한은?", "신청 기한은 7일이다.", ["제1조"])
         self.assertEqual(result["quotes"], [{"text": "신청 기한은 7일이다.", "location": "제1조"}])
         for call in self.api.call_args_list:

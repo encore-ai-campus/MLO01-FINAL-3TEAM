@@ -148,6 +148,48 @@ def policy_runs_context(request, cursor, company, execution):
     }
 
 
+def ticket_summary_context(request, cursor, company, ticket_id, selection):
+    show = request.GET.get("panel") == "summary"
+    page_number = 1
+    if show:
+        page = forms.IntegerField(required=False, min_value=1, max_value=100000)
+        try:
+            page_number = page.clean(request.GET.get("summary_page")) or 1
+        except forms.ValidationError:
+            pass
+    page_size = 10
+    preview_limit = page_size + 1 if show and page_number == 1 else 1
+    runs = summary_trace.recent(cursor, company, ticket=ticket_id, limit=preview_limit)
+    params = {"view": "flow", "target": "ticket", "q": selection["q"], "panel": "summary"}
+    if selection["classification"]:
+        params["classification"] = selection["classification"]
+    link = trace_url(**params)
+    context = {"summary_link": link, "latest_summary_run": runs[0] if runs else None}
+    if not show:
+        return context
+    if page_number > 1:
+        runs = summary_trace.recent(cursor, company, ticket=ticket_id, limit=page_size + 1,
+                                    offset=(page_number - 1) * page_size)
+    page_link = link + (f"&summary_page={page_number}" if page_number > 1 else "")
+    run_id = request.GET.get("summary_run")
+    execution = runs[0]["run_id"] if runs else None
+    if run_id:
+        try:
+            execution = UUID(run_id)
+        except ValueError:
+            execution = None
+    run = summary_trace.get(cursor, company, execution, ticket=ticket_id) if execution else None
+    stages = dict(summary_trace.STAGES)
+    stage = request.GET.get("summary_step")
+    if stage not in stages:
+        stage = "summary"
+    return {**context, "show_summary": True, "summary_runs": runs[:page_size], "summary_page_link": page_link,
+            "summary_previous": page_number - 1 if page_number > 1 else None,
+            "summary_next": page_number + 1 if len(runs) > page_size and page_number < 100000 else None,
+            "summary_missing": bool(run_id and not run), "ai_run": run, "ai_stage": stage,
+            "ai_stages": summary_trace.STAGES, "ai_title": stages[stage]}
+
+
 @require_GET
 def page(request):
     if request.GET.get("view", "flow") == "flow" and request.GET.get("target") == "ai":
@@ -202,6 +244,8 @@ def page(request):
                     if view == "flow":
                         with read_snapshot() as cursor:
                             context["ai_can_summary"] = summary_trace.can_access(cursor, actor)
+                            if context["ai_can_summary"]:
+                                context.update(ticket_summary_context(request, cursor, company, event["ticket_id"], selection))
                             if context["ai_can_softening"]:
                                 ticket_id = str(event["ticket_id"])
                                 ticket = softening_trace.get(cursor, company, ticket_id, current_only=True)

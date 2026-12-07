@@ -237,6 +237,7 @@ def summarize(messages, channel, *, audit=None):
     max_chars = min(length_limit, max_sentences * 60)
     topic = ""
     longer_candidate = None
+    result_model = None
     feedback = ""
     # A foreign declarative request has no Korean request wording to validate against.
     # Translate it before the first summary. Other requests can take the one-call path.
@@ -273,24 +274,26 @@ def summarize(messages, channel, *, audit=None):
                 call = {"rows": rows}
                 audit["calls"].append(call)
             result = run_skill(SKILL, data, schema)
+            model = skill_metadata(SKILL) if audit is not None else None
             if audit is not None:
-                call["model"] = skill_metadata(SKILL)
+                call["model"] = model
             if untranslated:
                 last = customers[-1]["text"]
                 result = {**result, "summary": report_question(result.get("summary"), last)}
             text, evidence = validate_summary(result, by_number, request, max_sentences, length_limit)
             if len(text) <= max_chars:
                 topic = result.get("topic")
+                result_model = model
                 break
             if len(text) < customer_chars and (longer_candidate is None or len(text) < len(longer_candidate[0])):
-                longer_candidate = (text, evidence, result.get("topic"), partial)
+                longer_candidate = (text, evidence, result.get("topic"), partial, model)
             feedback = f"의미를 유지하고 {max_chars}자 이내로 더 짧게 쓰세요."
         except ValueError as error:
             feedback = str(error)
     else:
         target = request or customers[-1]
         if longer_candidate and (untranslated or len(target["text"]) > max_chars):
-            text, evidence, topic, partial = longer_candidate
+            text, evidence, topic, partial, result_model = longer_candidate
         elif untranslated and len(rows) == 1 and "original" in rows[0] and not partial:
             # For a single short turn, a checked Korean rendering can itself meet every summary
             # constraint. In particular, do not drop an order amount to make a shorter paragraph.
@@ -311,5 +314,5 @@ def summarize(messages, channel, *, audit=None):
     elif not korean_result(text, evidence):
         raise ValueError("no valid Korean summary")
     if audit is not None:
-        audit["method"] = method
+        audit.update(method=method, result_model=result_model)
     return {"mode": "summary", "text": text, "partial": partial, "evidence": evidence}

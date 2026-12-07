@@ -13,5 +13,19 @@
         <a class="desk-button" data-map-softening-link href="{{ result_query }}&amp;q={{ q|urlencode }}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;panel=softening">순화 전후와 실행 기록</a>
       {% else %}<p>티켓 열람 권한 필요</p>{% endif %}
     </article>
+    <article class="desk-card lineage-ticket-model">
+      <h4>AI 요약</h4>
+      {% if ai_can_summary %}
+        {% if latest_summary_run %}
+          {% if latest_summary_run.model %}
+            <p><strong>{{ latest_summary_run.model }}</strong>{% if latest_summary_run.provider %} · {{ latest_summary_run.provider }}{% endif %}</p>
+          {% elif latest_summary_run.method == "model" %}
+            <p>최종 모델 기록 없음</p>
+          {% endif %}
+          <p class="desk-sub">{{ latest_summary_run.method_label|default:"생성 방식 기록 없음" }} · {{ latest_summary_run.created_at|date:"Y/m/d H:i" }}</p>
+        {% else %}<p>요약 실행 기록 없음</p>{% endif %}
+        <a class="desk-button" data-map-summary-link href="{{ summary_link }}">실행 이력 확인</a>
+      {% else %}<p>요약 이력 열람 권한 필요</p>{% endif %}
+    </article>
   </div>
 </section>
