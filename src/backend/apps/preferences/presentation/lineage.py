@@ -5,6 +5,7 @@ from django import forms
 from django.conf import settings
 from django.db import DatabaseError
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from apps.accounts.presentation.views import session_token
@@ -194,10 +195,10 @@ def ticket_summary_context(request, cursor, company, ticket_id, selection):
 class TicketHistoryFilter(forms.Form):
     history_actor = forms.ChoiceField(label="실행 주체", required=False,
                                      choices=(("", "전체 주체"), ("system", "시스템"), ("user", "사용자")))
-    history_from = forms.DateTimeField(label="시작 시각", required=False,
-                                      widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}))
-    history_to = forms.DateTimeField(label="종료 시각", required=False,
-                                    widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}))
+    history_from = forms.DateField(label="시작일", required=False,
+                                   widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    history_to = forms.DateField(label="종료일", required=False,
+                                 widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
     history_operation = forms.ChoiceField(label="작업", required=False,
                                          choices=(("", "전체 작업"), ("softening", "UPDATE · 원문 순화"), ("sql_error", "UPDATE · 저장 오류")))
     history_run = forms.IntegerField(label="실행 번호", required=False, min_value=1,
@@ -207,7 +208,7 @@ class TicketHistoryFilter(forms.Form):
         cleaned = super().clean()
         start, end = cleaned.get("history_from"), cleaned.get("history_to")
         if start and end and start > end:
-            self.add_error("history_to", "종료 시각은 시작 시각 이후여야 합니다.")
+            self.add_error("history_to", "종료일은 시작일 이후여야 합니다.")
         return cleaned
 
 
@@ -221,9 +222,10 @@ def filter_ticket_history(rows, filters):
             continue
         if filters["history_run"] and filters["history_run"] != run_id:
             continue
-        if filters["history_from"] and row["recorded_at"] < filters["history_from"]:
+        day = timezone.localdate(row["recorded_at"])
+        if filters["history_from"] and day < filters["history_from"]:
             continue
-        if filters["history_to"] and row["recorded_at"] > filters["history_to"]:
+        if filters["history_to"] and day > filters["history_to"]:
             continue
         yield row
 

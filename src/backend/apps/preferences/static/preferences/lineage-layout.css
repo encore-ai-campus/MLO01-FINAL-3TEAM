@@ -641,6 +641,7 @@
 .ticket-change-history-table { overflow-x: auto; }
 .ticket-change-history-table table { min-width: 1000px; }
 .ticket-change-history-table th, .ticket-change-history-table time { white-space: nowrap; }
+.ticket-change-history-table .desk-table tbody th { background: transparent; }
 .ticket-history-parameters { width: 31%; min-width: 230px; }
 .ticket-history-parameters dl { margin: 8px 0; }
 .ticket-history-parameters dl div { display: flex; gap: 8px; margin: 4px 0; }
@@ -675,9 +676,26 @@
 }
 .ticket-change-history-actions { margin: 12px 0; }
 #softening-comparison { margin-top: 16px; }
-.ticket-history-comparison { overflow-x: auto; }
-.ticket-history-comparison table { min-width: 970px; }
-.ticket-history-comparison th, .ticket-history-comparison time { white-space: nowrap; }
-.ticket-history-comparison td { vertical-align: top; }
-.ticket-history-comparison small { display: block; margin-top: 4px; color: var(--desk-muted); }
-.ticket-history-comparison td:nth-last-child(-n+2) { width: 20%; min-width: 150px; }
+.ticket-history-comparison .ticket-history-run {
+  min-width: 0;
+  border: 1px solid var(--desk-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.ticket-history-run h4 {
+  margin: 0;
+  padding: 11px 14px;
+  font-size: 14px;
+  background: var(--desk-soft);
+}
+.ticket-history-run dl { margin: 0; }
+.ticket-history-run dl > div {
+  display: grid;
+  grid-template-columns: minmax(75px, 20%) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--desk-line);
+}
+.ticket-history-run dt { color: var(--desk-muted); font-size: 13px; }
+.ticket-history-run dd { margin: 0; overflow-wrap: anywhere; font-size: 13px; }

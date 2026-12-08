@@ -15,6 +15,7 @@ from argon2 import PasswordHasher
 from django.db import DataError, connection
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
+from django.utils import timezone
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 from psycopg2.extras import Json
@@ -448,6 +449,9 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(len(body), 2)
         self.assertIn("저장된 순화 본문", body[1])
         self.assertIn("blame_retained", body[1])
+        self.assertIn(f"이전 실행 · 실행 #{before[0]}", body[1])
+        self.assertIn(f"이후 실행 · 실행 #{after[0]}", body[1])
+        self.assertEqual(body[1].count("<dt>처리 시각</dt>"), 2)
         self.assertLess(body[1].index("rewrite-v1"), body[1].index("rewrite-v2"))
         self.assertNotIn('type="radio"', listing.text)
         self.assertIn("UPDATE", listing.text)
@@ -462,8 +466,14 @@ class AssignmentTests(unittest.TestCase):
         run_filter = self.client.get(url, dict(query, history_run=before[0]))
         self.assertIn("<summary>rewrite-v1</summary>", run_filter.text)
         self.assertNotIn("<summary>rewrite-v2</summary>", run_filter.text)
-        wrong_range = self.client.get(url, dict(query, history_from="2099-01-02T00:00", history_to="2099-01-01T00:00"))
-        self.assertIn("종료 시각은 시작 시각 이후여야 합니다.", wrong_range.text)
+        today = timezone.localdate().isoformat()
+        same_day = self.client.get(url, dict(query, history_from=today, history_to=today))
+        self.assertIn("<summary>rewrite-v1</summary>", same_day.text)
+        self.assertIn("<summary>rewrite-v2</summary>", same_day.text)
+        self.assertIn('type="date"', same_day.text)
+        self.assertNotIn('type="datetime-local"', same_day.text)
+        wrong_range = self.client.get(url, dict(query, history_from="2099-01-02", history_to="2099-01-01"))
+        self.assertIn("종료일은 시작일 이후여야 합니다.", wrong_range.text)
 
         response = self.client.get(url, dict(query, before_run=before[0], after_run=after[0]))
         self.assertEqual(response.status_code, 200)

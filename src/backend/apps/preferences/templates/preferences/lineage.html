@@ -3,7 +3,7 @@
 {% block title %}데이터 리니지{% endblock %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}?v=11">
+  <link rel="stylesheet" href="{% static 'preferences/lineage-layout.css' %}?v=12">
   {% if view == "flow" %}<link rel="stylesheet" href="{% static 'preferences/lineage-map.css' %}?v=7">{% endif %}
   {% if view == "validation" or view == "quality" %}<link rel="stylesheet" href="{% static 'preferences/queue-monitoring.css' %}">{% endif %}
 {% endblock %}

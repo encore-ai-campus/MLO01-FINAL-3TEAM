@@ -107,24 +107,9 @@
       {% if comparison_notice %}
         <p role="status">{{ comparison_notice }}</p>
       {% else %}
-        <div class="settings-table-wrap ticket-history-comparison" role="region" aria-label="순화 결과 비교 표" tabindex="0">
-          <table class="desk-table" aria-labelledby="softening-comparison-heading">
-            <thead>
-              <tr>
-                <th scope="col">실행</th>
-                <th scope="col">처리 시각</th>
-                <th scope="col">버전</th>
-                <th scope="col">모델</th>
-                <th scope="col">상태</th>
-                <th scope="col">순화 입력</th>
-                <th scope="col">순화 결과</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% include "preferences/lineage_softening_run.html" with run=comparison_before %}
-              {% include "preferences/lineage_softening_run.html" with run=comparison_after %}
-            </tbody>
-          </table>
+        <div class="lineage-comparison ticket-history-comparison">
+          {% include "preferences/lineage_softening_run.html" with run=comparison_before label="이전 실행" %}
+          {% include "preferences/lineage_softening_run.html" with run=comparison_after label="이후 실행" %}
         </div>
       {% endif %}
     </section>
