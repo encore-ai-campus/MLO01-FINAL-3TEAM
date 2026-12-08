@@ -20,6 +20,7 @@
         {% endif %}
       {% endif %}
       {% if summary_link %}<a class="mapping-tab-link" data-map-summary-tab data-map-summary-link href="{{ summary_link }}"{% if show_summary %} aria-current="true"{% endif %}>AI 요약 이력</a>{% endif %}
+      {% if ticket_view and event.ticket_id and ai_can_softening %}<a class="mapping-tab-link" id="ticket-change-history-tab" data-map-history-tab href="{{ result_query }}&amp;q={{ q|urlencode }}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;panel=history"{% if show_history %} aria-current="true"{% endif %}>변경 이력</a>{% endif %}
     </div>
     {% endif %}
     <div class="mapping-toolbar-actions">
@@ -51,10 +52,10 @@
       <button class="desk-button" type="submit">보기</button>
     </form>
   {% endif %}
-  {% include "preferences/lineage_softening_comparison.html" %}
   </div>{% endif %}
   {% if show_summary %}{% include "preferences/lineage_ticket_summary.html" %}{% endif %}
-  <div class="mapping-panel{% if model %} mapping-panel-with-details{% endif %}"{% if show_summary %} hidden{% endif %}>
+  {% if show_history %}{% include "preferences/lineage_change_history.html" %}{% endif %}
+  <div class="mapping-panel{% if model %} mapping-panel-with-details{% endif %}"{% if show_summary or show_history %} hidden{% endif %}>
     <header class="mapping-panel-head">
       <h2 id="{% if inline_asset %}mapping-heading-downstream{% else %}mapping-heading{% endif %}" data-map-heading>데이터 흐름</h2>
       <div class="mapping-toolbar-actions">

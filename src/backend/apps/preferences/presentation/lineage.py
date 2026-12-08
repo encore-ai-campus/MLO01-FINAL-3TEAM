@@ -191,27 +191,32 @@ def ticket_summary_context(request, cursor, company, ticket_id, selection):
 
 
 
-def softening_comparison(request, cursor, company, ticket_id):
+def ticket_change_history(request, cursor, company, ticket_id):
     runs = softening_trace.comparison_runs(cursor, company, ticket_id)
+    errors = lineage.processing_errors(cursor, company, ticket_id=ticket_id)
+    rows = sorted([*runs, *errors], key=lambda row: row["recorded_at"], reverse=True)
     by_id = {str(row["run_id"]): row for row in runs}
     before_key, after_key = request.GET.get("before_run"), request.GET.get("after_run")
     comparison_requested = before_key is not None or after_key is not None
+    latest_by_message = {}
+    default_before = default_after = None
+    for row in runs:
+        message = row["ticket_message_id"]
+        if message in latest_by_message:
+            default_before, default_after = row, latest_by_message[message]
+            break
+        latest_by_message[message] = row
+
+    notice = None
+    before, after = default_before, default_after
     if comparison_requested:
         before, after = by_id.get(before_key), by_id.get(after_key)
         if before is None or after is None or before is after or before["ticket_message_id"] != after["ticket_message_id"]:
-            return {"comparison_runs": runs, "comparison_notice": "같은 메시지의 서로 다른 실행 두 건을 선택해 주세요."}
-    else:
-        latest_by_message = {}
-        before = after = None
-        for row in runs:
-            message = row["ticket_message_id"]
-            if message in latest_by_message:
-                before, after = row, latest_by_message[message]
-                break
-            latest_by_message[message] = row
-    if before and after:
-        before, after = sorted((before, after), key=lambda row: (row["recorded_at"], row["run_id"]))
-    return {"comparison_runs": runs, "comparison_before": before, "comparison_after": after,
+            notice = "같은 메시지의 서로 다른 실행 두 건을 선택해 주세요."
+        else:
+            before, after = sorted((before, after), key=lambda row: (row["recorded_at"], row["run_id"]))
+    return {"history_rows": rows, "history_can_compare": default_before is not None,
+            "comparison_before": before, "comparison_after": after, "comparison_notice": notice,
             "comparison_requested": comparison_requested}
 
 
@@ -275,7 +280,15 @@ def page(request):
                                 ticket_id = str(event["ticket_id"])
                                 ticket = softening_trace.get(cursor, company, ticket_id, current_only=True)
                                 context["ticket_softening_runs"] = ticket["results"] if ticket else []
-                                if request.GET.get("panel") == "softening":
+                                panel = request.GET.get("panel")
+                                # Keep links to comparisons created before the history tab working.
+                                if panel == "softening" and ("before_run" in request.GET or "after_run" in request.GET):
+                                    query = request.GET.copy()
+                                    query["panel"] = "history"
+                                    return redirect(f"{request.path}?{query.urlencode()}#softening-comparison")
+                                if panel == "history":
+                                    context.update(show_history=True, **ticket_change_history(request, cursor, company, ticket_id))
+                                if panel == "softening":
                                     history = softening_trace.get(cursor, company, ticket_id)
                                     runs = history["results"] if history else []
                                     current = context["ticket_softening_runs"]
@@ -287,7 +300,6 @@ def page(request):
                                     if selected is None:
                                         selected = next((run for run in runs if run["key"] == default), None)
                                     context.update(show_softening=True, softening_history=runs, softening_run=selected)
-                                    context.update(softening_comparison(request, cursor, company, ticket_id))
                         if not trace.get("result"):
                             context.update(result_lineage.ticket_input(company, event, context["features"]))
             elif model_view:

@@ -632,3 +632,36 @@
 }
 
 .lineage-graph-details dd { margin: 0; }
+
+
+.ticket-change-history { min-width: 0; }
+.ticket-change-history-head { margin-bottom: 14px; }
+.ticket-change-history-head h2 { font-size: 19px; margin: 0 0 6px; }
+.ticket-change-history-head p { margin: 0; color: var(--desk-muted); }
+.ticket-change-history-table { overflow-x: auto; }
+.ticket-change-history-table table { min-width: 690px; }
+.ticket-change-history-table th, .ticket-change-history-table time { white-space: nowrap; }
+.ticket-change-history-table input { accent-color: var(--lineage-accent); cursor: pointer; }
+.ticket-change-history-table tr:has(input:checked) > * { background: var(--desk-soft); }
+.ticket-change-history-table td:last-child { width: 40%; }
+.ticket-change-history-table summary { cursor: pointer; color: var(--lineage-ink); }
+.ticket-change-history-table details p { margin: 8px 0; overflow-wrap: anywhere; }
+.ticket-history-success { color: #17634b; font-weight: 600; }
+.ticket-history-error { color: #9c3037; font-weight: 600; }
+.ticket-history-sql {
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--desk-soft);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ticket-change-history-actions { display: flex; justify-content: flex-end; margin: 12px 0; }
+#softening-comparison { margin-top: 16px; }
+#softening-comparison .lineage-comparison > section {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--desk-line);
+  border-radius: 8px;
+}

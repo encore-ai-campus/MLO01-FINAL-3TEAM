@@ -434,15 +434,26 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(before[1:], (1, "succeeded", "저장된 순화 본문"))
         self.assertEqual(after[1:], (3, "failed", None))
         self.cursor.execute("UPDATE public.staff_user SET role='super_admin' WHERE staff_user_id=%s", (self.staff[0],))
-        response = self.client.get("/lineage/", {"view": "flow", "target": "ticket", "q": ticket,
-                                                  "panel": "softening", "before_run": before[0], "after_run": after[0]})
+        url = "/lineage/"
+        query = {"view": "flow", "target": "ticket", "q": ticket, "panel": "history"}
+        listing = self.client.get(url, query)
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn('data-map-history-tab', listing.text)
+        self.assertIn('data-map-history-panel', listing.text)
+        self.assertNotIn('id="softening-comparison"', listing.text)
+        self.assertIn("SQLSTATE 22001", listing.text)
+
+        response = self.client.get(url, dict(query, before_run=before[0], after_run=after[0]))
         self.assertEqual(response.status_code, 200)
-        for label in ("버전 비교", "rewrite-v1", "rewrite-v2", "저장된 순화 본문", "blame_retained", "SQLSTATE 22001"):
+        for label in ("순화 결과 비교", "rewrite-v1", "rewrite-v2", "저장된 순화 본문", "blame_retained", "SQLSTATE 22001"):
             self.assertIn(label, response.text)
         self.assertNotIn("private-input-", response.text)
-        invalid = self.client.get("/lineage/", {"view": "flow", "target": "ticket", "q": ticket,
-                                                "panel": "softening", "before_run": before[0], "after_run": before[0]})
+
+        invalid = self.client.get(url, dict(query, before_run=before[0], after_run=before[0]))
         self.assertIn("서로 다른 실행 두 건", invalid.text)
+        old_link = self.client.get(url, dict(query, panel="softening", before_run=before[0], after_run=after[0]))
+        self.assertEqual(old_link.status_code, 302)
+        self.assertIn("panel=history", old_link.url)
 
     def test_web_reply_to_discord_form_and_customer_followup(self):
         self.check_web_reply_round_trip(include_category=True)

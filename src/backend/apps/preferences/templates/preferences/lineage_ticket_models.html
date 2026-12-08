@@ -1,4 +1,4 @@
-<section aria-labelledby="ticket-model-overview">
+<section data-map-ticket-models aria-labelledby="ticket-model-overview"{% if show_history %} hidden{% endif %}>
   <h3 id="ticket-model-overview">적용 모델</h3>
   <div class="lineage-ticket-models">
     {% include "preferences/lineage_ticket_model_card.html" with model_result=analysis_models.sentiment model_label="감정분석" %}
