@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from resource_metrics import ContainerResources
+
 LOGGER = logging.getLogger(__name__)
 KINDS = {"sentiment", "category"}
 SENTIMENT_LABELS = {"긍정", "중립", "부정", "매우 부정"}
@@ -90,6 +92,8 @@ def _validated_prediction(kind, result):
 
 def create_app() -> FastAPI:
     registry = CollectorRegistry()
+    if revision := os.getenv("MODEL_REPLICA_SET"):
+        registry.register(ContainerResources(revision))
     ready = Gauge("voc_model_ready", "Whether model loading completed", registry=registry)
     load_duration = Gauge("voc_model_load_seconds", "Last model load duration", registry=registry)
     count = Counter(

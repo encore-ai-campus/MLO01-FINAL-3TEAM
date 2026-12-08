@@ -15,8 +15,9 @@ from .training import request_json
 
 
 DEFAULT_POLICY = {
-    "steps": [{"weight": 10, "waitSeconds": 330}, {"weight": 50, "waitSeconds": 330}],
+    "steps": [{"weight": 10, "waitSeconds": 330, "checkCount": 3}, {"weight": 50, "waitSeconds": 330, "checkCount": 3}],
     "httpErrorPercent": 5, "httpP95Ratio": 1.5, "modelP95Ratio": 1.5, "minSamples": 30,
+    "cpuPercent": 80, "memoryPercent": 85,
 }
 MODEL_URI = re.compile(r"models:/([A-Za-z0-9_.-]{1,255})/([1-9][0-9]{0,18})")
 TRAINED_INPUTS = "title,body,unresolved_count,avg_first_reply_7d_seconds"
@@ -27,6 +28,32 @@ FEATURES_ANNOTATION = "voc.model/customer-features"
 HASH_LABEL = "rollouts-pod-template-hash"
 FAILURE_PHASES = {"Error", "Failed"}
 _CONFIGURED_APPLICATION = object()
+RESOURCE_THRESHOLDS = {"cpuPercent", "memoryPercent"}
+ROLLBACK_REASONS = {
+    2: "최소 표본 부족",
+    3: "Canary HTTP 오류율 초과",
+    4: "HTTP 응답 p95 상한 초과",
+    5: "모델 추론 p95 상한 초과",
+    6: "Canary CPU 사용률 초과",
+    7: "Canary 메모리 사용률 초과",
+    8: "검사 지표 미수집",
+}
+
+
+def rollback_reason(result, metric):
+    if result.get("phase") == "Error":
+        return "검사 지표 조회 실패"
+    if result.get("phase") == "Failed":
+        measurements = metric.get("measurements") or []
+        if measurements:
+            try:
+                value, = json.loads(measurements[-1]["value"])
+                if value < 0:
+                    return f"기존 모델 상태 이상 · HTTP 오류율 {-value:.1f}% (기준 5% 이하)"
+                return ROLLBACK_REASONS.get(value, "Canary 검사 기준 미달")
+            except (KeyError, TypeError, ValueError):
+                return "Canary 검사 기준 미달"
+    return "Canary 배포 중단"
 
 
 def invalid_policy():
@@ -34,27 +61,43 @@ def invalid_policy():
                      "트래픽 비율은 1~99%에서 순서대로 높여 주세요. 관찰 시간과 기준의 범위를 확인해 주세요.")
 
 
+def normalized_policy(policy):
+    merged = DEFAULT_POLICY | policy
+    merged["steps"] = [{"checkCount": 3, **step} for step in merged["steps"]]
+    return merged
+
+
 def validate_policy(policy):
-    if not isinstance(policy, dict) or policy.keys() != DEFAULT_POLICY.keys():
+    if (not isinstance(policy, dict) or policy.keys() - DEFAULT_POLICY.keys()
+            or DEFAULT_POLICY.keys() - RESOURCE_THRESHOLDS - policy.keys()):
         raise invalid_policy()
     steps = policy["steps"]
     if not isinstance(steps, list) or not 1 <= len(steps) <= 99:
         raise invalid_policy()
     previous = 0
     for step in steps:
-        if not isinstance(step, dict) or step.keys() != {"weight", "waitSeconds"}:
+        if (not isinstance(step, dict) or step.keys() - {"weight", "waitSeconds", "checkCount"}
+                or {"weight", "waitSeconds"} - step.keys()):
             raise invalid_policy()
         weight, wait = step["weight"], step["waitSeconds"]
         if type(weight) is not int or not previous < weight < 100 or type(wait) is not int or not 1 <= wait <= 2147483647:
             raise invalid_policy()
+        checks = step.get("checkCount", 3)
+        if type(checks) is not int or not 1 <= checks <= 99:
+            raise invalid_policy()
         previous = weight
-    for key in ("httpErrorPercent", "httpP95Ratio", "modelP95Ratio"):
+    policy = normalized_policy(policy)
+    for key in ("httpErrorPercent", "httpP95Ratio", "modelP95Ratio", "cpuPercent", "memoryPercent"):
         value = policy[key]
         try:
             finite = type(value) in (int, float) and math.isfinite(value)
         except OverflowError:
             finite = False
-        if not finite or (not 0 <= value <= 100 if key == "httpErrorPercent" else value <= 0):
+        if not finite:
+            raise invalid_policy()
+        if (key == "httpErrorPercent" and not 0 <= value <= 100
+                or key in RESOURCE_THRESHOLDS and not 0 < value <= 100
+                or key in {"httpP95Ratio", "modelP95Ratio"} and value <= 0):
             raise invalid_policy()
     if type(policy["minSamples"]) is not int or not 1 <= policy["minSamples"] <= 2147483647:
         raise invalid_policy()
@@ -260,6 +303,53 @@ class Deployment:
                 and (aborted or healthy))
         return rollout, stable, current, observed, aborted, idle
 
+    def abort_target(self, rollout):
+        metadata = rollout.get("metadata") or {}
+        status = rollout.get("status") or {}
+        stable, candidate = status.get("stableRS"), status.get("currentPodHash")
+        if (not metadata.get("uid") or metadata.get("generation") is None or metadata.get("deletionTimestamp")
+                or not stable or not candidate
+                or stable == candidate or status.get("abort")
+                or str(metadata.get("generation")) != str(status.get("observedGeneration"))):
+            return None
+        return {"uid": metadata["uid"], "generation": metadata["generation"], "revision": candidate}
+
+    def abort(self, target):
+        path = self.resource_path("argoproj.io", "v1alpha1", self.namespace, "rollouts", self.name)
+        rollout = self.call(path)
+        if self.abort_target(rollout) != target:
+            raise DeskError(409, "CANARY_UPDATE_CONFLICT", "배포 상태가 바뀌었습니다. 현재 상태를 확인해 주세요.")
+        self.call(path + "/status", patch=[
+            {"op": "test", "path": "/metadata/resourceVersion", "value": rollout["metadata"]["resourceVersion"]},
+            {"op": "add", "path": "/status/abort", "value": True},
+        ])
+        return phase(2, "배포 중단 요청 완료 · 기존 Stable로 복귀 중")
+
+    def analysis_result(self, rollout, aborted):
+        status = rollout.get("status") or {}
+        metadata = rollout.get("metadata") or {}
+        entry = status.get("canary", {}).get("currentStepAnalysisRunStatus") or {}
+        try:
+            if entry.get("name"):
+                run = self.resource("argoproj.io", "v1alpha1", "analysisruns", entry["name"])
+                if run:
+                    return run.get("status") or {}
+            if aborted and status.get("currentPodHash"):
+                path = self.resource_path("argoproj.io", "v1alpha1", self.namespace, "analysisruns")
+                selector = urlencode({"labelSelector": f'{HASH_LABEL}={status["currentPodHash"]}'})
+                runs = self.call(f"{path}?{selector}").get("items", [])
+                owned = [run for run in runs if any(
+                    ref.get("controller") and ref.get("uid") == metadata.get("uid")
+                    for ref in run.get("metadata", {}).get("ownerReferences", [])
+                )]
+                if owned:
+                    latest = max(owned, key=lambda run: run["metadata"].get("creationTimestamp", ""))
+                    return latest.get("status") or {}
+        except DeskError:
+            # Existing installations may still have the read-only web role.
+            return {}
+        return {}
+
     def promoted_release(self, rollout, stable, aborted, idle):
         if not idle or aborted or self.options.get("model") != "canary":
             return None
@@ -311,7 +401,7 @@ class Deployment:
         analysis = self.resource("argoproj.io", "v1alpha1", "analysistemplates", self.name)
         promotion_pending = self.promoted_release(rollout, stable, aborted, idle) is not None
 
-        policy = DEFAULT_POLICY | (self.options.get("policy") or {})
+        policy = normalized_policy(self.options.get("policy") or {})
         try:
             rollout_policy, analysis_policy = (
                 json.loads(annotations(resource).get(POLICY_ANNOTATION, "null"))
@@ -320,6 +410,8 @@ class Deployment:
         except ValueError:
             rollout_policy = analysis_policy = None
         live_policy = rollout_policy if isinstance(rollout_policy, dict) and rollout_policy == analysis_policy else {}
+        if live_policy:
+            live_policy = normalized_policy(live_policy)
         policy_applied = live_policy == policy
         applied_policy = (
             {key: live_policy[key] for key in DEFAULT_POLICY}
@@ -340,10 +432,23 @@ class Deployment:
         deployed = template_metadata(current).get("annotations") or {}
         matched = bool(request_id) and desired.get(ATTEMPT_ANNOTATION) == request_id and desired.get(URI_ANNOTATION) == uri
         current_match = matched and deployed.get(ATTEMPT_ANNOTATION) == request_id and deployed.get(URI_ANNOTATION) == uri
+        abort_target = self.abort_target(rollout)
+        restoring = ((matched or not request_id) and aborted
+                     and rollout_status.get("currentPodHash") != rollout_status.get("stableRS"))
+        result = self.analysis_result(rollout, aborted) if restoring or abort_target else {}
+        metric = next((item for item in result.get("metricResults", []) if item["name"] == "live-sentiment"), {})
         model_pending = False
         model_sync_failed = False
-        if not request_id:
-            model_progress = phase(0)
+        if restoring:
+            notice = self.pod_notice(current) if current_match else ""
+            if not notice and any(item.get("reason") == "ProgressDeadlineExceeded"
+                                  for item in rollout_status.get("conditions", [])):
+                notice = "새 Pod 준비 시간 초과"
+            reason = notice or rollback_reason(result, metric)
+            recovery = "Stable 복귀 완료" if idle else "Stable 복귀 중"
+            model_progress = phase(2, f"{reason} · {recovery}", True)
+        elif not request_id:
+            model_progress = phase(2, "Canary 배포 진행 중") if abort_target else phase(0)
         elif matched and aborted:
             overdue = any(item.get("reason") == "ProgressDeadlineExceeded" for item in rollout_status.get("conditions", []))
             notice = self.pod_notice(current) if current_match else ""
@@ -356,6 +461,13 @@ class Deployment:
                 detail += " · 검증 보류" if rollout_status.get("phase") == "Paused" and any(
                     item.get("reason") != "CanaryPauseStep" for item in rollout_status.get("pauseConditions", [])
                 ) else " · 검증 중"
+            index = rollout_status.get("currentStepIndex")
+            steps = rollout.get("spec", {}).get("strategy", {}).get("canary", {}).get("steps", [])
+            if type(index) is int and 0 <= index < len(steps):
+                current_stage = sum("setWeight" in step for step in steps[:index + 1])
+                if current_stage and current_stage <= len(policy["steps"]):
+                    check_count = policy["steps"][current_stage - 1]["checkCount"]
+                    detail += f' · {current_stage}단계 검사 {metric.get("successful", 0)}/{check_count}회 통과'
             model_progress = phase(3, detail)
         elif sync_failed and not matched:
             model_sync_failed = True
@@ -379,6 +491,7 @@ class Deployment:
             "policy": {key: policy[key] for key in DEFAULT_POLICY}, "applied_policy": applied_policy,
             "policy_progress": policy_progress,
             "model_progress": model_progress, "can_save_policy": can_policy, "can_save_model": can_model,
+            "abort_target": abort_target, "rollback_confirmed": aborted and idle,
             "model_storage_ready": bool(self.values.get("modelInit", {}).get("secretName")),
             "feature_store_ready": bool(self.values.get("worker", {}).get("feastSecret")),
             "canary": release_label(canary_meta), "canary_uri": canary_uri,
@@ -401,7 +514,11 @@ class Deployment:
         if status["policy"] == policy and not status["policy_progress"]["failed"]:
             return status["policy_progress"]
         updated = copy.deepcopy(self.values)
-        updated.setdefault("sentimentRollout", {})["policy"] = policy | {"requestId": uuid4().hex}
+        options = updated.setdefault("sentimentRollout", {})
+        options["policy"] = policy | {"requestId": uuid4().hex}
+        if status["rollback_confirmed"]:
+            # Editing the rollout steps resets Argo's abort flag. Keep the old model selected.
+            options["model"] = "stable"
         self.save(updated)
         return phase(1, "Argo CD에 승격 조건을 전송했습니다.")
 

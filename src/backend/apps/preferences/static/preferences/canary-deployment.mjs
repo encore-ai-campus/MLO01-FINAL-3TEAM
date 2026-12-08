@@ -1,6 +1,7 @@
 const root = document.querySelector("[data-canary-settings]");
 const policyForm = root.querySelector("[data-policy-form]");
 const modelForm = root.querySelector("[data-model-form]");
+const abortButton = modelForm.querySelector("[data-abort-url]");
 const appliedPolicy = policyForm.querySelector("[data-applied-policy]");
 const appliedPending = policyForm.querySelector("[data-applied-pending]");
 const stages = root.querySelector("[data-stages]");
@@ -44,6 +45,7 @@ function labelStages() {
     row.querySelector("[data-stage-number]").textContent = number;
     row.querySelector("[data-weight]").setAttribute("aria-label", number + "단계 Canary 비율 (%)");
     row.querySelector("[data-wait]").setAttribute("aria-label", number + "단계 관찰 시간 (초)");
+    row.querySelector("[data-checks]").setAttribute("aria-label", number + "단계 검사 횟수");
     const remove = row.querySelector("[data-remove-stage]");
     remove.setAttribute("aria-label", number + "단계 삭제");
     remove.disabled = stages.children.length === 1;
@@ -51,10 +53,11 @@ function labelStages() {
   addStage.disabled = stages.children.length === 99;
 }
 
-function stage(weight, wait) {
+function stage(weight, wait, checks = 3) {
   const row = stageTemplate.content.firstElementChild.cloneNode(true);
   row.querySelector("[data-weight]").value = weight;
   row.querySelector("[data-wait]").value = wait;
+  row.querySelector("[data-checks]").value = checks;
   row.querySelector("[data-remove-stage]").addEventListener("click", () => {
     const next = row.nextElementSibling || row.previousElementSibling;
     row.remove();
@@ -68,7 +71,7 @@ function stage(weight, wait) {
 function renderPolicy(policy) {
   const signature = JSON.stringify(policy);
   if (signature === displayedPolicy) return;
-  stages.replaceChildren(...policy.steps.map(({ weight, waitSeconds }) => stage(weight, waitSeconds)));
+  stages.replaceChildren(...policy.steps.map(({ weight, waitSeconds, checkCount }) => stage(weight, waitSeconds, checkCount)));
   for (const field of policyForm.querySelectorAll("[data-criterion]")) {
     field.value = policy[field.dataset.criterion];
   }
@@ -82,7 +85,7 @@ function renderAppliedPolicy(policy) {
   appliedPending.hidden = Boolean(policy);
   if (!policy) return;
   appliedPolicy.querySelector("[data-applied-steps]").textContent = policy.steps
-    .map(({ weight, waitSeconds }) => `${weight}% (${waitSeconds}초)`).join(" → ");
+    .map(({ weight, waitSeconds, checkCount }) => `${weight}% (${waitSeconds}초 × ${checkCount}회)`).join(" → ");
   for (const field of appliedPolicy.querySelectorAll("[data-applied-value]")) {
     field.textContent = policy[field.dataset.appliedValue];
   }
@@ -95,6 +98,23 @@ function markPolicyDirty() {
 }
 
 policyForm.addEventListener("input", markPolicyDirty);
+for (const field of policyForm.querySelectorAll("[data-decimal-step]")) {
+  const adjust = (direction) => {
+    const next = Number(((field.valueAsNumber || 0) + direction * 0.1).toPrecision(15));
+    const allowsZero = field.dataset.criterion === "httpErrorPercent";
+    if (next < 0 || (!allowsZero && next === 0) || (field.max && next > Number(field.max))) return;
+    field.value = next;
+    markPolicyDirty();
+  };
+  for (const button of field.parentElement.querySelectorAll("[data-direction]")) {
+    button.addEventListener("click", () => adjust(Number(button.dataset.direction)));
+  }
+  field.addEventListener("keydown", (event) => {
+    if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    adjust(event.key === "ArrowUp" ? 1 : -1);
+  });
+}
 addStage.addEventListener("click", () => {
   const row = stage("", 330);
   stages.append(row);
@@ -108,6 +128,7 @@ function readPolicy() {
     steps: [...stages.children].map((row) => ({
       weight: row.querySelector("[data-weight]").valueAsNumber,
       waitSeconds: row.querySelector("[data-wait]").valueAsNumber,
+      checkCount: row.querySelector("[data-checks]").valueAsNumber,
     })),
   };
   for (const field of policyForm.querySelectorAll("[data-criterion]")) {
@@ -155,6 +176,7 @@ function render() {
   if (lock.textContent !== hint) lock.textContent = hint;
   policyForm.querySelector('button[type="submit"]').disabled = submitting || !state.can_save_policy;
   modelForm.querySelector('button[type="submit"]').disabled = submitting || !state.can_save_model || !selected || selected.disabled;
+  abortButton.disabled = submitting || !state.abort_target;
   renderProgress(policyForm, state.policy_progress, messages.policy);
   renderProgress(modelForm, state.model_progress, messages.model);
 }
@@ -183,7 +205,7 @@ async function refresh() {
     }
   } catch (error) {
     if (epoch === requestEpoch) {
-      state = { ...state, can_save_policy: false, can_save_model: false, lock_message: error.message };
+      state = { ...state, can_save_policy: false, can_save_model: false, abort_target: null, lock_message: error.message };
       render();
     }
   } finally {
@@ -191,15 +213,14 @@ async function refresh() {
   }
 }
 
-async function save(event, form, kind, data) {
-  event.preventDefault();
+async function save(form, kind, data, url = form.action) {
   if (submitting) return;
   submitting = true;
   requestEpoch++;
   messages[kind] = "";
   render();
   try {
-    const progress = await json(form.action, {
+    const progress = await json(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRFToken": form.elements.csrfmiddlewaretoken.value },
       body: JSON.stringify(data),
@@ -210,6 +231,7 @@ async function save(event, form, kind, data) {
       state.can_save_model = false;
     }
     if (kind === "policy") policyDirty = false;
+    if (url === abortButton.dataset.abortUrl) state.abort_target = null;
   } catch (error) {
     messages[kind] = error.message;
   } finally {
@@ -219,10 +241,18 @@ async function save(event, form, kind, data) {
   }
 }
 
-policyForm.addEventListener("submit", (event) => save(event, policyForm, "policy", readPolicy()));
-modelForm.addEventListener("submit", (event) => save(event, modelForm, "model", {
-  uri: choices.find((radio) => radio.checked)?.value,
-}));
+policyForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  save(policyForm, "policy", readPolicy());
+});
+modelForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  save(modelForm, "model", { uri: choices.find((radio) => radio.checked)?.value });
+});
+abortButton.addEventListener("click", () => {
+  if (!state.abort_target || !window.confirm("이번 배포를 중단하고 기존 Stable로 돌아갈까요?")) return;
+  save(modelForm, "model", state.abort_target, abortButton.dataset.abortUrl);
+});
 const currentChoice = choices.find((radio) => radio.value === state.requested_uri);
 if (currentChoice) currentChoice.checked = true;
 render();

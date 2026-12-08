@@ -108,15 +108,14 @@ spec:
           weightedTraefikServiceName: api-weighted
       steps:
         {{- $previousWeight := 0 }}
-        {{- range $step := $options.policy.steps }}
+        {{- range $index, $step := $options.policy.steps }}
         {{- if le (int $step.weight) $previousWeight }}
         {{- fail "Canary step weights must increase" }}
         {{- end }}
         {{- $previousWeight = int $step.weight }}
         - setWeight: {{ $step.weight }}
-        - pause: {duration: {{ printf "%ds" (int $step.waitSeconds) | quote }}}
         - analysis:
-            templates: [{templateName: {{ $name }}}]
+            templates: [{templateName: {{ include "voc.sentimentAnalysisName" (dict "name" $name "index" $index) }}}]
             args:
               - name: stable-hash
                 valueFrom: {podTemplateHashValue: Stable}

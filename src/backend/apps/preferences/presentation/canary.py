@@ -75,3 +75,13 @@ def save_model(request):
         raise DeskError(422, "CANARY_MODEL_UNAVAILABLE", "등록한 모델과 버전 하나를 선택해 주세요.")
     company = actor["company_id"]
     return JsonResponse(canary.Deployment(company).save_model(data["uri"], company), status=202)
+
+
+@require_POST
+def abort(request):
+    actor = deployment_actor(request)
+    target = request_data(request)
+    if (target.keys() != {"uid", "generation", "revision"} or type(target["generation"]) is not int
+            or not all(isinstance(target[key], str) and target[key] for key in ("uid", "revision"))):
+        raise DeskError(422, "INVALID_REQUEST", "중단할 배포의 상태를 다시 확인해 주세요.")
+    return JsonResponse(canary.Deployment(actor["company_id"]).abort(target), status=202)
