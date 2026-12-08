@@ -191,16 +191,58 @@ def ticket_summary_context(request, cursor, company, ticket_id, selection):
 
 
 
+class TicketHistoryFilter(forms.Form):
+    history_actor = forms.ChoiceField(label="실행 주체", required=False,
+                                     choices=(("", "전체 주체"), ("system", "시스템"), ("user", "사용자")))
+    history_from = forms.DateTimeField(label="시작 시각", required=False,
+                                      widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}))
+    history_to = forms.DateTimeField(label="종료 시각", required=False,
+                                    widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}))
+    history_operation = forms.ChoiceField(label="작업", required=False,
+                                         choices=(("", "전체 작업"), ("softening", "원문 순화"), ("sql_error", "순화 저장 오류")))
+    history_run = forms.IntegerField(label="실행 번호", required=False, min_value=1,
+                                     widget=forms.NumberInput(attrs={"placeholder": "전체 실행"}))
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("history_from"), cleaned.get("history_to")
+        if start and end and start > end:
+            self.add_error("history_to", "종료 시각은 시작 시각 이후여야 합니다.")
+        return cleaned
+
+
+def filter_ticket_history(rows, filters):
+    for row in rows:
+        run_id = row.get("run_id")
+        operation = "softening" if run_id else "sql_error"
+        if filters["history_actor"] == "user":
+            continue
+        if filters["history_operation"] and filters["history_operation"] != operation:
+            continue
+        if filters["history_run"] and filters["history_run"] != run_id:
+            continue
+        if filters["history_from"] and row["recorded_at"] < filters["history_from"]:
+            continue
+        if filters["history_to"] and row["recorded_at"] > filters["history_to"]:
+            continue
+        yield row
+
+
 def ticket_change_history(request, cursor, company, ticket_id):
     runs = softening_trace.comparison_runs(cursor, company, ticket_id)
     errors = lineage.processing_errors(cursor, company, ticket_id=ticket_id)
     rows = sorted([*runs, *errors], key=lambda row: row["recorded_at"], reverse=True)
+    filters = TicketHistoryFilter(request.GET)
+    if filters.is_valid():
+        rows = list(filter_ticket_history(rows, filters.cleaned_data))
     by_id = {str(row["run_id"]): row for row in runs}
     before_key, after_key = request.GET.get("before_run"), request.GET.get("after_run")
     comparison_requested = before_key is not None or after_key is not None
     latest_by_message = {}
     default_before = default_after = None
-    for row in runs:
+    for row in rows:
+        if not row.get("run_id"):
+            continue
         message = row["ticket_message_id"]
         if message in latest_by_message:
             default_before, default_after = row, latest_by_message[message]
@@ -215,7 +257,7 @@ def ticket_change_history(request, cursor, company, ticket_id):
             notice = "같은 메시지의 서로 다른 실행 두 건을 선택해 주세요."
         else:
             before, after = sorted((before, after), key=lambda row: (row["recorded_at"], row["run_id"]))
-    return {"history_rows": rows, "history_can_compare": default_before is not None,
+    return {"history_rows": rows, "history_filters": filters, "history_can_compare": default_before is not None,
             "comparison_before": before, "comparison_after": after, "comparison_notice": notice,
             "comparison_requested": comparison_requested}
 

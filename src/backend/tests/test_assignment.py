@@ -443,6 +443,18 @@ class AssignmentTests(unittest.TestCase):
         self.assertNotIn('id="softening-comparison"', listing.text)
         self.assertIn("SQLSTATE 22001", listing.text)
 
+        for label in ("사용자 ID", "작업 매개변수", "노트북"):
+            self.assertIn(label, listing.text)
+        filtered = self.client.get(url, dict(query, history_operation="sql_error", history_actor="system"))
+        self.assertIn("<summary>SQLSTATE 22001</summary>", filtered.text)
+        self.assertNotIn('name="before_run"', filtered.text)
+        self.assertNotIn("<summary>rewrite-v1</summary>", filtered.text)
+        run_filter = self.client.get(url, dict(query, history_run=before[0]))
+        self.assertIn("<summary>rewrite-v1</summary>", run_filter.text)
+        self.assertNotIn("<summary>rewrite-v2</summary>", run_filter.text)
+        wrong_range = self.client.get(url, dict(query, history_from="2099-01-02T00:00", history_to="2099-01-01T00:00"))
+        self.assertIn("종료 시각은 시작 시각 이후여야 합니다.", wrong_range.text)
+
         response = self.client.get(url, dict(query, before_run=before[0], after_run=after[0]))
         self.assertEqual(response.status_code, 200)
         for label in ("순화 결과 비교", "rewrite-v1", "rewrite-v2", "저장된 순화 본문", "blame_retained", "SQLSTATE 22001"):

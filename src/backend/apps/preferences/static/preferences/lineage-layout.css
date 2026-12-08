@@ -639,11 +639,31 @@
 .ticket-change-history-head h2 { font-size: 19px; margin: 0 0 6px; }
 .ticket-change-history-head p { margin: 0; color: var(--desk-muted); }
 .ticket-change-history-table { overflow-x: auto; }
-.ticket-change-history-table table { min-width: 690px; }
+.ticket-change-history-table table { min-width: 1000px; }
 .ticket-change-history-table th, .ticket-change-history-table time { white-space: nowrap; }
 .ticket-change-history-table input { accent-color: var(--lineage-accent); cursor: pointer; }
 .ticket-change-history-table tr:has(input:checked) > * { background: var(--desk-soft); }
-.ticket-change-history-table td:last-child { width: 40%; }
+.ticket-history-parameters { width: 31%; min-width: 230px; }
+.ticket-history-parameters dl { margin: 8px 0; }
+.ticket-history-parameters dl div { display: flex; gap: 8px; margin: 4px 0; }
+.ticket-history-parameters dt { color: var(--desk-muted); white-space: nowrap; }
+.ticket-history-parameters dd { margin: 0; overflow-wrap: anywhere; }
+.ticket-change-history-table small { display: block; margin-top: 4px; color: var(--desk-muted); }
+.ticket-history-select { display: flex; gap: 10px; margin-top: 8px; font-weight: normal; }
+.ticket-history-select label { display: flex; gap: 3px; align-items: center; }
+.ticket-history-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-bottom: 14px; }
+.ticket-history-filters label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--desk-muted); }
+.ticket-history-filters input, .ticket-history-filters select {
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid var(--desk-line);
+  border-radius: 6px;
+  background: var(--surface, white);
+  color: var(--heading);
+}
+.ticket-history-filters input[type="number"] { width: 110px; }
+.ticket-history-filters .errorlist { margin: 4px 0 0; color: #9c3037; }
+.ticket-change-history-table td { vertical-align: top; }
 .ticket-change-history-table summary { cursor: pointer; color: var(--lineage-ink); }
 .ticket-change-history-table details p { margin: 8px 0; overflow-wrap: anywhere; }
 .ticket-history-success { color: #17634b; font-weight: 600; }
@@ -657,7 +677,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.ticket-change-history-actions { display: flex; justify-content: flex-end; margin: 12px 0; }
+.ticket-change-history-actions { margin: 12px 0; }
 #softening-comparison { margin-top: 16px; }
 #softening-comparison .lineage-comparison > section {
   min-width: 0;

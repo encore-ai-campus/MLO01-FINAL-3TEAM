@@ -3,6 +3,24 @@
     <h2 id="ticket-change-history-heading">변경 이력</h2>
     {% if history_can_compare %}<p>같은 메시지의 이전·이후 실행을 선택해 순화 결과를 비교하세요.</p>{% endif %}
   </header>
+  <form method="get" class="ticket-history-filters" aria-label="변경 이력 필터">
+    <input type="hidden" name="view" value="flow">
+    <input type="hidden" name="target" value="ticket">
+    <input type="hidden" name="q" value="{{ q }}">
+    <input type="hidden" name="panel" value="history">
+    {% if classification %}<input type="hidden" name="classification" value="{{ classification }}">{% endif %}
+    {% for field in history_filters %}
+      <div>
+        {{ field.label_tag }}
+        {{ field }}
+        {{ field.errors }}
+      </div>
+    {% endfor %}
+    <button class="desk-button" type="submit">적용</button>
+    {% if history_filters.has_changed %}
+      <a class="desk-button" href="{{ result_query }}&amp;q={{ q|urlencode }}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;panel=history">초기화</a>
+    {% endif %}
+  </form>
   {% if history_rows %}
     <form method="get" action="#softening-comparison">
       <input type="hidden" name="view" value="flow">
@@ -10,51 +28,74 @@
       <input type="hidden" name="q" value="{{ q }}">
       <input type="hidden" name="panel" value="history">
       {% if classification %}<input type="hidden" name="classification" value="{{ classification }}">{% endif %}
+      {% for field in history_filters %}{% if field.value %}<input type="hidden" name="{{ field.html_name }}" value="{{ field.value }}">{% endif %}{% endfor %}
       <div class="settings-table-wrap ticket-change-history-table" role="region" aria-label="변경 이력 표" tabindex="0">
         <table class="desk-table" aria-labelledby="ticket-change-history-heading">
           <thead>
             <tr>
-              <th scope="col">기록</th>
-              {% if history_can_compare %}<th scope="col">이전</th><th scope="col">이후</th>{% endif %}
+              <th scope="col">버전</th>
               <th scope="col">시각</th>
+              <th scope="col">사용자 ID</th>
+              <th scope="col">사용자 이름</th>
               <th scope="col">작업</th>
-              <th scope="col">상태</th>
-              <th scope="col">상세</th>
+              <th scope="col">작업 매개변수</th>
+              <th scope="col">작업 ID</th>
+              <th scope="col">노트북</th>
             </tr>
           </thead>
           <tbody>
             {% for row in history_rows %}
               <tr>
-                <th scope="row">{% if row.run_id %}실행 #{{ row.run_id }}{% else %}오류 #{{ row.error_id }}{% endif %}</th>
-                {% if history_can_compare %}
+                <th scope="row">
                   {% if row.run_id %}
-                    <td><input type="radio" name="before_run" value="{{ row.run_id }}" aria-label="실행 #{{ row.run_id }}을 이전 실행으로 선택"{% if row.run_id == comparison_before.run_id %} checked{% endif %} required></td>
-                    <td><input type="radio" name="after_run" value="{{ row.run_id }}" aria-label="실행 #{{ row.run_id }}을 이후 실행으로 선택"{% if row.run_id == comparison_after.run_id %} checked{% endif %} required></td>
-                  {% else %}<td aria-label="비교 대상 아님">—</td><td>—</td>{% endif %}
-                {% endif %}
+                    본문 v{{ row.body_version }}
+                    <small>실행 #{{ row.run_id }}</small>
+                    {% if history_can_compare %}
+                      <span class="ticket-history-select">
+                        <label><input type="radio" name="before_run" value="{{ row.run_id }}" aria-label="실행 #{{ row.run_id }}을 이전 실행으로 선택"{% if row.run_id == comparison_before.run_id %} checked{% endif %} required> 이전</label>
+                        <label><input type="radio" name="after_run" value="{{ row.run_id }}" aria-label="실행 #{{ row.run_id }}을 이후 실행으로 선택"{% if row.run_id == comparison_after.run_id %} checked{% endif %} required> 이후</label>
+                      </span>
+                    {% endif %}
+                  {% else %}—<small>오류 #{{ row.error_id }}</small>{% endif %}
+                </th>
                 <td><time datetime="{{ row.recorded_at|date:'c' }}">{{ row.recorded_at|date:"Y/m/d H:i:s" }}</time></td>
-                <td>{% if row.run_id %}원문 순화{% else %}순화 결과 저장{% endif %}</td>
+                <td>—</td>
+                <td>시스템<small>원문 순화 워커</small></td>
                 <td>
-                  {% if row.error_id %}<span class="ticket-history-error">SQL 오류</span>
-                  {% elif row.outcome == "succeeded" %}<span class="ticket-history-success">성공</span>
-                  {% else %}<span class="ticket-history-error">실패</span>{% endif %}
+                  {% if row.error_id %}
+                    순화 결과 저장 <span class="ticket-history-error">SQL 오류</span>
+                  {% elif row.outcome == "succeeded" %}
+                    원문 순화 <span class="ticket-history-success">성공</span>
+                  {% else %}
+                    원문 순화 <span class="ticket-history-error">실패</span>
+                  {% endif %}
                 </td>
-                <td>
+                <td class="ticket-history-parameters">
                   <details>
                     {% if row.error_id %}
                       <summary>{% if row.sqlstate %}SQLSTATE {{ row.sqlstate }}{% else %}{{ row.error_type }}{% endif %}</summary>
-                      {% if row.sqlstate %}<p>{{ row.error_type }}</p>{% endif %}
-                      <p class="desk-sub">이벤트 {{ row.event_id }}</p>
+                      <dl>
+                        <div><dt>이벤트</dt><dd>{{ row.event_id }}</dd></div>
+                        {% if row.sqlstate %}<div><dt>오류 유형</dt><dd>{{ row.error_type }}</dd></div>{% endif %}
+                      </dl>
                       <pre class="ticket-history-sql"><code>{{ row.statement }}</code></pre>
                     {% else %}
-                      <summary>{{ row.model|default:row.requested_model|default:"모델 기록 없음" }} · 본문 v{{ row.body_version }}</summary>
-                      <p class="desk-sub">메시지 {{ row.ticket_message_id }} · 전처리 v{{ row.preprocess_version }} · {{ row.attempt_no }}번째 시도</p>
-                      {% if row.error %}<p>실패 사유 {{ row.error }}</p>{% endif %}
+                      <summary>{{ row.model|default:row.requested_model|default:"모델 기록 없음" }}</summary>
+                      <dl>
+                        <div><dt>메시지</dt><dd>{{ row.ticket_message_id }}</dd></div>
+                        <div><dt>전처리 버전</dt><dd>{{ row.preprocess_version }}</dd></div>
+                        <div><dt>시도</dt><dd>{{ row.attempt_no }}</dd></div>
+                        {% if row.requested_model %}<div><dt>요청 모델</dt><dd>{{ row.requested_model }}</dd></div>{% endif %}
+                        {% if row.route %}<div><dt>경로</dt><dd>{{ row.route }}</dd></div>{% endif %}
+                        {% if row.error %}<div><dt>실패 사유</dt><dd>{{ row.error }}</dd></div>{% endif %}
+                      </dl>
                       {% if row.softened_title %}<p>{{ row.softened_title }}</p>{% endif %}
                       <p class="ai-trace-text">{{ row.softened_body|default:"저장된 순화 결과 없음" }}</p>
                     {% endif %}
                   </details>
                 </td>
+                <td>—</td>
+                <td>—</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -65,7 +106,7 @@
       {% endif %}
     </form>
   {% else %}
-    <p>이 티켓에 기록된 순화 실행이나 결과 저장 오류가 없습니다.</p>
+    <p>{% if history_filters.has_changed %}해당 조건에 맞는 변경 이력이 없습니다.{% else %}이 티켓에 기록된 순화 실행이나 결과 저장 오류가 없습니다.{% endif %}</p>
   {% endif %}
   {% if comparison_requested %}
     <section id="softening-comparison" class="lineage-disclosure" aria-labelledby="softening-comparison-heading">
