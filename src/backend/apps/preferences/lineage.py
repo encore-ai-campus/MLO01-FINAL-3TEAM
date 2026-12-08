@@ -102,6 +102,23 @@ EVENT_COMPANY_SCOPE = """
               )))
 """
 
+def processing_errors(cursor, company, *, event_id=None, ticket_id=None):
+    cursor.execute("SELECT to_regclass('voc.ticket_processing_db_error')")
+    if not cursor.fetchone()[0]:
+        return []
+    cursor.execute("""
+        SELECT e.error_id,e.event_id,e.recorded_at,e.stage,e.statement,e.sqlstate,e.error_type
+        FROM voc.ticket_processing_db_error e
+        WHERE e.company_id=%s AND (e.event_id=%s OR EXISTS (
+            SELECT 1 FROM public.visible_ticket t
+            JOIN public.ticket_message m USING(ticket_id)
+            WHERE t.company_id=e.company_id AND t.ticket_id=%s AND m.source_event_id=e.event_id
+        ))
+        ORDER BY e.recorded_at DESC,e.error_id DESC LIMIT 25
+    """, (company, event_id, ticket_id))
+    return fetch_rows(cursor)
+
+
 def event_trace(company, query, page, *, include_titles=True, recent_limit=None):
     with read_snapshot() as cursor:
         if not query:
@@ -223,7 +240,8 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None)
                 runs = fetch_rows(cursor)
         bronze_json, silver_json = transformation_preview(event)
         return {"event": event, "features": features, "datasets": datasets, "runs": runs,
-                "reviews": reviews, "deliveries": deliveries, "bronze_json": bronze_json, "silver_json": silver_json}
+                "reviews": reviews, "deliveries": deliveries, "bronze_json": bronze_json, "silver_json": silver_json,
+                "processing_errors": processing_errors(cursor, company, event_id=event["event_id"])}
 
 
 def model_history(company, page, *, registered_only=False):

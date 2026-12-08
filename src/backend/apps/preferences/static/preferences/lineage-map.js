@@ -15,7 +15,10 @@ function mountLineageMapping(explorer, updateModel) {
   const softeningHistory = explorer.querySelector('[data-map-softening-history]');
   const summaryTab = explorer.querySelector('[data-map-summary-tab]');
   const summaryPanel = explorer.querySelector('[data-map-summary-panel]');
-  let summaryOpen = Boolean(summaryPanel);
+  const historyTab = explorer.querySelector('[data-map-history-tab]');
+  const historyPanel = explorer.querySelector('[data-map-history-panel]');
+  const ticketModels = explorer.querySelector('[data-map-ticket-models]');
+  let activePanel = summaryPanel ? 'summary' : historyPanel ? 'history' : '';
   const panel = viewport.closest('.mapping-panel');
   const reset = explorer.querySelector('[data-map-reset]');
   const tabs = [...explorer.querySelectorAll('[data-map-view]')];
@@ -190,12 +193,16 @@ function mountLineageMapping(explorer, updateModel) {
   function showEventRecords(show, updateURL = false) {
     if (!eventPanel) return;
     eventPanel.hidden = !show;
-    panel.hidden = show || summaryOpen;
-    if (summaryPanel) summaryPanel.hidden = show || !summaryOpen;
+    panel.hidden = show || Boolean(activePanel);
+    if (summaryPanel) summaryPanel.hidden = show || activePanel !== 'summary';
+    if (historyPanel) historyPanel.hidden = show || activePanel !== 'history';
+    if (ticketModels) ticketModels.hidden = activePanel === 'history';
     if (softeningHistory) softeningHistory.hidden = panel.hidden || currentView !== 'softening';
     summaryTab?.removeAttribute('aria-current');
+    historyTab?.removeAttribute('aria-current');
     softeningTab?.removeAttribute('aria-current');
-    if (!show && summaryOpen) summaryTab?.setAttribute('aria-current', 'true');
+    if (!show && activePanel === 'summary') summaryTab?.setAttribute('aria-current', 'true');
+    if (!show && activePanel === 'history') historyTab?.setAttribute('aria-current', 'true');
     if (!panel.hidden && currentView === 'softening') softeningTab?.setAttribute('aria-current', 'true');
     eventTab.setAttribute('aria-pressed', String(show));
     for (const tab of tabs) tab.setAttribute('aria-pressed', String(!panel.hidden && tab.dataset.mapView === currentView));
@@ -203,13 +210,13 @@ function mountLineageMapping(explorer, updateModel) {
     if (!updateURL) return;
     const url = new URL(location.href);
     if (show) url.searchParams.set('panel', 'processing');
-    else if (summaryOpen) url.searchParams.set('panel', 'summary');
+    else if (activePanel) url.searchParams.set('panel', activePanel);
     else {
       if (currentView === 'softening') url.searchParams.set('panel', 'softening');
       else url.searchParams.delete('panel');
-      for (const key of ['summary_run', 'summary_step', 'summary_page']) url.searchParams.delete(key);
+      for (const key of ['summary_run', 'summary_step', 'summary_page', 'compare', 'before_run', 'after_run']) url.searchParams.delete(key);
     }
-    if (url.hash === '#lineage-processing') url.hash = '';
+    if (['#lineage-processing', '#softening-comparison'].includes(url.hash)) url.hash = '';
     if (url.href !== location.href) history.pushState(history.state, '', url);
   }
 
@@ -626,7 +633,7 @@ function mountLineageMapping(explorer, updateModel) {
   for (const tab of tabs) {
     tab.addEventListener('click', () => {
       clearInlineColumn();
-      summaryOpen = false;
+      activePanel = '';
       currentView = tab.dataset.mapView;
       showEventRecords(false, true);
       modelFocused = false;
@@ -637,7 +644,7 @@ function mountLineageMapping(explorer, updateModel) {
     });
   }
   reset.addEventListener('click', () => {
-    summaryOpen = false;
+    activePanel = '';
     showEventRecords(false, true);
     clearInlineColumn();
     modelFocused = currentView === 'model' && Boolean(samples);
@@ -657,11 +664,13 @@ function mountLineageMapping(explorer, updateModel) {
     render();
     details.focus({ preventScroll: true });
   });
-  if (!summaryOpen) render();
+  if (!activePanel) render();
   const restoreEventTab = () => {
     const urlPanel = new URL(location.href).searchParams.get('panel');
     const processing = urlPanel === 'processing' || location.hash === '#lineage-processing';
-    if (!processing) summaryOpen = Boolean(summaryPanel && urlPanel === 'summary');
+    if (!processing) {
+      activePanel = urlPanel === 'summary' && summaryPanel ? 'summary' : urlPanel === 'history' && historyPanel ? 'history' : '';
+    }
     showEventRecords(processing);
     if (!panel.hidden && !layoutWidth) render();
   };
@@ -774,7 +783,7 @@ function mountLineageMapping(explorer, updateModel) {
   if (workspace) {
     document.addEventListener('click', event => {
       const selector = ticketWorkspace
-        ? 'a[data-map-softening-tab], a[data-map-softening-link], a[data-map-classification-link], a[data-map-summary-link]'
+        ? 'a[data-map-softening-tab], a[data-map-softening-link], a[data-map-classification-link], a[data-map-summary-link], a[data-map-history-tab]'
         : 'a[data-map-model-version], a[data-model-update]';
       const link = event.target.closest(selector);
       if (!link || event.defaultPrevented || event.button !== 0

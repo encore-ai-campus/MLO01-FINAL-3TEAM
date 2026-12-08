@@ -12,9 +12,10 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
-from django.db import connection
+from django.db import DataError, connection
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
+from django.utils import timezone
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 from psycopg2.extras import Json
@@ -377,6 +378,114 @@ class AssignmentTests(unittest.TestCase):
             self.assertTrue(softening.process_one())
         self.assertEqual(stored_message(followup), ("중립", None, None, None))
         self.assertEqual(stored_sentiment(), "긍정")
+
+    def test_softening_comparison_keeps_retries_and_records_result_sql_errors(self):
+        self.enable_discord()
+        self.cursor.execute("UPDATE voc.ticket_source_connection SET discord_message_analysis_from=now() "
+                            "WHERE source_company_id=%s AND source_channel_type='discord'", (self.tenant,))
+        event = self.discord_message("920", "92", root="920")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event)
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment='부정',
+                softening_state='pending',softening_ready_at='-infinity' WHERE event_id=%s
+        """, (event,))
+
+        def succeed(title, body, *, event_id, trace):
+            trace.update(route="gemma", model="rewrite-v1")
+            return {"body": "저장된 순화 본문"}
+
+        with patch.object(softening, "request_softening", side_effect=succeed):
+            self.assertTrue(softening.process_one())
+
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET softening_state='pending',softened_body=NULL,
+                softening_ready_at='-infinity' WHERE event_id=%s
+        """, (event,))
+
+        def invalid_result(title, body, *, event_id, trace):
+            trace.update(route="canary", model="rewrite-v2")
+            return {"title": "private-input-" * 10, "body": "미저장 결과"}
+
+        with patch.object(softening, "request_softening", side_effect=invalid_result), self.assertRaises(DataError):
+            softening.process_one()
+
+        self.cursor.execute("""
+            SELECT sqlstate,statement FROM voc.ticket_processing_db_error WHERE company_id=%s AND event_id=%s
+        """, (self.company, event))
+        sqlstate, statement = self.cursor.fetchone()
+        self.assertEqual(sqlstate, "22001")
+        self.assertIn("UPDATE voc.ticket_message_analysis", statement)
+        self.assertNotIn("private-input-", statement)
+
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s",
+                            (event,))
+
+        def fail_rewrite(title, body, *, event_id, trace):
+            trace.update(route="canary", model="rewrite-v2")
+            raise softening.RewriteError("blame_retained", "body")
+
+        with patch.object(softening, "request_softening", side_effect=fail_rewrite):
+            self.assertTrue(softening.process_one())
+
+        self.cursor.execute("""
+            SELECT run_id,attempt_no,outcome,softened_body FROM voc.ticket_softening_run
+            WHERE company_id=%s AND event_id=%s ORDER BY attempt_no
+        """, (self.company, event))
+        before, after = self.cursor.fetchall()
+        self.assertEqual(before[1:], (1, "succeeded", "저장된 순화 본문"))
+        self.assertEqual(after[1:], (3, "failed", None))
+        self.cursor.execute("UPDATE public.staff_user SET role='super_admin' WHERE staff_user_id=%s", (self.staff[0],))
+        url = "/lineage/"
+        query = {"view": "flow", "target": "ticket", "q": ticket, "panel": "history"}
+        listing = self.client.get(url, query)
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn('data-map-history-tab', listing.text)
+        self.assertIn('data-map-history-panel', listing.text)
+        self.assertNotIn('id="softening-comparison"', listing.text)
+        self.assertIn("SQLSTATE 22001", listing.text)
+        comparison = self.client.get(url, dict(query, compare="1"))
+        self.assertEqual(comparison.status_code, 200)
+        body = comparison.text.split('id="softening-comparison"', 1)
+        self.assertEqual(len(body), 2)
+        self.assertIn("저장된 순화 본문", body[1])
+        self.assertIn("blame_retained", body[1])
+        self.assertIn(f"이전 실행 · 실행 #{before[0]}", body[1])
+        self.assertIn(f"이후 실행 · 실행 #{after[0]}", body[1])
+        self.assertEqual(body[1].count("<dt>처리 시각</dt>"), 2)
+        self.assertLess(body[1].index("rewrite-v1"), body[1].index("rewrite-v2"))
+        self.assertNotIn('type="radio"', listing.text)
+        self.assertIn("UPDATE", listing.text)
+
+
+        for label in ("사용자 ID", "작업 매개변수", "노트북"):
+            self.assertIn(label, listing.text)
+        filtered = self.client.get(url, dict(query, history_operation="sql_error", history_actor="system"))
+        self.assertIn("<summary>SQLSTATE 22001</summary>", filtered.text)
+        self.assertNotIn('name="before_run"', filtered.text)
+        self.assertNotIn("<summary>rewrite-v1</summary>", filtered.text)
+        run_filter = self.client.get(url, dict(query, history_run=before[0]))
+        self.assertIn("<summary>rewrite-v1</summary>", run_filter.text)
+        self.assertNotIn("<summary>rewrite-v2</summary>", run_filter.text)
+        today = timezone.localdate().isoformat()
+        same_day = self.client.get(url, dict(query, history_from=today, history_to=today))
+        self.assertIn("<summary>rewrite-v1</summary>", same_day.text)
+        self.assertIn("<summary>rewrite-v2</summary>", same_day.text)
+        self.assertIn('type="date"', same_day.text)
+        self.assertNotIn('type="datetime-local"', same_day.text)
+        wrong_range = self.client.get(url, dict(query, history_from="2099-01-02", history_to="2099-01-01"))
+        self.assertIn("종료일은 시작일 이후여야 합니다.", wrong_range.text)
+
+        response = self.client.get(url, dict(query, before_run=before[0], after_run=after[0]))
+        self.assertEqual(response.status_code, 200)
+        for label in ("순화 결과 비교", "rewrite-v1", "rewrite-v2", "저장된 순화 본문", "blame_retained", "SQLSTATE 22001"):
+            self.assertIn(label, response.text)
+        self.assertNotIn("private-input-", response.text)
+
+        invalid = self.client.get(url, dict(query, before_run=before[0], after_run=before[0]))
+        self.assertIn("서로 다른 실행 두 건", invalid.text)
+        old_link = self.client.get(url, dict(query, panel="softening", before_run=before[0], after_run=after[0]))
+        self.assertEqual(old_link.status_code, 302)
+        self.assertIn("panel=history", old_link.url)
 
     def test_web_reply_to_discord_form_and_customer_followup(self):
         self.check_web_reply_round_trip(include_category=True)

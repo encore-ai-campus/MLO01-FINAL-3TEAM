@@ -5,6 +5,7 @@ from django import forms
 from django.conf import settings
 from django.db import DatabaseError
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from apps.accounts.presentation.views import session_token
@@ -190,6 +191,82 @@ def ticket_summary_context(request, cursor, company, ticket_id, selection):
             "ai_stages": summary_trace.STAGES, "ai_title": stages[stage]}
 
 
+
+class TicketHistoryFilter(forms.Form):
+    history_actor = forms.ChoiceField(label="실행 주체", required=False,
+                                     choices=(("", "전체 주체"), ("system", "시스템"), ("user", "사용자")))
+    history_from = forms.DateField(label="시작일", required=False,
+                                   widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    history_to = forms.DateField(label="종료일", required=False,
+                                 widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    history_operation = forms.ChoiceField(label="작업", required=False,
+                                         choices=(("", "전체 작업"), ("softening", "UPDATE · 원문 순화"), ("sql_error", "UPDATE · 저장 오류")))
+    history_run = forms.IntegerField(label="실행 번호", required=False, min_value=1,
+                                     widget=forms.NumberInput(attrs={"placeholder": "전체 실행"}))
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("history_from"), cleaned.get("history_to")
+        if start and end and start > end:
+            self.add_error("history_to", "종료일은 시작일 이후여야 합니다.")
+        return cleaned
+
+
+def filter_ticket_history(rows, filters):
+    for row in rows:
+        run_id = row.get("run_id")
+        operation = "softening" if run_id else "sql_error"
+        if filters["history_actor"] == "user":
+            continue
+        if filters["history_operation"] and filters["history_operation"] != operation:
+            continue
+        if filters["history_run"] and filters["history_run"] != run_id:
+            continue
+        day = timezone.localdate(row["recorded_at"])
+        if filters["history_from"] and day < filters["history_from"]:
+            continue
+        if filters["history_to"] and day > filters["history_to"]:
+            continue
+        yield row
+
+
+def ticket_change_history(request, cursor, company, ticket_id):
+    runs = softening_trace.comparison_runs(cursor, company, ticket_id)
+    errors = lineage.processing_errors(cursor, company, ticket_id=ticket_id)
+    rows = sorted([*runs, *errors], key=lambda row: row["recorded_at"], reverse=True)
+    filters = TicketHistoryFilter(request.GET)
+    if filters.is_valid():
+        rows = list(filter_ticket_history(rows, filters.cleaned_data))
+    by_id = {str(row["run_id"]): row for row in runs}
+    before_key, after_key = request.GET.get("before_run"), request.GET.get("after_run")
+    explicit_pair = before_key is not None or after_key is not None
+    comparison_requested = explicit_pair or request.GET.get("compare") == "1"
+    latest_by_message = {}
+    default_before = default_after = None
+    for row in rows:
+        if not row.get("run_id"):
+            continue
+        message = row["ticket_message_id"]
+        if message in latest_by_message:
+            default_before, default_after = row, latest_by_message[message]
+            break
+        latest_by_message[message] = row
+
+    notice = None
+    before, after = default_before, default_after
+    if explicit_pair:
+        before, after = by_id.get(before_key), by_id.get(after_key)
+        if before is None or after is None or before is after or before["ticket_message_id"] != after["ticket_message_id"]:
+            notice = "같은 메시지의 서로 다른 실행 두 건을 선택해 주세요."
+        else:
+            before, after = sorted((before, after), key=lambda row: (row["recorded_at"], row["run_id"]))
+    elif comparison_requested and before is None:
+        notice = "이 조회 조건에서 비교할 수 있는 같은 메시지의 실행이 두 건 이상 필요합니다."
+    return {"history_rows": rows, "history_filters": filters, "history_can_compare": default_before is not None,
+            "comparison_before": before, "comparison_after": after, "comparison_notice": notice,
+            "comparison_requested": comparison_requested}
+
+
 @require_GET
 def page(request):
     if request.GET.get("view", "flow") == "flow" and request.GET.get("target") == "ai":
@@ -250,7 +327,15 @@ def page(request):
                                 ticket_id = str(event["ticket_id"])
                                 ticket = softening_trace.get(cursor, company, ticket_id, current_only=True)
                                 context["ticket_softening_runs"] = ticket["results"] if ticket else []
-                                if request.GET.get("panel") == "softening":
+                                panel = request.GET.get("panel")
+                                # Keep links to comparisons created before the history tab working.
+                                if panel == "softening" and ("before_run" in request.GET or "after_run" in request.GET):
+                                    query = request.GET.copy()
+                                    query["panel"] = "history"
+                                    return redirect(f"{request.path}?{query.urlencode()}#softening-comparison")
+                                if panel == "history":
+                                    context.update(show_history=True, **ticket_change_history(request, cursor, company, ticket_id))
+                                if panel == "softening":
                                     history = softening_trace.get(cursor, company, ticket_id)
                                     runs = history["results"] if history else []
                                     current = context["ticket_softening_runs"]

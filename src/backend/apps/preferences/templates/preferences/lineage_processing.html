@@ -12,6 +12,16 @@
     <div><dt>최근 담당자 배정</dt><dd>{{ event.last_assigned_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
     {% endif %}
   </dl>
+  <details class="lineage-disclosure" id="lineage-processing-errors">
+    <summary>오류 상세{% if processing_errors %} · {{ processing_errors|length }}건{% endif %}</summary>
+    {% for error in processing_errors %}
+      <h3>원문 순화 결과 저장 · {{ error.recorded_at|date:"Y/m/d H:i:s" }}</h3>
+      <p>{{ error.error_type }}{% if error.sqlstate %} · SQLSTATE {{ error.sqlstate }}{% endif %}</p>
+      <pre class="ai-trace-text"><code>{{ error.statement }}</code></pre>
+    {% empty %}
+      <p>이 이벤트의 원문 순화 결과 저장에서 기록된 SQL 오류가 없습니다.</p>
+    {% endfor %}
+  </details>
   {% if reviews %}
   <details class="lineage-disclosure"{% if not event.schema_version %} open{% endif %}>
     <summary>입력 검토 기록</summary>

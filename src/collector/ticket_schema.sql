@@ -419,6 +419,48 @@ ALTER TABLE voc.ticket_message_analysis ADD COLUMN IF NOT EXISTS softening_trace
 CREATE INDEX IF NOT EXISTS ticket_message_softening_ready ON voc.ticket_message_analysis(softening_ready_at,event_id)
     WHERE softening_state IN ('pending','running');
 
+CREATE TABLE IF NOT EXISTS voc.ticket_softening_run (
+    run_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    company_id uuid NOT NULL,
+    event_id uuid NOT NULL,
+    preprocess_version integer NOT NULL,
+    body_version integer NOT NULL,
+    attempt_no integer NOT NULL CHECK (attempt_no > 0),
+    recorded_at timestamptz NOT NULL,
+    outcome text NOT NULL CHECK (outcome IN ('succeeded','failed')),
+    softened_title varchar(50),
+    softened_body text,
+    trace jsonb NOT NULL,
+    UNIQUE (company_id,event_id,preprocess_version,body_version,attempt_no),
+    FOREIGN KEY (company_id,event_id,preprocess_version,body_version) REFERENCES voc.ticket_message_analysis
+        ON DELETE CASCADE
+);
+INSERT INTO voc.ticket_softening_run(company_id,event_id,preprocess_version,body_version,attempt_no,
+                                     recorded_at,outcome,softened_title,softened_body,trace)
+SELECT a.company_id,a.event_id,a.preprocess_version,a.body_version,a.softening_attempt_count,
+       (a.softening_trace->>'recorded_at')::timestamptz,
+       'succeeded',a.softened_title,a.softened_body,a.softening_trace
+FROM voc.ticket_message_analysis a
+WHERE a.softening_attempt_count > 0 AND a.softening_state='succeeded'
+  AND a.softening_trace->>'recorded_at' IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM voc.ticket_softening_run r
+                  WHERE (r.company_id,r.event_id,r.preprocess_version,r.body_version)
+                        =(a.company_id,a.event_id,a.preprocess_version,a.body_version))
+ON CONFLICT (company_id,event_id,preprocess_version,body_version,attempt_no) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS voc.ticket_processing_db_error (
+    error_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    company_id uuid NOT NULL,
+    event_id uuid NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    stage text NOT NULL,
+    statement text NOT NULL,
+    sqlstate text,
+    error_type text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_processing_db_error_event
+    ON voc.ticket_processing_db_error (company_id,event_id,recorded_at DESC);
+
 CREATE OR REPLACE FUNCTION voc.register_discord_message_analysis() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO voc.ticket_message_analysis(company_id,event_id,preprocess_version,body_version)
