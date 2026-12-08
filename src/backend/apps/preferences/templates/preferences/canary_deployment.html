@@ -25,6 +25,8 @@
           <div><dt>Canary HTTP 오류율 상한</dt><dd><span data-applied-value="httpErrorPercent"></span>%</dd></div>
           <div><dt>HTTP 응답 p95 상한</dt><dd>Stable 대비 <span data-applied-value="httpP95Ratio"></span>배</dd></div>
           <div><dt>모델 추론 p95 상한</dt><dd>Stable 대비 <span data-applied-value="modelP95Ratio"></span>배</dd></div>
+          <div><dt>Canary 평균 CPU 사용률 상한</dt><dd><span data-applied-value="cpuPercent"></span>%</dd></div>
+          <div><dt>Canary 최고 메모리 사용률 상한</dt><dd><span data-applied-value="memoryPercent"></span>%</dd></div>
           <div><dt>최소 표본</dt><dd>Stable·Canary 각각 <span data-applied-value="minSamples"></span>건</dd></div>
         </dl>
         <p class="desk-sub canary-applied-pending" data-applied-pending>현재 적용된 조건을 확인하고 있습니다.</p>
@@ -33,7 +35,7 @@
         <section class="desk-card">
           <h2>트래픽 단계</h2>
           <div class="canary-stage-row canary-stage-heading" aria-hidden="true">
-            <span>단계</span><span>Canary 비율 (%)</span><span>관찰 시간 (초)</span><span></span>
+            <span>단계</span><span>Canary 비율 (%)</span><span>관찰 시간 (초)</span><span>검사 횟수</span><span></span>
           </div>
           <ol class="canary-stage-list" data-stages></ol>
           <button class="desk-button" type="button" data-add-stage>단계 추가</button>
@@ -41,9 +43,35 @@
         <section class="desk-card">
           <h2>승격 기준</h2>
           <div class="canary-criteria">
-            <label><span>Canary HTTP 오류율 상한 (%)</span><input type="number" data-criterion="httpErrorPercent" min="0" max="100" step="any" required></label>
-            <label><span>HTTP 응답 p95 상한 <small>Stable 대비</small></span><input type="number" data-criterion="httpP95Ratio" min="0" step="any" required></label>
-            <label><span>모델 추론 p95 상한 <small>Stable 대비</small></span><input type="number" data-criterion="modelP95Ratio" min="0" step="any" required></label>
+            <label><span>Canary HTTP 오류율 상한 (%) </span>
+              <span class="canary-number">
+                <input type="number" data-criterion="httpErrorPercent" data-decimal-step min="0" max="100" step="any" required>
+                <span class="canary-number-buttons">
+                  <button type="button" data-direction="1" aria-label="Canary HTTP 오류율 상한 (%) 높이기">▴</button>
+                  <button type="button" data-direction="-1" aria-label="Canary HTTP 오류율 상한 (%) 낮추기">▾</button>
+                </span>
+              </span>
+            </label>
+            <label><span>HTTP 응답 p95 상한 <small>Stable 대비</small></span>
+              <span class="canary-number">
+                <input type="number" data-criterion="httpP95Ratio" data-decimal-step min="0" step="any" required>
+                <span class="canary-number-buttons">
+                  <button type="button" data-direction="1" aria-label="HTTP 응답 p95 상한 높이기">▴</button>
+                  <button type="button" data-direction="-1" aria-label="HTTP 응답 p95 상한 낮추기">▾</button>
+                </span>
+              </span>
+            </label>
+            <label><span>모델 추론 p95 상한 <small>Stable 대비</small></span>
+              <span class="canary-number">
+                <input type="number" data-criterion="modelP95Ratio" data-decimal-step min="0" step="any" required>
+                <span class="canary-number-buttons">
+                  <button type="button" data-direction="1" aria-label="모델 추론 p95 상한 높이기">▴</button>
+                  <button type="button" data-direction="-1" aria-label="모델 추론 p95 상한 낮추기">▾</button>
+                </span>
+              </span>
+            </label>
+            <label><span>Canary 평균 CPU 사용률 상한 (%)</span><input type="number" data-criterion="cpuPercent" min="0" max="100" step="any" required></label>
+            <label><span>Canary 최고 메모리 사용률 상한 (%)</span><input type="number" data-criterion="memoryPercent" min="0" max="100" step="any" required></label>
             <label><span>최소 표본 <small>Stable·Canary 각각</small></span><input type="number" data-criterion="minSamples" min="1" max="2147483647" step="1" required></label>
           </div>
         </section>
@@ -115,6 +143,10 @@
         </ol>
         <div class="canary-actions">
           <p data-message role="status">{{ snapshot.model_progress.message }}</p>
+          <button class="desk-button canary-abort" type="button" data-abort-url="{% url 'preferences:canary-abort' %}" disabled>
+            <img src="{% static 'preferences/canary-stop.png' %}" alt="" width="16" height="16">
+            배포 중단
+          </button>
           <button class="desk-button desk-button-solid" type="submit" disabled>변경 적용</button>
         </div>
       </section>
@@ -125,6 +157,7 @@
       <span data-stage-number></span>
       <input type="number" data-weight min="1" max="99" step="1" required>
       <input type="number" data-wait min="1" max="2147483647" step="1" required>
+      <input type="number" data-checks min="1" max="99" step="1" required>
       <button type="button" class="desk-button canary-stage-remove" data-remove-stage>×</button>
     </li>
   </template>

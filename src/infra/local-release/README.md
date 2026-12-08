@@ -93,18 +93,17 @@ docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker
 
 배포기는 대상 Git SHA, 준비된 워커, 필수 서비스의 준비를 확인한다.
 `voc-live-classification-sentiment` Rollout과 `AnalysisRun`에서 모델 판정을 확인한다.
-측정값 `[1]`은 통과, `[0]`은 복귀, 빈 결과는 보류를 뜻한다.
-Grafana의 카나리 배포 화면에서 각 측정 시각의 HTTP·연산 지표와 실측 비율을 확인한다.
+단계마다 설정한 시간만큼 트래픽을 보낸 뒤 해당 구간을 검사한다. 기본은 330초마다 3회다. 모든 검사를 통과하면 다음 단계로 이동한다. 표본 부족, 지표 누락·조회 오류, 기준 위반 또는 Stable 오류율 5% 초과 시 기존 Stable로 복귀한다.
+HTTP 오류율과 두 p95 외에 모델 컨테이너의 구간 평균 CPU와 최고 메모리 사용률을 검사한다. 기본 상한은 컨테이너 한도 대비 각각 80%, 85%다.
 
-Stable HTTP 오류율이 5%를 넘으면 보류한다. Stable이 정상일 때 확인된 Canary HTTP 위반은 모델 표본이 부족해도 복귀한다.
-조회 성공 후 측정 간격은 30초다. Rollouts v1.10.2는 조회 오류를 10초 간격으로 재시도한다.
-조회 오류 세 번이 연속되면 복귀한다. [Rollouts 분석 루프](https://github.com/argoproj/argo-rollouts/blob/v1.10.2/analysis/analysis.go)
+`AnalysisRun`의 `[1]`은 통과다. `[2]`는 표본 부족, `[3]`~`[7]`은 오류율·두 p95·CPU·메모리 기준 초과, `[8]`은 지표 미수집이다. 음수는 Stable 오류율에 음수 부호를 붙인 값이다.
+Grafana의 카나리 배포 화면에서 HTTP·연산 지표와 실측 비율을 확인한다.
 
-재검사는 `kubectl argo rollouts abort`로 기존 Stable 100%를 확인한 뒤 `kubectl argo rollouts retry rollout`으로 시작한다.
+새 정책을 배포하기 전에 이미 보류 중인 이전 검사부터 종료하고 Stable 100%를 확인한다. 새 웹 화면과 권한이 준비된 환경에서는 `배포 중단` 버튼을 사용한다. 이전 화면을 사용 중이면 운영자가 `kubectl argo rollouts abort`로 종료하고, 정책을 동기화하기 전에 Application의 `valuesObject.sentimentRollout.model`을 `stable`로 되돌린다.
 
 ## Canary 배포 설정 화면
 
-감성 Rollout의 Traefik 경로와 Argo CD 자동 동기화를 활성화한다. 배포 대상의 `valuesObject.worker.companyUUID`는 웹에서 로그인한 회사와 일치해야 한다. `canary-web-access.yaml`은 팀 데모 Application과 네임스페이스에 맞춘 ServiceAccount 예시다.
+감성 Rollout의 Traefik 경로와 Argo CD 자동 동기화를 활성화한다. 배포 대상의 `valuesObject.worker.companyUUID`는 웹에서 로그인한 회사와 일치해야 한다. `canary-web-access.yaml`은 팀 데모 Application과 네임스페이스에 맞춘 ServiceAccount 예시다. 웹의 `배포 중단`과 복귀 사유 표시를 사용하려면 업데이트된 매니페스트를 적용한다.
 
 웹에 `CANARY_KUBE_API_URL`, `CANARY_KUBE_CA_FILE`, `ARGO_CD_APPLICATION`을 설정한다. 연결 URL의 호스트는 Kubernetes 인증서와 일치해야 한다. 해당 ServiceAccount 토큰은 웹에만 `/run/secrets/canary_kube_token`으로 마운트하거나 `CANARY_KUBE_TOKEN`으로 전달한다. Application 네임스페이스 기본값은 `argocd`이며 `ARGO_CD_APPLICATION_NAMESPACE`로 바꿀 수 있다.
 

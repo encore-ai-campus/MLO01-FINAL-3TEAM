@@ -57,6 +57,10 @@ jobs:
             echo "Helm accepted an invalid percentage" >&2
             exit 1
           fi
+      - name: Test rendered sentiment analysis against Prometheus
+        env:
+          CANARY_PROMTOOL_DOCKER: "1"
+        run: python src/infra/canary-demo/klue/test_sentiment_analysis.py
       - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4
         with: {version: v1.35.5}
       - name: Validate local demo setup and dashboard

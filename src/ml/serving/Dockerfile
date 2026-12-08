@@ -15,7 +15,7 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.9.1 \
     && python -m pip install --no-cache-dir -r requirements.txt
 
-COPY server.py .
+COPY server.py resource_metrics.py .
 COPY voc_models/ ./voc_models/
 
 RUN useradd --uid 10001 --create-home voc-serving

@@ -1,5 +1,6 @@
 **
 !requirements.txt
 !server.py
+!resource_metrics.py
 !voc_models/
 !voc_models/*.py

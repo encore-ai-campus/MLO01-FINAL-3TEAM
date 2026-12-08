@@ -29,12 +29,14 @@ sentimentRollout:
   prometheusAddress: ""
   policy:
     steps:
-      - {weight: 10, waitSeconds: 330}
-      - {weight: 50, waitSeconds: 330}
+      - {weight: 10, waitSeconds: 330, checkCount: 3}
+      - {weight: 50, waitSeconds: 330, checkCount: 3}
     httpErrorPercent: 5
     httpP95Ratio: 1.5
     modelP95Ratio: 1.5
     minSamples: 30
+    cpuPercent: 80
+    memoryPercent: 85
 
 worker:
   enabled: false

@@ -14,6 +14,7 @@ from apps.preferences import canary
 STATUS = "/api/canary-deployment/status/"
 MODEL = "/api/canary-deployment/model/"
 POLICY = "/api/canary-deployment/policy/"
+ABORT = "/api/canary-deployment/abort/"
 COMPANY = UUID(int=25)
 APP = "voc-test"
 ROLLOUT = APP + "-sentiment"
@@ -36,7 +37,7 @@ class CanaryDeploymentTests(SimpleTestCase):
                                                "sentimentRollout": {"enabled": True, "trafficEnabled": True}}}},
         }, "status": {"sync": {"status": "Synced"}}}
         self.rollout = {
-            "metadata": {"uid": "rollout", "generation": 1, "annotations": {}},
+            "metadata": {"uid": "rollout", "generation": 1, "resourceVersion": "10", "annotations": {}},
             "spec": {"template": {"metadata": {"labels": {"voc.model/version": "stable-v1"}}}},
             "status": {"stableRS": "original", "currentPodHash": "original", "observedGeneration": "1", "phase": "Healthy"},
         }
@@ -47,6 +48,8 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.patches = []
         self.failed_patch = False
         self.pods = []
+        self.analysis_runs = {}
+        self.abort_patches = []
 
     @property
     def values(self):
@@ -113,6 +116,19 @@ class CanaryDeploymentTests(SimpleTestCase):
             reply = self.app
         elif kind == "rollouts":
             reply = self.rollout
+        elif kind == ROLLOUT and name == "status":
+            operations = json.loads(request.data)
+            self.assertEqual(operations[0], {"op": "test", "path": "/metadata/resourceVersion", "value": "10"})
+            self.assertEqual(operations[1], {"op": "add", "path": "/status/abort", "value": True})
+            if self.failed_patch:
+                raise HTTPError(request.full_url, 422, "resourceVersion changed", {}, BytesIO())
+            self.abort_patches.append(operations)
+            self.rollout["status"]["abort"] = True
+            reply = self.rollout
+        elif kind == "analysisruns":
+            reply = self.analysis_runs[name]
+        elif name == "analysisruns":
+            reply = {"items": list(self.analysis_runs.values())}
         elif kind == "analysistemplates":
             reply = self.analysis
         elif kind == "traefikservices":
@@ -251,6 +267,70 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertEqual(result.json()["detail"]["code"], "CANARY_UPDATE_CONFLICT")
         self.assertEqual(self.values, before)
         self.assertEqual(self.patches, [])
+
+    def test_can_stop_paused_deployment_then_edit_once_traffic_has_returned(self):
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.candidate(ready=True)
+        self.weights(10)
+        self.rollout["status"].update(phase="Paused", pauseConditions=[{"reason": "InconclusiveAnalysis"}])
+        target = self.client.get(STATUS).json()["abort_target"]
+        self.assertEqual(self.post(ABORT, target | {"revision": "stale"}).status_code, 409)
+        self.failed_patch = True
+        self.assertEqual(self.post(ABORT, target).status_code, 409)
+        self.failed_patch = False
+        self.assertEqual(self.post(ABORT, target).status_code, 202)
+        self.assertEqual(self.post(ABORT, target).status_code, 409)
+        restoring = self.client.get(STATUS).json()
+        self.assertIn("복귀 중", restoring["model_progress"]["message"])
+        self.assertFalse(restoring["can_save_policy"])
+        self.assertEqual(len(self.abort_patches), 1)
+        self.weights(0)
+        recovered = self.client.get(STATUS).json()
+        self.assertIn("복귀 완료", recovered["model_progress"]["message"])
+        self.assertTrue(recovered["can_save_model"])
+        self.assertTrue(recovered["can_save_policy"])
+        self.assertEqual(self.post(POLICY, canary.DEFAULT_POLICY | {"minSamples": 40}).status_code, 202)
+        self.assertEqual(self.values["sentimentRollout"]["model"], "stable")
+
+        # The previous candidate remains recorded in the Application after the Stable
+        # template is reapplied. It must not block the next request.
+        self.rollout["status"].update(currentPodHash="original", phase="Healthy", abort=False, pauseConditions=[])
+        self.rollout["spec"]["template"]["metadata"] = self.replicas["original"]["spec"]["template"]["metadata"]
+        self.apply_policy()
+        self.assertTrue(self.client.get(STATUS).json()["can_save_model"])
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+
+    def test_failed_check_explains_rollback_even_without_a_current_analysis_reference(self):
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.candidate(ready=True)
+        self.rollout["status"].update(abort=True, phase="Degraded")
+        self.analysis_runs["candidate-check"] = {
+            "metadata": {"creationTimestamp": "2026-12-08T12:00:00Z",
+                         "ownerReferences": [{"controller": True, "uid": "rollout"}]},
+            "status": {"phase": "Failed", "metricResults": [
+                {"name": "live-sentiment", "measurements": [{"value": "[-8]"}]},
+            ]},
+        }
+        state = self.client.get(STATUS).json()
+        self.assertIn("HTTP 오류율 8.0%", state["model_progress"]["message"])
+        self.assertIn("복귀 완료", state["model_progress"]["message"])
+
+    def test_legacy_policy_gains_defaults_and_stage_check_counts_are_validated(self):
+        legacy = {key: value for key, value in canary.DEFAULT_POLICY.items()
+                  if key not in ("cpuPercent", "memoryPercent")}
+        legacy["steps"] = [{"weight": 10, "waitSeconds": 330}]
+        self.values["sentimentRollout"]["policy"] = legacy
+        self.apply_policy()
+        state = self.client.get(STATUS).json()
+        self.assertEqual(state["policy"]["steps"][0]["checkCount"], 3)
+        self.assertEqual(state["policy"]["cpuPercent"], 80)
+        self.assertEqual(state["policy"]["memoryPercent"], 85)
+        self.assertTrue(state["can_save_policy"])
+        invalid = state["policy"] | {"steps": [{"weight": 10, "waitSeconds": 330, "checkCount": 0}]}
+        self.assertEqual(self.post(POLICY, invalid).status_code, 422)
+        valid = state["policy"] | {"steps": [{"weight": 10, "waitSeconds": 330, "checkCount": 2}]}
+        self.assertEqual(self.post(POLICY, valid).status_code, 202)
+        self.assertEqual(self.values["sentimentRollout"]["policy"]["steps"][0]["checkCount"], 2)
 
     def test_page_uses_the_platform_sidebar_and_paginated_versions(self):
         response = self.client.get("/canary-deployment/")

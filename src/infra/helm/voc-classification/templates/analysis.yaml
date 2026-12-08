@@ -1,27 +1,25 @@
 {{- if .Values.sentimentRollout.enabled }}
+{{- $root := . }}
 {{- $name := include "voc.sentimentName" . }}
 {{- $address := required "Set sentimentRollout.prometheusAddress to the reachable Prometheus base URL" .Values.sentimentRollout.prometheusAddress }}
 {{- $policy := .Values.sentimentRollout.policy }}
 {{- $httpError := divf $policy.httpErrorPercent 100 }}
-{{- $stable := include "voc.sentimentSignals" (dict "namespace" .Release.Namespace "name" $name "lane" "stable" "hash" "{{args.stable-hash}}") | fromJson }}
-{{- $canary := include "voc.sentimentSignals" (dict "namespace" .Release.Namespace "name" $name "lane" "canary" "hash" "{{args.canary-hash}}") | fromJson }}
+{{- $cpuLimit := divf (get $policy "cpuPercent" | default 80) 100 }}
+{{- $memoryLimit := divf (get $policy "memoryPercent" | default 85) 100 }}
 {{- $namespace := .Release.Namespace | quote }}
-{{- $httpReady := list
-  (printf "(%s >= %v)" (index $stable "http-requests") $policy.minSamples)
-  (printf "(%s >= %v)" (index $canary "http-requests") $policy.minSamples)
-  (printf "(%s <= 0.05)" (index $stable "http-error-rate"))
-  (printf "(max(up{job=\"voc-sentiment-traefik\",namespace=%s}) == 1)" $namespace)
-  | join " and on() " }}
-{{- $modelReady := list
-  (printf "(%s >= %v)" (index $stable "model-count") $policy.minSamples)
-  (printf "(%s >= %v)" (index $canary "model-count") $policy.minSamples)
-  (printf "(max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"stable\"}) == 1)" $namespace)
-  (printf "(max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"canary\"}) == 1)" $namespace)
-  | join " and on() " }}
+{{- range $index, $step := $policy.steps }}
+{{- $window := printf "%ds" (int $step.waitSeconds) }}
+{{- $checks := $step.checkCount | default 3 }}
+{{- $stable := include "voc.sentimentSignals" (dict "namespace" $root.Release.Namespace "name" $name "lane" "stable" "hash" "{{args.stable-hash}}" "window" $window) | fromJson }}
+{{- $canary := include "voc.sentimentSignals" (dict "namespace" $root.Release.Namespace "name" $name "lane" "canary" "hash" "{{args.canary-hash}}" "window" $window) | fromJson }}
+{{- $httpSamples := printf "(%s >= %v) and on() (%s >= %v)" (index $stable "http-requests") $policy.minSamples (index $canary "http-requests") $policy.minSamples }}
+{{- $modelSamples := printf "(%s >= %v) and on() (%s >= %v)" (index $stable "model-count") $policy.minSamples (index $canary "model-count") $policy.minSamples }}
+{{- $modelTargets := printf "(max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"stable\"}) == 1) and on() (max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"canary\"}) == 1)" $namespace $namespace }}
+---
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
-  name: {{ $name }}
+  name: {{ include "voc.sentimentAnalysisName" (dict "name" $name "index" $index) }}
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
     voc.model/promotion-policy: {{ $policy | toJson | quote }}
@@ -31,33 +29,40 @@ spec:
     - name: canary-hash
   metrics:
     - name: live-sentiment
-      count: 3
-      interval: 30s
+      count: {{ $checks }}
+      initialDelay: {{ $window | quote }}
+      interval: {{ $window | quote }}
       failureLimit: 0
-      inconclusiveLimit: 0
-      consecutiveErrorLimit: 2
-      consecutiveSuccessLimit: 3
+      consecutiveErrorLimit: 0
+      consecutiveSuccessLimit: {{ $checks }}
       successCondition: len(result) == 1 && result[0] == 1
-      failureCondition: len(result) == 1 && result[0] == 0
+      failureCondition: len(result) != 1 || result[0] != 1
       provider:
         prometheus:
           address: {{ $address | quote }}
+          timeout: 5
           query: |
-            (
-              vector(0) and on() ({{ $httpReady }})
-              and on() (
-                ({{ index $canary "http-error-rate" }} > {{ $httpError }})
-                or on() ({{ index $canary "http-p95" }} > ({{ $policy.httpP95Ratio }} * {{ index $stable "http-p95" }}))
-                or on() (
-                  ({{ index $canary "model-p95" }} > ({{ $policy.modelP95Ratio }} * {{ index $stable "model-p95" }}))
-                  and on() ({{ $modelReady }})
-                )
-              )
-            )
+            # Ordered outcomes: 1 pass, 2 samples, 3-7 thresholds, 8 missing data.
+            # A negative result carries the Stable error percentage.
+            (vector(8) unless on() (max(up{job="voc-sentiment-traefik",namespace={{ $namespace }}}) == 1))
+            or on() (vector(2) unless on() ({{ $httpSamples }}))
+            or on() (-100 * ({{ index $stable "http-error-rate" }} > 0.05))
+            or on() (vector(3) and on() ({{ index $canary "http-error-rate" }} > {{ $httpError }}))
+            or on() (vector(4) and on() ({{ index $canary "http-p95" }} > ({{ $policy.httpP95Ratio }} * {{ index $stable "http-p95" }})))
+            or on() (vector(8) unless on() ({{ $modelTargets }}))
+            or on() (vector(2) unless on() ({{ $modelSamples }}))
+            or on() (vector(5) and on() ({{ index $canary "model-p95" }} > ({{ $policy.modelP95Ratio }} * {{ index $stable "model-p95" }})))
+            or on() (vector(6) and on() ({{ index $canary "cpu" }} > {{ $cpuLimit }}))
+            or on() (vector(7) and on() ({{ index $canary "memory" }} > {{ $memoryLimit }}))
             or on() (
-              vector(1) and on() ({{ $httpReady }}) and on() ({{ $modelReady }})
+              vector(1)
+              and on() ({{ index $stable "http-error-rate" }} <= 0.05)
               and on() ({{ index $canary "http-error-rate" }} <= {{ $httpError }})
               and on() ({{ index $canary "http-p95" }} <= ({{ $policy.httpP95Ratio }} * {{ index $stable "http-p95" }}))
               and on() ({{ index $canary "model-p95" }} <= ({{ $policy.modelP95Ratio }} * {{ index $stable "model-p95" }}))
+              and on() ({{ index $canary "cpu" }} <= {{ $cpuLimit }})
+              and on() ({{ index $canary "memory" }} <= {{ $memoryLimit }})
             )
+            or on() vector(8)
+{{- end }}
 {{- end }}
