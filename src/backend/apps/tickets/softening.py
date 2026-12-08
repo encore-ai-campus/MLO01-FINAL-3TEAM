@@ -113,7 +113,7 @@ def request_softening(title, body, *, event_id=None, trace=None):
             # Let vLLM budget generation against its remaining context after tokenizing this inquiry.
             candidate, served_model = runpod.generate(
                 messages, schema, max_tokens=None, with_model=True, admission_timeout=RUNPOD_ADMISSION_TIMEOUT,
-                inference_timeout=MODEL_TIMEOUT, poll_interval=1, require_ready=True,
+                poll_interval=1, require_ready=True,
             )
             rewritten = validate_rewrite(candidate, original, blame)
         except runpod.FAILURES as error:
@@ -268,7 +268,7 @@ def claim():
         # A worker may become ready between claiming the job and sending the request.
         lease = LOCAL_LEASE_SECONDS
         if runpod.configured():
-            lease += RUNPOD_ADMISSION_TIMEOUT + MODEL_TIMEOUT
+            lease += RUNPOD_ADMISSION_TIMEOUT + runpod.INFERENCE_TIMEOUT
         if canary_configured():
             lease += MODEL_TIMEOUT
         cursor.execute(f"""
