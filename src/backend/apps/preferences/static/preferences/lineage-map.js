@@ -214,7 +214,7 @@ function mountLineageMapping(explorer, updateModel) {
     else {
       if (currentView === 'softening') url.searchParams.set('panel', 'softening');
       else url.searchParams.delete('panel');
-      for (const key of ['summary_run', 'summary_step', 'summary_page', 'before_run', 'after_run']) url.searchParams.delete(key);
+      for (const key of ['summary_run', 'summary_step', 'summary_page', 'compare', 'before_run', 'after_run']) url.searchParams.delete(key);
     }
     if (['#lineage-processing', '#softening-comparison'].includes(url.hash)) url.hash = '';
     if (url.href !== location.href) history.pushState(history.state, '', url);

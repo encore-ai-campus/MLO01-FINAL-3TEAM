@@ -442,6 +442,16 @@ class AssignmentTests(unittest.TestCase):
         self.assertIn('data-map-history-panel', listing.text)
         self.assertNotIn('id="softening-comparison"', listing.text)
         self.assertIn("SQLSTATE 22001", listing.text)
+        comparison = self.client.get(url, dict(query, compare="1"))
+        self.assertEqual(comparison.status_code, 200)
+        body = comparison.text.split('id="softening-comparison"', 1)
+        self.assertEqual(len(body), 2)
+        self.assertIn("저장된 순화 본문", body[1])
+        self.assertIn("blame_retained", body[1])
+        self.assertLess(body[1].index("rewrite-v1"), body[1].index("rewrite-v2"))
+        self.assertNotIn('type="radio"', listing.text)
+        self.assertIn("UPDATE", listing.text)
+
 
         for label in ("사용자 ID", "작업 매개변수", "노트북"):
             self.assertIn(label, listing.text)

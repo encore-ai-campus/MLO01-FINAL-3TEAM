@@ -1,16 +1,19 @@
-<section>
-  <h3>{{ label }} · 실행 #{{ run.run_id }}</h3>
-  <dl class="lineage-timeline">
-    <div><dt>처리 시각</dt><dd>{{ run.recorded_at|date:"Y/m/d H:i:s" }}</dd></div>
-    <div><dt>버전</dt><dd>본문 v{{ run.body_version }} · 전처리 v{{ run.preprocess_version }} · {{ run.attempt_no }}번째 시도</dd></div>
-    <div><dt>응답 모델</dt><dd>{{ run.model|default:"기록 없음" }}{% if run.route %} · {{ run.route }}{% endif %}</dd></div>
-    {% if run.requested_model %}<div><dt>요청 모델</dt><dd>{{ run.requested_model }}</dd></div>{% endif %}
-    <div><dt>처리 상태</dt><dd>{% if run.outcome == "succeeded" %}순화됨{% else %}순화 실패{% endif %}</dd></div>
-    {% if run.error %}<div><dt>실패 사유</dt><dd>{{ run.error }}</dd></div>{% endif %}
-  </dl>
-  <h4>순화 입력</h4>
-  <p class="ai-trace-text">{{ run.input_body }}</p>
-  <h4>순화 결과</h4>
-  {% if run.softened_title %}<p>{{ run.softened_title }}</p>{% endif %}
-  <p class="ai-trace-text">{{ run.softened_body|default:"저장된 순화 결과 없음" }}</p>
-</section>
+<tr>
+  <th scope="row">실행 #{{ run.run_id }}</th>
+  <td><time datetime="{{ run.recorded_at|date:'c' }}">{{ run.recorded_at|date:"Y/m/d H:i:s" }}</time></td>
+  <td>본문 v{{ run.body_version }} · 전처리 v{{ run.preprocess_version }}<small>{{ run.attempt_no }}번째 시도</small></td>
+  <td>
+    {{ run.model|default:"기록 없음" }}{% if run.route %} · {{ run.route }}{% endif %}
+    {% if run.requested_model and run.requested_model != run.model %}<small>요청 {{ run.requested_model }}</small>{% endif %}
+  </td>
+  <td>
+    {% if run.outcome == "succeeded" %}<span class="ticket-history-success">성공</span>
+    {% else %}<span class="ticket-history-error">실패</span>{% endif %}
+    {% if run.error %}<small>{{ run.error }}</small>{% endif %}
+  </td>
+  <td class="ai-trace-text">{{ run.input_body }}</td>
+  <td>
+    {% if run.softened_title %}<strong>{{ run.softened_title }}</strong>{% endif %}
+    <div class="ai-trace-text">{{ run.softened_body|default:"저장된 순화 결과 없음" }}</div>
+  </td>
+</tr>
