@@ -432,6 +432,8 @@ class Deployment:
         deployed = template_metadata(current).get("annotations") or {}
         matched = bool(request_id) and desired.get(ATTEMPT_ANNOTATION) == request_id and desired.get(URI_ANNOTATION) == uri
         current_match = matched and deployed.get(ATTEMPT_ANNOTATION) == request_id and deployed.get(URI_ANNOTATION) == uri
+        if self.options.get("model") != "canary" and not matched:
+            request_id = None
         abort_target = self.abort_target(rollout)
         restoring = ((matched or not request_id) and aborted
                      and rollout_status.get("currentPodHash") != rollout_status.get("stableRS"))

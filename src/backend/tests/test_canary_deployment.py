@@ -292,6 +292,14 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertEqual(self.post(POLICY, canary.DEFAULT_POLICY | {"minSamples": 40}).status_code, 202)
         self.assertEqual(self.values["sentimentRollout"]["model"], "stable")
 
+        # The previous candidate remains recorded in the Application after the Stable
+        # template is reapplied. It must not block the next request.
+        self.rollout["status"].update(currentPodHash="original", phase="Healthy", abort=False, pauseConditions=[])
+        self.rollout["spec"]["template"]["metadata"] = self.replicas["original"]["spec"]["template"]["metadata"]
+        self.apply_policy()
+        self.assertTrue(self.client.get(STATUS).json()["can_save_model"])
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+
     def test_failed_check_explains_rollback_even_without_a_current_analysis_reference(self):
         self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
         self.candidate(ready=True)
