@@ -64,6 +64,7 @@ class SofteningRoutingTests(SimpleTestCase):
                 self.assertEqual(softening.request_softening(**self.original), self.polite)
                 self.local.assert_called_once()
                 self.assertEqual([call.args[0] for call in self.api.call_args_list], ["health", "openai/v1/chat/completions"])
+                self.assertEqual(self.api.call_args.kwargs["timeout"], 12)
 
     @override_settings(VOC_RUNPOD_TRANSPORT="openai")
     def test_direct_route_rechecks_worker_before_sending_customer_data(self):
@@ -82,7 +83,7 @@ class SofteningRoutingTests(SimpleTestCase):
             self.assertEqual(path, "status/sample")
             if self.now < 52:
                 return {"status": "IN_QUEUE", "id": "sample"}
-            if self.now < 84:
+            if self.now < 62:
                 return {"status": "IN_PROGRESS", "id": "sample"}
             return self.completed(self.polite)
 
@@ -94,8 +95,8 @@ class SofteningRoutingTests(SimpleTestCase):
         self.local.assert_not_called()
         body = self.api.call_args_list[0].kwargs["body"]
         self.assertIs(body["policy"]["lowPriority"], True)
-        self.assertEqual(body["policy"]["executionTimeout"], 60000)
-        self.assertGreaterEqual(body["policy"]["ttl"], 120000)
+        self.assertEqual(body["policy"]["executionTimeout"], 12000)
+        self.assertGreaterEqual(body["policy"]["ttl"], 72000)
         self.assertEqual(body["input"]["openai_route"], "/v1/chat/completions")
         payload = body["input"]["openai_input"]
         self.assertEqual(payload["model"], "google/gemma-4-e4b-it")
@@ -203,7 +204,7 @@ class SofteningRoutingTests(SimpleTestCase):
 
     def test_stuck_job_is_cancelled_once_and_local_model_completes_same_attempt(self):
         self.use_virtual_clock()
-        for state in ("IN_QUEUE", "IN_PROGRESS"):
+        for state, timeout in (("IN_QUEUE", 60), ("IN_PROGRESS", 12)):
             with self.subTest(state=state):
                 self.now = 0
                 self.api.reset_mock()
@@ -211,8 +212,8 @@ class SofteningRoutingTests(SimpleTestCase):
                 self.api.return_value = {"id": "stuck", "status": state}
                 self.local_reply(self.polite)
                 self.assertEqual(softening.request_softening(**self.original), self.polite)
-                self.assertLessEqual(self.now, 60)
-                self.assertGreaterEqual(self.now, 59)
+                self.assertLessEqual(self.now, timeout)
+                self.assertGreaterEqual(self.now, timeout - 1)
                 paths = [call.args[0] for call in self.api.call_args_list]
                 self.assertEqual(paths.count("run"), 1)
                 self.assertEqual(paths.count("cancel/stuck"), 1)
