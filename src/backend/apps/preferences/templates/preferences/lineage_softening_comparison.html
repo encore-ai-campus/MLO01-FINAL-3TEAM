@@ -1,0 +1,35 @@
+<details class="lineage-disclosure" id="softening-comparison"{% if comparison_requested or comparison_notice %} open{% endif %}>
+  <summary>버전 비교</summary>
+  {% if comparison_runs|length > 1 %}
+    <form method="get" action="#softening-comparison" class="settings-form lineage-search">
+      <input type="hidden" name="view" value="flow">
+      <input type="hidden" name="target" value="ticket">
+      <input type="hidden" name="q" value="{{ q }}">
+      <input type="hidden" name="panel" value="softening">
+      {% if classification %}<input type="hidden" name="classification" value="{{ classification }}">{% endif %}
+      {% if softening_run %}<input type="hidden" name="softening_run" value="{{ softening_run.key }}">{% endif %}
+      <p><label for="before-run">이전 실행</label>
+        <select id="before-run" name="before_run" required>
+          <option value="">선택</option>
+          {% for row in comparison_runs %}{% include "preferences/lineage_softening_run_option.html" with selected=comparison_before %}{% endfor %}
+        </select>
+      </p>
+      <p><label for="after-run">이후 실행</label>
+        <select id="after-run" name="after_run" required>
+          <option value="">선택</option>
+          {% for row in comparison_runs %}{% include "preferences/lineage_softening_run_option.html" with selected=comparison_after %}{% endfor %}
+        </select>
+      </p>
+      <button class="desk-button" type="submit">비교</button>
+    </form>
+    {% if comparison_notice %}<p role="status">{{ comparison_notice }}</p>{% endif %}
+    {% if comparison_before and comparison_after %}
+      <div class="lineage-comparison">
+        {% include "preferences/lineage_softening_run.html" with run=comparison_before label="이전 실행" %}
+        {% include "preferences/lineage_softening_run.html" with run=comparison_after label="이후 실행" %}
+      </div>
+    {% endif %}
+  {% else %}
+    <p>같은 메시지의 순화 실행이 두 건 이상 기록되면 비교할 수 있습니다.</p>
+  {% endif %}
+</details>

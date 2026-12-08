@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 
 from apps.skills import ollama, runpod
 from config.database import fetch_rows
@@ -280,6 +280,34 @@ def claim():
         return True, job
 
 
+SAVE_RESULT_SQL = f"""
+    WITH saved AS (
+        UPDATE voc.ticket_message_analysis SET softening_state=%s,softened_title=%s,softened_body=%s,
+            softening_trace=jsonb_build_object('recorded_at',clock_timestamp()) || %s::jsonb,
+            softening_ready_at=clock_timestamp()+%s*interval '1 second'
+        WHERE {JOB_KEY} AND softening_state='running' AND softening_attempt_count=%s
+        RETURNING company_id,event_id,preprocess_version,body_version,softening_attempt_count,
+                  softened_title,softened_body,softening_trace
+    )
+    INSERT INTO voc.ticket_softening_run(company_id,event_id,preprocess_version,body_version,attempt_no,
+                                         recorded_at,outcome,softened_title,softened_body,trace)
+    SELECT company_id,event_id,preprocess_version,body_version,softening_attempt_count,
+           (softening_trace->>'recorded_at')::timestamptz,%s,softened_title,softened_body,softening_trace
+    FROM saved
+"""
+
+
+def record_result_db_error(job, error):
+    cause = error.__cause__ or error
+    # Query arguments and driver error details can contain customer data.
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            INSERT INTO voc.ticket_processing_db_error(company_id,event_id,stage,statement,sqlstate,error_type)
+            VALUES (%s,%s,'softening_result',%s,%s,%s)
+        """, (job["company_id"], job["event_id"], SAVE_RESULT_SQL.strip(),
+              getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None), type(cause).__name__))
+
+
 def process_one():
     did_work, job = claim()
     if job is None:
@@ -298,15 +326,19 @@ def process_one():
     else:
         outcome = "succeeded"
     # A newer lease can replace an expired worker while the model is responding.
-    with connection.cursor() as cursor:
-        cursor.execute(f"""
-            UPDATE voc.ticket_message_analysis SET softening_state=%s,softened_title=%s,softened_body=%s,
-                softening_trace=jsonb_build_object('recorded_at',clock_timestamp()) || %s::jsonb,
-                softening_ready_at=clock_timestamp()+%s*interval '1 second'
-            WHERE {JOB_KEY} AND softening_state='running' AND softening_attempt_count=%s
-        """, (outcome, rewritten.get("title"), rewritten.get("body"), json.dumps(trace), 2 ** (attempts - 1),
-              *job_key(job), job["softening_attempt_count"]))
-        saved = cursor.rowcount
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute(SAVE_RESULT_SQL, (
+                outcome, rewritten.get("title"), rewritten.get("body"), json.dumps(trace), 2 ** (attempts - 1),
+                *job_key(job), job["softening_attempt_count"], "succeeded" if outcome == "succeeded" else "failed",
+            ))
+            saved = cursor.rowcount
+    except DatabaseError as error:
+        try:
+            record_result_db_error(job, error)
+        except DatabaseError:
+            LOGGER.warning("Could not record softening SQL failure event=%s", job["event_id"])
+        raise
     if saved and outcome == "succeeded":
         LOGGER.info("Discord softening saved event=%s body_version=%s preprocess_version=%s attempt=%s route=%s model=%r",
                     job["event_id"], job["body_version"], job["preprocess_version"], job["softening_attempt_count"],

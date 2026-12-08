@@ -1,0 +1,4 @@
+<option value="{{ row.run_id }}"{% if row.run_id == selected.run_id %} selected{% endif %}>
+  {{ row.recorded_at|date:"Y/m/d H:i:s" }} · 실행 #{{ row.run_id }} · 본문 v{{ row.body_version }} ·
+  {{ row.model|default:row.requested_model|default:"모델 기록 없음" }} · 메시지 {{ row.ticket_message_id|stringformat:"s"|slice:":8" }}
+</option>

@@ -190,6 +190,31 @@ def ticket_summary_context(request, cursor, company, ticket_id, selection):
             "ai_stages": summary_trace.STAGES, "ai_title": stages[stage]}
 
 
+
+def softening_comparison(request, cursor, company, ticket_id):
+    runs = softening_trace.comparison_runs(cursor, company, ticket_id)
+    by_id = {str(row["run_id"]): row for row in runs}
+    before_key, after_key = request.GET.get("before_run"), request.GET.get("after_run")
+    comparison_requested = before_key is not None or after_key is not None
+    if comparison_requested:
+        before, after = by_id.get(before_key), by_id.get(after_key)
+        if before is None or after is None or before is after or before["ticket_message_id"] != after["ticket_message_id"]:
+            return {"comparison_runs": runs, "comparison_notice": "같은 메시지의 서로 다른 실행 두 건을 선택해 주세요."}
+    else:
+        latest_by_message = {}
+        before = after = None
+        for row in runs:
+            message = row["ticket_message_id"]
+            if message in latest_by_message:
+                before, after = row, latest_by_message[message]
+                break
+            latest_by_message[message] = row
+    if before and after:
+        before, after = sorted((before, after), key=lambda row: (row["recorded_at"], row["run_id"]))
+    return {"comparison_runs": runs, "comparison_before": before, "comparison_after": after,
+            "comparison_requested": comparison_requested}
+
+
 @require_GET
 def page(request):
     if request.GET.get("view", "flow") == "flow" and request.GET.get("target") == "ai":
@@ -262,6 +287,7 @@ def page(request):
                                     if selected is None:
                                         selected = next((run for run in runs if run["key"] == default), None)
                                     context.update(show_softening=True, softening_history=runs, softening_run=selected)
+                                    context.update(softening_comparison(request, cursor, company, ticket_id))
                         if not trace.get("result"):
                             context.update(result_lineage.ticket_input(company, event, context["features"]))
             elif model_view:

@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
-from django.db import connection
+from django.db import DataError, connection
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from psycopg2 import sql
@@ -377,6 +377,72 @@ class AssignmentTests(unittest.TestCase):
             self.assertTrue(softening.process_one())
         self.assertEqual(stored_message(followup), ("중립", None, None, None))
         self.assertEqual(stored_sentiment(), "긍정")
+
+    def test_softening_comparison_keeps_retries_and_records_result_sql_errors(self):
+        self.enable_discord()
+        self.cursor.execute("UPDATE voc.ticket_source_connection SET discord_message_analysis_from=now() "
+                            "WHERE source_company_id=%s AND source_channel_type='discord'", (self.tenant,))
+        event = self.discord_message("920", "92", root="920")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event)
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment='부정',
+                softening_state='pending',softening_ready_at='-infinity' WHERE event_id=%s
+        """, (event,))
+
+        def succeed(title, body, *, event_id, trace):
+            trace.update(route="gemma", model="rewrite-v1")
+            return {"body": "저장된 순화 본문"}
+
+        with patch.object(softening, "request_softening", side_effect=succeed):
+            self.assertTrue(softening.process_one())
+
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET softening_state='pending',softened_body=NULL,
+                softening_ready_at='-infinity' WHERE event_id=%s
+        """, (event,))
+
+        def invalid_result(title, body, *, event_id, trace):
+            trace.update(route="canary", model="rewrite-v2")
+            return {"title": "private-input-" * 10, "body": "미저장 결과"}
+
+        with patch.object(softening, "request_softening", side_effect=invalid_result), self.assertRaises(DataError):
+            softening.process_one()
+
+        self.cursor.execute("""
+            SELECT sqlstate,statement FROM voc.ticket_processing_db_error WHERE company_id=%s AND event_id=%s
+        """, (self.company, event))
+        sqlstate, statement = self.cursor.fetchone()
+        self.assertEqual(sqlstate, "22001")
+        self.assertIn("UPDATE voc.ticket_message_analysis", statement)
+        self.assertNotIn("private-input-", statement)
+
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s",
+                            (event,))
+
+        def fail_rewrite(title, body, *, event_id, trace):
+            trace.update(route="canary", model="rewrite-v2")
+            raise softening.RewriteError("blame_retained", "body")
+
+        with patch.object(softening, "request_softening", side_effect=fail_rewrite):
+            self.assertTrue(softening.process_one())
+
+        self.cursor.execute("""
+            SELECT run_id,attempt_no,outcome,softened_body FROM voc.ticket_softening_run
+            WHERE company_id=%s AND event_id=%s ORDER BY attempt_no
+        """, (self.company, event))
+        before, after = self.cursor.fetchall()
+        self.assertEqual(before[1:], (1, "succeeded", "저장된 순화 본문"))
+        self.assertEqual(after[1:], (3, "failed", None))
+        self.cursor.execute("UPDATE public.staff_user SET role='super_admin' WHERE staff_user_id=%s", (self.staff[0],))
+        response = self.client.get("/lineage/", {"view": "flow", "target": "ticket", "q": ticket,
+                                                  "panel": "softening", "before_run": before[0], "after_run": after[0]})
+        self.assertEqual(response.status_code, 200)
+        for label in ("버전 비교", "rewrite-v1", "rewrite-v2", "저장된 순화 본문", "blame_retained", "SQLSTATE 22001"):
+            self.assertIn(label, response.text)
+        self.assertNotIn("private-input-", response.text)
+        invalid = self.client.get("/lineage/", {"view": "flow", "target": "ticket", "q": ticket,
+                                                "panel": "softening", "before_run": before[0], "after_run": before[0]})
+        self.assertIn("서로 다른 실행 두 건", invalid.text)
 
     def test_web_reply_to_discord_form_and_customer_followup(self):
         self.check_web_reply_round_trip(include_category=True)

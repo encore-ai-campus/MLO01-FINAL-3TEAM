@@ -75,3 +75,25 @@ def get(cursor, company, query, *, current_only=False):
         for fallback in row["trace"].get("fallbacks", []):
             fallback["label"] = routes[fallback["route"]]
     return ticket
+
+
+
+def comparison_runs(cursor, company, ticket_id):
+    cursor.execute("SELECT to_regclass('voc.ticket_softening_run')")
+    if not cursor.fetchone()[0]:
+        return []
+    cursor.execute("""
+        SELECT r.run_id,m.ticket_message_id,r.recorded_at,r.body_version,r.preprocess_version,
+               r.attempt_no,r.outcome,r.softened_title,r.softened_body,h.model_text AS input_body,
+               r.trace->>'model' AS model,r.trace->>'requested_model' AS requested_model,
+               r.trace->>'route' AS route,r.trace#>>'{error,reason}' AS error
+        FROM public.visible_ticket t
+        JOIN public.ticket_message m USING(ticket_id)
+        JOIN voc.ticket_softening_run r ON r.company_id=t.company_id AND r.event_id=m.source_event_id
+        JOIN voc.model_text_history h
+          ON (h.company_id,h.event_id,h.preprocess_version,h.body_version)
+             =(r.company_id,r.event_id,r.preprocess_version,r.body_version)
+        WHERE t.company_id=%s AND t.ticket_id=%s AND (m.sender_type,m.message_type)=('customer','inquiry')
+        ORDER BY r.recorded_at DESC,r.run_id DESC
+    """, (company, ticket_id))
+    return fetch_rows(cursor)

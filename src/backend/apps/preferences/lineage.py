@@ -221,9 +221,19 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None)
                     ORDER BY train.created_at DESC, r.workflow_ref DESC LIMIT 25
                 """, (company, company, company, event["event_id"]))
                 runs = fetch_rows(cursor)
+        errors = []
+        cursor.execute("SELECT to_regclass('voc.ticket_processing_db_error')")
+        if cursor.fetchone()[0]:
+            cursor.execute("""
+                SELECT recorded_at,stage,statement,sqlstate,error_type
+                FROM voc.ticket_processing_db_error WHERE company_id=%s AND event_id=%s
+                ORDER BY recorded_at DESC,error_id DESC LIMIT 25
+            """, (company, event["event_id"]))
+            errors = fetch_rows(cursor)
         bronze_json, silver_json = transformation_preview(event)
         return {"event": event, "features": features, "datasets": datasets, "runs": runs,
-                "reviews": reviews, "deliveries": deliveries, "bronze_json": bronze_json, "silver_json": silver_json}
+                "reviews": reviews, "deliveries": deliveries, "bronze_json": bronze_json, "silver_json": silver_json,
+                "processing_errors": errors}
 
 
 def model_history(company, page, *, registered_only=False):
