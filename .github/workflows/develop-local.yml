@@ -39,6 +39,7 @@ jobs:
           close_linked_issue 145 feature/17
           close_linked_issue 129 feature129/ticket-list-full-width
           close_linked_issue 226 feature/226
+          close_linked_issue 229 feature/229
   classification:
     uses: ./.github/workflows/classification-worker.yml
   serving:
