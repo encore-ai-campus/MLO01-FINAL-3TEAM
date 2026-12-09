@@ -77,11 +77,6 @@ def page(request):
     form = TrainingForm(request.POST if request.method == "POST" else None, initial={
         "as_of_at": timezone.localtime(), "request_id": uuid4(),
     })
-    hidden_models = {"voc-bert", "voc-bert-base"}
-    catalog = [
-        (uri, label, trainable) for uri, label, trainable in catalog
-        if uri.removeprefix("models:/").partition("/")[0] not in hidden_models
-    ]
     models = [(uri, label) for uri, label, trainable in catalog if trainable]
     inference_only = [(uri, label) for uri, label, trainable in catalog if not trainable]
     model_field = form.fields["model"]
