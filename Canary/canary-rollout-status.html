@@ -31,7 +31,7 @@
     button[aria-pressed="true"] { background: #222724; color: white; border-color: #222724; }
     .muted { color: #565f59; font-size: .875rem; }
     .card { border: 1px solid #d7ddda; border-radius: 16px; padding: clamp(16px, 4vw, 28px); background: white; }
-    .heading, .section-heading, .route-labels {
+    .heading, .section-heading {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -67,9 +67,11 @@
     .rollback { background: #fff8f7; padding: 15px; margin: 0 0 20px; border-radius: 10px; }
     .rollback p { margin-top: 4px; }
     .rollback.promoted { background: #f1f8f2; }
-    .route-labels { margin-top: 13px; font-weight: 600; font-size: .875rem; }
-    .route-strip { display: flex; height: 9px; border-radius: 6px; overflow: hidden; margin-top: 5px; background: #b95f58; }
-    .route-strip span { background: #287657; }
+    .rollback-progress { margin-top: 12px; }
+    .rollback-progress-label { display: block; margin-bottom: 5px; }
+    .rollback-progress-track { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .rollback-progress-track span { height: 8px; border-radius: 4px; background: #f0e5e3; }
+    .rollback-progress-track .filled { background: #a7443d; }
     .recovery-steps { padding: 0; margin: 12px 0 0; list-style: none; }
     .recovery-steps li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; font-size: .875rem; }
     .recovery-steps li + li { border-top: 1px solid #ede2df; }
@@ -145,10 +147,10 @@
     [[497, 58, 2.0, 275, 108, 49, 72], [511, 62, 1.9, 281, 111, 53, 75], [504, 61, 2.1, 279, 108, 51, 74]],
   ];
   const viewOptions = {
-    checking: { text: "50% · 검사 2/3 진행 중", tone: "active", stable: 50, canary: 50 },
-    rollback: { text: "롤백 중", tone: "fail", stable: 100, canary: 0 },
-    recovered: { text: "롤백 완료", tone: "fail", stable: 100, canary: 0 },
-    promoted: { text: "승격 완료", tone: "pass", stable: 100, canary: 0 },
+    checking: { text: "50% · 검사 2/3 진행 중", tone: "active" },
+    rollback: { text: "롤백 중", tone: "fail" },
+    recovered: { text: "롤백 완료", tone: "fail" },
+    promoted: { text: "승격 완료", tone: "pass" },
   };
 
   function pill(text, tone = "") {
@@ -203,24 +205,32 @@
       <li class="${complete ? "rolled-back" : promoted ? "done" : isChecking ? "" : "current"}">배포 결과</li>`;
     outcome.hidden = isChecking;
     outcome.classList.toggle("promoted", promoted);
-    const route = `<div class="route-labels"><span>Stable ${view.stable}%</span><span>Canary ${view.canary}%</span></div>
-      <div class="route-strip" aria-hidden="true"><span style="width:${view.stable}%"></span></div>`;
+    const recoverySteps = [
+      { name: "Stable로 트래픽 복귀", done: true, label: "완료", tone: "pass" },
+      { name: "Canary Pod 정리", done: complete, label: complete ? "완료" : "진행 중 · 1개", tone: complete ? "pass" : "active" },
+      { name: "다음 배포 준비", done: complete, label: complete ? "변경 적용 가능" : "Argo CD 작업 대기", tone: complete ? "pass" : "" },
+    ];
+    const finished = recoverySteps.filter((step) => step.done).length;
+    const gauge = state === "rollback" || complete ? `
+      <div class="rollback-progress">
+        <span id="rollback-progress-label" class="rollback-progress-label muted">${finished}/${recoverySteps.length} 단계 완료</span>
+        <div class="rollback-progress-track" role="progressbar" aria-label="롤백 진행" aria-describedby="rollback-progress-label"
+             aria-valuemin="0" aria-valuemax="${recoverySteps.length}" aria-valuenow="${finished}">
+          ${recoverySteps.map((step) => `<span aria-hidden="true" class="${step.done ? "filled" : ""}"></span>`).join("")}
+        </div>
+      </div>` : "";
     outcome.innerHTML = isChecking ? "" : promoted ? `
       <h2 id="outcome-title">승격 완료</h2>
       <p>voc-bert v2가 klue-v1을 이어 새 Stable이 됐어요.</p>
-      ${route}
       <ul class="recovery-steps">
         <li>트래픽 단계별 검사 ${pill("9/9 통과", "pass")}</li>
         <li>이전 Stable Pod 정리 ${pill("완료", "pass")}</li>
       </ul>` : `
-      <h2 id="outcome-title">${complete ? "롤백 완료" : "Stable 복귀 중"}</h2>
+      <h2 id="outcome-title">${complete ? "롤백 완료" : "롤백 진행"}</h2>
       <p>Canary 50% · 검사 2 실패</p>
-      <p class="muted">HTTP 응답 p95 410ms · 상한 300ms</p>
-      ${route}
+      ${gauge}
       <ul class="recovery-steps">
-        <li>Stable로 트래픽 복귀 ${pill("완료", "pass")}</li>
-        <li>Canary Pod 정리 ${complete ? pill("완료", "pass") : pill("진행 중 · 1개", "active")}</li>
-        <li>다음 배포 준비 ${complete ? pill("변경 적용 가능", "pass") : pill("Argo CD 작업 대기")}</li>
+        ${recoverySteps.map(({ name, label, tone }) => `<li>${name} ${pill(label, tone)}</li>`).join("")}
       </ul>`;
     checks.innerHTML = weights.map((weight, stage) => {
       const heading = promoted || stage === 0 ? pill("3/3 통과", "pass") : stage === 2
