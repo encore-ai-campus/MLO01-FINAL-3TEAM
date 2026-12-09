@@ -95,6 +95,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)
+          docker build -f src/monitoring/Dockerfile -t voc-metrics:ci src/monitoring
+          docker run --rm --network none --entrypoint python voc-metrics:ci -c 'import exporter, runtime_snapshot; assert runtime_snapshot.SCHEMA == 1'
           MONITOR_READER_PASSWORD=fixture-reader psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/monitoring/schema.sql
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/monitoring/smoke.sql
           python src/monitoring/verify_dashboard_sql.py
