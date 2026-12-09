@@ -111,6 +111,9 @@ class CanaryDeploymentTests(SimpleTestCase):
                 self.assertEqual(operations[1]["path"], "/spec/source/helm/valuesObject")
                 self.patches.append(operations)
                 self.app["spec"]["source"]["helm"]["valuesObject"] = operations[1]["value"]
+                if len(operations) > 2:
+                    self.assertEqual(operations[2]["path"], "/metadata/annotations")
+                    self.app["metadata"]["annotations"] = operations[2]["value"]
                 self.app["metadata"]["resourceVersion"] = str(int(self.app["metadata"]["resourceVersion"]) + 1)
                 self.app["status"]["sync"]["status"] = "OutOfSync"
             reply = self.app
@@ -284,11 +287,19 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertIn("복귀 중", restoring["model_progress"]["message"])
         self.assertFalse(restoring["can_save_policy"])
         self.assertEqual(len(self.abort_patches), 1)
+        latest = restoring["latest_deployment"]
+        self.assertEqual(latest["state"], "rolling_back")
+        self.assertEqual(latest["recovery"], [False, False, False])
+        self.assertIsNone(latest["failed_stage"])
         self.weights(0)
+        self.replicas["candidate"]["spec"]["replicas"] = 0
+        self.replicas["candidate"]["status"]["readyReplicas"] = 0
         recovered = self.client.get(STATUS).json()
         self.assertIn("복귀 완료", recovered["model_progress"]["message"])
         self.assertTrue(recovered["can_save_model"])
         self.assertTrue(recovered["can_save_policy"])
+        self.assertEqual(recovered["latest_deployment"]["state"], "rolled_back")
+        self.assertEqual(recovered["latest_deployment"]["recovery"], [True, True, True])
         self.assertEqual(self.post(POLICY, canary.DEFAULT_POLICY | {"minSamples": 40}).status_code, 202)
         self.assertEqual(self.values["sentimentRollout"]["model"], "stable")
 
@@ -297,7 +308,9 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.rollout["status"].update(currentPodHash="original", phase="Healthy", abort=False, pauseConditions=[])
         self.rollout["spec"]["template"]["metadata"] = self.replicas["original"]["spec"]["template"]["metadata"]
         self.apply_policy()
-        self.assertTrue(self.client.get(STATUS).json()["can_save_model"])
+        archived = self.client.get(STATUS).json()
+        self.assertTrue(archived["can_save_model"])
+        self.assertEqual(archived["latest_deployment"]["state"], "rolled_back")
         self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
 
     def test_failed_check_explains_rollback_even_without_a_current_analysis_reference(self):
@@ -314,6 +327,35 @@ class CanaryDeploymentTests(SimpleTestCase):
         state = self.client.get(STATUS).json()
         self.assertIn("HTTP 오류율 8.0%", state["model_progress"]["message"])
         self.assertIn("복귀 완료", state["model_progress"]["message"])
+
+    def test_latest_deployment_keeps_actual_measurements_and_failed_stage(self):
+        self.assertEqual(self.post(MODEL, {"uri": URI}).status_code, 202)
+        self.candidate(ready=True)
+        self.rollout["spec"]["strategy"] = {"canary": {
+            "steps": [{"setWeight": 10}, {"analysis": {}}, {"setWeight": 50}, {"analysis": {}}],
+        }}
+        self.rollout["status"].update(abort=True, phase="Degraded", currentStepIndex=3)
+        attempt = self.values["models"]["canary"]["deploymentRequest"]
+        readings = [100, 60, 100, 60, 0.01, 0.01, 0.2, 0.41, 0.1, 0.1, 20, 40, 40, 60]
+        encoded = [4] + [index * canary.OBSERVATION_OFFSET + reading
+                         for index, reading in enumerate(readings, 1)]
+        self.analysis_runs["candidate-check"] = {
+            "metadata": {"labels": {"step-index": "3", canary.HASH_LABEL: "candidate"},
+                         "ownerReferences": [{"controller": True, "uid": "rollout"}]},
+            "spec": {"args": [{"name": "deployment-request", "value": attempt}]},
+            "status": {"phase": "Failed", "metricResults": [{
+                "name": "live-sentiment", "count": 2, "successful": 1,
+                "measurements": [{"phase": "Failed", "value": json.dumps(encoded)}],
+            }]},
+        }
+        latest = self.client.get(STATUS).json()["latest_deployment"]
+        self.assertEqual(latest["failed_stage"], 1)
+        self.assertEqual(latest["stages"][1]["weight"], 50)
+        passed, failed, skipped = latest["stages"][1]["checks"]
+        self.assertEqual([passed["state"], failed["state"], skipped["state"]], ["passed", "failed", "skipped"])
+        self.assertAlmostEqual(failed["metrics"]["http_p95"][0], 0.2, places=5)
+        self.assertAlmostEqual(failed["metrics"]["http_p95"][1], 0.41, places=5)
+        self.assertEqual(failed["reason"], "HTTP 응답 p95 상한 초과")
 
     def test_legacy_policy_gains_defaults_and_stage_check_counts_are_validated(self):
         legacy = {key: value for key, value in canary.DEFAULT_POLICY.items()
@@ -342,16 +384,16 @@ class CanaryDeploymentTests(SimpleTestCase):
         self.assertContains(response, "models:/voc-trained/2")
         self.assertContains(response, "models:/voc-trained/1")
         self.assertContains(response, "승격 조건")
-        self.assertContains(response, "Canary 배포 상태")
+        self.assertContains(response, '<h2 id="canary-models-title">Canary 배포</h2>', html=True)
 
     def test_model_tab_labels_the_running_stable_without_a_registry_uri(self):
         response = self.client.get("/canary-deployment/?tab=model")
-        self.assertContains(response, """
-            <dd>
-              <span data-stable-model>stable-v1</span>
-              <span class="canary-model-role" data-model-role="stable" data-stable-badge>Stable</span>
-            </dd>
-        """, html=True)
+        self.assertContains(response, "data-latest-deployment", count=1)
+        self.assertContains(response, "<span data-stable-model>stable-v1</span>", html=True)
+        self.assertContains(response, "data-stable-badge", count=1)
+        markup = response.content.decode()
+        self.assertLess(markup.index("data-selected-model"), markup.index('aria-labelledby="latest-canary-title"'))
+        self.assertEqual(response.context["snapshot"]["latest_deployment"]["stable"], "stable-v1")
 
     def test_department_canary_restriction_blocks_canary_actions(self):
         self.client.cookies["voc_desk_session"] = "session"

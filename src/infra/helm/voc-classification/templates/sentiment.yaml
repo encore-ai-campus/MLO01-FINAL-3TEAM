@@ -73,6 +73,9 @@ spec:
   replicas: 1
   progressDeadlineSeconds: 600
   progressDeadlineAbort: true
+  analysis:
+    successfulRunHistoryLimit: 99
+    unsuccessfulRunHistoryLimit: 99
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -121,6 +124,8 @@ spec:
                 valueFrom: {podTemplateHashValue: Stable}
               - name: canary-hash
                 valueFrom: {podTemplateHashValue: Latest}
+              - name: deployment-request
+                value: {{ $model.deploymentRequest | default "" | quote }}
         {{- end }}
 {{- if .Values.worker.enabled }}
 ---

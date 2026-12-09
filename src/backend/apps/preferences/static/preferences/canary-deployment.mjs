@@ -1,3 +1,5 @@
+import { renderLatestDeployment } from "./canary-latest-deployment.mjs?v=3";
+
 const root = document.querySelector("[data-canary-settings]");
 const policyForm = root.querySelector("[data-policy-form]");
 const modelForm = root.querySelector("[data-model-form]");
@@ -167,10 +169,10 @@ function render() {
       !state.model_storage_ready || (radio.dataset.features === "true" && !state.feature_store_ready);
   }
   const selected = choices.find((radio) => radio.checked);
-  root.querySelector("[data-stable-model]").textContent = state.stable || "—";
-  root.querySelector("[data-stable-badge]").hidden = !state.stable;
-  root.querySelector("[data-current-model]").textContent = state.canary || "—";
-  root.querySelector("[data-selected-model]").textContent = selected?.dataset.label || "—";
+  modelForm.querySelector("[data-stable-model]").textContent = state.stable || "—";
+  modelForm.querySelector("[data-stable-badge]").hidden = !state.stable;
+  modelForm.querySelector("[data-current-model]").textContent = state.canary || "—";
+  modelForm.querySelector("[data-selected-model]").textContent = selected?.dataset.label || "—";
   const lock = root.querySelector("[data-lock]");
   const hint = state.lock_message || (choices.length && !state.model_storage_ready ? "모델을 적용하려면 MLflow 모델 로딩 설정이 필요합니다." : "");
   if (lock.textContent !== hint) lock.textContent = hint;
@@ -178,7 +180,10 @@ function render() {
   modelForm.querySelector('button[type="submit"]').disabled = submitting || !state.can_save_model || !selected || selected.disabled;
   abortButton.disabled = submitting || !state.abort_target;
   renderProgress(policyForm, state.policy_progress, messages.policy);
-  renderProgress(modelForm, state.model_progress, messages.model);
+  renderLatestDeployment(modelForm, state.latest_deployment, state.model_progress);
+  const message = modelForm.querySelector("[data-message]");
+  message.textContent = messages.model;
+  message.toggleAttribute("data-failed", Boolean(messages.model));
 }
 
 modelForm.addEventListener("change", () => {
@@ -231,7 +236,15 @@ async function save(form, kind, data, url = form.action) {
       state.can_save_model = false;
     }
     if (kind === "policy") policyDirty = false;
-    if (url === abortButton.dataset.abortUrl) state.abort_target = null;
+    if (url === abortButton.dataset.abortUrl) {
+      state.abort_target = null;
+      if (state.latest_deployment) state.latest_deployment = {
+        ...state.latest_deployment, state: "rolling_back", reason: "운영자 배포 중단", recovery: [false, false, false],
+      };
+    } else if (kind === "model") {
+      state.latest_deployment = {state: "syncing", stable: state.stable,
+        candidate: choices.find((radio) => radio.value === data.uri)?.dataset.label, stages: []};
+    }
   } catch (error) {
     messages[kind] = error.message;
   } finally {

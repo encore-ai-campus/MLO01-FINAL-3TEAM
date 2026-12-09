@@ -59,10 +59,14 @@ class SentimentAnalysisTests(unittest.TestCase):
         rollout = next(resource for resource in resources if resource["kind"] == "Rollout")
         steps = rollout["spec"]["strategy"]["canary"]["steps"]
         self.assertEqual([next(iter(step)) for step in steps], ["setWeight", "analysis", "setWeight", "analysis"])
+        retention = {resource["metadata"]["name"]: resource["spec"]["measurementRetention"][0]["limit"]
+                     for resource in resources if resource["kind"] == "AnalysisTemplate"}
         templates = {resource["metadata"]["name"]: resource["spec"]["metrics"][0]
                      for resource in resources if resource["kind"] == "AnalysisTemplate"}
         for step, duration, count in ((steps[1], "330s", 3), (steps[3], "120s", 2)):
-            metric = templates[step["analysis"]["templates"][0]["templateName"]]
+            template = step["analysis"]["templates"][0]["templateName"]
+            metric = templates[template]
+            self.assertEqual(retention[template], count)
             self.assertEqual(metric["initialDelay"], duration)
             self.assertEqual(metric["interval"], duration)
             self.assertEqual(metric["count"], count)
@@ -71,6 +75,10 @@ class SentimentAnalysisTests(unittest.TestCase):
             self.assertEqual(metric["consecutiveErrorLimit"], 0)
         query = templates[NAME]["provider"]["prometheus"]["query"]
         query = query.replace("{{args.stable-hash}}", "stable").replace("{{args.canary-hash}}", "canary")
+        def select_slot(index):
+            return f'sum(({query}) and on(slot) label_replace(vector(1), "slot", "{index:02d}", "", ""))'
+
+        verdict_query = select_slot(0)
         scenarios = [
             ({}, 1),
             ({"canary_calls": 0.5}, 2),
@@ -85,9 +93,18 @@ class SentimentAnalysisTests(unittest.TestCase):
         cases = [{
             "interval": "15s",
             "input_series": observations(**overrides),
-            "promql_expr_test": [{"expr": query, "eval_time": "330s",
+            "promql_expr_test": [{"expr": verdict_query, "eval_time": "330s",
                                   "exp_samples": [{"labels": "{}", "value": expected}]}],
         } for overrides, expected in scenarios]
+        cases[0]["promql_expr_test"].extend([
+            {"expr": f"count({query})", "eval_time": "330s", "exp_samples": [{"labels": "{}", "value": 15}]},
+            {"expr": select_slot(13), "eval_time": "330s",
+             "exp_samples": [{"labels": "{}", "value": 13 * (2**32) + 0.5}]},
+        ])
+        cases[7]["promql_expr_test"].append(
+            {"expr": select_slot(12), "eval_time": "330s",
+             "exp_samples": [{"labels": "{}", "value": 12 * (2**32) - 1}]},
+        )
         previous_window = observations()
         for sample in previous_window:
             values = sample["values"]
@@ -100,7 +117,7 @@ class SentimentAnalysisTests(unittest.TestCase):
         cases.append({
             "interval": "15s",
             "input_series": previous_window,
-            "promql_expr_test": [{"expr": query, "eval_time": "660s",
+            "promql_expr_test": [{"expr": verdict_query, "eval_time": "660s",
                                   "exp_samples": [{"labels": "{}", "value": 2}]}],
         })
         with TemporaryDirectory() as directory:

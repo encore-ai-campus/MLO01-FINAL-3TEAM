@@ -27,6 +27,13 @@ spec:
   args:
     - name: stable-hash
     - name: canary-hash
+    - name: deployment-request
+      value: ""
+    - name: policy-json
+      value: {{ $policy | toJson | quote }}
+  measurementRetention:
+    - metricName: live-sentiment
+      limit: {{ $checks }}
   metrics:
     - name: live-sentiment
       count: {{ $checks }}
@@ -35,15 +42,17 @@ spec:
       failureLimit: 0
       consecutiveErrorLimit: 0
       consecutiveSuccessLimit: {{ $checks }}
-      successCondition: len(result) == 1 && result[0] == 1
-      failureCondition: len(result) != 1 || result[0] != 1
+      successCondition: len(result) == 15 && result[0] == 1
+      failureCondition: len(result) != 15 || result[0] != 1
       provider:
         prometheus:
           address: {{ $address | quote }}
           timeout: 5
           query: |
-            # Ordered outcomes: 1 pass, 2 samples, 3-7 thresholds, 8 missing data.
-            # A negative result carries the Stable error percentage.
+            # Slot zero is the existing decision. Remaining slots retain the observations
+            # from this very query. Argo keeps values without labels, so sort by slot offset.
+            sort(
+              label_replace((
             (vector(8) unless on() (max(up{job="voc-sentiment-traefik",namespace={{ $namespace }}}) == 1))
             or on() (vector(2) unless on() ({{ $httpSamples }}))
             or on() (-100 * ({{ index $stable "http-error-rate" }} > 0.05))
@@ -64,5 +73,14 @@ spec:
               and on() ({{ index $canary "memory" }} <= {{ $memoryLimit }})
             )
             or on() vector(8)
+              ), "slot", "00", "", "")
+{{- $signals := list "http-requests" "model-count" "http-error-rate" "http-p95" "model-p95" "cpu" "memory" }}
+{{- range $slot, $key := $signals }}
+{{- range $laneIndex, $lane := list $stable $canary }}
+{{- $index := add (mul $slot 2) $laneIndex 1 }}
+              or {{ include "voc.sentimentObservation" (dict "index" $index "query" (index $lane $key)) }}
+{{- end }}
+{{- end }}
+            )
 {{- end }}
 {{- end }}

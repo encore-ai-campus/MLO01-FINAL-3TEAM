@@ -22,6 +22,7 @@ DEFAULT_POLICY = {
 MODEL_URI = re.compile(r"models:/([A-Za-z0-9_.-]{1,255})/([1-9][0-9]{0,18})")
 TRAINED_INPUTS = "title,body,unresolved_count,avg_first_reply_7d_seconds"
 POLICY_ANNOTATION = "voc.model/promotion-policy"
+ROLLBACK_ANNOTATION = "voc.model/last-rollback"
 ATTEMPT_ANNOTATION = "voc.model/deployment-request"
 URI_ANNOTATION = "voc.model/uri"
 FEATURES_ANNOTATION = "voc.model/customer-features"
@@ -29,6 +30,9 @@ HASH_LABEL = "rollouts-pod-template-hash"
 FAILURE_PHASES = {"Error", "Failed"}
 _CONFIGURED_APPLICATION = object()
 RESOURCE_THRESHOLDS = {"cpuPercent", "memoryPercent"}
+METRIC_KEYS = ("http_samples", "model_samples", "error_rate", "http_p95", "model_p95", "cpu", "memory")
+OBSERVATION_OFFSET = 2**32
+PASS_CODE = 1
 ROLLBACK_REASONS = {
     2: "최소 표본 부족",
     3: "Canary HTTP 오류율 초과",
@@ -40,20 +44,99 @@ ROLLBACK_REASONS = {
 }
 
 
+def measurements_result(measurement):
+    try:
+        result = json.loads(measurement.get("value", "[]"))
+    except (TypeError, ValueError):
+        return None, {}
+    if not isinstance(result, list) or not result or type(result[0]) not in (int, float) or not -100 <= result[0] <= 8:
+        return None, {}
+    verdict = result[0]
+    if len(result) != 1 + len(METRIC_KEYS) * 2:
+        return verdict, {}
+    readings = {}
+    for position, metric in enumerate(METRIC_KEYS):
+        lane_values = []
+        for index in (position * 2 + 1, position * 2 + 2):
+            value = result[index]
+            raw = value - index * OBSERVATION_OFFSET if type(value) in (int, float) else -1
+            lane_values.append(raw if 0 <= raw < OBSERVATION_OFFSET else None)
+        readings[metric] = lane_values
+    return verdict, readings
+
+
+def analysis_metric(result):
+    return next((item for item in result.get("metricResults", []) if item.get("name") == "live-sentiment"), {})
+
+
 def rollback_reason(result, metric):
+    if result.get("phase") == "Inconclusive":
+        return "검사 결과를 결정하지 못했습니다."
     if result.get("phase") == "Error":
         return "검사 지표 조회 실패"
     if result.get("phase") == "Failed":
         measurements = metric.get("measurements") or []
-        if measurements:
-            try:
-                value, = json.loads(measurements[-1]["value"])
-                if value < 0:
-                    return f"기존 모델 상태 이상 · HTTP 오류율 {-value:.1f}% (기준 5% 이하)"
-                return ROLLBACK_REASONS.get(value, "Canary 검사 기준 미달")
-            except (KeyError, TypeError, ValueError):
-                return "Canary 검사 기준 미달"
+        verdict, _ = measurements_result(measurements[-1]) if measurements else (None, {})
+        if verdict is not None and verdict < 0:
+            return f"기존 모델 상태 이상 · HTTP 오류율 {-verdict:.1f}% (기준 5% 이하)"
+        return ROLLBACK_REASONS.get(verdict, "Canary 검사 기준 미달")
     return "Canary 배포 중단"
+
+
+def analysis_args(run):
+    return {argument["name"]: argument.get("value", "") for argument in run.get("spec", {}).get("args", [])
+            if "name" in argument}
+
+
+def rollout_stage_indexes(rollout):
+    indexes = {}
+    stage = -1
+    for index, step in enumerate(rollout.get("spec", {}).get("strategy", {}).get("canary", {}).get("steps", [])):
+        if "setWeight" in step:
+            stage += 1
+        if stage >= 0:
+            indexes[index] = stage
+    return indexes
+
+
+def stage_history(policy, runs, indexes, current_index, view):
+    history = []
+    for index, step in enumerate(policy["steps"]):
+        limit = step["checkCount"]
+        run = runs.get(index, {})
+        result = run.get("status") or {}
+        metric = analysis_metric(result)
+        rows = []
+        for entry in (metric.get("measurements") or [])[-limit:]:
+            verdict, values = measurements_result(entry)
+            disposition = entry.get("phase")
+            status = "passed" if disposition == "Successful" or verdict == PASS_CODE else (
+                "failed" if disposition in {"Error", "Failed", "Inconclusive"} or verdict is not None else "running")
+            rows.append({"state": status, "metrics": values, "at": entry.get("finishedAt", ""),
+                         "reason": rollback_reason(result, {"measurements": [entry]}) if status == "failed" else ""})
+        passed = min(limit, metric.get("successful") or sum(row["state"] == "passed" for row in rows))
+        if result.get("phase") == "Successful" or view == "promoted":
+            passed = limit
+        count = metric.get("count") or len(rows)
+        prior_count = min(limit - len(rows), max(0, count - len(rows)))
+        checks = [{"state": "passed" if number < passed else "unavailable", "metrics": {}}
+                  for number in range(prior_count)] + rows
+        if not checks and passed:
+            checks = [{"state": "passed", "metrics": {}} for _ in range(passed)]
+        stage_active = indexes.get(current_index) == index and view in {"checking", "paused"}
+        first_pending = len(checks)
+        for number in range(first_pending, limit):
+            waiting = "running" if stage_active and number == first_pending else "waiting"
+            checks.append({"state": waiting if view in {"checking", "paused", "preparing", "syncing"} else "skipped",
+                           "metrics": {}})
+        stage_status = (
+            "failed" if result.get("phase") in {"Failed", "Error", "Inconclusive"}
+            else "passed" if passed == limit
+            else "running" if stage_active else "waiting" if view in {"checking", "paused", "preparing", "syncing"} else "skipped"
+        )
+        history.append({"weight": step["weight"], "check_count": limit, "seconds": step["waitSeconds"],
+                        "passed": passed, "state": stage_status, "checks": checks[:limit]})
+    return history
 
 
 def invalid_policy():
@@ -325,30 +408,62 @@ class Deployment:
         ])
         return phase(2, "배포 중단 요청 완료 · 기존 Stable로 복귀 중")
 
-    def analysis_result(self, rollout, aborted):
+    def deployment_runs(self, rollout, request_id):
         status = rollout.get("status") or {}
         metadata = rollout.get("metadata") or {}
-        entry = status.get("canary", {}).get("currentStepAnalysisRunStatus") or {}
+        if not metadata.get("uid"):
+            return []
         try:
-            if entry.get("name"):
-                run = self.resource("argoproj.io", "v1alpha1", "analysisruns", entry["name"])
-                if run:
-                    return run.get("status") or {}
-            if aborted and status.get("currentPodHash"):
-                path = self.resource_path("argoproj.io", "v1alpha1", self.namespace, "analysisruns")
-                selector = urlencode({"labelSelector": f'{HASH_LABEL}={status["currentPodHash"]}'})
-                runs = self.call(f"{path}?{selector}").get("items", [])
-                owned = [run for run in runs if any(
-                    ref.get("controller") and ref.get("uid") == metadata.get("uid")
-                    for ref in run.get("metadata", {}).get("ownerReferences", [])
-                )]
-                if owned:
-                    latest = max(owned, key=lambda run: run["metadata"].get("creationTimestamp", ""))
-                    return latest.get("status") or {}
+            path = self.resource_path("argoproj.io", "v1alpha1", self.namespace, "analysisruns")
+            selector = urlencode({"labelSelector": "rollout-type=Step"})
+            items = self.call(f"{path}?{selector}").get("items", [])
         except DeskError:
-            # Existing installations may still have the read-only web role.
-            return {}
-        return {}
+            items = []
+        current = status.get("currentPodHash")
+        owned = []
+        for run in items:
+            meta = run.get("metadata") or {}
+            args = analysis_args(run)
+            if not any(ref.get("controller") and ref.get("uid") == metadata["uid"]
+                       for ref in meta.get("ownerReferences", [])):
+                continue
+            attempt = args.get("deployment-request")
+            revision = meta.get("labels", {}).get(HASH_LABEL)
+            if (attempt and attempt == request_id) or (not attempt and revision in {None, current}):
+                owned.append(run)
+        ref = (status.get("canary", {}).get("currentStepAnalysisRunStatus") or {}).get("name")
+        if not owned and ref:
+            try:
+                run = self.resource("argoproj.io", "v1alpha1", "analysisruns", ref)
+                if run:
+                    owned.append(run)
+            except DeskError:
+                pass
+        owned.sort(key=lambda run: run.get("metadata", {}).get("creationTimestamp", ""))
+        if owned:
+            revision = (owned[-1].get("metadata", {}).get("labels") or {}).get(HASH_LABEL)
+            if revision:
+                owned = [run for run in owned if (run.get("metadata", {}).get("labels") or {}).get(HASH_LABEL) == revision]
+        return owned
+
+    def pods_cleaned(self, replica):
+        if (not replica or replica.get("spec", {}).get("replicas") != 0
+                or replica.get("status", {}).get("replicas")):
+            return False
+        metadata = replica.get("metadata") or {}
+        revision = metadata.get("labels", {}).get(HASH_LABEL)
+        if not revision:
+            return False
+        try:
+            query = urlencode({"labelSelector": f"{HASH_LABEL}={revision}"})
+            path = self.resource_path("", "v1", self.namespace, "pods")
+            return not any(
+                owner.get("controller") and owner.get("uid") == metadata.get("uid")
+                for pod in self.call(f"{path}?{query}").get("items", [])
+                for owner in pod.get("metadata", {}).get("ownerReferences", [])
+            )
+        except DeskError:
+            return False
 
     def promoted_release(self, rollout, stable, aborted, idle):
         if not idle or aborted or self.options.get("model") != "canary":
@@ -427,7 +542,8 @@ class Deployment:
             policy_progress = phase(0, "배포에 반영된 승격 조건을 확인하고 있습니다.")
 
         wanted = self.values.get("models", {}).get("canary") or {}
-        request_id, uri = wanted.get("deploymentRequest"), wanted.get("modelUri")
+        latest_request, uri = wanted.get("deploymentRequest"), wanted.get("modelUri")
+        request_id = latest_request
         desired = template_metadata(rollout).get("annotations") or {}
         deployed = template_metadata(current).get("annotations") or {}
         matched = bool(request_id) and desired.get(ATTEMPT_ANNOTATION) == request_id and desired.get(URI_ANNOTATION) == uri
@@ -437,18 +553,47 @@ class Deployment:
         abort_target = self.abort_target(rollout)
         restoring = ((matched or not request_id) and aborted
                      and rollout_status.get("currentPodHash") != rollout_status.get("stableRS"))
-        result = self.analysis_result(rollout, aborted) if restoring or abort_target else {}
-        metric = next((item for item in result.get("metricResults", []) if item["name"] == "live-sentiment"), {})
+        has_attempt = latest_request and (matched or not request_id)
+        runs = self.deployment_runs(rollout, latest_request) if restoring or abort_target or has_attempt else []
+        latest = runs[-1] if runs else {}
+        result = latest.get("status") or {}
+        metric = analysis_metric(result)
+        indexes = rollout_stage_indexes(rollout)
+        current_index = rollout_status.get("currentStepIndex")
+        try:
+            saved_policy = json.loads(analysis_args(latest).get("policy-json", "null"))
+        except (TypeError, ValueError):
+            saved_policy = None
+        try:
+            archived = json.loads(annotations(self.app).get(ROLLBACK_ANNOTATION, "null"))
+        except (TypeError, ValueError):
+            archived = None
+        if not latest_request or not isinstance(archived, dict) or archived.get("id") != latest_request:
+            archived = None
+        deployment_policy = normalized_policy(saved_policy) if isinstance(saved_policy, dict) else live_policy or policy
+        latest_stage = None
+        by_stage = {}
+        for run in runs:
+            step_index = (run.get("metadata", {}).get("labels") or {}).get("step-index")
+            if step_index is not None and str(step_index).isdigit():
+                step_number = int(step_index)
+                stage = step_number // 2 if analysis_args(run).get("policy-json") else indexes.get(step_number)
+                if stage is not None and stage < len(deployment_policy["steps"]):
+                    by_stage[stage] = run
+                    latest_stage = stage
         model_pending = False
         model_sync_failed = False
+        recovery_reason = ""
+        pod_failed = False
         if restoring:
             notice = self.pod_notice(current) if current_match else ""
             if not notice and any(item.get("reason") == "ProgressDeadlineExceeded"
                                   for item in rollout_status.get("conditions", [])):
                 notice = "새 Pod 준비 시간 초과"
-            reason = notice or rollback_reason(result, metric)
+            pod_failed = bool(notice)
+            recovery_reason = notice or rollback_reason(result, metric)
             recovery = "Stable 복귀 완료" if idle else "Stable 복귀 중"
-            model_progress = phase(2, f"{reason} · {recovery}", True)
+            model_progress = phase(2, f"{recovery_reason} · {recovery}", True)
         elif not request_id:
             model_progress = phase(2, "Canary 배포 진행 중") if abort_target else phase(0)
         elif matched and aborted:
@@ -489,11 +634,56 @@ class Deployment:
                      and (policy_applied or policy_sync_failed))
         can_policy = available and not model_sync_failed
         can_model = available and not policy_sync_failed and bool(self.values.get("modelInit", {}).get("secretName"))
+        deployed_stable = release_label(stable_meta)
+        candidate = release_label(desired) if matched else release_label(canary_meta)
+        if request_id and not candidate and (registry_version := MODEL_URI.fullmatch(uri or "")):
+            candidate = f"{registry_version[1]} · v{registry_version[2]}"
+        view = "idle"
+        recovery_steps = []
+        previous_stable = ""
+        if restoring:
+            pod_cleanup = self.pods_cleaned(current)
+            recovery_steps = [idle, pod_cleanup, can_model]
+            view = "rolled_back" if all(recovery_steps) else "rolling_back"
+        elif idle and observed and matched and not aborted and stable is current:
+            view = "promoted"
+            former_hash = analysis_args(latest).get("stable-hash")
+            if former_hash and former_hash != rollout_status.get("stableRS"):
+                former = self.replica(rollout, former_hash)
+                previous_stable = release_label(template_metadata(former))
+        elif idle and not request_id and (archived or result.get("phase") in {"Failed", "Error"}):
+            retired_hash = archived.get("revision") if archived else analysis_args(latest).get("canary-hash")
+            retired = self.replica(rollout, retired_hash) if retired_hash else {}
+            recovery_steps = [True, not retired or self.pods_cleaned(retired), can_model]
+            view = "rolled_back" if all(recovery_steps) else "rolling_back"
+            candidate = MODEL_URI.sub(lambda model: f"{model[1]} · v{model[2]}", uri or "")
+        elif model_sync_failed:
+            view = "failed"
+        elif abort_target and current.get("status", {}).get("readyReplicas"):
+            paused = any(item.get("reason") != "CanaryPauseStep" for item in rollout_status.get("pauseConditions", []))
+            view = "paused" if paused else "checking"
+        elif model_pending or abort_target:
+            view = "preparing" if matched or abort_target else "syncing"
+        reason = model_progress["message"]
+        if view in {"rolling_back", "rolled_back"}:
+            reason = recovery_reason if restoring else (
+                archived.get("reason") if archived else rollback_reason(result, metric))
+        deployment = {
+            "revision": rollout_status.get("currentPodHash") or "",
+            "id": latest_request or rollout_status.get("currentPodHash") or "",
+            "state": view, "stable": deployed_stable, "candidate": candidate,
+            "previous_stable": previous_stable, "stage": indexes.get(current_index),
+            "failed_stage": latest_stage if result.get("phase") in {"Failed", "Error", "Inconclusive"} else None,
+            "reason": reason,
+            "pod_failed": pod_failed, "recovery": recovery_steps,
+            "thresholds": {key: deployment_policy[key] for key in DEFAULT_POLICY if key != "steps"},
+            "stages": stage_history(deployment_policy, by_stage, indexes, current_index, view) if view != "idle" else [],
+        }
         return {
             "policy": {key: policy[key] for key in DEFAULT_POLICY}, "applied_policy": applied_policy,
             "policy_progress": policy_progress,
             "model_progress": model_progress, "can_save_policy": can_policy, "can_save_model": can_model,
-            "abort_target": abort_target, "rollback_confirmed": aborted and idle,
+            "abort_target": abort_target, "rollback_confirmed": aborted and idle, "latest_deployment": deployment,
             "model_storage_ready": bool(self.values.get("modelInit", {}).get("secretName")),
             "feature_store_ready": bool(self.values.get("worker", {}).get("feastSecret")),
             "canary": release_label(canary_meta), "canary_uri": canary_uri,
@@ -502,11 +692,14 @@ class Deployment:
                              "" if available else "Stable이 트래픽 100%를 처리하고 배포가 끝나면 저장할 수 있습니다."),
         }
 
-    def save(self, values):
+    def save(self, values, rollback=None):
         patch = [
             {"op": "test", "path": "/metadata/resourceVersion", "value": self.app["metadata"]["resourceVersion"]},
             {"op": "add", "path": "/spec/source/helm/valuesObject", "value": values},
         ]
+        if rollback:
+            updated_annotations = annotations(self.app) | {ROLLBACK_ANNOTATION: json.dumps(rollback)}
+            patch.append({"op": "add", "path": "/metadata/annotations", "value": updated_annotations})
         self.call(self.application_path, patch=patch)
 
     def save_policy(self, policy):
@@ -518,10 +711,14 @@ class Deployment:
         updated = copy.deepcopy(self.values)
         options = updated.setdefault("sentimentRollout", {})
         options["policy"] = policy | {"requestId": uuid4().hex}
+        rollback = None
         if status["rollback_confirmed"]:
             # Editing the rollout steps resets Argo's abort flag. Keep the old model selected.
             options["model"] = "stable"
-        self.save(updated)
+            deployment = status["latest_deployment"]
+            if self.values.get("models", {}).get("canary", {}).get("deploymentRequest") == deployment["id"]:
+                rollback = {key: deployment[key] for key in ("id", "revision", "reason")}
+        self.save(updated, rollback=rollback)
         return phase(1, "Argo CD에 승격 조건을 전송했습니다.")
 
     def save_model(self, uri, company):
