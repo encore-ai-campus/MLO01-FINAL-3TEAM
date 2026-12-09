@@ -35,10 +35,37 @@ LEFT JOIN voc.standardize_outbox o ON o.event_id=b.event_id AND o.target_schema_
 LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
 LEFT JOIN voc.ticket_projection_issue p ON p.event_id=b.event_id;
 
+-- Optional workers may not be installed on a collection-only deployment.
+SELECT to_regclass('voc.classification_job') IS NOT NULL AS has_classification_job,
+       to_regclass('voc.embedding_index_outbox') IS NOT NULL AS has_embedding_index \gset
+\if :has_classification_job
+CREATE OR REPLACE VIEW voc_monitor.classification_backlog AS
+SELECT 'classification_execute'::text AS stage,count(*) AS pending,
+       extract(epoch FROM (statement_timestamp()-min(queued_at))) AS oldest_seconds
+FROM voc.classification_job WHERE state IN ('pending','running');
+\else
+CREATE OR REPLACE VIEW voc_monitor.classification_backlog AS
+SELECT NULL::text AS stage,NULL::bigint AS pending,NULL::numeric AS oldest_seconds WHERE false;
+\endif
+\if :has_embedding_index
+CREATE OR REPLACE VIEW voc_monitor.embedding_backlog AS
+SELECT 'embedding_index'::text AS stage,count(*) AS pending,
+       CASE WHEN count(*)>0 THEN greatest(0,extract(epoch FROM (statement_timestamp()-min(available_at)))) END AS oldest_seconds
+FROM voc.embedding_index_outbox;
+\else
+CREATE OR REPLACE VIEW voc_monitor.embedding_backlog AS
+SELECT NULL::text AS stage,NULL::bigint AS pending,NULL::numeric AS oldest_seconds WHERE false;
+\endif
 CREATE OR REPLACE VIEW voc_monitor.queue_backlog AS
 SELECT 'classification'::text AS stage,count(*) FILTER (WHERE published_at IS NULL) AS pending,
        extract(epoch FROM (statement_timestamp()-min(queued_at) FILTER (WHERE published_at IS NULL))) AS oldest_seconds
-FROM voc.ticket_analysis_outbox;
+FROM voc.ticket_analysis_outbox
+UNION ALL
+SELECT 'standardize_publish',count(*) FILTER (WHERE published_at IS NULL),
+       extract(epoch FROM (statement_timestamp()-min(queued_at) FILTER (WHERE published_at IS NULL)))
+FROM voc.standardize_outbox
+UNION ALL SELECT * FROM voc_monitor.classification_backlog
+UNION ALL SELECT * FROM voc_monitor.embedding_backlog;
 
 CREATE OR REPLACE VIEW voc_monitor.inventory AS
 SELECT (SELECT count(*) FROM voc.bronze_message) AS bronze,
@@ -195,6 +222,29 @@ SELECT NULL::text AS rollout,NULL::text AS model_name,NULL::text AS model_versio
 
 CREATE OR REPLACE VIEW voc_monitor.answer_completion AS
 SELECT NULL::timestamptz AS completed_at WHERE false;
+
+-- Actual workflow-recorded evaluation scores; do not imply a comparable
+-- Stable/Canary fixed evaluation or leak dataset contents, paths or credentials.
+SELECT to_regclass('voc.training_run') IS NOT NULL AND to_regclass('voc.training_dataset') IS NOT NULL
+       AND to_regclass('voc.model_version') IS NOT NULL AS has_training_quality \gset
+\if :has_training_quality
+CREATE OR REPLACE VIEW voc_monitor.training_quality AS
+SELECT t.company_id AS company_uuid,r.workflow_ref,r.model_name,v.registry_version,r.base_model_uri,
+       t.dataset_version AS train_dataset_version,t.row_count AS train_rows,
+       e.dataset_version AS eval_dataset_version,e.row_count AS eval_rows,
+       r.sentiment_macro_f1,r.category_macro_f1
+FROM voc.training_run r
+JOIN voc.training_dataset t ON t.dataset_id=r.train_dataset_id
+JOIN voc.training_dataset e ON e.dataset_id=r.eval_dataset_id AND e.company_id=t.company_id
+LEFT JOIN voc.model_version v USING(workflow_ref);
+\else
+CREATE OR REPLACE VIEW voc_monitor.training_quality AS
+SELECT NULL::uuid AS company_uuid,NULL::text AS workflow_ref,NULL::text AS model_name,
+       NULL::integer AS registry_version,NULL::text AS base_model_uri,
+       NULL::text AS train_dataset_version,NULL::integer AS train_rows,
+       NULL::text AS eval_dataset_version,NULL::integer AS eval_rows,
+       NULL::double precision AS sentiment_macro_f1,NULL::double precision AS category_macro_f1 WHERE false;
+\endif
 
 GRANT USAGE ON SCHEMA voc_monitor TO voc_monitor_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA voc_monitor TO voc_monitor_reader;

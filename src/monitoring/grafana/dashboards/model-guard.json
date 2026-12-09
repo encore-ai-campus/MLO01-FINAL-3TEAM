@@ -1,28 +1,275 @@
 {
   "uid": "voc-model-guard",
-  "title": "모델 운영 기록",
+  "title": "05 · 모델 학습 및 품질",
   "tags": [
-    "VoC"
+    "VoC",
+    "voc-operations-v2"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "refresh": "15s",
   "timezone": "Asia/Seoul",
   "time": {
     "from": "now-24h",
     "to": "now"
   },
+  "refresh": "30s",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 통합 운영 현황",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 데이터 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류 모델 및 Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩 및 검색",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 모델 학습 및 품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "company",
+        "label": "회사",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "voc-postgres"
+        },
+        "query": "SELECT DISTINCT ON (company_uuid) company_name AS __text,company_uuid::text AS __value\nFROM (SELECT company_uuid,company_name,0 AS priority FROM voc_monitor.review_scopes\n      UNION ALL SELECT DISTINCT company_uuid,company_uuid::text,1 FROM voc_monitor.training_quality) companies\nORDER BY company_uuid,priority",
+        "definition": "SELECT DISTINCT ON (company_uuid) company_name AS __text,company_uuid::text AS __value\nFROM (SELECT company_uuid,company_name,0 AS priority FROM voc_monitor.review_scopes\n      UNION ALL SELECT DISTINCT company_uuid,company_uuid::text,1 FROM voc_monitor.training_quality) companies\nORDER BY company_uuid,priority",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "type": "query",
+        "name": "scope",
+        "label": "판정 업무",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "voc-postgres"
+        },
+        "query": "SELECT scope_name AS __text,scope_key AS __value\n        FROM voc_monitor.review_scopes WHERE company_uuid::text=${company:sqlstring} ORDER BY scope_key DESC",
+        "definition": "SELECT scope_name AS __text,scope_key AS __value\n        FROM voc_monitor.review_scopes WHERE company_uuid::text=${company:sqlstring} ORDER BY scope_key DESC",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
-      "type": "table",
-      "title": "후보 트래픽과 자동 복귀",
+      "title": "학습·품질 및 워커 정책",
+      "type": "text",
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 6
+        "h": 3
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "학습 결과는 DB에 기록된 학습 실행의 실제 평가셋과 F1입니다. 동일 평가셋/업무만 비교하세요. 별도 고정 평가 실행·상담사 수정률·실비는 아직 측정되지 않았으므로 미구현 패널을 표시하지 않습니다. 하단 워커 정책은 Argo Rollout과 별개의 DB 판정 이력입니다."
+      }
+    },
+    {
+      "id": 2,
+      "title": "등록 모델 및 학습 실행",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 24,
+        "h": 5
+      },
+      "description": "DB 워크플로 이력 기준. 외부에서 직접 등록한 MLflow 모델 전체 수와 다름.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\nSELECT count(*) AS \"학습 실행\",count(registry_version) AS \"등록 완료\",count(sentiment_macro_f1) AS \"감성 평가\",\n       count(category_macro_f1) AS \"분류 평가\"\nFROM voc_monitor.training_quality WHERE company_uuid::text=${company:sqlstring}\n",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 6,
+      "title": "Argo 학습 실행 상태",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 4
+      },
+      "description": "현재 보존된 Workflow 실행 상태; 실패 이력과 진행 중 구분.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_ops_workflow_count",
+          "legendFormat": "{{phase}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 3,
+      "title": "학습 모델 품질 · 평가셋과 표본",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 10
+      },
+      "description": "eval_rows는 평가셋 전체 행으로 각 헤드의 유효 라벨 수와 다를 수 있음. 기록 누락은 NULL.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\nSELECT model_name AS \"모델\",registry_version AS \"등록 버전\",base_model_uri AS \"시작 모델\",\n       train_dataset_version AS \"학습셋\",train_rows AS \"학습 표본\",eval_dataset_version AS \"평가셋\",\n       eval_rows AS \"평가 전체 행\",round(sentiment_macro_f1::numeric,4) AS \"감성 Macro-F1\",\n       round(category_macro_f1::numeric,4) AS \"카테고리 Macro-F1\",workflow_ref AS \"Workflow\"\nFROM voc_monitor.training_quality WHERE company_uuid::text=${company:sqlstring}\nORDER BY registry_version DESC NULLS LAST,workflow_ref LIMIT 100\n",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "DB 워커 후보 정책 및 복귀 기록",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
@@ -50,17 +297,18 @@
       "options": {
         "showHeader": true,
         "cellHeight": "sm"
-      }
+      },
+      "description": "레거시 회사별 worker guard. 실제 Argo Rollout 트래픽이 아님."
     },
     {
-      "id": 2,
+      "id": 5,
       "type": "table",
-      "title": "저장된 회사 기준",
+      "title": "DB 워커 저장 정책",
       "gridPos": {
         "x": 0,
-        "y": 6,
+        "y": 29,
         "w": 24,
-        "h": 5
+        "h": 6
       },
       "fieldConfig": {
         "defaults": {
@@ -91,154 +339,56 @@
       }
     },
     {
-      "id": 3,
-      "type": "table",
-      "title": "호출·응답시간 30분 / 비용 7일",
+      "id": 100,
+      "title": "진단 · 문의별 분류 실행 기록",
+      "type": "row",
+      "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 35,
         "w": 24,
-        "h": 6
+        "h": 1
       },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
+      "panels": [
         {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nWITH samples AS (SELECT *,started_at>$__timeTo()::timestamptz-interval '30 minutes' AS recent FROM voc_monitor.inference\n    WHERE company_uuid::text=${company:sqlstring} AND scope_key=${scope:sqlstring} AND started_at>$__timeTo()::timestamptz-interval '7 days' AND ended_at<=$__timeTo()::timestamptz)\nSELECT rollout AS \"배정 경로\",assigned_version AS \"배정 버전\",traffic AS \"출처\",count(*) FILTER (WHERE recent) AS \"종료 호출\",\n       count(*) FILTER (WHERE recent AND error IS NOT NULL) AS \"실패\",\n       CASE WHEN count(response_ms) FILTER (WHERE recent)=count(*) FILTER (WHERE recent)\n            THEN round((percentile_cont(.95) WITHIN GROUP (ORDER BY response_ms) FILTER (WHERE recent))::numeric,2) END AS \"HTTP p95 (ms)\",\n       CASE WHEN count(cost_krw)=count(*) THEN round(avg(cost_krw)*1000,2) END AS \"비용 (원/1,000건)\"\nFROM samples GROUP BY 1,2,3",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 4,
-      "type": "table",
-      "title": "VOC 수집과 모델 호출 기록",
-      "gridPos": {
-        "x": 0,
-        "y": 17,
-        "w": 24,
-        "h": 12
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+          "id": 101,
+          "type": "table",
+          "title": "VOC 수집과 모델 호출 기록",
+          "gridPos": {
+            "x": 0,
+            "y": 36,
+            "w": 24,
+            "h": 12
           },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nSELECT i.ticket_number AS \"티켓\",i.event_id::text AS \"수집 ID\",r.channel AS \"채널\",r.reconciliation AS \"원본·티켓 대조\",\n       i.rollout AS \"배정\",i.assigned_version AS \"배정 버전\",i.model_version AS \"응답 버전\",i.prediction AS \"분류\",\n       i.error AS \"오류\",round(i.response_ms::numeric,2) AS \"HTTP 시간 (ms)\",i.started_at AS \"호출 시각\"\nFROM voc_monitor.inference i JOIN voc_monitor.source_reconciliation r USING(event_id)\nWHERE company_uuid::text=${company:sqlstring} AND scope_key=${scope:sqlstring} AND i.started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz ORDER BY i.started_at DESC LIMIT 200",
-          "format": "table",
-          "editorMode": "code"
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "rawQuery": true,
+              "rawSql": "\nSELECT i.ticket_number AS \"티켓\",i.event_id::text AS \"수집 ID\",r.channel AS \"채널\",r.reconciliation AS \"원본·티켓 대조\",\n       i.rollout AS \"배정\",i.assigned_version AS \"배정 버전\",i.model_version AS \"응답 버전\",i.prediction AS \"분류\",\n       i.error AS \"오류\",round(i.response_ms::numeric,2) AS \"HTTP 시간 (ms)\",i.started_at AS \"호출 시각\"\nFROM voc_monitor.inference i JOIN voc_monitor.source_reconciliation r USING(event_id)\nWHERE company_uuid::text=${company:sqlstring} AND scope_key=${scope:sqlstring} AND i.started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz ORDER BY i.started_at DESC LIMIT 200",
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
         }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
+      ]
     }
-  ],
-  "links": [
-    {
-      "type": "link",
-      "title": "파이프라인",
-      "url": "/d/voc-pipeline/pipeline",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "파이프라인"
-    },
-    {
-      "type": "link",
-      "title": "AI 추론",
-      "url": "/d/voc-inference/inference",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "AI 추론"
-    },
-    {
-      "type": "link",
-      "title": "카나리 배포",
-      "url": "/d/voc-deployment/deployment",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "카나리 배포"
-    },
-    {
-      "type": "link",
-      "title": "모델 운영 기록",
-      "url": "/d/voc-model-guard/model-guard",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "모델 운영 기록"
-    },
-    {
-      "type": "link",
-      "title": "데이터 품질",
-      "url": "/d/voc-data-quality/data-quality",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "데이터 품질"
-    }
-  ],
-  "templating": {
-    "list": [
-      {
-        "type": "query",
-        "name": "company",
-        "label": "회사",
-        "datasource": {
-          "type": "grafana-postgresql-datasource",
-          "uid": "voc-postgres"
-        },
-        "query": "SELECT DISTINCT company_name AS __text,company_uuid::text AS __value\n        FROM voc_monitor.review_scopes ORDER BY 1",
-        "definition": "SELECT DISTINCT company_name AS __text,company_uuid::text AS __value\n        FROM voc_monitor.review_scopes ORDER BY 1",
-        "refresh": 1,
-        "multi": false,
-        "includeAll": false
-      },
-      {
-        "type": "query",
-        "name": "scope",
-        "label": "판정 업무",
-        "datasource": {
-          "type": "grafana-postgresql-datasource",
-          "uid": "voc-postgres"
-        },
-        "query": "SELECT scope_name AS __text,scope_key AS __value\n        FROM voc_monitor.review_scopes WHERE company_uuid::text=${company:sqlstring} ORDER BY scope_key DESC",
-        "definition": "SELECT scope_name AS __text,scope_key AS __value\n        FROM voc_monitor.review_scopes WHERE company_uuid::text=${company:sqlstring} ORDER BY scope_key DESC",
-        "refresh": 1,
-        "multi": false,
-        "includeAll": false
-      }
-    ]
-  }
+  ]
 }

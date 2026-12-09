@@ -1,40 +1,322 @@
 {
   "uid": "voc-pipeline",
-  "title": "파이프라인",
+  "title": "02 · 데이터 파이프라인",
   "tags": [
-    "VoC"
+    "VoC",
+    "voc-operations-v2"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "refresh": "15s",
   "timezone": "Asia/Seoul",
   "time": {
-    "from": "now-10m",
+    "from": "now-1h",
     "to": "now"
+  },
+  "refresh": "30s",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 통합 운영 현황",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 데이터 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류 모델 및 Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩 및 검색",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 모델 학습 및 품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": []
   },
   "panels": [
     {
       "id": 1,
-      "type": "canvas",
-      "title": "문의 처리 흐름",
+      "title": "데이터 흐름",
+      "type": "text",
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 5
+        "h": 3
       },
+      "description": "",
       "fieldConfig": {
         "defaults": {
+          "noValue": "미수집",
           "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
+            "mode": "palette-classic"
+          }
         },
         "overrides": []
       },
-      "description": "단계를 눌러 DB에 저장된 수집·Kafka 전달·검토 기록을 확인합니다.",
+      "options": {
+        "mode": "markdown",
+        "content": "수집 → Bronze → Kafka 정제 요청 → Flink → Silver → 티켓·AI 작업. 현재 적체와 선택 기간 유입을 따로 표시합니다. 전체 완료 30초 SLO는 완료 시각 계측 전까지 표시하지 않습니다."
+      }
+    },
+    {
+      "id": 2,
+      "title": "채널 수집 상태",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 8,
+        "h": 4
+      },
+      "description": "1 준비, 0 미준비. 오래된 수집 기록은 미수집.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_collector_ready and (time()-timestamp(voc_collector_ready) < 60)) and on(channel) (time()-voc_collector_status_observed_seconds < 120)",
+          "legendFormat": "{{channel}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 3,
+      "title": "채널 마지막 확인 경과",
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 3,
+        "w": 8,
+        "h": 4
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 120
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "time()-voc_collector_status_observed_seconds",
+          "legendFormat": "{{channel}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 4,
+      "title": "수집 Outbox 대기",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 3,
+        "w": 8,
+        "h": 4
+      },
+      "description": "수집 스풀 발행 대기. SQLite 조회 실패/미수집과 0건은 구분.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_capture_pending",
+          "legendFormat": "{{channel}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 5,
+      "title": "현재 처리 대기 · 단계별",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 6
+      },
+      "description": "분류 발행·분류 실행·표준화 발행·임베딩 인덱스를 구분. 인덱스는 available_at 기준 지연이며 최초 접수 시각이 아님.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "voc-postgres"
@@ -42,764 +324,81 @@
       "targets": [
         {
           "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\nSELECT stage AS \"단계\",pending AS \"대기 건수\",round(oldest_seconds::numeric,1) AS \"최대 대기 (초)\"\nFROM voc_monitor.queue_backlog ORDER BY stage\n",
           "rawQuery": true,
-          "rawSql": "\nWITH capture AS (\n    SELECT count(*) AS count FROM voc_monitor.diagnostics WHERE stage='capture' AND observed_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n), silver AS (\n    SELECT count(*) AS count FROM voc_monitor.diagnostics\n    WHERE stage='flink' AND activity='Silver DB 저장' AND observed_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n)\nSELECT CASE WHEN i.bronze>0 THEN '기록된 수집 ' || c.count || '건' ELSE '미수집' END AS capture,\n       CASE WHEN i.bronze>0 THEN '현재 원문 ' || i.bronze || '건' ELSE '미수집' END AS bronze,\n       CASE WHEN s.count>0 THEN 'Silver 저장 ' || s.count || '건' ELSE '미수집' END AS flink,\n       CASE WHEN i.bronze>0 THEN '현재 원문 연결 ' || i.tickets || '건' ELSE '미수집' END AS ticket,\n       CASE WHEN i.queued IS NOT NULL THEN '현재 분류 대기 ' || i.queued || '건' ELSE '미수집' END AS compute,\n       '미수집' AS ready\nFROM voc_monitor.inventory i CROSS JOIN capture c CROSS JOIN silver s\n",
           "format": "table",
           "editorMode": "code"
         }
       ],
       "options": {
-        "inlineEditing": false,
-        "panZoom": false,
-        "zoomToContent": false,
-        "root": {
-          "name": "문의 처리",
-          "type": "frame",
-          "elements": [
-            {
-              "name": "수집",
-              "type": "text",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 1.1,
-                "right": 84.1,
-                "top": 28,
-                "height": 57
-              },
-              "config": {
-                "text": {
-                  "fixed": "수집",
-                  "mode": "fixed"
-                },
-                "color": {
-                  "fixed": "#24364D"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 19
-              },
-              "background": {
-                "color": {
-                  "fixed": "#E4F2FD"
-                }
-              },
-              "border": {
-                "color": {
-                  "fixed": "#E4F2FD"
-                },
-                "width": 1,
-                "radius": 10
-              },
-              "links": [
-                {
-                  "title": "수집 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=capture&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ],
-              "connections": [
-                {
-                  "source": {
-                    "x": 1,
-                    "y": 0
-                  },
-                  "target": {
-                    "x": -1,
-                    "y": 0
-                  },
-                  "targetName": "원문 저장",
-                  "path": "straight",
-                  "color": {
-                    "fixed": "#687D98"
-                  },
-                  "size": {
-                    "fixed": 2
-                  },
-                  "direction": {
-                    "fixed": "forward"
-                  }
-                }
-              ]
-            },
-            {
-              "name": "capture-count",
-              "type": "metric-value",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 1.1,
-                "right": 84.1,
-                "top": 94,
-                "height": 30
-              },
-              "config": {
-                "text": {
-                  "field": "capture",
-                  "mode": "field"
-                },
-                "color": {
-                  "fixed": "#4B607A"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 14
-              },
-              "links": [
-                {
-                  "title": "수집 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=capture&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ]
-            },
-            {
-              "name": "원문 저장",
-              "type": "text",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 17.7,
-                "right": 67.5,
-                "top": 28,
-                "height": 57
-              },
-              "config": {
-                "text": {
-                  "fixed": "원문 저장",
-                  "mode": "fixed"
-                },
-                "color": {
-                  "fixed": "#24364D"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 19
-              },
-              "background": {
-                "color": {
-                  "fixed": "#E0F5F6"
-                }
-              },
-              "border": {
-                "color": {
-                  "fixed": "#E0F5F6"
-                },
-                "width": 1,
-                "radius": 10
-              },
-              "links": [
-                {
-                  "title": "원문 저장 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=bronze&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ],
-              "connections": [
-                {
-                  "source": {
-                    "x": 1,
-                    "y": 0
-                  },
-                  "target": {
-                    "x": -1,
-                    "y": 0
-                  },
-                  "targetName": "Flink 정제",
-                  "path": "straight",
-                  "color": {
-                    "fixed": "#687D98"
-                  },
-                  "size": {
-                    "fixed": 2
-                  },
-                  "direction": {
-                    "fixed": "forward"
-                  }
-                }
-              ]
-            },
-            {
-              "name": "bronze-count",
-              "type": "metric-value",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 17.7,
-                "right": 67.5,
-                "top": 94,
-                "height": 30
-              },
-              "config": {
-                "text": {
-                  "field": "bronze",
-                  "mode": "field"
-                },
-                "color": {
-                  "fixed": "#4B607A"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 14
-              },
-              "links": [
-                {
-                  "title": "원문 저장 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=bronze&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ]
-            },
-            {
-              "name": "Flink 정제",
-              "type": "text",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 34.3,
-                "right": 50.9,
-                "top": 28,
-                "height": 57
-              },
-              "config": {
-                "text": {
-                  "fixed": "Flink 정제",
-                  "mode": "fixed"
-                },
-                "color": {
-                  "fixed": "#24364D"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 19
-              },
-              "background": {
-                "color": {
-                  "fixed": "#EDEBFD"
-                }
-              },
-              "border": {
-                "color": {
-                  "fixed": "#EDEBFD"
-                },
-                "width": 1,
-                "radius": 10
-              },
-              "links": [
-                {
-                  "title": "Flink 정제 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=flink&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ],
-              "connections": [
-                {
-                  "source": {
-                    "x": 1,
-                    "y": 0
-                  },
-                  "target": {
-                    "x": -1,
-                    "y": 0
-                  },
-                  "targetName": "티켓 저장",
-                  "path": "straight",
-                  "color": {
-                    "fixed": "#687D98"
-                  },
-                  "size": {
-                    "fixed": 2
-                  },
-                  "direction": {
-                    "fixed": "forward"
-                  }
-                }
-              ]
-            },
-            {
-              "name": "flink-count",
-              "type": "metric-value",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 34.3,
-                "right": 50.9,
-                "top": 94,
-                "height": 30
-              },
-              "config": {
-                "text": {
-                  "field": "flink",
-                  "mode": "field"
-                },
-                "color": {
-                  "fixed": "#4B607A"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 14
-              },
-              "links": [
-                {
-                  "title": "Flink 정제 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=flink&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ]
-            },
-            {
-              "name": "티켓 저장",
-              "type": "text",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 50.9,
-                "right": 34.3,
-                "top": 28,
-                "height": 57
-              },
-              "config": {
-                "text": {
-                  "fixed": "티켓 저장",
-                  "mode": "fixed"
-                },
-                "color": {
-                  "fixed": "#24364D"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 19
-              },
-              "background": {
-                "color": {
-                  "fixed": "#F9EFDE"
-                }
-              },
-              "border": {
-                "color": {
-                  "fixed": "#F9EFDE"
-                },
-                "width": 1,
-                "radius": 10
-              },
-              "links": [
-                {
-                  "title": "티켓 저장 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=ticket&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ],
-              "connections": [
-                {
-                  "source": {
-                    "x": 1,
-                    "y": 0
-                  },
-                  "target": {
-                    "x": -1,
-                    "y": 0
-                  },
-                  "targetName": "분류·임베딩",
-                  "path": "straight",
-                  "color": {
-                    "fixed": "#687D98"
-                  },
-                  "size": {
-                    "fixed": 2
-                  },
-                  "direction": {
-                    "fixed": "forward"
-                  }
-                }
-              ]
-            },
-            {
-              "name": "ticket-count",
-              "type": "metric-value",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 50.9,
-                "right": 34.3,
-                "top": 94,
-                "height": 30
-              },
-              "config": {
-                "text": {
-                  "field": "ticket",
-                  "mode": "field"
-                },
-                "color": {
-                  "fixed": "#4B607A"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 14
-              },
-              "links": [
-                {
-                  "title": "티켓 저장 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=ticket&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ]
-            },
-            {
-              "name": "분류·임베딩",
-              "type": "text",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 67.5,
-                "right": 17.7,
-                "top": 28,
-                "height": 57
-              },
-              "config": {
-                "text": {
-                  "fixed": "분류·임베딩",
-                  "mode": "fixed"
-                },
-                "color": {
-                  "fixed": "#24364D"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 19
-              },
-              "background": {
-                "color": {
-                  "fixed": "#F7E9F3"
-                }
-              },
-              "border": {
-                "color": {
-                  "fixed": "#F7E9F3"
-                },
-                "width": 1,
-                "radius": 10
-              },
-              "links": [
-                {
-                  "title": "분류·임베딩 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=compute&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ],
-              "connections": [
-                {
-                  "source": {
-                    "x": 1,
-                    "y": 0
-                  },
-                  "target": {
-                    "x": -1,
-                    "y": 0
-                  },
-                  "targetName": "결과 저장",
-                  "path": "straight",
-                  "color": {
-                    "fixed": "#687D98"
-                  },
-                  "size": {
-                    "fixed": 2
-                  },
-                  "direction": {
-                    "fixed": "forward"
-                  }
-                }
-              ]
-            },
-            {
-              "name": "compute-count",
-              "type": "metric-value",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 67.5,
-                "right": 17.7,
-                "top": 94,
-                "height": 30
-              },
-              "config": {
-                "text": {
-                  "field": "compute",
-                  "mode": "field"
-                },
-                "color": {
-                  "fixed": "#4B607A"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 14
-              },
-              "links": [
-                {
-                  "title": "분류·임베딩 상세",
-                  "url": "/d/voc-pipeline-stage/pipeline-stage?var-step=compute&${__url_time_range}",
-                  "targetBlank": false,
-                  "oneClick": true
-                }
-              ]
-            },
-            {
-              "name": "결과 저장",
-              "type": "text",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 84.1,
-                "right": 1.1,
-                "top": 28,
-                "height": 57
-              },
-              "config": {
-                "text": {
-                  "fixed": "결과 저장",
-                  "mode": "fixed"
-                },
-                "color": {
-                  "fixed": "#24364D"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 19
-              },
-              "background": {
-                "color": {
-                  "fixed": "#E4F3E9"
-                }
-              },
-              "border": {
-                "color": {
-                  "fixed": "#E4F3E9"
-                },
-                "width": 1,
-                "radius": 10
-              },
-              "links": []
-            },
-            {
-              "name": "ready-count",
-              "type": "metric-value",
-              "constraint": {
-                "horizontal": "scale",
-                "vertical": "top"
-              },
-              "placement": {
-                "left": 84.1,
-                "right": 1.1,
-                "top": 94,
-                "height": 30
-              },
-              "config": {
-                "text": {
-                  "field": "ready",
-                  "mode": "field"
-                },
-                "color": {
-                  "fixed": "#4B607A"
-                },
-                "align": "center",
-                "valign": "middle",
-                "size": 14
-              },
-              "links": []
-            }
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 6,
+      "title": "Kafka Lag 추이",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 16,
+        "h": 8
+      },
+      "description": "그룹·토픽별 적체. 소비 그룹 간 합산을 피함.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum by(group,topic)(voc_kafka_consumer_lag)",
+          "legendFormat": "{{group}} · {{topic}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
           ]
         },
-        "showAdvancedTypes": false,
         "tooltip": {
-          "mode": "none",
-          "disableForOneClick": true
+          "mode": "multi",
+          "sort": "desc"
         }
-      }
-    },
-    {
-      "id": 8,
-      "type": "table",
-      "title": "단계별 처리 시간",
-      "gridPos": {
-        "x": 0,
-        "y": 5,
-        "w": 12,
-        "h": 7
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "-"
-        },
-        "overrides": []
-      },
-      "description": "각 구간의 완료 시각을 기준으로 집계합니다. Kafka 전달 기록은 발행 트랜잭션의 시각입니다.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nWITH samples(stage, seconds) AS (\n    SELECT 'publish',extract(epoch FROM published_at-queued_at)\n    FROM voc_monitor.standardization WHERE published_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND published_at>=queued_at\n    UNION ALL\n    SELECT 'silver',extract(epoch FROM standardized_at-published_at)\n    FROM voc_monitor.standardization WHERE standardized_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND standardized_at>=published_at\n)\nSELECT label AS \"측정 구간\",count(seconds) AS \"완료 표본\",\n       round(percentile_cont(0.95) WITHIN GROUP(ORDER BY seconds)::numeric,2) AS \"P95 (초)\"\nFROM (VALUES ('publish','요청 대기 → Kafka 전달'),('silver','Kafka 전달 → Silver 저장')) AS stages(stage,label)\nLEFT JOIN samples USING(stage)\nGROUP BY stages.stage,label\nORDER BY stages.stage\n",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 9,
-      "type": "table",
-      "title": "전체 처리 시간과 30초 목표",
-      "gridPos": {
-        "x": 12,
-        "y": 5,
-        "w": 12,
-        "h": 7
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "description": "선택한 기간에 수집 기록이 없으면 건수는 0입니다. 수집 기록이 있으면 분류·임베딩 최종 완료 시각이 없어 미수집으로 표시합니다.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nSELECT label AS \"지표\",\n       CASE WHEN NOT EXISTS (\n           SELECT 1 FROM voc_monitor.diagnostics WHERE stage='capture' AND observed_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n       ) THEN empty_value ELSE '미수집' END AS \"측정값\"\nFROM (VALUES (1,'전체 시간 P95 (초)','-'),(2,'30초 이내 완료 (건)','0'),(3,'목표 미달 (건)','0'),\n             (4,'대상 (건)','0'),(5,'30초 내 완료율 (%)','0%')) AS metrics(position,label,empty_value)\nORDER BY position\n",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 10,
-      "type": "table",
-      "title": "원문과 티켓 대조",
-      "gridPos": {
-        "x": 0,
-        "y": 12,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "description": "수집 원문을 업무 티켓과 대조합니다. Flink 정제 처리 대기는 발행 이후 현재 Silver 저장을 확인하지 못한 건입니다.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nSELECT label AS \"대조 상태\",CASE WHEN observed THEN value END AS \"건수\"\nFROM (\n    SELECT count(*)>0 AS observed,\n       count(*) FILTER(WHERE reconciliation='source_without_ticket') AS missing_ticket,\n       count(*) FILTER(WHERE reconciliation='ticket_without_source') AS missing_source,\n       coalesce(sum(extra_tickets),0) AS duplicates,\n       count(*) FILTER(WHERE reconciliation='pending') AS pending,\n       count(*) FILTER(WHERE reconciliation='unconfirmed_delivery') AS unconfirmed,\n       count(*) FILTER(WHERE reconciliation='projection_issue') AS projection_issues\n    FROM voc_monitor.source_reconciliation\n) metrics CROSS JOIN LATERAL (VALUES ('티켓 없는 문의 원문',missing_ticket),('원문 없는 수집 티켓',missing_source),\n    ('중복 발행 티켓',duplicates),('정제 처리 요청 대기',pending),('Flink 정제 처리 대기',unconfirmed),\n    ('티켓 생성 보류',projection_issues)) AS v(label,value)\n",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 11,
-      "type": "table",
-      "title": "AI 모델 분석 대기",
-      "gridPos": {
-        "x": 12,
-        "y": 12,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "description": "발행 전인 감성·카테고리 작업을 셉니다. 한 티켓에서 두 작업이 생길 수 있습니다. 임베딩 대기 기록은 아직 연결되지 않았습니다.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nSELECT label AS \"단계\", q.pending AS \"대기 작업\",\n       CASE WHEN q.pending=0 THEN '-' ELSE q.oldest_seconds::integer::text END AS \"가장 오래된 대기 (초)\"\nFROM (VALUES ('classification','분류 요청'),('embedding','임베딩')) AS s(stage,label)\nLEFT JOIN voc_monitor.queue_backlog q USING(stage)\n",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
       }
     },
     {
@@ -807,10 +406,10 @@
       "type": "stat",
       "title": "Flink 마지막 성공 체크포인트",
       "gridPos": {
-        "x": 0,
-        "y": 18,
-        "w": 6,
-        "h": 6
+        "x": 16,
+        "y": 13,
+        "w": 8,
+        "h": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -854,32 +453,22 @@
     },
     {
       "id": 15,
+      "title": "체크포인트 소요시간",
       "type": "stat",
-      "title": "Flink 마지막 체크포인트 복원",
       "gridPos": {
-        "x": 6,
-        "y": 18,
-        "w": 6,
-        "h": 6
+        "x": 16,
+        "y": 17,
+        "w": 8,
+        "h": 4
       },
+      "description": "",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
           "noValue": "미수집",
-          "unit": "dateTimeAsLocal",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "0건"
-                }
-              }
-            }
-          ]
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms"
         },
         "overrides": []
       },
@@ -890,10 +479,172 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(voc_flink_last_restore_seconds * 1000) or on() (voc_flink_checkpoints{state=\"restored\"} == 0)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_flink_last_checkpoint_duration_ms",
+          "legendFormat": "",
           "instant": true,
           "range": false,
-          "format": "table"
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 16,
+      "title": "Flink 상태·체크포인트",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 6
+      },
+      "description": "Job 상태와 완료·실패·복원 누적. 재시작 시 초기화될 수 있음.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_flink_job_state",
+          "legendFormat": "Job {{state}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_flink_checkpoints",
+          "legendFormat": "{{state}} 누적",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "단계별 처리 P95 및 표본",
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "-"
+        },
+        "overrides": []
+      },
+      "description": "각 구간의 완료 시각을 기준으로 집계합니다. Kafka 전달 기록은 발행 트랜잭션의 시각입니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "\nWITH samples(stage, seconds) AS (\n    SELECT 'publish',extract(epoch FROM published_at-queued_at)\n    FROM voc_monitor.standardization WHERE published_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND published_at>=queued_at\n    UNION ALL\n    SELECT 'silver',extract(epoch FROM standardized_at-published_at)\n    FROM voc_monitor.standardization WHERE standardized_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND standardized_at>=published_at\n)\nSELECT label AS \"측정 구간\",count(seconds) AS \"완료 표본\",\n       round(percentile_cont(0.95) WITHIN GROUP(ORDER BY seconds)::numeric,2) AS \"P95 (초)\"\nFROM (VALUES ('publish','요청 대기 → Kafka 전달'),('silver','Kafka 전달 → Silver 저장')) AS stages(stage,label)\nLEFT JOIN samples USING(stage)\nGROUP BY stages.stage,label\nORDER BY stages.stage\n",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "수신 이벤트의 현재 처리 상태",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집"
+        },
+        "overrides": []
+      },
+      "description": "조회 기간에 수신된 고유 이벤트를 기준으로 현재 저장 및 검토 상태를 집계합니다.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "\nSELECT count(*) AS \"Bronze 고유 유입\",\n       count(*) FILTER (WHERE status='stored') AS \"Silver 저장 완료\",\n       count(*) FILTER (WHERE status='review') AS \"검토 필요\",\n       count(*) FILTER (WHERE status='pending') AS \"처리 중\"\nFROM voc_monitor.data_quality WHERE received_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n",
+          "format": "table",
+          "editorMode": "code"
         }
       ],
       "options": {
@@ -913,14 +664,14 @@
       }
     },
     {
-      "id": 19,
+      "id": 10,
       "type": "table",
-      "title": "Flink 작업·체크포인트 상태",
+      "title": "원문과 티켓 대조",
       "gridPos": {
-        "x": 12,
-        "y": 18,
+        "x": 0,
+        "y": 32,
         "w": 12,
-        "h": 6
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
@@ -932,340 +683,436 @@
         },
         "overrides": []
       },
-      "description": "선택한 기간에 최초 Silver 저장을 마친 고객 문의 원문을 셉니다. 실패·복원 체크포인트 수는 Flink 누적값입니다.",
+      "description": "수집 원문을 업무 티켓과 대조합니다. Flink 정제 처리 대기는 발행 이후 현재 Silver 저장을 확인하지 못한 건입니다.",
       "datasource": {
-        "type": "datasource",
-        "uid": "-- Mixed --"
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "voc_flink_job_state or voc_flink_checkpoints{state!=\"completed\"}",
-          "instant": true,
-          "range": false,
+          "rawQuery": true,
+          "rawSql": "\nSELECT label AS \"대조 상태\",CASE WHEN observed THEN value END AS \"건수\"\nFROM (\n    SELECT count(*)>0 AS observed,\n       count(*) FILTER(WHERE reconciliation='source_without_ticket') AS missing_ticket,\n       count(*) FILTER(WHERE reconciliation='ticket_without_source') AS missing_source,\n       coalesce(sum(extra_tickets),0) AS duplicates,\n       count(*) FILTER(WHERE reconciliation='pending') AS pending,\n       count(*) FILTER(WHERE reconciliation='unconfirmed_delivery') AS unconfirmed,\n       count(*) FILTER(WHERE reconciliation='projection_issue') AS projection_issues\n    FROM voc_monitor.source_reconciliation\n) metrics CROSS JOIN LATERAL (VALUES ('티켓 없는 문의 원문',missing_ticket),('원문 없는 수집 티켓',missing_source),\n    ('중복 발행 티켓',duplicates),('정제 처리 요청 대기',pending),('Flink 정제 처리 대기',unconfirmed),\n    ('티켓 생성 보류',projection_issues)) AS v(label,value)\n",
           "format": "table",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "voc-prometheus"
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 20,
+      "title": "시간대별 유입·Silver 완료",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 7
+      },
+      "description": "유입은 전체 고유 이벤트, Silver는 고객문의 완료. 동일 분모의 완료율로 해석하지 않음.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
           }
         },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "grafana-postgresql-datasource",
             "uid": "voc-postgres"
           },
-          "refId": "B",
+          "rawSql": "\nWITH events AS (\n SELECT received_at AS ts, 'Bronze 유입' AS metric FROM voc_monitor.data_quality WHERE received_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n UNION ALL\n SELECT standardized_at, 'Silver 고객문의 완료' FROM voc_monitor.standardized_inquiries WHERE standardized_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n)\nSELECT date_trunc('minute',ts) AS time,metric,count(*)::double precision AS value\nFROM events GROUP BY 1,2 ORDER BY 1,2\n",
           "rawQuery": true,
-          "format": "table",
-          "editorMode": "code",
-          "rawSql": "\nSELECT 'Flink 정제 성공' AS state, count(*) AS \"Value\"\nFROM voc_monitor.standardized_inquiries WHERE standardized_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n"
+          "format": "time_series",
+          "editorMode": "code"
         }
       ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "merge",
-          "options": {}
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
         },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
+        "tooltip": {
+          "mode": "multi"
         }
-      ]
+      }
     },
     {
-      "id": 16,
-      "type": "table",
-      "title": "채널별 수집 위치",
+      "id": 100,
+      "title": "진단 · 채널별 품질 / 원본 대조 / 수집 위치",
+      "type": "row",
+      "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 39,
         "w": 24,
-        "h": 6
+        "h": 1
       },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+      "panels": [
+        {
+          "id": 18,
+          "type": "table",
+          "title": "채널별 처리 현황",
+          "gridPos": {
+            "x": 0,
+            "y": 40,
+            "w": 12,
+            "h": 7
           },
-          "noValue": "미수집"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byType",
-              "options": "number"
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
             },
-            "properties": [
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "rawQuery": true,
+              "rawSql": "\nSELECT source_channel_type AS \"채널\", count(*) AS \"Bronze 고유 유입\",\n       count(*) FILTER (WHERE status='stored') AS \"Silver 저장 완료\",\n       count(*) FILTER (WHERE status='review') AS \"검토 필요\",\n       count(*) FILTER (WHERE status='pending') AS \"처리 중\"\nFROM voc_monitor.data_quality WHERE received_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY source_channel_type\n",
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        },
+        {
+          "id": 19,
+          "type": "table",
+          "title": "정제 검토 사유",
+          "gridPos": {
+            "x": 12,
+            "y": 40,
+            "w": 12,
+            "h": 7
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "rawQuery": true,
+              "rawSql": "\nSELECT reason AS \"검토 사유\", count(*) AS \"이벤트 수\"\nFROM voc_monitor.data_quality WHERE status='review' AND received_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\nGROUP BY reason ORDER BY count(*) DESC, reason\n",
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        },
+        {
+          "id": 23,
+          "type": "table",
+          "title": "대조가 필요한 원본 키",
+          "gridPos": {
+            "x": 0,
+            "y": 47,
+            "w": 24,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "rawQuery": true,
+              "rawSql": "\nSELECT event_id AS \"원본 키\",channel AS \"채널\",ticket_count AS \"티켓\",extra_tickets AS \"중복 발행 티켓\",\n       CASE reconciliation WHEN 'source_without_ticket' THEN '티켓 없는 원문'\n        WHEN 'ticket_without_source' THEN '원문 없는 티켓'\n        WHEN 'unconfirmed_delivery' THEN 'Flink 정제 처리 대기'\n        WHEN 'projection_issue' THEN '티켓 생성 보류' ELSE '대조 완료' END AS \"대조 상태\"\nFROM voc_monitor.source_reconciliation\nWHERE reconciliation IN ('source_without_ticket','ticket_without_source','unconfirmed_delivery','projection_issue')\n   OR extra_tickets>0\nORDER BY received_at DESC NULLS FIRST LIMIT 100\n",
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        },
+        {
+          "id": 101,
+          "type": "table",
+          "title": "채널별 수집 위치",
+          "gridPos": {
+            "x": 0,
+            "y": 55,
+            "w": 24,
+            "h": 6
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
+            },
+            "overrides": [
               {
-                "id": "mappings",
-                "value": [
+                "matcher": {
+                  "id": "byType",
+                  "options": "number"
+                },
+                "properties": [
                   {
-                    "type": "value",
-                    "options": {
-                      "-1": {
-                        "text": "미수집"
-                      },
-                      "0": {
-                        "text": "준비 상태 아님"
-                      },
-                      "1": {
-                        "text": "수집 중"
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "-1": {
+                            "text": "미수집"
+                          },
+                          "0": {
+                            "text": "준비 상태 아님"
+                          },
+                          "1": {
+                            "text": "수집 중"
+                          }
+                        }
                       }
-                    }
+                    ]
                   }
                 ]
               }
             ]
-          }
-        ]
-      },
-      "description": "Gmail과 Discord의 저장된 위치를 표시합니다. 선택한 기간에 상태 기록이 없으면 수집 상태는 미수집, 수집 단계는 -로 표시합니다.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "(voc_collector_position * on(channel) group_left() (max by(channel) (last_over_time(voc_collector_ready[$__range]) and (last_over_time(voc_collector_status_observed_seconds[$__range]) >= (${__from} / 1000) <= (${__to} / 1000))))) or (label_replace((voc_collector_position unless on(channel) (max by(channel) (last_over_time(voc_collector_ready[$__range]) and (last_over_time(voc_collector_status_observed_seconds[$__range]) >= (${__from} / 1000) <= (${__to} / 1000))))), \"phase\", \"-\", \"\", \"\") * -1) or on(channel) (max by(channel) (last_over_time(voc_collector_ready[$__range]) and (last_over_time(voc_collector_status_observed_seconds[$__range]) >= (${__from} / 1000) <= (${__to} / 1000)))) or on(channel) label_replace((label_replace(vector(-1), \"channel\", \"gmail\", \"\", \"\") or label_replace(vector(-1), \"channel\", \"discord\", \"\", \"\")), \"phase\", \"-\", \"\", \"\")",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true,
-              "source": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "수집 단계",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "수집 상태"
+          },
+          "description": "Gmail과 Discord의 저장된 위치를 표시합니다. 선택한 기간에 상태 기록이 없으면 수집 상태는 미수집, 수집 단계는 -로 표시합니다.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(voc_collector_position * on(channel) group_left() (max by(channel) (last_over_time(voc_collector_ready[$__range]) and (last_over_time(voc_collector_status_observed_seconds[$__range]) >= (${__from} / 1000) <= (${__to} / 1000))))) or (label_replace((voc_collector_position unless on(channel) (max by(channel) (last_over_time(voc_collector_ready[$__range]) and (last_over_time(voc_collector_status_observed_seconds[$__range]) >= (${__from} / 1000) <= (${__to} / 1000))))), \"phase\", \"-\", \"\", \"\") * -1) or on(channel) (max by(channel) (last_over_time(voc_collector_ready[$__range]) and (last_over_time(voc_collector_status_observed_seconds[$__range]) >= (${__from} / 1000) <= (${__to} / 1000)))) or on(channel) label_replace((label_replace(vector(-1), \"channel\", \"gmail\", \"\", \"\") or label_replace(vector(-1), \"channel\", \"discord\", \"\", \"\")), \"phase\", \"-\", \"\", \"\")",
+              "instant": true,
+              "range": false,
+              "format": "table"
             }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true,
+                  "instance": true,
+                  "job": true,
+                  "source": true
+                },
+                "renameByName": {
+                  "channel": "채널",
+                  "source": "연결",
+                  "position": "수집 위치",
+                  "phase": "수집 단계",
+                  "group": "소비 그룹",
+                  "topic": "토픽",
+                  "partition": "파티션",
+                  "Value": "수집 상태"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 102,
+          "type": "table",
+          "title": "Kafka 소비 지연",
+          "gridPos": {
+            "x": 0,
+            "y": 61,
+            "w": 24,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "voc_kafka_consumer_lag",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true,
+                  "instance": true,
+                  "job": true
+                },
+                "renameByName": {
+                  "channel": "채널",
+                  "source": "연결",
+                  "position": "수집 위치",
+                  "phase": "상태",
+                  "group": "소비 그룹",
+                  "topic": "토픽",
+                  "partition": "파티션",
+                  "Value": "측정값"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 103,
+          "type": "stat",
+          "title": "Flink 마지막 체크포인트 복원",
+          "gridPos": {
+            "x": 0,
+            "y": 69,
+            "w": 8,
+            "h": 4
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집",
+              "unit": "dateTimeAsLocal",
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "0건"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(voc_flink_last_restore_seconds * 1000) or on() (voc_flink_checkpoints{state=\"restored\"} == 0)",
+              "instant": true,
+              "range": false,
+              "format": "table"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "values": false,
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": ""
+            },
+            "orientation": "auto",
+            "textMode": "value_and_name",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center",
+            "wideLayout": true
           }
         }
       ]
     },
     {
-      "id": 18,
-      "type": "table",
-      "title": "Kafka 소비 지연",
+      "id": 24,
+      "title": "상세 조회",
+      "type": "text",
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 40,
         "w": 24,
-        "h": 8
+        "h": 3
       },
+      "description": "",
       "fieldConfig": {
         "defaults": {
+          "noValue": "미수집",
           "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "voc_kafka_consumer_lag",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
+            "mode": "palette-classic"
           }
-        }
-      ]
-    },
-    {
-      "id": 20,
-      "type": "table",
-      "title": "분류·임베딩 모델 실패 및 복구 기록",
-      "gridPos": {
-        "x": 0,
-        "y": 38,
-        "w": 24,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
         },
         "overrides": []
       },
-      "description": "실패 시각과 복구 결과를 같은 작업에 연결하는 모델 기록이 필요합니다.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nSELECT '미수집' AS \"상태\"\n",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 23,
-      "type": "table",
-      "title": "대조가 필요한 원본 키",
-      "gridPos": {
-        "x": 0,
-        "y": 46,
-        "w": 24,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "rawSql": "\nSELECT event_id AS \"원본 키\",channel AS \"채널\",ticket_count AS \"티켓\",extra_tickets AS \"중복 발행 티켓\",\n       CASE reconciliation WHEN 'source_without_ticket' THEN '티켓 없는 원문'\n        WHEN 'ticket_without_source' THEN '원문 없는 티켓'\n        WHEN 'unconfirmed_delivery' THEN 'Flink 정제 처리 대기'\n        WHEN 'projection_issue' THEN '티켓 생성 보류' ELSE '대조 완료' END AS \"대조 상태\"\nFROM voc_monitor.source_reconciliation\nWHERE reconciliation IN ('source_without_ticket','ticket_without_source','unconfirmed_delivery','projection_issue')\n   OR extra_tickets>0\nORDER BY received_at DESC NULLS FIRST LIMIT 100\n",
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
+        "mode": "markdown",
+        "content": "[처리 단계별 이벤트 상세](/d/voc-pipeline-stage) · 원본 이벤트 ID와 시각을 확인합니다."
       }
     }
-  ],
-  "links": [
-    {
-      "type": "link",
-      "title": "파이프라인",
-      "url": "/d/voc-pipeline/pipeline",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "파이프라인"
-    },
-    {
-      "type": "link",
-      "title": "AI 추론",
-      "url": "/d/voc-inference/inference",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "AI 추론"
-    },
-    {
-      "type": "link",
-      "title": "카나리 배포",
-      "url": "/d/voc-deployment/deployment",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "카나리 배포"
-    },
-    {
-      "type": "link",
-      "title": "모델 운영 기록",
-      "url": "/d/voc-model-guard/model-guard",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "모델 운영 기록"
-    },
-    {
-      "type": "link",
-      "title": "데이터 품질",
-      "url": "/d/voc-data-quality/data-quality",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "데이터 품질"
-    }
-  ],
-  "templating": {
-    "list": []
-  }
+  ]
 }

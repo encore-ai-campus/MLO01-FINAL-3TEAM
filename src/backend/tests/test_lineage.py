@@ -637,8 +637,8 @@ class LineageDatabaseTests(TestCase):
         with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
             client = Client()
             view_map = client.get("/lineage/?view=flow&target=assets")
-            sql_map = client.get("/lineage/?view=flow&target=assets&asset=voc-data-quality")
-            metric_map = client.get("/lineage/?view=flow&target=assets&asset=voc-inference&panel=8")
+            sql_map = client.get("/lineage/?view=flow&target=assets&asset=voc-pipeline&panel=17")
+            metric_map = client.get("/lineage/?view=flow&target=assets&asset=voc-deployment&panel=8")
         for response in (view_map, sql_map, metric_map):
             self.assertEqual(response.status_code, 200)
         view_graph, sql_graph, metric_graph = [
@@ -649,7 +649,8 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("public.ticket", [node[0] for node in view_graph["nodes"].values()])
         self.assertTrue(any("voc_monitor.data_quality" in query
                             for link in sql_graph["links"] for _, query in link["queries"]))
-        self.assertEqual(metric_graph["links"][0]["queries"], [["PromQL", 'voc_model_ready{job="voc-live-model"}']])
+        self.assertTrue(any("voc_model_ready" in query and "timestamp(" in query
+                            for link in metric_graph["links"] for _, query in link["queries"]))
 
     @override_settings(VOC_GRAFANA_URL="http://localhost:13186")
     def test_asset_links_to_the_exact_grafana_panel_for_permitted_staff(self):
@@ -692,7 +693,7 @@ class LineageDatabaseTests(TestCase):
         self.assertNotIn("voc_monitor.data_quality", body_nodes)
         self.assertNotIn("수신 이벤트의 현재 처리 상태", body_nodes)
         timings = [node[0] for node in graphs[1]["nodes"].values()]
-        self.assertIn("단계별 처리 시간", timings)
+        self.assertIn("단계별 처리 P95 및 표본", timings)
         self.assertNotIn("voc_monitor.body_check", timings)
 
     def test_ticket_column_graph_fragment_reuses_column_dependencies_and_access_check(self):

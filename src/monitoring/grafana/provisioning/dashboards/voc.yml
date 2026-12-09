@@ -4,7 +4,7 @@ providers:
     orgId: 1
     folder: VoC 모니터링
     type: file
-    disableDeletion: true
+    disableDeletion: false
     updateIntervalSeconds: 15
     allowUiUpdates: false
     options:

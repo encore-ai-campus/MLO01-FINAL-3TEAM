@@ -1,10 +1,10 @@
 # VoC 모니터링
 
-Grafana는 파이프라인, AI 추론, 카나리 배포 화면을 제공한다. 카나리 배포 화면은 팀 Prometheus에서 `job="voc-live-model"`의 준비 상태, 감성 호출 비율과 모델 연산 P95를 조회한다.
+Grafana는 5개 운영 메인 대시보드와 1개 단계 상세 화면을 제공한다. 실제 Canary Rollout과 독립 모델 서비스 지표를 구분한다.
 
 ### 회사별 모델 운영 기록
 
-관리자 웹에 `VOC_GRAFANA_URL`을 지정하면 모델 교체 검토 화면에서 해당 회사와 업무가 선택된 [모델 운영 기록](http://127.0.0.1:13000/d/voc-model-guard/model-guard)을 열 수 있다. Grafana 로그인이 필요하다. 이 대시보드는 운영자가 쓰며, 회사 필터는 표시 범위를 선택한다. 최근 30분의 실측 HTTP p95, 7일간의 호출당 청구 비용 집계, 실제 후보 배정률, 복귀 시각 및 수집 ID별 분류 이력을 제공한다. 비용은 모델 엔드포인트가 응답 헤더 `X-Inference-Cost-KRW`로 해당 호출의 청구 금액을 제공한 경우에 기록한다. 금액이 누락된 구간은 미수집으로 표시한다.
+관리자 웹에 `VOC_GRAFANA_URL`을 지정하면 모델 교체 검토 화면에서 해당 회사와 업무가 선택된 [모델 운영 기록](http://127.0.0.1:13000/d/voc-model-guard/model-guard)을 열 수 있다. Grafana 로그인이 필요하다. 이 대시보드는 운영자가 쓰며, 회사 필터는 표시 범위를 선택한다. DB 워커의 후보 정책, 복귀 시각 및 수집 ID별 분류 이력을 제공한다. 호출 성능은 분류·Canary 화면에서 확인한다. 비용은 모델 엔드포인트가 응답 헤더 `X-Inference-Cost-KRW`로 해당 호출의 청구 금액을 제공한 경우에 기록한다. 금액이 누락된 구간은 미수집으로 표시한다.
 
 로컬에서 실제 체크포인트로 분류하려면 기존 Compose에 `src/workers/classification/compose.classification.yaml`을 추가한다. `VOC_CLASSIFICATION_COMPANY`에는 수집 경로가 연결된 회사 UUID, `VOC_STABLE_MODEL_DIR`과 `VOC_CANARY_MODEL_DIR`에는 체크포인트 디렉터리, `VOC_DOMAIN_MAP_FILE`에는 업무 도메인 UUID와 라벨을 연결한 JSON 파일을 지정한다. 두 버전 이름은 `STABLE_MODEL_VERSION`과 `CANARY_MODEL_VERSION`에 지정한다. 아래 명령은 저장소 루트에서 실행한다.
 
@@ -33,7 +33,7 @@ docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml -f src/
 docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml up -d --build grafana
 ~~~
 
-- Grafana [파이프라인](http://127.0.0.1:13000/d/voc-pipeline/pipeline) · [AI 추론](http://127.0.0.1:13000/d/voc-inference/inference) · [카나리 배포](http://127.0.0.1:13000/d/voc-deployment/deployment)
+- Grafana [파이프라인](http://127.0.0.1:13000/d/voc-pipeline/pipeline) · [통합 현황](http://127.0.0.1:13000/d/voc-overview) · [카나리 배포](http://127.0.0.1:13000/d/voc-deployment/deployment)
 - Prometheus [수집 대상](http://127.0.0.1:19090/targets)
 
 Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local/monitoring/grafana-password`에 있다. 정해진 포트가 이미 사용 중이면 `VOC_GRAFANA_PORT`, `VOC_PROMETHEUS_PORT`를 지정한다.
@@ -42,38 +42,40 @@ Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local
 
 독립 테스트 Compose 프로젝트를 시작할 때도 원본 Compose의 `DISCORD_CHANNEL_ID` 보간이 필요하다. 모니터링 서비스만 시작하는 테스트 프로젝트에서는 `DISCORD_CHANNEL_ID=0`을 지정한다. 포트와 비밀번호 파일 경로는 다른 프로젝트와 구분한다.
 
-## 파이프라인 화면
+## 운영 대시보드 구조 (v2)
 
-기본 시간 범위는 현재 시각까지 최근 10분이다. 화면은 15초마다 갱신한다.
-
-| 화면 | 확인 가능한 기록 |
+| 화면 | 확인하는 핵심 지표 |
 | --- | --- |
-| 수집 | 보존 원문의 수집 시각, Gmail·Discord 상태, 연결별 SQLite 위치 |
-| 원문 저장 | 현재 원문 수, 정제 요청 등록과 Kafka 전달 기록 |
-| Flink 정제 | 최초 Silver 저장, 검토 이벤트, Flink 작업 상태와 체크포인트 |
-| 티켓 저장 | 현재 원본에 연결된 티켓 수와 보류 기록. CSV 등록은 대조 범위에서 제외한다. |
-| 분류·임베딩 | 감성·카테고리 대기 작업을 센다. 대기가 없으면 `0`, 가장 오래된 대기는 `-`로 표시한다. 임베딩 대기는 `미수집`으로 표시한다. |
-| 결과 저장 | 연결된 최종 결과 시각이 없어 `미수집`을 표시한다. |
+| [통합 운영 현황](/d/voc-overview) | 수집기/정제/추론 준비, Kafka 적체, 배포 일치, Docker 및 Argo 상태, 학습·스토리지 Deployment |
+| [데이터 파이프라인](/d/voc-pipeline) | 채널 상태, 발행/실행/인덱스 적체, 지연, 누락·중복·검토, Flink 체크포인트 |
+| [분류·Canary](/d/voc-deployment) | Mac Traefik 설정/실측 비율, 모델 준비·표본·P95·오류율, CPU/RAM 한도 대비, 실제 운영 분류 기록 |
+| [임베딩·검색](/d/voc-embedding) | 활성 백엔드·Standby, 요청 유형별 P95·성공률·큐, Failover/Failback, 인덱스 대기 |
+| [학습 및 품질](/d/voc-model-guard) | 학습 실행/등록, 실제 평가셋별 F1·행 수, 기존 DB 워커 정책 |
+| [단계 상세](/d/voc-pipeline-stage) | 원본 ID, 수집/저장/검토 시각, Kafka 오프셋 |
 
-채널별 수집 위치에는 Gmail과 Discord 행을 항상 표시한다. 연결별로 행을 유지하고 저장된 위치를 표시한다. 선택한 기간에 상태 기록이 없으면 수집 상태는 `미수집`, 수집 단계는 `-`로 표시한다.
+기본 조회 범위 1시간(임베딩 30분, 학습/품질 24시간), 30초 갱신. Prometheus 보관 기간은 기존 6시간이므로 장기간 모델 지표가 필요하면 보관 용량과 기간을 별도로 결정한다. 상태는 현재 시점, 누적 기록은 선택 기간을 구분한다. 요청이 없으면 비율/P95는 미정이며 미수집을 정상 0으로 보정하지 않는다. 활성 Rollout/Intel preview/독립 서비스의 카운터를 합산하지 않는다. 기존 30초 전체 SLO, 비용, 고정 평가셋 및 상담사 수정률은 계측이 완료될 때까지 표시하지 않는다.
 
-정제 요청은 본문 버전이 바뀌거나 메시지 종류가 승인되면 다시 등록될 수 있다. Kafka 전달 DB 시각은 전달 확인을 저장한 트랜잭션의 시각이다. Silver 시각은 최초 DB 저장 시점이다. 이 구간에는 Kafka 소비와 DB 저장 시간이 함께 들어간다.
+`voc_monitor.queue_backlog`는 분류 발행(classification, 기존 호환), 표준화 발행(standardize_publish), 분류 실행(classification_execute), 벡터 인덱스(embedding_index)를 구분한다. 인덱스의 대기 시간은 available_at 기준으로 최초 접수 시간이 아니다. 분류/임베딩 스키마가 없으면 해당 행을 반환하지 않는다. `training_quality`는 DB의 실제 학습 이력과 평가셋을 연결하며 MLflow의 전체 외부 등록 모델 수를 나타내지 않는다. 평가셋 전체 행 수와 헤드별 유효 표본 수를 구분한다.
 
-단계별 처리 시간은 Kafka 전달 시각과 Silver 저장 시각을 각 구간의 완료 시각으로 쓴다. Silver 저장 전에도 Kafka 전달 표본을 센다. 완료 표본이 없으면 건수는 `0`, P95는 `-`로 표시한다.
+### 선택적 호스트 상태 수집
 
-`Flink 정제 성공`은 선택한 기간에 처음 Silver에 저장한 원문 중 현재 고객 문의로 분류된 원문을 센다. Flink 작업 상태는 조회 종료 시점의 상태다. 실패·복원 체크포인트 수는 Flink의 누적값이다.
+Docker/K3d가 설치된 호스트에서 다음 수집기를 주기적으로(30~60초) 실행한다. Docker 소켓이나 kubeconfig를 메트릭 컨테이너에 마운트할 필요가 없다. 호스트에서 읽기 전용 명령으로 얻은 제한된 상태만 원자적으로 쓰고, 기존 exporter가 /data 읽기 전용 마운트에서 읽는다. 120초 이상 오래된 스냅샷 또는 실패한 소스는 미수집 처리한다.
 
-마지막 체크포인트 복원 시각이 있으면 해당 시각을 표시한다. 시각이 없고 Flink가 복원 횟수 0을 보고하면 `0건`으로 표시한다. 나머지는 `미수집`으로 표시한다.
+```sh
+python3 src/monitoring/runtime_snapshot.py \
+  --output .local/collector/data/operations-snapshot.json \
+  --release-home "$HOME/.local/share/voc-develop-cd"
+```
 
-전체 처리 시간과 30초 목표는 선택한 기간의 수집 기록을 확인한다. 기록이 없으면 P95는 `-`, 건수는 `0`, 완료율은 `0%`로 표시한다. 수집 기록이 있으면 분류·임베딩의 최종 완료 시각을 확인할 수 없어 `미수집`으로 표시한다.
+실제 실행 환경의 노드 이름과 capture 데이터 경로에 맞게 --node 및 --output을 지정한다. 웹 HTTP와 MinIO readiness는 --web-url, --minio-url로 연결하고, --runpod-health는 기존 앱의 Health API만 조회한다. host CPU/RAM/disk, 웹 E2E 지연, MinIO 저장량과 RunPod 상세 성능은 전용 계측 후속 작업이며 이 스냅샷은 Docker running/health, Argo Sync/Health/Operation, Rollout 및 Traefik CR weight, Workflow phase, 학습 namespace Deployment ready, Git 배포 SHA만 수집한다. Intel Rollout weight는 preview 내부 설정으로 전체 사용자 트래픽의 비율이 아니다.
 
-`Flink 정제 처리 대기`는 발행한 정제 요청에 해당하는 Silver 저장 기록을 확인하지 못한 상태다. 티켓 생성 보류 기록은 원문 대조에서 별도로 집계한다.
+### 마이그레이션 / 되돌리기
 
-Kafka 지연은 커밋 오프셋과 보관 중인 로그 범위로 계산한다. 커밋 오프셋이 없는 파티션은 지연 값을 비워 둔다. 검토 기록이 가진 Kafka 파티션·오프셋을 단계 상세에 표시한다. 개별 처리의 재시도 횟수는 `미수집`으로 표시한다.
+배포 전 Grafana API로 기존 JSON 및 비관리 대시보드를 백업한다. 생성기는 기존 6개 파일에서 중복 inference.json, data-quality.json만 제거하고 overview.json과 embedding.json을 생성한다. file provider는 삭제된 **관리 파일**만 자동 정리한다. API로 만든 기존 Intel 추론 화면은 관리 파일이 아니므로 운영자가 백업 후 별도 폴더로 이동한다. 미리보기 역시 별도 UID/폴더를 사용한다. 운영 설치의 로컬 embedding/nav overlay가 v2 JSON을 다시 덮어쓰지 않도록 확인한다. 기존 voc-model-guard 및 pipeline-stage 링크는 유지하고 리니지 테스트를 갱신했다. 롤백은 이전 release 디렉터리의 provisioned 파일과 provider 설정을 복구한다. DB 변경은 읽기 전용 모니터링 뷰에만 한정하며 업무 테이블을 변경하지 않는다.
 
 ## AI 추론 데이터 연결
 
-AI 추론 화면은 분류 워커의 작업과 시도 이력을 `request_id`로 연결한다. 실제 응답 모델과 적용된 감성·카테고리를 티켓 번호별로 표시한다. 합성 검증 문의는 재생으로 집계한다. 분류 테이블을 나중에 설치했다면 `monitor-db`를 다시 실행해 읽기 뷰를 연결한다. [모니터링 스키마](schema.sql)
+분류·Canary 화면은 분류 워커의 작업과 시도 이력을 `request_id`로 연결한다. 실제 응답 모델과 적용된 감성·카테고리를 티켓 번호별로 표시한다. 합성 검증 문의는 재생으로 집계한다. 분류 테이블을 나중에 설치했다면 `monitor-db`를 다시 실행해 읽기 뷰를 연결한다. [모니터링 스키마](schema.sql)
 
 실채널 PoC에서는 `voc-live-ml` 안의 Prometheus Agent가 두 ClusterIP 서비스의 `/metrics`를 15초마다 읽고 팀 Prometheus의 `/api/v1/write`로 전송한다. 에이전트의 Helm 차트는 [chart](../infra/canary-demo/klue/monitoring/chart)에 있다. `remoteWriteUrl`에는 클러스터에서 접근 가능한 내부 수신 주소를 지정한다. 수신 측 Prometheus는 `--web.enable-remote-write-receiver`를 사용한다. 모델의 수집 결과는 팀 Prometheus에서 `up{job="voc-live-model"}`로 확인한다.
 

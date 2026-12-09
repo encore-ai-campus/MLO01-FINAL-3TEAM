@@ -1,222 +1,241 @@
 {
   "uid": "voc-deployment",
-  "title": "카나리 배포",
+  "title": "03 · 분류 모델 및 Canary",
   "tags": [
-    "VoC"
+    "VoC",
+    "voc-operations-v2"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "refresh": "15s",
   "timezone": "Asia/Seoul",
   "time": {
-    "from": "now-10m",
+    "from": "now-1h",
     "to": "now"
+  },
+  "refresh": "30s",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 통합 운영 현황",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 데이터 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류 모델 및 Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩 및 검색",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 모델 학습 및 품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "site",
+        "label": "모델 메트릭 위치",
+        "type": "custom",
+        "query": "Mac : voc-sentiment-model,Intel 1 : vip-intel-model",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "allValue": "voc-sentiment-model|vip-intel-model",
+        "multi": false,
+        "includeAll": true
+      },
+      {
+        "name": "lane",
+        "label": "모델 메트릭 경로",
+        "type": "custom",
+        "query": "Stable : stable,Canary : canary",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "allValue": "stable|canary",
+        "multi": false,
+        "includeAll": true
+      }
+    ]
   },
   "panels": [
     {
       "id": 1,
-      "type": "table",
-      "title": "모델 지표 수집 (1 = 정상)",
+      "title": "분류 및 Canary 관측 범위",
+      "type": "text",
       "gridPos": {
         "x": 0,
         "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Mac 실제 감성 Rollout과 Intel 1 preview 모델 서버를 비교합니다. Traefik은 Mac의 첫 감성 HTTP 요청이며 직접 테스트·모델 내부 호출과 합산하지 않습니다. 승격/중단/정책 변경은 웹의 Canary 화면에서 수행하세요."
+      }
+    },
+    {
+      "id": 14,
+      "title": "Mac Traefik 설정 weight",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
         "w": 12,
+        "h": 4
+      },
+      "description": "실제 Traefik CR 설정. HTTP 실측 분배와 별개.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_ops_traefik_weight_percent",
+          "legendFormat": "{{lane}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      }
+    },
+    {
+      "id": 15,
+      "title": "Rollout 설정 weight · 양쪽",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 3,
+        "w": 12,
+        "h": 4
+      },
+      "description": "Intel은 preview Rollout 상태로 운영 전체 라우팅 비율과 다를 수 있음.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_ops_rollout_weight_percent",
+          "legendFormat": "{{site}} / {{lane}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      }
+    },
+    {
+      "id": 16,
+      "title": "Rollout 및 평가 상태",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
         "h": 5
       },
+      "description": "Argo 상태 API 스냅샷. 미수집은 정상/0으로 해석하지 않음.",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "up{job=\"voc-live-model\"}",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "type": "table",
-      "title": "모델 준비 상태 (1 = 준비)",
-      "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 12,
-        "h": 5
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "voc_model_ready{job=\"voc-live-model\"}",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 3,
-      "type": "table",
-      "title": "최근 5분 감성 호출 비율",
-      "gridPos": {
-        "x": 0,
-        "y": 5,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
           "noValue": "미수집",
-          "unit": "percentunit"
-        },
-        "overrides": []
-      },
-      "description": "직접 API 테스트를 포함한 실제 호출 비율입니다. 요청이 없는 구간은 비율이 없습니다.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (rollout, model_version) (rate(voc_model_predictions_total{job=\"voc-live-model\",analysis_kind=\"sentiment\"}[5m])) / scalar(sum(rate(voc_model_predictions_total{job=\"voc-live-model\",analysis_kind=\"sentiment\"}[5m])))",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "table",
-      "title": "최근 5분 모델 연산 P95",
-      "gridPos": {
-        "x": 12,
-        "y": 5,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
           "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+            "mode": "palette-classic"
           },
-          "noValue": "미수집",
-          "unit": "s"
+          "unit": "short"
         },
         "overrides": []
       },
@@ -227,242 +246,108 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, rollout, model_version, analysis_kind) (rate(voc_model_prediction_seconds_bucket{job=\"voc-live-model\"}[5m])))",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "type": "table",
-      "title": "최근 5분 모델 오류 (추정 건수)",
-      "gridPos": {
-        "x": 0,
-        "y": 11,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
           },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (rollout,model_version) (increase(voc_model_predictions_total{job=\"voc-live-model\",outcome=~\"error|unsupported|not_ready\"}[5m])) or on (rollout,model_version) (0 * max by (rollout,model_version) (up{job=\"voc-live-model\"} == 1))",
+          "expr": "voc_ops_rollout_phase",
+          "legendFormat": "{{site}} / {{state}}",
           "instant": true,
           "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
+          "format": "table",
+          "editorMode": "code"
+        },
         {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 6,
-      "type": "table",
-      "title": "모델 프로세스 누적 호출",
-      "gridPos": {
-        "x": 12,
-        "y": 11,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
           },
-          "noValue": "미수집"
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (rollout,model_version,analysis_kind) (voc_model_predictions_total{job=\"voc-live-model\"})",
+          "expr": "voc_ops_rollout_analysis_phase",
+          "legendFormat": "{{site}} / {{state}}",
           "instant": true,
           "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
+          "format": "table",
+          "editorMode": "code"
+        },
         {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 7,
-      "type": "table",
-      "title": "첫 감성 요청의 Stable·Canary 실측 비율",
-      "gridPos": {
-        "x": 0,
-        "y": 17,
-        "w": 12,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
           },
-          "noValue": "미수집",
-          "unit": "percentunit"
-        },
-        "overrides": []
-      },
-      "description": "Traefik이 분기한 각 서비스의 최근 5분 완료 요청 비율입니다.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])) / on(namespace) group_left sum by(namespace) (sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])))",
+          "expr": "voc_ops_rollout_aborted",
+          "legendFormat": "{{site}} / abort",
           "instant": true,
           "range": false,
-          "format": "table"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
+          "format": "table",
+          "editorMode": "code"
+        },
         {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_ops_rollout_step_index",
+          "legendFormat": "{{site}} / step index",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "editorMode": "code"
         }
       ]
     },
     {
       "id": 8,
-      "type": "table",
-      "title": "첫 감성 HTTP 완료 건수",
+      "title": "실제 모델 준비 상태",
+      "type": "stat",
       "gridPos": {
-        "x": 12,
-        "y": 17,
+        "x": 0,
+        "y": 12,
         "w": 12,
-        "h": 6
+        "h": 4
       },
+      "description": "",
       "fieldConfig": {
         "defaults": {
+          "noValue": "미수집",
           "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+            "mode": "thresholds"
           },
-          "noValue": "미수집"
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "장애",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "정상",
+                  "color": "green"
+                },
+                "-1": {
+                  "text": "미수집",
+                  "color": "#64748b"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -473,58 +358,425 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_model_ready{job=~\"${site:regex}\",lane=~\"${lane:regex}\"} and (time()-timestamp(voc_model_ready{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}) < 60))",
+          "legendFormat": "{{job}} / {{lane}}",
           "instant": true,
           "range": false,
-          "format": "table"
+          "format": "time_series",
+          "editorMode": "code"
         }
       ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 2,
+      "title": "지표 수집 경과",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 4
       },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 30
+              },
+              {
+                "color": "red",
+                "value": 60
+              }
+            ]
           }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "time()-timestamp(up{job=~\"${site:regex}\",lane=~\"${lane:regex}\"})",
+          "legendFormat": "{{job}} / {{lane}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
         }
-      ]
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Mac Traefik 실제 요청 분배",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 5
+      },
+      "description": "선택 기간 실제 완료 요청 비율. 설정 weight와 별개, 요청 0건이면 비율 미정.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum by(namespace,service)(increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[$__range])) / on(namespace) group_left() (sum by(namespace)(sum by(namespace,service)(increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[$__range]))) > 0)",
+          "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      }
+    },
+    {
+      "id": 4,
+      "title": "Mac HTTP 완료 표본",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 5
+      },
+      "description": "increase 기반 추정 건수. 실제 승격 검사 구간은 별도 정책 기준.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum by(namespace,service)(increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[$__range]))",
+          "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Mac HTTP 응답 P95",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 8
+      },
+      "description": "Traefik 전체 HTTP 시간. 요청이 없으면 값 없음.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "histogram_quantile(0.95,sum by(le,namespace,service)(rate(traefik_service_request_duration_seconds_bucket{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[$__rate_interval])))",
+          "legendFormat": "{{service}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "Mac HTTP 오류율",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 8
+      },
+      "description": "선택 기간 4xx/5xx 비율. 분모 0/미수집은 빈 값.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(sum by(namespace,service)(increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\",code=~\"[45]..\"}[$__range])) or on(namespace,service) (0 * sum by(namespace,service)(increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[$__range])))) / (sum by(namespace,service)(increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[$__range])) > 0)",
+          "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      }
+    },
+    {
+      "id": 7,
+      "title": "모델 연산 P95 · 첫 감성",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 12,
+        "h": 8
+      },
+      "description": "실제 현재 모델의 replica_set을 보존. Mac과 Intel의 별도 평가를 섞지 않음.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "histogram_quantile(0.95,sum by(le,job,lane,model_version,replica_set)(rate(voc_model_canary_prediction_seconds_bucket{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}[$__rate_interval])))",
+          "legendFormat": "{{job}} / {{lane}} / {{model_version}} / {{replica_set}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
     },
     {
       "id": 9,
-      "type": "table",
-      "title": "첫 감성 HTTP 오류율",
+      "title": "모델 연산 완료 표본",
+      "type": "stat",
       "gridPos": {
-        "x": 0,
-        "y": 23,
+        "x": 12,
+        "y": 29,
         "w": 12,
-        "h": 6
+        "h": 4
       },
+      "description": "선택 기간 추정 완료 표본, 실제 승격 구간과 다를 수 있음.",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
           "noValue": "미수집",
-          "unit": "percentunit"
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
         },
         "overrides": []
       },
@@ -535,58 +787,68 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\",code=~\"[45]..\"}[5m])) or on(namespace,service) (0 * sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])))) / sum by(namespace,service) (increase(traefik_service_requests_total{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum by(job,lane,model_version,replica_set)(increase(voc_model_canary_prediction_seconds_count{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}[$__range]))",
+          "legendFormat": "{{job}} / {{lane}} / {{model_version}}",
           "instant": true,
           "range": false,
-          "format": "table"
+          "format": "time_series",
+          "editorMode": "code"
         }
       ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "justifyMode": "center"
+      }
     },
     {
       "id": 10,
-      "type": "table",
-      "title": "첫 감성 HTTP p95",
+      "title": "모델 내부 오류율",
+      "type": "bargauge",
       "gridPos": {
         "x": 12,
-        "y": 23,
+        "y": 33,
         "w": 12,
-        "h": 6
+        "h": 4
       },
+      "description": "오류 outcome 비율. 표본 0이면 미정.",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
           "noValue": "미수집",
-          "unit": "s"
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -597,57 +859,56 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by(le,namespace,service) (rate(traefik_service_request_duration_seconds_bucket{job=\"voc-sentiment-traefik\",method=\"POST\",service=~\".*-sentiment-(stable|canary)-8080@kubernetescrd\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(sum by(job,lane,model_version,replica_set)(increase(voc_model_canary_predictions_total{job=~\"${site:regex}\",lane=~\"${lane:regex}\",outcome=\"error\"}[$__range])) or on(job,lane,model_version,replica_set) (0 * sum by(job,lane,model_version,replica_set)(increase(voc_model_canary_predictions_total{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}[$__range])))) / (sum by(job,lane,model_version,replica_set)(increase(voc_model_canary_predictions_total{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}[$__range])) > 0)",
+          "legendFormat": "{{job}} / {{lane}} / {{model_version}}",
           "instant": true,
           "range": false,
-          "format": "table"
+          "format": "time_series",
+          "editorMode": "code"
         }
       ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
-        }
-      ]
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      }
     },
     {
       "id": 11,
-      "type": "table",
-      "title": "첫 감성 모델 연산 표본",
+      "title": "CPU 사용률 · 컨테이너 한도 대비",
+      "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 37,
         "w": 12,
-        "h": 6
+        "h": 7
       },
+      "description": "리소스 메트릭이 노출되는 모델에 한함. 80%는 기본 정책 예시.",
       "fieldConfig": {
         "defaults": {
+          "noValue": "미수집",
           "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
+            "mode": "palette-classic"
           },
-          "noValue": "미수집"
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
         },
         "overrides": []
       },
@@ -658,58 +919,58 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(namespace,lane,model_version,replica_set) (increase(voc_model_canary_prediction_seconds_count{job=\"voc-sentiment-model\"}[5m]))",
-          "instant": true,
-          "range": false,
-          "format": "table"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "rate(voc_model_container_cpu_seconds_total{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}[$__rate_interval]) / voc_model_container_cpu_limit_cores{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}",
+          "legendFormat": "{{job}} / {{lane}} / {{replica_set}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
         }
       ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
-      ]
+      }
     },
     {
       "id": 12,
-      "type": "table",
-      "title": "첫 감성 모델 연산 p95",
+      "title": "메모리 사용률 · 컨테이너 한도 대비",
+      "type": "timeseries",
       "gridPos": {
         "x": 12,
-        "y": 29,
+        "y": 37,
         "w": 12,
-        "h": 6
+        "h": 7
       },
+      "description": "한도 메트릭이 없는 모델은 미수집. 85%는 기본 정책 예시.",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
           "noValue": "미수집",
-          "unit": "s"
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
         },
         "overrides": []
       },
@@ -720,146 +981,243 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by(le,namespace,lane,model_version,replica_set) (rate(voc_model_canary_prediction_seconds_bucket{job=\"voc-sentiment-model\"}[5m])))",
-          "instant": true,
-          "range": false,
-          "format": "table"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_model_container_memory_ratio{job=~\"${site:regex}\",lane=~\"${lane:regex}\"}",
+          "legendFormat": "{{job}} / {{lane}} / {{replica_set}}",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
         }
       ],
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
-            }
-          }
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
-      ]
+      }
     },
     {
       "id": 13,
+      "title": "실제 운영 분류 요청 · 모델별",
       "type": "table",
-      "title": "첫 감성 모델 내부 오류율",
       "gridPos": {
         "x": 0,
-        "y": 35,
-        "w": 12,
-        "h": 6
+        "y": 44,
+        "w": 24,
+        "h": 7
       },
+      "description": "DB 분류 워커 기록. 서버별 식별자가 없는 과거 기록은 서버 필터와 별개.",
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "blue"
-          },
           "noValue": "미수집",
-          "unit": "percentunit"
+          "color": {
+            "mode": "palette-classic"
+          }
         },
         "overrides": []
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "voc-prometheus"
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(namespace,lane,model_version,replica_set) (rate(voc_model_canary_predictions_total{job=\"voc-sentiment-model\",outcome=\"error\"}[5m])) / sum by(namespace,lane,model_version,replica_set) (rate(voc_model_canary_predictions_total{job=\"voc-sentiment-model\"}[5m]))",
-          "instant": true,
-          "range": false,
-          "format": "table"
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\nSELECT rollout AS \"배정 경로\",model_version AS \"실제 응답 버전\",analysis_kind AS \"업무\",traffic AS \"출처\",\n       count(*) FILTER(WHERE ended_at IS NOT NULL) AS \"완료 표본\",\n       count(*) FILTER(WHERE error IS NOT NULL AND ended_at IS NOT NULL) AS \"오류\",\n       round(100.0*count(*) FILTER(WHERE error IS NOT NULL AND ended_at IS NOT NULL)/\n           nullif(count(*) FILTER(WHERE ended_at IS NOT NULL),0),2) AS \"오류율 (%)\",\n       count(response_ms) AS \"HTTP 측정 표본\",\n       round(percentile_cont(.95) WITHIN GROUP(ORDER BY response_ms)::numeric,1) AS \"HTTP P95 (ms)\"\nFROM voc_monitor.inference WHERE api='classification' AND started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\nGROUP BY 1,2,3,4 ORDER BY 4,1,2,3\n",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
         }
       ],
       "options": {
         "showHeader": true,
         "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 100,
+      "title": "진단 · 독립 서비스 / 실제 호출 기록",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 24,
+        "h": 1
       },
-      "transformations": [
+      "panels": [
         {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
+          "id": 101,
+          "title": "직접 모델 호출량",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 52,
+            "w": 12,
+            "h": 7
+          },
+          "description": "직접 API 호출 포함. 위 Rollout 측정과 중복 가능하여 별도로 제공.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "reqps",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 2,
+                "fillOpacity": 12,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
             },
-            "renameByName": {
-              "channel": "채널",
-              "source": "연결",
-              "position": "수집 위치",
-              "phase": "상태",
-              "group": "소비 그룹",
-              "topic": "토픽",
-              "partition": "파티션",
-              "Value": "측정값"
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "sum by(job,lane,rollout,analysis_kind,outcome)(rate(voc_model_predictions_total{job=~\"voc-live-model|vip-intel-model\"}[$__rate_interval]))",
+              "legendFormat": "{{job}} / {{lane}}{{rollout}} / {{analysis_kind}} / {{outcome}}",
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "editorMode": "code"
             }
+          ],
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 102,
+          "title": "독립 모델 준비 상태",
+          "type": "stat",
+          "gridPos": {
+            "x": 12,
+            "y": 52,
+            "w": 12,
+            "h": 7
+          },
+          "description": "독립 AX/KLUE 서비스. 실제 Canary와 혼동하지 않음.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_model_ready{job=\"voc-live-model\"}",
+              "legendFormat": "{{model_version}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 103,
+          "type": "table",
+          "title": "최근 티켓에 반영된 예측",
+          "gridPos": {
+            "x": 0,
+            "y": 59,
+            "w": 24,
+            "h": 9
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "noValue": "미수집"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "rawQuery": true,
+              "rawSql": "\nSELECT ended_at AS \"처리 시각\",ticket_number AS \"티켓 번호\",\n       CASE analysis_kind WHEN 'sentiment' THEN '감성' ELSE '카테고리' END AS \"작업\",\n       prediction AS \"예측 결과\",rollout AS \"경로\",model_version AS \"응답 모델\",\n       CASE traffic WHEN 'operational' THEN '운영' ELSE '재생' END AS \"요청 출처\"\nFROM voc_monitor.inference WHERE applied AND ended_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\nORDER BY ended_at DESC,ticket_number LIMIT 80\n",
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
           }
         }
       ]
     }
-  ],
-  "links": [
-    {
-      "type": "link",
-      "title": "파이프라인",
-      "url": "/d/voc-pipeline/pipeline",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "파이프라인"
-    },
-    {
-      "type": "link",
-      "title": "AI 추론",
-      "url": "/d/voc-inference/inference",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "AI 추론"
-    },
-    {
-      "type": "link",
-      "title": "카나리 배포",
-      "url": "/d/voc-deployment/deployment",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "카나리 배포"
-    },
-    {
-      "type": "link",
-      "title": "모델 운영 기록",
-      "url": "/d/voc-model-guard/model-guard",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "모델 운영 기록"
-    },
-    {
-      "type": "link",
-      "title": "데이터 품질",
-      "url": "/d/voc-data-quality/data-quality",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "데이터 품질"
-    }
-  ],
-  "templating": {
-    "list": []
-  }
+  ]
 }

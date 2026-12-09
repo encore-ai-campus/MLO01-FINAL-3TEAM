@@ -109,9 +109,20 @@ def flink_metrics(rows):
     return True
 
 
+def runtime_metrics(rows):
+    from runtime_snapshot import metrics
+    try:
+        data = json.loads((ROOT / "operations-snapshot.json").read_text())
+        for name, value, labels in metrics(data):
+            sample(rows, name, value, **labels)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+
+
 def scrape():
     rows = []
     capture_metrics(rows)
+    runtime_metrics(rows)
     sample(rows, "observation_available", int(kafka_metrics(rows)), metric="kafka")
     sample(rows, "observation_available", int(flink_metrics(rows)), metric="flink")
     return "\n".join(rows) + "\n"
