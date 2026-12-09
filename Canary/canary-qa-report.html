@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KLUE-BERT에서 A.X Encoder로 전환한 카나리 검증</title>
+  <style>
+    :root {
+      color-scheme: light;
+      color: #1d1d1f;
+      background: #fff;
+      font: 17px/1.55 "SF Pro Text", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .wrap { width: min(100% - 44px, 980px); margin: auto; }
+    header, section { padding: clamp(46px, 8vw, 98px) 0; }
+    header { background: #000; color: #fff; }
+    section:nth-child(odd) { background: #f5f5f7; }
+    nav { display: flex; flex-wrap: wrap; gap: 10px 24px; padding: 12px 0; font-size: .85rem; }
+    a { color: #0066cc; }
+    a:hover { text-decoration: none; }
+    a:focus-visible { outline: 2px solid #0071e3; outline-offset: 3px; }
+    h1, h2 { margin: 0 0 19px; line-height: 1.12; letter-spacing: -.035em; font-weight: 650; }
+    h1 { font-size: clamp(2.15rem, 6vw, 4rem); max-width: 18ch; }
+    h2 { font-size: clamp(1.75rem, 4vw, 2.4rem); }
+    p { max-width: 72ch; margin: 0 0 13px; }
+    .lead { max-width: 42ch; color: #eee; font-size: clamp(1.13rem, 2.5vw, 1.43rem); }
+    .meta { font-size: .87rem; color: #ccc; }
+    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin: 30px 0 0; padding: 0; }
+    .metrics div { border-top: 1px solid #424245; padding-top: 13px; }
+    .metrics dt { font-size: .85rem; color: #d2d2d7; }
+    .metrics dd { margin: 0; font-size: clamp(1.2rem, 4vw, 2rem); font-weight: 650; }
+    .table { overflow-x: auto; margin-top: 17px; }
+    table { border-collapse: collapse; width: 100%; text-align: left; }
+    caption { text-align: left; margin: 0 0 9px; font-weight: 650; }
+    th, td { border-bottom: 1px solid #d8d8dc; padding: 12px 14px 12px 0; vertical-align: top; }
+    thead th { font-size: .9rem; }
+    figure { margin: 24px 0 0; }
+    .chart { height: 290px; }
+    .chart[hidden] { display: none; }
+    ol { margin: 0; padding-left: 24px; max-width: 76ch; }
+    li { margin-bottom: 9px; }
+    footer { padding: 26px 0; font-size: .85rem; }
+    @media (max-width: 560px) { .metrics { grid-template-columns: 1fr 1fr; } th, td { padding-right: 9px; } }
+    @media print { nav { display: none; } header, section { padding: 24px 0; background: white; color: black; } .lead, .meta, .metrics dt { color: black; } }
+  </style>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <nav class="wrap" aria-label="보고서 목차">
+    <a href="#result">배포 결과</a>
+    <a href="#traffic">응답 모델</a>
+    <a href="#rerun">검증 절차</a>
+  </nav>
+  <header>
+    <div class="wrap">
+      <p class="meta">격리 Kubernetes · 2026년 12월 9일</p>
+      <h1>KLUE-BERT에서 A.X Encoder로</h1>
+      <p class="lead">배포 API 호출 후 A.X가 10%와 50% 단계를 통과해 기본 모델로 자동 승격됐습니다.</p>
+      <dl class="metrics">
+        <div><dt>원본과 파일 해시 일치</dt><dd>43개</dd></div>
+        <div><dt>승격 시험 중 직접 추론 오류</dt><dd>0 / 3,684건</dd></div>
+        <div><dt>승격 뒤 A.X 응답</dt><dd>16 / 16건</dd></div>
+      </dl>
+    </div>
+  </header>
+  <main>
+    <section id="result">
+      <div class="wrap">
+        <h2>첫 배포는 복귀, 재시험은 승격</h2>
+        <p>두 모델을 MinIO와 MLflow에 등록했습니다. 다시 내려받은 모델 파일 43개의 SHA-256 값이 원본과 일치했습니다.</p>
+        <p>아래 측정값은 피처 준비 알림을 사용하던 버전에서 수집했습니다.</p>
+        <div class="table">
+          <table>
+            <thead><tr><th scope="col">단계</th><th scope="col">관측 결과</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">배포 API</th><td>HTTP 202로 접수했고, 요청 ID와 새 ReplicaSet의 모델 URI를 대조했습니다.</td></tr>
+              <tr><th scope="row">첫 시험</th><td>10% 단계에서 새 모델의 지표를 수집하지 못했습니다. 자동 복귀 후 확인한 16건 모두 KLUE-BERT가 응답했습니다.</td></tr>
+              <tr><th scope="row">재시험</th><td>격리 환경의 Prometheus 수집 설정을 수정했습니다. 10%와 50% 검사 후 A.X가 기본 모델이 됐습니다.</td></tr>
+              <tr><th scope="row">분류 경로</th><td>합성 문의 40건이 분류를 마쳤고 사용한 피처를 Offline Store에 저장했습니다.</td></tr>
+              <tr><th scope="row">요청 거절</th><td>인증 없음 401, 권한 없음 403, 기존 모델 또는 없는 모델 버전 요청 422를 확인했습니다.</td></tr>
+              <tr><th scope="row">수동 중단</th><td>미실행</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <section id="traffic">
+      <div class="wrap">
+        <h2>분류 요청에 응답한 모델</h2>
+        <p>재시험에서 10%와 50% 단계에 보낸 합성 문의를 합산했습니다. 각 모델의 응답 버전을 운영 DB 기록과 대조했습니다.</p>
+        <figure>
+          <div class="chart" hidden><canvas id="models" role="img" aria-label="배포 중에는 KLUE 29건과 A.X 11건, 승격 후에는 A.X 16건이 응답했습니다"></canvas></div>
+          <div class="table">
+            <table id="model-counts">
+              <caption>실제 응답 모델별 요청 수</caption>
+              <thead><tr><th scope="col">시점</th><th scope="col">KLUE-BERT</th><th scope="col">A.X Encoder</th><th scope="col">확인 경로</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">배포 중</th><td>29</td><td>11</td><td>합성 문의 분류와 Offline 복사</td></tr>
+                <tr><th scope="row">자동 승격 후</th><td>0</td><td>16</td><td>Traefik을 통한 직접 추론</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </figure>
+        <p>승격 시험 중 직접 추론에서는 KLUE-BERT 3,167건과 A.X 517건이 응답했습니다. 합성 문의 40건과는 별도로 집계했습니다.</p>
+      </div>
+    </section>
+    <section id="rerun">
+      <div class="wrap">
+        <h2>다시 검증하는 절차</h2>
+        <ol>
+          <li>격리 환경의 MinIO와 MLflow에 두 모델을 등록하고 파일의 SHA-256을 대조합니다.</li>
+          <li>KLUE-BERT를 기본 모델로 준비합니다. 모델 배포 화면에서 A.X Encoder를 선택하고 배포를 요청합니다.</li>
+          <li>요청 ID, 새 ReplicaSet, MLflow 모델 URI를 확인합니다. Traefik으로 합성 요청을 보내고 10%와 50%의 단계, 응답 모델과 Prometheus 검사 결과를 확인합니다.</li>
+          <li>승격 후에는 기본 모델 URI와 실제 응답이 A.X로 바뀌었는지 확인합니다. 복귀 시험에서는 새 모델의 지표 수집을 중단하고 기존 모델의 응답을 확인합니다.</li>
+        </ol>
+        <p><a href="../src/infra/canary-demo/README.md">카나리 환경 구성</a> · <a href="https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM/issues/244">카나리 시험 이슈</a></p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/apple/DESIGN.md">Apple 디자인 지침</a>
+    · <a href="https://www.chartjs.org/docs/latest/samples/bar/stacked.html">Chart.js 누적 막대 샘플</a>
+  </footer>
+  <script>
+    window.addEventListener('DOMContentLoaded', () => {
+      if (!window.Chart) return;
+      const rows = [...document.querySelectorAll('#model-counts tbody tr')];
+      const canvas = document.getElementById('models');
+      canvas.parentElement.hidden = false;
+      new Chart(canvas, {
+        type: 'bar',
+        data: {
+          labels: rows.map(row => row.cells[0].textContent),
+          datasets: [
+            { label: 'KLUE-BERT', data: rows.map(row => Number(row.cells[1].textContent)), backgroundColor: '#767680' },
+            { label: 'A.X Encoder', data: rows.map(row => Number(row.cells[2].textContent)), backgroundColor: '#0066cc' }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { stacked: true },
+            y: { stacked: true, beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: '요청 수' } }
+          }
+        }
+      });
+    });
+  </script>
+</body>
+</html>
