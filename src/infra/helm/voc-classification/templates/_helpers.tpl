@@ -64,6 +64,15 @@ seccompProfile:
 {{- toYaml (omit $category "modelUri" "deploymentRequest") -}}
 {{- end -}}
 
+{{- define "voc.featureStoreEnv" -}}
+{{- $secret := .secret -}}
+{{- range .keys }}
+- name: {{ . }}
+  valueFrom:
+    secretKeyRef: {name: {{ $secret | quote }}, key: {{ . }}}
+{{- end }}
+{{- end }}
+
 {{- define "voc.modelPodSpec" -}}
 {{- $registry := not (empty .model.modelUri) -}}
 {{- $image := ternary .root.Values.modelInit.servingImage .model.image $registry -}}
@@ -109,6 +118,9 @@ containers:
     env:
       - name: MODEL_VERSION
         value: {{ include "voc.modelVersion" .model | quote }}
+      {{- if and .root.Values.featureStoreSecret (ne (.analysisKinds | default "sentiment") "category") }}
+      {{- include "voc.featureStoreEnv" (dict "secret" .root.Values.featureStoreSecret "keys" (list "FEATURE_STORE_URL" "FEATURE_STORE_TOKEN" "FEATURE_STORE_RELEASE_ID")) | nindent 6 }}
+      {{- end }}
       {{- if $registry }}
       - {name: MODEL_PATH, value: /opt/model}
       - {name: MODEL_DOMAIN_MAP, value: /opt/model/domains.json}

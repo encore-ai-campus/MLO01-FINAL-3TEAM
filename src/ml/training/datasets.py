@@ -93,6 +93,17 @@ def select_labels(cn, company, *, cutoff=None, reviewed=None):
         "l.feature_snapshot_label_id=ANY(%s::uuid[])" if reviewed is not None else
         "l.confirmed_at<=%s AND l.label_origin IN ('counselor','seed')"
     )
+    use_feature_store = bool(os.getenv("FEATURE_STORE_URL"))
+    key_column = ", copy.feature_key AS offline_feature_key" if use_feature_store else ""
+    key_join = """
+        LEFT JOIN voc.classification_job copy ON copy.company_id=f.company_id AND copy.event_id=f.silver_event_id
+          AND copy.body_version=f.body_version AND copy.preprocess_version=f.preprocess_version
+          AND copy.analysis_kind='sentiment' AND copy.state='succeeded'
+          AND copy.feature_release=%s
+    """ if use_feature_store else ""
+    parameters = (company, list(reviews) if reviewed is not None else cutoff)
+    if use_feature_store:
+        parameters = (os.getenv("FEATURE_STORE_RELEASE_ID", "body-v1"), *parameters)
     labels = cn.execute(f"""
         -- Keep the published Parquet contract readable by existing runs and models.
         SELECT f.feature_snapshot_id AS feature_uuid, f.domain_id AS domain_uuid, f.ticket_id AS ticket_uuid,
@@ -102,14 +113,15 @@ def select_labels(cn, company, *, cutoff=None, reviewed=None):
                f.avg_first_reply_7d_ms / 1000 AS avg_first_reply_7d_seconds,
                l.feature_snapshot_label_id AS gold_label_uuid,l.label_kind,l.sentiment_value,
                l.category_id AS category_uuid,l.label_origin,l.reviewer_id AS reviewer_uuid,
-               l.completion_message_id AS completion_message_uuid,l.as_of_at,l.confirmed_at,l.evidence
+               l.completion_message_id AS completion_message_uuid,l.as_of_at,l.confirmed_at,l.evidence {key_column}
         FROM voc.feature_snapshot_label l JOIN voc.feature_snapshot f USING(feature_snapshot_id)
+        {key_join}
         WHERE f.company_id=%s AND {condition} AND f.available_at<=l.as_of_at
           AND (l.label_kind<>'category' OR EXISTS (
               SELECT 1 FROM public.category c WHERE c.category_id=l.category_id AND c.domain_id=f.domain_id
           ))
         ORDER BY l.confirmed_at DESC,l.feature_snapshot_label_id
-    """, (company, list(reviews) if reviewed is not None else cutoff)).fetchall()
+    """, parameters).fetchall()
     if reviewed is not None and {str(label["gold_label_uuid"]) for label in labels} != reviews.keys():
         raise ValueError("At least one review references an unavailable or out-of-scope Gold label")
     grouped = {}
@@ -118,6 +130,8 @@ def select_labels(cn, company, *, cutoff=None, reviewed=None):
         kind = label["label_kind"]
         if key not in grouped:
             grouped[key] = {name: label.get(name) for name in SCHEMA.names}
+            if label.get("offline_feature_key"):
+                grouped[key]["offline_feature_key"] = str(label["offline_feature_key"])
         row = grouped[key]
         if row[f"{kind}_label_uuid"] is not None and row[f"{kind}_evidence"] is not None:
             if reviewed is not None:
@@ -146,13 +160,35 @@ def select_labels(cn, company, *, cutoff=None, reviewed=None):
 def exclude_evaluation(rows, evaluation):
     conversations = {row["source_conversation"] for row in evaluation if row["source_conversation"]}
     texts = {row["text_sha256"] for row in evaluation}
+    tickets = {row.get("ticket_uuid") for row in evaluation if row.get("ticket_uuid")}
     return [
         row for row in rows
         if row["source_conversation"] not in conversations and row["text_sha256"] not in texts
+        and row.get("ticket_uuid") not in tickets
     ]
 
 
 def retrieve_features(rows):
+    if os.getenv("FEATURE_STORE_URL"):
+        from .offline_features import read_rows
+
+        matched = read_rows(rows)
+        legacy = []
+        for row in rows:
+            row.pop("offline_feature_key", None)
+            value = matched.get(row["feature_uuid"])
+            if value is None:
+                legacy.append(row)
+                continue
+            body = value["features"]["body"]
+            sources = json.loads(row["calculation_sources"])
+            sources["feature_store"] = {"feature_key": value["feature_key"], "as_of_at": value["as_of_at"]}
+            row.update(body=body, title=None, unresolved_count=None, avg_first_reply_7d_seconds=None,
+                       calculation_version=value["release_id"], calculation_sources=canonical(sources),
+                       text_sha256=checksum(" ".join(body.casefold().split()).encode()))
+        rows = legacy
+    if not rows:
+        return
     entity = pd.DataFrame([
         {"feature_uuid": row["feature_uuid"], "event_timestamp": row["as_of_at"]} for row in rows
     ])
@@ -171,11 +207,16 @@ def retrieve_features(rows):
             row[name] = value
 
 
-def finalize_dataset(cn, company, purpose, rows, progress=NO_PROGRESS):
+def finalize_dataset(cn, company, purpose, rows, progress=NO_PROGRESS, *, evaluation=None):
     with progress.stage("feast"):
         if not rows:
             raise ValueError("No eligible dataset items")
         retrieve_features(rows)
+        if evaluation is not None:
+            # Hashes can change when a saved feature supplies the actual model input.
+            rows = exclude_evaluation(rows, evaluation)
+            if not rows:
+                raise ValueError("No eligible dataset items after loading features")
     with progress.stage("dataset_save") as result:
         dataset, reused = _save_dataset(cn, company, purpose, rows)
         if reused:

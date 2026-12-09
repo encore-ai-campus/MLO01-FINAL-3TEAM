@@ -233,6 +233,9 @@ def fit(base_uri, company, train_rows, evaluation_rows, config, output, *, epoch
     with progress.stage("model_load"):
         model, tokenizer, checkpoint_domains = load_starting_model(base_uri, company, task_labels)
         body_only = not model.uses_customer_features
+        if not body_only and any("feature_store" in json.loads(row.get("calculation_sources") or "{}")
+                                 for row in (*train_rows, *evaluation_rows)):
+            raise ValueError("The current Feature Store release requires a body-only model")
         if body_only:
             config = checkpoint_label_routes(config, checkpoint_domains)
             task_labels = model.task_labels

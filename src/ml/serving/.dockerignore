@@ -1,6 +1,7 @@
 **
 !requirements.txt
 !server.py
+!feature_input.py
 !resource_metrics.py
 !voc_models/
 !voc_models/*.py

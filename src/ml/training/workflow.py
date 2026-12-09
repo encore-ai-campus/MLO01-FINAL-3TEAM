@@ -95,7 +95,7 @@ def prepare(cn, args, progress=NO_PROGRESS):
                 rows = exclude_evaluation(select_labels(cn, args.company, cutoff=cutoff), eval_rows)
                 if not rows:
                     raise ValueError("No eligible dataset items")
-            trainer = finalize_dataset(cn, args.company, "train", rows, progress)
+            trainer = finalize_dataset(cn, args.company, "train", rows, progress, evaluation=eval_rows)
         cn.execute("""
             INSERT INTO voc.training_run(workflow_ref,train_dataset_id,eval_dataset_id,base_model_uri,model_name,label_cutoff_at)
             VALUES (%s,%s,%s,%s,%s,%s)

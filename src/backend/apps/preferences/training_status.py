@@ -9,7 +9,7 @@ STAGES = (
     ("데이터 준비", (
         ("eval_read", "MinIO 고정 평가셋 읽기", "prepare", READ),
         ("postgres", "PostgreSQL 데이터 조회", "prepare", READ),
-        ("feast", "Feast Offline 피처 조회", "prepare", READ),
+        ("feast", "Offline 피처 조회", "prepare", READ),
         ("dataset_save", "MinIO 학습셋 저장", "prepare", SAVE),
         ("training_read", "MinIO 학습·평가 파일 읽기", "train", READ),
     )),

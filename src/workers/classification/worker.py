@@ -19,6 +19,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from feature_store import FeatureStore
 from rollout import DNS_LABEL, SentimentRollout
 
 
@@ -58,6 +59,7 @@ class Config:
     rollout: SentimentRollout | None = None
     intel_rollout: SentimentRollout | None = None
     intel_percent: int = 0
+    feature_store: FeatureStore | None = None
 
     @classmethod
     def load(cls):
@@ -90,7 +92,8 @@ class Config:
         if intel_percent and intel is None:
             raise ValueError("Intel pilot requires a configured rollout")
         return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, Release.load("STABLE"), Release.load("CANARY"),
-                   category, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout, intel, intel_percent)
+                   category, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout, intel, intel_percent,
+                   FeatureStore.load())
 
     def sentiment_dispatch_target(self, event_id):
         if self.intel_rollout and bucket(self.company, event_id) < self.intel_percent:
@@ -265,14 +268,18 @@ def dispatch(cn, config):
                 if snapshot is None:
                     canary, release = False, config.stable
             route = "canary" if canary else "stable"
+        feature_release = config.feature_store.release if sentiment and config.feature_store else None
         cn.execute("""
             INSERT INTO voc.classification_job
-                (company_id,event_id,preprocess_version,body_version,analysis_kind,queued_at,route,model_version,model_url,uses_customer_features)
+                (company_id,event_id,preprocess_version,body_version,analysis_kind,queued_at,route,model_version,
+                 model_url,uses_customer_features,feature_release,feature_state)
             VALUES (%(company_id)s,%(event_id)s,%(preprocess_version)s,%(body_version)s,%(analysis_kind)s,
-                    %(queued_at)s,%(route)s,%(model_version)s,%(model_url)s,%(uses_customer_features)s)
+                    %(queued_at)s,%(route)s,%(model_version)s,%(model_url)s,%(uses_customer_features)s,
+                    %(feature_release)s,%(feature_state)s)
             ON CONFLICT (company_id,event_id,preprocess_version,body_version,analysis_kind) DO NOTHING
         """, {**row, "route": route, "model_version": release.version, "model_url": release.url,
-            "uses_customer_features": release.uses_customer_features})
+            "uses_customer_features": release.uses_customer_features, "feature_release": feature_release,
+            "feature_state": "submit" if feature_release else None})
         cn.execute("""
             UPDATE voc.ticket_analysis_outbox SET published_at=clock_timestamp()
             WHERE company_id=%(company_id)s AND event_id=%(event_id)s AND analysis_kind=%(analysis_kind)s
@@ -394,6 +401,7 @@ def claim(cn, config):
         job = cn.execute("""
             SELECT j.* FROM voc.classification_job j JOIN voc.silver_message s ON s.event_id=j.event_id AND s.schema_version=4
             WHERE j.company_id=%s AND j.state IN ('pending','running') AND j.ready_at<=clock_timestamp()
+              AND (j.feature_state IS NULL OR j.feature_state IN ('ready','failed'))
               AND (s.message_kind='customer_inquiry' OR s.body_version<>j.body_version)
               AND (j.route<>'traefik' OR (%s AND NOT EXISTS (
                   SELECT FROM voc.classification_job legacy
@@ -570,7 +578,12 @@ def predict(job, rollout=None):
                 stable, requires_features = rollout.first_request_features()
         except (OSError, HTTPException, ValueError, KeyError) as exc:
             raise PredictionError("rollout_unavailable") from exc
-    if requires_features:
+    if job.get("feature_key"):
+        if requires_features:
+            raise PredictionError("feature_release_incompatible")
+        body.pop("model_text")
+        body.update(feature_key=str(job["feature_key"]), feature_release=job["feature_release"])
+    elif requires_features:
         try:
             if message_analysis and not job.get("snapshot"):
                 body["customer_features"] = {"unresolved_count": None, "avg_first_reply_7d_seconds": None}
@@ -681,9 +694,12 @@ def finish(cn, job, label=None, error=None, *, config=None):
         if error is None:
             applied = project(cn, job, ticket, value, "succeeded")
             terminate(cn, job, "succeeded", label=label, applied=applied)
+            if job.get("feature_key"):
+                cn.execute("UPDATE voc.classification_job SET feature_retry_at=clock_timestamp() WHERE request_id=%s",
+                           (job["request_id"],))
         elif ticket is None:
             terminate(cn, job, "skipped")
-        elif job["attempt_count"] - ticket.get("sentiment_attempt_base", 0) >= MAX_ATTEMPTS:
+        elif job.get("feature_state") == "failed" or job["attempt_count"] - ticket.get("sentiment_attempt_base", 0) >= MAX_ATTEMPTS:
             applied = project(cn, job, ticket, None, "failed")
             terminate(cn, job, "failed", applied=applied)
         else:
@@ -695,9 +711,15 @@ def finish(cn, job, label=None, error=None, *, config=None):
 
 def process_one(cn, config):
     queued = dispatch(cn, config)
+    feature_activity = False
+    if config.feature_store:
+        feature_activity = config.feature_store.submit(cn, config.company)
+        feature_activity = config.feature_store.copy(cn, config.company) or feature_activity
     claimed, job = claim(cn, config)
     if job is not None:
         try:
+            if job.get("feature_state") == "failed":
+                raise PredictionError("feature_creation_rejected")
             if job["route"] == "traefik":
                 selected = config.managed_target(job)
                 if selected is None:
@@ -714,7 +736,7 @@ def process_one(cn, config):
         else:
             finish(cn, job, label=label, config=config)
     resolved = cn.execute("SELECT voc.resolve_inquiry(%s) AS resolved", (config.company,)).fetchone()["resolved"]
-    return queued or claimed or resolved
+    return queued or feature_activity or claimed or resolved
 
 
 def main():
