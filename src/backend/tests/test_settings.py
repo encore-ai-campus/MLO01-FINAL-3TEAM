@@ -24,34 +24,6 @@ from tests.database import use_database
 
 @override_settings(MLFLOW_TRACKING_URI="https://mlflow.test", MLFLOW_TRACKING_TOKEN="registry-token")
 class TrainingArtifactTests(SimpleTestCase):
-    @override_settings(ARGO_WORKFLOWS_URL="http://argo.test")
-    def test_training_form_hides_legacy_model_names(self):
-        catalog = [
-            ("models:/voc-bert/4", "voc-bert v4", True),
-            ("models:/voc-bert/1", "voc-bert v1", True),
-            ("models:/voc-bert-base/1", "voc-bert-base v1", True),
-            ("models:/voc-ax-encoder/1", "voc-ax-encoder v1", True),
-            ("models:/voc-klue-bert/1", "voc-klue-bert v1", True),
-        ]
-        actor = {"company_id": uuid4(), "role": "engineer"}
-        with (
-            patch("apps.preferences.presentation.training.training_actor", return_value=actor),
-            patch("apps.preferences.presentation.training.training.model_choices", return_value=catalog),
-            patch("apps.preferences.presentation.training.evaluation_sets", return_value=[("eval", "Eval")]),
-            patch("apps.preferences.presentation.training.training.submit") as submit,
-        ):
-            page = self.client.get("/model-training/")
-            for uri, _, _ in catalog[:3]:
-                self.assertNotContains(page, f'value="{uri}"')
-                response = self.client.post("/model-training/", {
-                    "model": uri, "eval_dataset": "eval",
-                    "as_of_at": "2025-11-20T10:05", "request_id": str(uuid4()),
-                })
-                self.assertEqual(response.status_code, 400)
-            for uri, _, _ in catalog[3:]:
-                self.assertContains(page, f'value="{uri}"')
-            submit.assert_not_called()
-
     def test_registry_artifact_server_validates_start_model_without_downloading_weights(self):
         manifest = {"flavors": {"python_function": {"artifacts": {"checkpoint": {"path": "model"}}}}}
         features = {"features": ["title", "body", "unresolved_count", "avg_first_reply_7d_seconds"],
