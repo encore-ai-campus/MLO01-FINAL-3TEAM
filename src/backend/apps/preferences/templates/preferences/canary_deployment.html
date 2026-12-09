@@ -3,7 +3,7 @@
 {% block title %}Canary 배포 설정{% endblock %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/canary-deployment.css' %}">
+  <link rel="stylesheet" href="{% static 'preferences/canary-deployment.css' %}?v=3">
 {% endblock %}
 {% block settings_content %}
 <div class="canary-settings" data-canary-settings data-status-url="{% url 'preferences:canary-status' %}">
@@ -124,8 +124,8 @@
           <p class="desk-sub" role="status">{{ registry_notice|default:"등록된 모델 버전이 없습니다." }}</p>
         {% endif %}
       </section>
-      <section class="desk-card canary-apply-card">
-        <h2>Canary 배포 상태</h2>
+      <section class="desk-card" aria-labelledby="canary-models-title">
+        <h2 id="canary-models-title">Canary 배포</h2>
         <dl class="canary-versions">
           <div>
             <dt>현재 Stable</dt>
@@ -136,13 +136,15 @@
           <div><dt>현재 Canary</dt><dd data-current-model>{{ snapshot.canary|default:"—" }}</dd></div>
           <div><dt>선택한 모델</dt><dd data-selected-model>—</dd></div>
         </dl>
-        <ol class="canary-timeline" data-progress aria-label="모델 적용 단계">
-          <li>Argo CD 동기화</li>
-          <li>새 Pod 준비</li>
-          <li>적용 완료</li>
-        </ol>
+      </section>
+      <section class="desk-card" aria-labelledby="latest-canary-title">
+        <div class="canary-run-title">
+          <h2 id="latest-canary-title">최근 Canary 배포</h2>
+          <span data-deployment-badge aria-live="polite" hidden></span>
+        </div>
+        <div data-latest-deployment></div>
         <div class="canary-actions">
-          <p data-message role="status">{{ snapshot.model_progress.message }}</p>
+          <p data-message role="status"></p>
           <button class="desk-button canary-abort" type="button" data-abort-url="{% url 'preferences:canary-abort' %}" disabled>
             <img src="{% static 'preferences/canary-stop.png' %}" alt="" width="16" height="16">
             배포 중단
@@ -163,5 +165,5 @@
   </template>
 </div>
 {{ snapshot|json_script:"canary-snapshot" }}
-<script type="module" src="{% static 'preferences/canary-deployment.mjs' %}?v=2"></script>
+<script type="module" src="{% static 'preferences/canary-deployment.mjs' %}?v=5"></script>
 {% endblock %}

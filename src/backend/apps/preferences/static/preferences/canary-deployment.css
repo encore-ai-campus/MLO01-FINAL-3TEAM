@@ -27,7 +27,7 @@
 .canary-stage-row input, .canary-criteria input { width: 100%; min-width: 0; }
 .canary-stage-remove { width: 32px; padding: 0; }
 .canary-criteria > label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(64px, 86px); align-items: center; gap: 8px; padding: 8px 0; }
-.canary-criteria > label + label, .canary-versions > div + div { border-top: 1px solid var(--desk-line); }
+.canary-criteria > label + label { border-top: 1px solid var(--desk-line); }
 .canary-criteria small { display: block; color: var(--desk-muted); }
 .canary-registry { max-height: 228px; overflow-y: auto; scroll-padding-top: 35px; }
 .canary-registry .desk-table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
@@ -54,6 +54,7 @@
 .canary-model-role[data-model-role="canary"] { color: #694b00; background: #fff2ca; }
 .canary-versions { margin: 0; }
 .canary-versions > div { padding: 7px 0; }
+.canary-versions > div + div { border-top: 1px solid var(--desk-line); }
 .canary-versions dt { color: var(--desk-muted); font-size: 13px; }
 .canary-versions dd { margin: 0; overflow-wrap: anywhere; }
 .canary-timeline { list-style: none; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--desk-line); }
@@ -85,3 +86,57 @@
 @media (max-width: 520px) {
   .canary-registry th:last-child { width: 58px; }
 }
+
+.canary-run-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.canary-run-flow { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 6px 0 14px; padding: 0; list-style: none; font-size: 13px; }
+.canary-run-flow li::before { content: "○"; display: inline-block; margin-right: 6px; color: var(--desk-muted); }
+.canary-run-flow li.done::before { content: "✓"; color: #21674d; }
+.canary-run-flow li.current::before { content: "●"; color: #885022; }
+.canary-run-flow li.failed::before { content: "×"; color: #902d29; font-weight: 700; }
+.canary-run-flow li.reverted::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  background: #902d29;
+  mask: url("canary-rollback.png") center / contain no-repeat;
+}
+.canary-run-status { display: inline-block; padding: 3px 8px; border-radius: 999px; background: #edf0ee; color: #465049; font-size: 12px; white-space: nowrap; }
+.canary-run-status.pass { color: #195940; background: #e5f4ec; }
+.canary-run-status.active { color: #734018; background: #f9eddf; }
+.canary-run-status.fail { color: #902d29; background: #fbeae8; }
+.canary-run-panel { margin: 0 0 16px; padding: clamp(12px, 3vw, 18px); border-radius: 10px; background: #f0f1f0; }
+.canary-run-panel.rollback { background: #fff8f7; }
+.canary-run-panel.promoted { background: #f1f8f2; }
+.canary-run-panel h3, .canary-run-checks h3 { margin: 0 0 6px; font-size: 15px; }
+.canary-run-panel p { margin: 4px 0; }
+.canary-run-muted { color: #565f59; font-size: 13px; }
+.canary-run-models { display: grid; gap: 5px; margin: 10px 0 0; }
+.canary-run-models > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; }
+.canary-run-models dt { justify-self: start; }
+.canary-run-models dd { margin: 0; overflow-wrap: anywhere; }
+.canary-promotion-models { margin: 8px 0 0; border-collapse: collapse; text-align: left; font-size: 14px; }
+.canary-promotion-models th, .canary-promotion-models td { padding: 4px 8px 4px 0; overflow-wrap: anywhere; }
+.canary-promotion-models thead { color: #565f59; }
+.canary-promotion-models .canary-promotion-arrow { padding-inline: clamp(8px, 2vw, 22px) calc(clamp(8px, 2vw, 22px) + 12px); color: #565f59; }
+.canary-promotion-new { font-weight: 650; }
+.canary-run-gauge { margin-top: 12px; }
+.canary-run-segments { display: grid; grid-template-columns: repeat(var(--segments), minmax(0, 1fr)); gap: min(3px, calc(25% / var(--segments))); }
+.canary-run-segments span { height: 7px; border-radius: 4px; background: #dedfdf; }
+.canary-run-segments .filled { background: #616963; }
+.canary-run-gauge.checking .canary-run-segments .current { background: #ad662f; }
+.canary-run-gauge.rollback .canary-run-segments .filled { background: #a7443d; }
+.canary-recovery-steps { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.canary-recovery-steps li, .canary-run-checks summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; }
+.canary-recovery-steps li + li, .canary-run-checks details { border-top: 1px solid var(--desk-line); }
+.canary-run-checks summary { cursor: pointer; list-style: none; }
+.canary-run-checks summary::-webkit-details-marker { display: none; }
+.canary-run-checks summary > span:first-child::before { content: "▸"; margin-right: 6px; }
+.canary-run-checks details[open] > summary > span:first-child::before { content: "▾"; }
+.canary-test-list { margin-inline-start: 16px; }
+.canary-test-list p { margin: 0 0 6px; }
+.canary-run-failure { color: #902d29; }
+.canary-check-scroll { overflow-x: auto; margin-bottom: 10px; }
+.canary-check-metrics { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; font-variant-numeric: tabular-nums; }
+.canary-check-metrics td, .canary-check-metrics th { border-bottom: 1px solid var(--desk-line); padding: 5px 7px; }
+.canary-check-metrics .failed { background: #fbeae8; color: #902d29; font-weight: 600; }

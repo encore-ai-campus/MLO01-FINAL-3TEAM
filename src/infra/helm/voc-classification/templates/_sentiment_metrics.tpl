@@ -19,3 +19,10 @@
   "memory" (printf "max(max_over_time(%s[%s]) and %s)" $memory .window $memory)
   | toJson -}}
 {{- end -}}
+
+{{- define "voc.sentimentObservation" -}}
+{{- $offset := mul .index 4294967296 -}}
+{{- /* The negative fallback survives the offset and denotes a missing observation.
+       The bounded value keeps one slot from ever reaching the next slot when sorted. */ -}}
+label_replace(({{ $offset }} + (clamp_max(({{ .query }}) >= 0, 4294967294) or on() vector(-1))), "slot", {{ printf "%02d" (int .index) | quote }}, "", "")
+{{- end -}}
