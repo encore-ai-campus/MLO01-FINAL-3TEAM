@@ -1,17 +1,75 @@
 {
   "uid": "voc-pipeline-stage",
-  "title": "문의 처리 단계 상세",
+  "title": "상세 · 문의 처리 단계",
   "tags": [
-    "VoC"
+    "VoC",
+    "voc-operations-v2"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "refresh": "15s",
   "timezone": "Asia/Seoul",
   "time": {
-    "from": "now-10m",
+    "from": "now-1h",
     "to": "now"
+  },
+  "refresh": "30s",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 통합 운영 현황",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 데이터 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류 모델 및 Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩 및 검색",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 모델 학습 및 품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "step",
+        "type": "custom",
+        "label": "단계 상세",
+        "hide": 0,
+        "query": "수집 : capture,원문 저장 : bronze,Flink 정제 : flink,티켓 저장 : ticket,분류·임베딩 : compute",
+        "current": {
+          "text": "수집",
+          "value": "capture"
+        }
+      }
+    ]
   },
   "panels": [
     {
@@ -53,62 +111,5 @@
         "cellHeight": "sm"
       }
     }
-  ],
-  "links": [
-    {
-      "type": "link",
-      "title": "파이프라인",
-      "url": "/d/voc-pipeline/pipeline",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "파이프라인"
-    },
-    {
-      "type": "link",
-      "title": "AI 추론",
-      "url": "/d/voc-inference/inference",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "AI 추론"
-    },
-    {
-      "type": "link",
-      "title": "카나리 배포",
-      "url": "/d/voc-deployment/deployment",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "카나리 배포"
-    },
-    {
-      "type": "link",
-      "title": "모델 운영 기록",
-      "url": "/d/voc-model-guard/model-guard",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "모델 운영 기록"
-    },
-    {
-      "type": "link",
-      "title": "데이터 품질",
-      "url": "/d/voc-data-quality/data-quality",
-      "includeVars": false,
-      "keepTime": true,
-      "tooltip": "데이터 품질"
-    }
-  ],
-  "templating": {
-    "list": [
-      {
-        "name": "step",
-        "type": "custom",
-        "label": "단계 상세",
-        "hide": 2,
-        "query": "수집 : capture,원문 저장 : bronze,Flink 정제 : flink,티켓 저장 : ticket,분류·임베딩 : compute",
-        "current": {
-          "text": "수집",
-          "value": "capture"
-        }
-      }
-    ]
-  }
+  ]
 }

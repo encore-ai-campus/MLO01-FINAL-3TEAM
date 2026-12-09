@@ -526,15 +526,6 @@ GROUP BY reason ORDER BY count(*) DESC, reason
 
 
 if __name__ == "__main__":
-    payloads = [
-        dashboard("pipeline", PIPELINES),
-        dashboard("pipeline-stage", [STAGE_DETAIL], template=[filter_variable], title="문의 처리 단계 상세"),
-        dashboard("inference", INFERENCE),
-        dashboard("deployment", DEPLOYMENT),
-        dashboard("model-guard", GUARD, template=GUARD_VARIABLES, time={"from": "now-24h", "to": "now"}),
-        dashboard("data-quality", QUALITY),
-    ]
-    for document in payloads:
-        (ROOT / (document["uid"].removeprefix("voc-") + ".json")).write_text(
-            json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+    import sys
+    from operations_dashboards import generate
+    generate(sys.modules[__name__], ROOT)
