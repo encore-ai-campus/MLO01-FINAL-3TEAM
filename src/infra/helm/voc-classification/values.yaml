@@ -38,6 +38,8 @@ sentimentRollout:
     cpuPercent: 80
     memoryPercent: 85
 
+featureStoreSecret: ""
+
 worker:
   enabled: false
   intelSentimentPercent: null

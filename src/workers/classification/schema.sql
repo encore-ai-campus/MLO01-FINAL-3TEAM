@@ -65,6 +65,16 @@ CREATE INDEX IF NOT EXISTS classification_assignment_queue
 
 ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS uses_customer_features boolean NOT NULL DEFAULT false;
 ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_snapshot_id uuid;
+ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_release text;
+ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_key uuid;
+ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_state text
+    CHECK (feature_state IN ('submit','waiting','ready','failed'));
+ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_retry_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE voc.classification_job ADD COLUMN IF NOT EXISTS feature_copied_at timestamptz;
+CREATE INDEX IF NOT EXISTS classification_feature_submission_due ON voc.classification_job(company_id,feature_retry_at)
+    WHERE state='pending' AND feature_state IN ('submit','waiting');
+CREATE INDEX IF NOT EXISTS classification_feature_copy ON voc.classification_job(company_id,feature_retry_at)
+    WHERE state='succeeded' AND feature_key IS NOT NULL AND feature_copied_at IS NULL;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='voc.classification_job'::regclass

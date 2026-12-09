@@ -12,8 +12,9 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from feature_input import FeatureUnavailable, read_body
 from resource_metrics import ContainerResources
 
 LOGGER = logging.getLogger(__name__)
@@ -34,7 +35,9 @@ class PredictRequest(BaseModel):
     request_id: str
     analysis_kind: Literal["sentiment", "category"]
     domain_id: str
-    model_text: str
+    model_text: str | None = None
+    feature_key: str | None = None
+    feature_release: str | None = None
     title: str | None = None
     customer_features: CustomerFeatures | None = None
 
@@ -46,10 +49,21 @@ class PredictRequest(BaseModel):
 
     @field_validator("model_text")
     @classmethod
-    def validate_text(cls, value: str) -> str:
-        if not value.strip():
+    def validate_text(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("model_text must contain a non-whitespace character")
         return value
+
+    @model_validator(mode="after")
+    def validate_feature_input(self):
+        if self.feature_key is None:
+            if self.model_text is None or self.feature_release is not None:
+                raise ValueError("Prediction requires a model input")
+            return self
+        if (UUID(self.feature_key) != UUID(self.request_id) or not self.feature_release or self.model_text is not None
+                or self.analysis_kind != "sentiment" or self.customer_features is not None):
+            raise ValueError("Invalid keyed sentiment feature")
+        return self
 
 
 class PredictResponse(BaseModel):
@@ -193,6 +207,15 @@ def create_app() -> FastAPI:
         if kind not in state.kinds:
             count.labels(kind, "unsupported").inc()
             raise HTTPException(status_code=422, detail="Analysis kind is disabled")
+        model_text = payload.model_text
+        if payload.feature_key is not None:
+            if payload.feature_release != os.getenv("FEATURE_STORE_RELEASE_ID", "body-v1"):
+                raise HTTPException(status_code=422, detail="Feature release is incompatible")
+            try:
+                model_text = read_body(payload.feature_key, payload.feature_release)
+            except FeatureUnavailable:
+                count.labels(kind, "error").inc()
+                raise HTTPException(status_code=503, detail="Feature is unavailable") from None
         options = {}
         if getattr(state.predict, "requires_customer_features", False):
             if payload.customer_features is None:
@@ -202,7 +225,7 @@ def create_app() -> FastAPI:
         try:
             started = perf_counter()
             try:
-                result = state.predict(kind, payload.domain_id, payload.model_text, **options)
+                result = state.predict(kind, payload.domain_id, model_text, **options)
             finally:
                 elapsed = perf_counter() - started
                 latency.labels(kind).observe(elapsed)

@@ -59,6 +59,26 @@ class ModelServerTests(unittest.TestCase):
             self.assertIn('analysis_kind="category",outcome="success"', client.get("/metrics").text)
             load.assert_called_once()
 
+    def test_sentiment_can_read_the_feature_body_by_key(self):
+        def predictor(_kind, _domain, body):
+            self.assertEqual(body, "저장된 피처 본문")
+            return {"label": "부정"}
+
+        payload = {key: value for key, value in REQUEST.items() if key != "model_text"}
+        payload.update(analysis_kind="sentiment", feature_key=REQUEST["request_id"], feature_release="body-v1")
+        with (
+            patch.dict(os.environ, {"MODEL_VERSION": "voc-test-v1", "MODEL_ANALYSIS_KINDS": "sentiment",
+                                    "FEATURE_STORE_RELEASE_ID": "body-v1"}),
+            patch("server._load_predictor", return_value=predictor),
+            patch("server.read_body", return_value="저장된 피처 본문") as read,
+            TestClient(create_app()) as client,
+        ):
+            self.wait_ready(client)
+            self.assertEqual(client.post("/v1/predict", json=payload).json()["label"], "부정")
+            self.assertEqual(client.post("/v1/predict", json={**payload, "feature_release": "other"}).status_code, 422)
+            self.assertEqual(client.post("/v1/predict", json={**payload, "model_text": "다른 본문"}).status_code, 422)
+            read.assert_called_once_with(REQUEST["request_id"], "body-v1")
+
     def test_health_loading_and_category_hold(self):
         started, available = Event(), Event()
 

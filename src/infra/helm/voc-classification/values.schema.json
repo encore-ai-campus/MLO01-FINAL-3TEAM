@@ -48,6 +48,7 @@
         "policy": {"$ref": "#/definitions/rolloutPolicy"}
       }
     },
+    "featureStoreSecret": {"type": "string"},
     "worker": {
       "type": "object", "additionalProperties": false,
       "required": ["enabled", "companyUUID", "databaseSecret", "image"],
