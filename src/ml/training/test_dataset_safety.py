@@ -1,13 +1,17 @@
+from datetime import datetime
 import io
 import json
 import os
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .datasets import SCHEMA, checksum, exclude_evaluation, load_snapshot, retrieve_features
+from .offline_features import read_rows
 
 
 class DatasetSafetyTests(TestCase):
@@ -38,6 +42,31 @@ class DatasetSafetyTests(TestCase):
         self.assertEqual(row["text_sha256"], checksum(b"archived body"))
         self.assertEqual(json.loads(row["calculation_sources"])["feature_store"]["feature_key"], original_reference)
         self.assertEqual(pa.Table.from_pylist([row], schema=SCHEMA).to_pylist(), [row])
+
+    @patch.dict(os.environ, {"FEATURE_STORE_URL": "http://features.test", "FEATURE_STORE_TOKEN": "test-token",
+                             "FEATURE_STORE_RELEASE_ID": "body-v1"})
+    @patch("ml.training.offline_features.urlopen")
+    def test_offline_lookup_splits_get_batches_and_encodes_the_historical_cutoff(self, open_url):
+        as_of_at = datetime.fromisoformat("2026-12-10T10:30:00.123456+09:00")
+        rows = [{"feature_uuid": i, "silver_event_id": str(UUID(int=i)), "body_version": 1, "received_at": as_of_at}
+                for i in range(1, 27)]
+        for row in rows[:25]:
+            row["offline_feature_key"] = row["silver_event_id"]
+        saved = [{"feature_key": row["offline_feature_key"], "event_id": row["silver_event_id"], "body_version": 1,
+                  "release_id": "body-v1", "features": {"body": "saved"}} for row in rows[:25]]
+        open_url.side_effect = [io.BytesIO(json.dumps({"items": saved}).encode()), io.BytesIO(b'{"items":[null]}')]
+
+        self.assertEqual(read_rows(rows), {row["feature_uuid"]: value for row, value in zip(rows[:25], saved)})
+        first, second = [call.args[0] for call in open_url.call_args_list]
+        for request in (first, second):
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIsNone(request.data)
+            self.assertEqual(urlsplit(request.full_url).path, "/offline-features")
+        self.assertEqual(parse_qs(urlsplit(first.full_url).query),
+                         {"feature_key": [row["offline_feature_key"] for row in rows[:25]]})
+        self.assertEqual(parse_qs(urlsplit(second.full_url).query),
+                         {"event_id": [rows[-1]["silver_event_id"]], "body_version": ["1"],
+                          "as_of_at": [as_of_at.isoformat()], "release_id": ["body-v1"]})
 
     @patch("ml.training.datasets.s3")
     @patch("ml.training.datasets.read_object")
