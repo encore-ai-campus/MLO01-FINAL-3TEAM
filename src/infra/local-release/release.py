@@ -632,8 +632,10 @@ def pipeline(sha, changed, directory, undo):
         for svc in ("monitor-db","grafana","prometheus"):
             for vol in services[svc].get("volumes", []):
                 target = vol["target"]
-                if target.startswith("/etc/grafana/") or target in ("/etc/prometheus/prometheus.yml","/monitoring/schema.sql"):
-                    relative = {"grafana": target.removeprefix("/etc/"), "monitor-db": "schema.sql",
+                if target.startswith("/etc/grafana/") or target in ("/etc/prometheus/prometheus.yml","/monitoring/schema.sql",
+                        "/usr/share/grafana/public/views/index.html"):
+                    relative = {"grafana": ("grafana/liquid/index.html" if target == "/usr/share/grafana/public/views/index.html"
+                                            else target.removeprefix("/etc/")), "monitor-db": "schema.sql",
                                 "prometheus": "prometheus.yml"}[svc]
                     vol["source"] = str(assets / relative)
         deploy += ["metrics","prometheus","grafana","model-metrics-receiver"] if monitoring else ["grafana"]

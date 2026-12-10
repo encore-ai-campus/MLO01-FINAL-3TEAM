@@ -426,9 +426,10 @@ ORDER BY company_uuid,priority"""),
 
 def documents(old):
     # Build six managed UIDs. Existing panel IDs used by lineage links are retained where practical.
-    return [overview(), pipeline(old), classification(old), embedding(), lifecycle(old),
-            dashboard("pipeline-stage",[moved(old.STAGE_DETAIL,21,(0,0,24,18))],
-                      variables=[{**old.filter_variable,"hide":0}])]
+    from liquid_dashboards import apply
+    return apply([overview(), pipeline(old), classification(old), embedding(), lifecycle(old),
+                  dashboard("pipeline-stage",[moved(old.STAGE_DETAIL,21,(0,0,24,18))],
+                            variables=[{**old.filter_variable,"hide":0}])])
 
 
 def generate(old, destination):
