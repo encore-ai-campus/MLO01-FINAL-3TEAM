@@ -3,10 +3,11 @@
   "title": "상세 · 문의 처리 단계",
   "tags": [
     "VoC",
-    "voc-operations-v2"
+    "voc-operations-v2",
+    "voc-liquid-glass"
   ],
   "schemaVersion": 41,
-  "version": 2,
+  "version": 3,
   "editable": false,
   "timezone": "Asia/Seoul",
   "time": {

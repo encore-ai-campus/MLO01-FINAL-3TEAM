@@ -111,3 +111,21 @@ curl -fsS 'http://127.0.0.1:19090/api/v1/query?query=up'
 docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml exec -T postgres \
   psql -X -U voc -d voc -v ON_ERROR_STOP=1 < src/monitoring/smoke.sql
 ~~~
+
+### Liquid Glass 운영 화면 (Issue #238 후속)
+
+5개 메인 대시보드는 각각 핵심 KPI 6개와 분석 패널 6개로 구성한다.
+기존 UID 및 상세 패널 ID를 보존하고 나머지 진단 지표를 접이식 행에 둔다.
+문의 처리 단계 상세 UID는 별도로 유지한다. 운영 데이터는 기존 Prometheus 및
+읽기 전용 voc_monitor 뷰로 조회하며, 로컬 미리보기의 스냅샷·고객 데이터·자격 증명은 배포하지 않는다.
+
+Grafana 12.3.2에 맞춘 Liquid Glass HTML 템플릿은 해당 이미지 버전에 고정되어 있다.
+Grafana 버전 변경 시 기본 템플릿과 비교하고 CSS 및 렌더링 회귀 검증이 필요하다.
+Business Charts (volkovlabs-echarts-panel) 7.1.0은 서명 검증을 유지한 채
+시작 전 동기 설치한다. 최초 설치 시 Grafana 플러그인 저장소 접근이 필요하며,
+unsigned plugin 허용 설정은 사용하지 않는다. 기존 로그인 및 DB 읽기 권한 정책은 유지한다.
+배포기는 테마 템플릿을 해당 릴리스 디렉터리에 복사하여 이전 릴리스로 되돌릴 수 있도록 한다.
+
+KPI의 관측 대상 가용률은 Prometheus up의 비율이며 서비스 SLO가 아니다.
+설정된 Canary weight와 실제 HTTP 요청 비율을 분리하고, 현재 DB 집계와 선택 기간의
+시계열을 구분한다. 미수집이나 표본 부족을 임의의 정상값으로 보정하지 않는다.

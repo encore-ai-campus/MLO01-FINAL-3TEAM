@@ -45,7 +45,7 @@ services:
       VOC_MONITOR_DB_HOST: ${VOC_MONITOR_PGHOST:-postgres}:${VOC_MONITOR_PGPORT:-5432}
       VOC_MONITOR_DB_NAME: ${VOC_MONITOR_PGDATABASE:-voc}
       GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_USERS_DEFAULT_THEME: light
+      GF_USERS_DEFAULT_THEME: dark
       GF_USERS_DEFAULT_LANGUAGE: ko-KR
       GF_AUTH_ANONYMOUS_ENABLED: ${VOC_GRAFANA_ANONYMOUS:-false}
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
@@ -53,11 +53,14 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
-      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PREINSTALL_DISABLED: "false"
+      GF_PLUGINS_PREINSTALL_SYNC: volkovlabs-echarts-panel@7.1.0
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
     secrets: [monitor_reader_password, grafana_admin_password]
     volumes:
       - ./src/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./src/monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - ./src/monitoring/grafana/liquid/index.html:/usr/share/grafana/public/views/index.html:ro
       - monitor_grafana:/var/lib/grafana
     depends_on:
       monitor-db: {condition: service_completed_successfully}

@@ -53,9 +53,31 @@ class OperationsDashboardsTests(unittest.TestCase):
                         if "expr" in t:
                             self.assertNotIn("or vector(0)", t["expr"])
 
+    def test_liquid_primary_layout_and_sources(self):
+        from liquid_dashboards import panels_recursive
+        docs = ops.documents(legacy)
+        for d in docs[:-1]:
+            with self.subTest(uid=d["uid"]):
+                self.assertIn("voc-liquid-glass", d["tags"])
+                primary = [p for p in d["panels"] if p["type"] != "row"]
+                self.assertEqual(len(primary), 13)
+                self.assertEqual(sum(p["type"] == "stat" for p in primary), 6)
+                self.assertLessEqual(max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in primary), 21)
+                self.assertTrue(d["panels"][-1]["collapsed"])
+                self.assertTrue(d["panels"][-1]["panels"])
+                for panel in panels_recursive(d["panels"]):
+                    for target in panel.get("targets", []):
+                        self.assertNotIn("vip_archive_db_", target.get("expr", ""))
+                        self.assertNotIn("Archive Prometheus", json.dumps(target))
+                    if panel["type"] == "volkovlabs-echarts-panel":
+                        self.assertEqual(panel["pluginVersion"], "7.1.0")
+        self.assertEqual(docs[-1]["uid"], "voc-pipeline-stage")
+        self.assertEqual(docs[-1]["panels"][0]["id"], 21)
+
     def test_measurement_contracts(self):
         docs = {x["uid"]: x for x in ops.documents(legacy)}
-        panel = {x["id"]: x for x in docs["voc-deployment"]["panels"]}
+        from liquid_dashboards import panels_recursive
+        panel = {x["id"]: x for x in panels_recursive(docs["voc-deployment"]["panels"])}
         self.assertIn("voc_ops_traefik_weight_percent", panel[14]["targets"][0]["expr"])
         self.assertIn("traefik_service_requests_total", panel[3]["targets"][0]["expr"])
         self.assertIn("> 0", panel[3]["targets"][0]["expr"])

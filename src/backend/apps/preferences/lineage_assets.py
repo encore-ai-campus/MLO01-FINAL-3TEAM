@@ -36,6 +36,15 @@ def dashboards():
             if (data := json.loads(path.read_text(encoding="utf-8"))).get("uid")}
 
 
+def dashboard_panels(board):
+    """Include panels stored inside collapsed Grafana diagnostic rows."""
+    for panel in (board or {}).get("panels", ()):
+        if panel.get("type") == "row":
+            yield from dashboard_panels(panel)
+        else:
+            yield panel
+
+
 def panel_queries(panel):
     queries = []
     for target in panel.get("targets", ()):
@@ -198,7 +207,7 @@ def downstream_trace(source, column="", *, grafana_base=""):
 
     panel_column = 18 + max((entry["depth"] + 1 for entry in entries), default=1) * 260
     for uid, board in dashboards().items():
-        for panel in board.get("panels", ()):
+        for panel in dashboard_panels(board):
             for language, query, inputs in panel_queries(panel):
                 sources = {name for name in inputs if name in graph.ids}
                 if language != "SQL" or not sources:
@@ -224,7 +233,7 @@ def asset_trace(asset, panel_id, *, grafana_base=""):
     choices = [(TICKET_VIEW, "티켓 조회 뷰"), *((uid, data["title"]) for uid, data in catalog.items())]
     asset = asset if asset in catalog else TICKET_VIEW
     board = catalog.get(asset)
-    panels = [(panel, queries) for panel in (board or {}).get("panels", ())
+    panels = [(panel, queries) for panel in dashboard_panels(board)
               if (queries := panel_queries(panel))]
     panel, queries = next(((panel, items) for panel, items in panels if str(panel["id"]) == panel_id),
                           panels[0] if panels else ({}, []))
