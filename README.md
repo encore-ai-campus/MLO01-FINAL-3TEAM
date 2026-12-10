@@ -112,7 +112,7 @@ VoC 상담사는 흩어진 문의 이력을 확인하고 고객의 불만에 답
 
 [![핵심 테이블 8개의 컬럼과 관계를 보여주는 ERD](docs/readme-assets/vip-core-erd.png)](docs/readme-assets/vip-core-erd.png)
 
-[전체 PostgreSQL ERD 원본](docs/erd/erd.erd)
+[전체 PostgreSQL ERD 그림 보기](docs/erd/postgresql-erd.svg) · [편집용 ERD 원본 (.erd)](docs/erd/erd.erd)
 
 ## 7. 모델 운영과 검증
 
