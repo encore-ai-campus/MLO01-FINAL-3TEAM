@@ -948,7 +948,9 @@ from worker import Config, Release
 
 config = Config.load()
 rollout = config.rollout
-checks = [("stable", "sentiment", config.stable), ("stable", "category", config.stable)]
+# Category follows the worker's dedicated route after a sentiment-only promotion.
+checks = [("stable", "sentiment", config.stable),
+          ("stable", "category", config.category or config.stable)]
 if rollout and rollout.url:
     _, features = rollout.first_request_features()
     checks.append(("rollout", "sentiment", Release(None, rollout.url, features)))
