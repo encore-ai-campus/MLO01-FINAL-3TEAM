@@ -2,10 +2,11 @@
 
 import json
 import os
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-BATCH_SIZE = 250
+BATCH_SIZE = 25
 
 
 def read_rows(rows):
@@ -18,13 +19,14 @@ def read_rows(rows):
         group = candidates[start:start + BATCH_SIZE]
         keyed = [row for row in group if row.get("offline_feature_key")]
         historical = [row for row in group if not row.get("offline_feature_key")]
-        payload = {
-            "feature_keys": [row["offline_feature_key"] for row in keyed],
-            "items": [{"event_id": row["silver_event_id"], "body_version": row["body_version"],
-                       "release_id": release, "as_of_at": row["received_at"].isoformat()} for row in historical],
-        }
-        request = Request(url + "/offline-features/query", data=json.dumps(payload).encode(),
-                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        params = [("feature_key", row["offline_feature_key"]) for row in keyed]
+        if historical:
+            params.append(("release_id", release))
+            for row in historical:
+                params.extend((("event_id", row["silver_event_id"]), ("body_version", row["body_version"]),
+                               ("as_of_at", row["received_at"].isoformat())))
+        request = Request(url + "/offline-features?" + urlencode(params),
+                          headers={"Authorization": f"Bearer {token}"})
         with urlopen(request, timeout=5) as response:
             results = json.load(response)["items"]
         if len(results) != len(group):

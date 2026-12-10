@@ -23,13 +23,13 @@ spec:
       automountServiceAccountToken: false
       initContainers:
         - name: migrate
-          image: voc-feature-store:local
+          image: voc-feature-store:scylladb
           imagePullPolicy: IfNotPresent
           command: [python, store.py]
           envFrom: [{secretRef: {name: voc-feature-store}}]
       containers:
         - name: api
-          image: voc-feature-store:local
+          image: voc-feature-store:scylladb
           imagePullPolicy: IfNotPresent
           envFrom: [{secretRef: {name: voc-feature-store}}]
           ports:
