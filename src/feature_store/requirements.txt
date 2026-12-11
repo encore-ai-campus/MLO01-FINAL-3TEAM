@@ -2,3 +2,4 @@ fastapi==0.128.0
 psycopg[binary]==3.2.5
 scylla-driver==3.29.14
 uvicorn==0.40.0
+prometheus-client==0.22.1

@@ -1090,12 +1090,312 @@
           }
         },
         {
+          "id": 21,
+          "title": "Feature Store API scrape",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 55,
+            "w": 24,
+            "h": 5
+          },
+          "description": "Prometheus 실제 스크레이프 상태; 미설정은 미수집.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "(up{job=\"voc-feature-store\"} and (time()-timestamp(up{job=\"voc-feature-store\"}) < 60))",
+              "legendFormat": "{{environment}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 22,
+          "title": "Feature Store API 요청률",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 60,
+            "w": 24,
+            "h": 7
+          },
+          "description": "실제 API 요청률, 5분 창.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "reqps",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 2,
+                "fillOpacity": 12,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "sum by(environment,operation)(rate(voc_feature_store_http_requests_total[5m]))",
+              "legendFormat": "{{environment}} {{operation}}",
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 23,
+          "title": "Feature Store HTTP 오류",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 67,
+            "w": 24,
+            "h": 8
+          },
+          "description": "HTTP 401/409/422/503 등 실제 응답별 증가량.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 2,
+                "fillOpacity": 12,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "sum by(environment,operation,status)(increase(voc_feature_store_http_requests_total{status=~\"4..|5..\"}[$__range]))",
+              "legendFormat": "{{environment}} {{operation}} {{status}}",
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 24,
+          "title": "Feature Store API p95",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 75,
+            "w": 24,
+            "h": 8
+          },
+          "description": "서버 처리 시간 히스토그램 5분 창.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "s",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 2,
+                "fillOpacity": 12,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "histogram_quantile(0.95, sum by(environment,operation,le)(rate(voc_feature_store_http_request_duration_seconds_bucket[5m])))",
+              "legendFormat": "{{environment}} {{operation}}",
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "calcs": [
+                "lastNotNull",
+                "max"
+              ]
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 25,
+          "title": "감성 분류 · Feature Store 적용 현황",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 83,
+            "w": 24,
+            "h": 8
+          },
+          "description": "운영 PostgreSQL의 실제 감성 Job 집계. unconfigured는 피처 전환 전 기록.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "voc-postgres"
+              },
+              "rawSql": "SELECT release AS \"Release\",feature_state AS \"피처 상태\",job_state AS \"Job 상태\",\n                      jobs AS \"Job 수\",keyed AS \"피처 키 기록\",copied AS \"복사 기록\",copy_pending AS \"복사 대기\"\n               FROM voc_monitor.feature_store_jobs ORDER BY release,feature_state,job_state",
+              "rawQuery": true,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        },
+        {
           "id": 101,
           "type": "table",
           "title": "VOC 수집과 모델 호출 기록",
           "gridPos": {
             "x": 0,
-            "y": 55,
+            "y": 91,
             "w": 24,
             "h": 10
           },

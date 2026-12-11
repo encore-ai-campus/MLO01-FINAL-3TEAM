@@ -1,0 +1,203 @@
+# Requires separately provisioned development Secrets. Contains no credentials.
+apiVersion: v1
+kind: Service
+metadata:
+  name: offline-postgres
+  namespace: voc-feature-store-dev
+spec:
+  clusterIP: None
+  selector:
+    app: feature-postgres-dev
+  ports:
+  - name: postgres
+    port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: offline-postgres
+  namespace: voc-feature-store-dev
+spec:
+  serviceName: offline-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: feature-postgres-dev
+  template:
+    metadata:
+      labels:
+        app: feature-postgres-dev
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: postgres
+        image: postgres:16
+        envFrom:
+        - secretRef:
+            name: feature-store-dev-postgres
+        env:
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - name: postgres
+          containerPort: 5432
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: "1"
+            memory: 2Gi
+        readinessProbe:
+          exec:
+            command: ["sh", "-ec", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+          periodSeconds: 5
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: local-path
+      resources:
+        requests:
+          storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feature-store
+  namespace: voc-feature-store-dev
+spec:
+  type: ClusterIP
+  selector:
+    app: feature-store-dev
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feature-store
+  namespace: voc-feature-store-dev
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: feature-store-dev
+  template:
+    metadata:
+      labels:
+        app: feature-store-dev
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+      - name: bootstrap-keyspace
+        image: scylladb/scylla:6.2.3
+        imagePullPolicy: IfNotPresent
+        command:
+        - sh
+        - -ec
+        - |
+          # Never delete or rewrite an existing keyspace.
+          for attempt in $(seq 1 60); do
+            if cqlsh scylla -e "SELECT release_version FROM system.local;" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          cqlsh scylla -e "CREATE KEYSPACE IF NOT EXISTS feature_store WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': 1} AND TABLETS = {'enabled': false};"
+          # LWT capability is checked by the API acceptance tests before traffic activation.
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: "1", memory: 512Mi}
+      - name: migrate
+        image: voc-feature-store:scylladb
+        imagePullPolicy: Never
+        command: ["python", "store.py"]
+        envFrom:
+        - secretRef:
+            name: feature-store-dev-api
+        env:
+        - name: FEATURE_STORE_SCYLLA_HOSTS
+          value: scylla
+        - name: FEATURE_STORE_RELEASE_ID
+          value: body-v1
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 512Mi
+      containers:
+      - name: api
+        image: voc-feature-store:scylladb
+        imagePullPolicy: Never
+        envFrom:
+        - secretRef:
+            name: feature-store-dev-api
+        env:
+        - name: FEATURE_STORE_SCYLLA_HOSTS
+          value: scylla
+        - name: FEATURE_STORE_RELEASE_ID
+          value: body-v1
+        ports:
+        - name: http
+          containerPort: 8080
+        resources:
+          requests:
+            cpu: 500m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 512Mi
+        readinessProbe:
+          httpGet:
+            path: /livez
+            port: http
+          periodSeconds: 5
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-offline-postgres
+  namespace: voc-feature-store-dev
+spec:
+  podSelector:
+    matchLabels:
+      app: feature-postgres-dev
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: feature-store-dev
+    ports:
+    - protocol: TCP
+      port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-feature-api
+  namespace: voc-feature-store-dev
+spec:
+  podSelector:
+    matchLabels:
+      app: feature-store-dev
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: feature-store-dev-client
+    ports:
+    - protocol: TCP
+      port: 8080

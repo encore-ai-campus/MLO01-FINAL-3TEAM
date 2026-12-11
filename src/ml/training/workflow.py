@@ -18,6 +18,7 @@ from .datasets import (
     canonical, checksum, database, exclude_evaluation, finalize_dataset, find_dataset,
     load_snapshot, select_labels,
 )
+from .offline_features import strict_body_v1
 from .progress import NO_PROGRESS, Progress
 
 
@@ -67,6 +68,9 @@ def prepare(cn, args, progress=NO_PROGRESS):
     cutoff = datetime.fromisoformat(args.label_cutoff) if args.label_cutoff else None
     if cutoff is not None and cutoff.utcoffset() is None:
         raise ValueError("Gold cutoff must contain a timezone")
+    strict = strict_body_v1()
+    if strict and args.train_dataset:
+        raise ValueError("Strict body-v1 prepares training data from Gold labels with recorded feature keys")
     with workflow_lock(cn, args.workflow_ref):
         existing = cn.execute("SELECT * FROM voc.training_run WHERE workflow_ref=%s", (args.workflow_ref,)).fetchone()
         with progress.stage("eval_read") as result:
@@ -78,9 +82,15 @@ def prepare(cn, args, progress=NO_PROGRESS):
                     or existing["base_model_uri"] != args.base_model_uri or existing["model_name"] != args.model_name
                     or existing["label_cutoff_at"] != cutoff):
                 raise ValueError("Workflow inputs changed")
-            trainer, _ = load_by_id(cn, existing["train_dataset_id"])
+            trainer, train_rows = load_by_id(cn, existing["train_dataset_id"])
             if args.train_dataset and trainer["dataset_version"] != args.train_dataset:
                 raise ValueError("Workflow training dataset changed")
+            if strict and any(
+                row["calculation_version"] != "body-v1"
+                or not json.loads(row["calculation_sources"]).get("feature_store", {}).get("feature_key")
+                for row in train_rows
+            ):
+                raise ValueError("The prepared dataset does not have recorded body-v1 feature provenance")
             progress.write("dataset_save", "reused", paths={"train": trainer["snapshot_ref"]})
             return trainer["dataset_version"]
         check_starting_model_history(cn, args.base_model_uri, args.company, eval_rows)
