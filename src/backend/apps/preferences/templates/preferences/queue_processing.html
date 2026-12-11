@@ -1,0 +1,70 @@
+<div class="queue-monitor validation-view" data-processing
+     data-detail-url="{% url 'queue-monitoring-validation' 'processing' %}"
+     data-quality-url="{% url 'queue-monitoring-validation' 'quality' %}">
+  <div class="processing-tabs" role="tablist" aria-label="처리·저장 검증 항목">
+    <button id="processing-detail-tab" type="button" role="tab" aria-selected="true" aria-controls="processing-detail">변환 비교</button>
+    <button id="processing-replay-tab" type="button" role="tab" aria-selected="false" aria-controls="processing-replay" tabindex="-1">재전송</button>
+    <button id="processing-quality-tab" type="button" role="tab" aria-selected="false" aria-controls="processing-quality" tabindex="-1">데이터 품질</button>
+  </div>
+  <section class="desk-card processing-picker" data-processing-picker aria-label="검증 대상">
+    <form data-processing-search>
+      <label class="processing-sample">최근 채널 검증
+        <select data-processing-samples><option value="">기록 불러오는 중</option></select>
+      </label>
+      <label class="processing-id">이벤트 ID
+        <input name="id" maxlength="36" placeholder="이벤트 ID 입력">
+      </label>
+      <button class="desk-button" type="submit">조회</button>
+      <a class="desk-button" href="?view=validation&amp;tab=channel">채널 이벤트 검증</a>
+    </form>
+    <p class="desk-sub" role="status" data-processing-status>처리 기록을 불러오는 중입니다.</p>
+  </section>
+  <section id="processing-detail" class="desk-card" role="tabpanel" aria-labelledby="processing-detail-tab" tabindex="0">
+    <h2>Bronze → Flink → Silver</h2>
+    <dl class="processing-metrics" data-processing-timeline></dl>
+    <div class="queue-table"><table>
+      <thead><tr><th>항목</th><th>Bronze 원본</th><th>Silver v4</th></tr></thead>
+      <tbody data-processing-map></tbody>
+    </table></div>
+    <details class="processing-disclosure"><summary>Bronze·Silver JSON 원문 보기</summary>
+      <p class="desk-sub">CDM은 채널 공통 데이터 모델이고 Silver v4는 현재 저장 스키마 버전입니다.</p>
+      <div class="evidence-pair">
+        <div><h3>Bronze 원본 JSON</h3><pre data-processing-bronze>기록 없음</pre></div>
+        <div><h3>Silver v4 JSON</h3><pre data-processing-silver>기록 없음</pre></div>
+      </div>
+    </details>
+  </section>
+  <section id="processing-replay" class="desk-card" role="tabpanel" aria-labelledby="processing-replay-tab" tabindex="0" hidden>
+    <h2>동일 이벤트 Kafka 재전송</h2>
+    <p class="desk-sub">실험 Kafka 브로커에서 원문 또는 Flink 정제 요청을 읽어 같은 이벤트 ID로 다시 발행합니다. 수집 단계의 재수신과 별도로 재전송 후 실제 저장 건수를 확인합니다.</p>
+    <form data-processing-replay method="post">{% csrf_token %}
+      <label>재전송 단계
+        <select name="kind"><option value="raw">원문 Kafka</option><option value="flink">Flink 정제 요청</option></select>
+      </label>
+      <button class="desk-button desk-button-solid" type="submit" disabled>같은 이벤트 Kafka에 재전송</button>
+      <button class="desk-button" type="button" data-processing-refresh>기록 새로 조회</button>
+    </form>
+    <p role="status" data-processing-ack></p>
+    <dl class="processing-metrics" data-processing-counts></dl>
+    <div class="queue-table"><table>
+      <thead><tr><th>토픽</th><th>파티션</th><th>오프셋</th><th>처리</th><th>기록 시각</th></tr></thead>
+      <tbody data-processing-deliveries></tbody>
+    </table></div>
+  </section>
+  <section id="processing-quality" class="desk-card" role="tabpanel" aria-labelledby="processing-quality-tab" tabindex="0" hidden>
+    <div class="desk-heading"><h2>데이터 품질·저장 구조</h2>
+      <button class="desk-button" type="button" data-quality-refresh>집계 새로 조회</button>
+    </div>
+    <p class="desk-sub">채널 검증과 Kafka 부하 검증에서 생성한 실험 이벤트 집계입니다. 티켓 투영 보류는 정제 결과와 다른 단계에서 집계합니다.</p>
+    <dl class="processing-metrics" data-quality-summary aria-label="데이터 품질 집계"></dl>
+    <div class="queue-table"><table>
+      <thead><tr><th>단계</th><th>사유</th><th>건수</th><th>대표 이벤트</th></tr></thead>
+      <tbody data-quality-reasons></tbody>
+    </table></div>
+    <details><summary>저장 구조 검토</summary>
+      <p><strong>현재</strong> · Kafka는 전달, Flink는 정제, PostgreSQL은 Bronze 원본·Silver v4·티켓을 저장합니다.</p>
+      <p><strong>검토안</strong> · 원본 장기 보관과 Silver 이력 분석이 필요하면 Bronze·Silver를 Delta Lake에 보관하는 구성을 검토할 수 있습니다. Databricks는 이 데이터를 분석하고 관리하기 위한 선택지입니다.</p>
+    </details>
+  </section>
+  <p role="alert" data-processing-error hidden></p>
+</div>

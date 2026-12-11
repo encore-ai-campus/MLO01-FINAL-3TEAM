@@ -1,0 +1,189 @@
+{% extends 'base.html' %}
+{% load static ticket_ui %}
+{% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=44">{% endblock %}
+{% block content %}
+<section class="ticket-detail" aria-labelledby="ticket-detail-title"{% if ticket.analysis_enabled or ticket.title_analysis_state %} data-inquiry-display-url="{% url 'tickets:inquiry-display' ticket.ticket_id %}"{% endif %}>
+  <div class="ticket-detail-body">
+    <div class="ticket-conversation detail-column">
+      <header class="detail-header">
+        <a class="desk-button ticket-detail-back" href="{% url 'tickets:list' %}{% querystring memos=None %}"><span aria-hidden="true">‹</span> 티켓 목록</a>
+        <div class="detail-heading" data-inquiry-part="title" data-message-id="{{ ticket.title_message_id|default_if_none:'' }}" data-analysis-state="{{ ticket.title_analysis_state|default_if_none:'' }}" data-analysis-version="{{ ticket.title_analysis_version|default_if_none:'' }}">
+          <p class="detail-caption detail-ticket-number">#{{ ticket.ticket_number }}</p>
+          <h1 id="ticket-detail-title">{{ ticket.title }}</h1>
+          <p class="detail-caption detail-receipt">접수 <time datetime="{{ ticket.created_at|timestamp }}">{{ ticket.created_at|detail_time }}</time></p>
+          {% if ticket.analysis_enabled or ticket.title_analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=ticket.title_analysis_state allow_retry=False mark_softened=False %}{% endif %}
+        </div>
+        <div class="detail-meta">
+          <span>{{ ticket|analysis_label:'category' }}</span>
+          {% with emotion=ticket|analysis_label:'sentiment' %}<span data-emotion="{{ emotion }}">{{ emotion }}</span>{% endwith %}
+        </div>
+        <div class="detail-summary-area">
+  {% if can_conduct and ticket.status != '해결' %}
+    <label class="detail-summary-toggle">
+      <input type="checkbox" id="ticket-summary-toggle" autocomplete="off" aria-controls="ticket-summary-panel"
+             data-url="{% url 'tickets:summary' ticket.ticket_id %}">
+      <span>AI 요약</span><svg aria-hidden="true"><use href="#desk-right"></use></svg>
+    </label>
+    <div id="ticket-summary-panel" class="detail-summary-panel" hidden>
+      {% csrf_token %}
+      <p role="status" aria-live="polite" aria-atomic="true"></p>
+      <small data-partial hidden>문의 일부를 바탕으로 요약했습니다.</small>
+      <button type="button" class="desk-button" hidden>다시 시도</button>
+    </div>
+  {% endif %}
+        </div>
+      </header>
+      <section class="detail-chat" aria-label="문의 대화">
+        <ol class="detail-messages">
+          {% for message in conversation %}
+            <li class="detail-message" data-sender="{{ message.sender_type }}" data-message-type="{{ message.message_type }}" data-message-created-at="{{ message.created_at|timestamp }}"{% if message.linked_ticket_id %} data-ticket-link{% endif %}{% if message.sender_type == 'customer' and message.message_type == 'inquiry' %} data-inquiry-part="body" data-message-id="{{ message.ticket_message_id }}" data-analysis-state="{{ message.analysis_state|default_if_none:'' }}" data-analysis-version="{{ message.analysis_version|default_if_none:'' }}" data-message-sentiment="{{ message.message_sentiment|default_if_none:'' }}"{% endif %}>
+              <span class="detail-avatar" aria-hidden="true">{% if message.show_avatar %}<svg><use href="#desk-person"></use></svg>{% endif %}</span>
+              <div class="detail-message-content">
+                {% if message.sender_type != 'customer' %}
+                  <header><strong>{{ message.author_name|default:'상담사' }}</strong>{% if message.message_type == 'memo' %} · 내부 메모{% elif message.message_type == 'transfer' %} · 이관 메모{% elif message.linked_ticket_id %} · 고객 안내{% endif %}
+                    <time datetime="{{ message.created_at|timestamp }}">{{ message.created_at|message_time }}</time>
+                    {% if message.delivery_status and message.delivery_status != 'sent' %}<span>{{ message.delivery_status|delivery_label }}</span>{% endif %}
+                  </header>
+                {% endif %}
+                <div class="detail-message-line">
+                <div class="detail-message-bubble">
+                <p class="detail-bubble"><span data-inquiry-body-text>{% if message.linked_ticket_id %}
+                  {% if message.message_type == 'memo' %}<button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ message.linked_ticket_id }}">#{{ message.linked_ticket_number }}</button>가 연결되었습니다.{% else %}이 문의는 <button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ message.linked_ticket_id }}">#{{ message.linked_ticket_number }}</button>에서 답변드리겠습니다.{% endif %}
+                {% else %}{{ message.body }}{% endif %}</span>{% if message.sender_type == 'customer' and message.message_type == 'inquiry' %}<span data-softened-label{% if message.analysis_state != '순화됨' %} hidden{% endif %}>(순화됨)</span>{% endif %}</p>
+                {% if can_review_inquiry and message.sender_type == 'customer' and message.message_type == 'inquiry' %}
+                  {% include 'tickets/includes/inquiry_sentiment_bar.html' with current_sentiment=message.message_sentiment %}
+                {% endif %}
+                </div>
+                {% if message.sender_type == 'customer' %}
+                  {% with received=message.source_received_at|default:message.created_at %}
+                    {% include 'tickets/includes/inquiry_message_meta.html' with state=message.analysis_state current_sentiment=message.message_sentiment %}
+                  {% endwith %}
+                {% endif %}
+                </div>
+                {% if message.attachments %}
+                  <ul class="detail-message-files">
+                  {% for file in message.attachments %}
+                    <li><a href="{% url 'tickets:message-attachment' ticket.ticket_id file.attachment_id %}">{{ file.filename }}</a></li>
+                  {% endfor %}
+                  </ul>
+                {% endif %}
+              </div>
+            </li>
+          {% empty %}<li class="detail-caption">등록된 메시지가 없습니다.</li>{% endfor %}
+          {% if customer_deleted_discord_thread %}
+            <li class="detail-thread-notice detail-caption">고객이 삭제한 문의입니다.</li>
+          {% endif %}
+        </ol>
+        {% if can_review_inquiry %}
+          <div id="detail-message-sentiment-review" data-message-sentiment-review hidden>
+            {% include 'tickets/includes/inquiry_sentiment_choices.html' %}
+          </div>
+        {% endif %}
+      </section>
+      {% if ticket.analysis_enabled or ticket.title_analysis_state %}
+        {% if can_conduct %}<div data-inquiry-csrf hidden>{% csrf_token %}</div>{% endif %}
+        <template id="detail-incoming-inquiry">
+          <li class="detail-message" data-sender="customer" data-message-type="inquiry" data-inquiry-part="body">
+            <span class="detail-avatar" aria-hidden="true"><svg><use href="#desk-person"></use></svg></span>
+            <div class="detail-message-content">
+              <div class="detail-message-line">
+                <div class="detail-message-bubble">
+                  <p class="detail-bubble"><span data-inquiry-body-text></span><span data-softened-label hidden>(순화됨)</span></p>
+                  {% if can_review_inquiry %}{% include 'tickets/includes/inquiry_sentiment_bar.html' %}{% endif %}
+                </div>
+                {% include 'tickets/includes/inquiry_message_meta.html' %}
+              </div>
+            </div>
+          </li>
+        </template>
+      {% endif %}
+      {% if ticket.inquiry_state == 'linked' %}
+        <footer class="detail-closed"><strong>해결 · 다른 티켓에 연결되었습니다.</strong>
+          {% if inquiry_link %}<button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ inquiry_link.ticket_id }}">#{{ inquiry_link.ticket_number }}</button>{% endif %}
+        </footer>
+      {% elif ticket.status == '해결' %}
+        <footer class="detail-closed"><strong>해결</strong>
+          {% if ticket.close_at %}<time datetime="{{ ticket.close_at|timestamp }}">{{ ticket.close_at|detail_time }}에 종료되었습니다.</time>{% endif %}
+        </footer>
+      {% elif can_conduct %}{% include "tickets/includes/actions.html" %}{% endif %}
+    </div>
+    <aside class="detail-aside" aria-label="티켓 보조 패널">
+      <div class="detail-sidebar-resize" role="separator" tabindex="0"
+           aria-label="티켓 보조 패널 너비" aria-orientation="vertical"
+           aria-controls="ticket-detail-sidebar"></div>
+      <details id="ticket-detail-sidebar" class="ticket-conversation ticket-side-panel" open>
+        <summary class="detail-panel-heading">
+          <span class="detail-panel-open">티켓 관리</span>
+          <span class="detail-panel-closed">보조 패널 펼치기</span>
+          <span class="detail-state detail-panel-open" data-ticket-status="{{ ticket.status }}"{% if ticket.status == '답변완료' and ticket.close_at %} tabindex="0" aria-describedby="ticket-close-due"{% endif %}>
+            {{ ticket.status }}
+            {% if ticket.status == '답변완료' and ticket.close_at %}<span id="ticket-close-due" class="ticket-close-due" role="tooltip">자동 종료 예정 {{ ticket.close_at|detail_time }}</span>{% endif %}
+          </span>
+        </summary>
+        <div class="detail-side-content">
+          <dl class="detail-fields">
+            <dt>티켓 번호</dt><dd>#{{ ticket.ticket_number }}</dd>
+            <dt>담당자</dt>
+            <dd class="detail-owner">
+              <span>{{ ticket.assignee_name|default:'—' }}</span>
+              {% if can_conduct and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
+                <button class="desk-button" type="button"{% if can_self_assign %} aria-haspopup="dialog" data-detail-dialog="detail-self-assign"{% else %} disabled{% endif %}>내게 할당</button>
+                {% if can_self_assign %}
+                <dialog id="detail-self-assign" class="desk-confirm-dialog" aria-labelledby="detail-self-assign-title">
+                  <h2 id="detail-self-assign-title">내게 할당하시겠습니까?</h2>
+                  <form method="post" action="{% url 'tickets:self-assign' ticket.ticket_id %}{% querystring %}">
+                    {% csrf_token %}
+                    {% if ticket.assignee_id %}
+                      <p>현재 담당자 {{ ticket.assignee_name|default:'미지정' }}에게 담당자 변경 알림을 보냅니다.</p>
+                      <input type="hidden" name="expected_assignee" value="{{ ticket.assignee_id }}">
+                    {% endif %}
+                    <label class="detail-assignment-reason">할당 사유 (필수)
+                      <textarea name="assignment_reason" rows="3" maxlength="500" required placeholder="할당 사유를 입력해 주세요."></textarea>
+                    </label>
+                    <button class="desk-button desk-button-solid" type="submit">내게 할당</button>
+                    <button class="desk-button" type="button" data-close-dialog autofocus>취소</button>
+                  </form>
+                </dialog>
+                {% endif %}
+              {% endif %}
+            </dd>
+            <dt>담당 팀</dt><dd>{{ ticket.team_name|default:'—' }}</dd>
+          </dl>
+          {% if can_conduct and can_act_on_ticket and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
+            <a class="desk-button detail-analysis-button" href="{% url 'assignment:ticket-category' ticket.ticket_id %}{% querystring %}">분석·배정 수정</a>
+          {% endif %}
+          {% if can_conduct and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}{% include "tickets/includes/collaboration.html" %}{% endif %}
+          <section class="detail-tool-section">
+            <h2>고객 정보</h2>
+            <dl class="detail-fields">
+              <dt>고객명</dt><dd>{{ ticket.customer_name|default:'—' }}</dd>
+              <dt>고객 ID</dt><dd>{{ ticket.customer_id|default:'—' }}</dd>
+              <dt>문의 채널</dt><dd>{{ ticket.channel|channel_label }}</dd>
+              <dt>회신 연락처</dt><dd>{{ ticket.customer_email|default:'—' }}</dd>
+            </dl>
+          </section>
+          {% include "tickets/includes/original_attachments.html" %}
+          {% include "tickets/includes/customer_history.html" %}
+          <details class="detail-history detail-similar" data-similar-url="{% url 'tickets:similar' ticket.ticket_id %}{% querystring memos=None %}">
+            <summary><span>유사 티켓</span><small data-similar-count hidden></small><svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
+            <p class="detail-caption" data-similar-status role="status"></p>
+            <button class="desk-button detail-similar-retry" type="button" data-similar-retry hidden>다시 시도</button>
+            <div data-similar-results></div>
+          </details>
+          {% if duplicate_candidates and show_duplicate_candidates %}
+            <details class="detail-history"><summary>다른 채널의 중복 문의 후보 ({{ duplicate_candidates|length }})</summary>
+              <ul>{% for item in duplicate_candidates %}<li><a href="{% url 'tickets:detail' item.ticket_id %}{% querystring memos=None %}">#{{ item.ticket_number }} · {{ item.channel|channel_label }} · {{ item.title }}</a></li>{% endfor %}</ul>
+            </details>
+          {% endif %}
+        </div>
+      </details>
+    </aside>
+    {% include "tickets/includes/history_previews.html" %}
+  </div>
+  <div class="detail-received-tooltip" data-received-tooltip hidden aria-hidden="true"></div>
+</section>
+<script src="{% static 'tickets/detail-actions.js' %}?v=18" defer></script>
+<script src="{% static 'tickets/detail-composer.js' %}?v=3" defer></script>
+<script src="{% static 'tickets/inquiry-softening.js' %}?v=11" defer></script>
+{% endblock %}

@@ -1,0 +1,54 @@
+{% load ticket_ui %}
+<details id="inline-filters"><summary class="desk-button">필터 설정</summary>
+  <form class="ticket-panel" id="ticket-filters" method="get">
+    {% retained_fields request.GET 'team status category sentiment days start end page' as fields %}
+    {% include 'tickets/includes/hidden_fields.html' %}
+    <header><h2 id="ticket-filter-title">필터 설정</h2><p>조회할 티켓의 조건을 선택하세요.</p></header>
+    <div class="ticket-filter-body">
+      {% for name, caption, choices in ui.groups %}
+        <fieldset><legend>{{ caption }}</legend>
+          <div class="ticket-checks">
+            {% for id, label, selected in choices %}
+              <label><input name="{{ name }}" type="checkbox" value="{{ id }}"{% if name == 'status' and id in ui.default_statuses %} data-default-filter{% endif %}{% if selected %} checked{% endif %}>{{ label }}</label>
+            {% empty %}<span>등록된 항목이 없습니다.</span>{% endfor %}
+          </div>
+        </fieldset>
+      {% endfor %}
+      <fieldset>
+        <legend>접수 기간</legend>
+        <div class="ticket-periods">
+          <label><input type="radio" name="days" value="" {% if not request.GET.days and not request.GET.start %}checked{% endif %}>전체</label>
+          {% for days in ui.periods %}
+            <label><input type="radio" name="days" value="{{ days }}" {% if days == request.GET.days %}checked{% endif %}>최근 {{ days }}일</label>
+          {% endfor %}
+          <label><input id="custom-period" type="radio" name="days" value="" {% if request.GET.start %}checked{% endif %}>직접 지정</label>
+        </div>
+        <div id="custom-dates" class="ticket-date-fields">
+          <label>시작일 <input type="date" name="start" value="{{ request.GET.start }}" max="{{ ui.today }}"></label>
+          <label>종료일 <input type="date" name="end" value="{{ request.GET.end }}" max="{{ ui.today }}"></label>
+          <p>직접 지정 시 최대 365일</p>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>카테고리</legend>
+        {% if ui.category_branches %}
+          <div id="ticket-category-picker" hidden>
+            <div class="ticket-category-columns" aria-label="카테고리 분류"></div>
+            <div class="ticket-category-chips" aria-label="선택한 카테고리" hidden></div>
+          </div>
+          <div id="ticket-category-fallback">
+            {% include "tickets/includes/category_filter_branches.html" with branches=ui.category_branches only %}
+          </div>
+        {% else %}
+          <span>등록된 카테고리가 없습니다.</span>
+        {% endif %}
+      </fieldset>
+    </div>
+    <footer>
+      <button class="desk-button ticket-reset" id="clear-filters" type="button" hidden>초기화</button>
+      <button class="desk-button" id="cancel-filters" type="button" hidden>취소</button>
+      <button class="desk-button desk-button-solid" type="submit">적용</button>
+    </footer>
+  </form>
+</details>
+<dialog id="filter-dialog" class="ticket-dialog" aria-labelledby="ticket-filter-title"></dialog>

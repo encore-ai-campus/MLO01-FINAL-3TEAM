@@ -1,0 +1,7 @@
+{% if page > 1 or has_next %}
+  <nav class="policy-pagination" aria-label="페이지 이동">
+    {% if page > 1 %}<a class="desk-button" href="{% querystring page=page|add:'-1' %}{{ anchor }}">이전</a>{% endif %}
+    <span aria-current="page">{{ page }}페이지</span>
+    {% if has_next %}<a class="desk-button" href="{% querystring page=page|add:'1' %}{{ anchor }}">다음</a>{% endif %}
+  </nav>
+{% endif %}

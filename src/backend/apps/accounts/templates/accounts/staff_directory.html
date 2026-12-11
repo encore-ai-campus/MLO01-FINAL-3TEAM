@@ -1,0 +1,43 @@
+{% extends "preferences/base.html" %}
+{% load static %}
+{% block title %}인사 관리 · 사원 관리{% endblock %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'accounts/hr.css' %}?v=3">{% endblock %}
+{% block settings_page_class %} hr-page{% endblock %}
+{% block settings_content %}
+<div class="desk-heading hr-heading"><h2>사원 목록</h2><a class="desk-button desk-button-solid" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:staff-create' %}">사원 등록</a></div>
+<form class="settings-form settings-directory-search hr-toolbar" method="get" data-settings-refresh="directory-search">
+  <div><label for="staff-query">사원 검색</label><input id="staff-query" type="search" name="q" value="{{ query }}" placeholder="이름 또는 회사 이메일 검색"></div>
+  <div><label for="staff-team">소속 부서</label>
+    <select id="staff-team" name="team">
+      <option value="">부서 전체</option>
+      {% for team in teams %}<option value="{{ team }}"{% if selected_team == team %} selected{% endif %}>{{ team }}</option>{% endfor %}
+    </select>
+  </div>
+  <button class="desk-button" type="submit">검색</button>
+</form>
+<div class="settings-table-wrap settings-directory-table" data-settings-refresh="directory-table">
+  <table class="desk-table">
+    <thead><tr><th scope="col">이름</th><th scope="col">회사 이메일</th><th scope="col">소속 부서</th><th scope="col">역할</th><th scope="col" class="settings-directory-action-cell">관리</th></tr></thead>
+    <tbody>
+      {% for employee in staff %}
+        <tr>
+          <th scope="row">{{ employee.name }}</th><td>{{ employee.email }}</td><td>{{ employee.team|default:"—" }}</td>
+          <td>{{ employee.role_name|default:"—" }}</td>
+          <td class="settings-directory-action-cell"><div class="settings-directory-actions">
+            {% if employee.can_edit %}
+              {% if employee.can_change_role %}
+                <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:staff-edit' employee.staff_user_id %}" aria-label="{{ employee.name }} 정보·역할 수정">정보·역할 수정</a>
+              {% else %}
+                <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:staff-edit' employee.staff_user_id %}" aria-label="{{ employee.name }} 정보 수정">정보 수정</a>
+              {% endif %}
+            {% endif %}
+            {% if employee.can_delete %}<a class="desk-button settings-danger" data-settings-modal aria-haspopup="dialog" href="{% url 'accounts:staff-delete' employee.staff_user_id %}" aria-label="{{ employee.name }} 삭제">삭제</a>{% endif %}
+          </div></td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5">조건에 맞는 사원이 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

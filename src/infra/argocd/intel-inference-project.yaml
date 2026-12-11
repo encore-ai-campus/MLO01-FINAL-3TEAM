@@ -1,0 +1,15 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: intel-inference
+  namespace: argocd
+spec:
+  sourceRepos:
+    - https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git
+  destinations:
+    - server: https://host.docker.internal:16553
+      namespace: voc-inference
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+  clusterResourceWhitelist: []

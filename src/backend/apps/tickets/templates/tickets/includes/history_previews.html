@@ -1,0 +1,21 @@
+{% load ticket_ui %}
+{% for item in history_items %}
+{% include "tickets/includes/ticket_preview.html" with preview_prefix="history-preview-" preview_label="고객 문의 이력" allow_link=True %}
+{% if item.status != '해결' %}
+  <dialog class="detail-history-confirm" id="history-confirm-{{ item.ticket_id }}" aria-labelledby="history-confirm-title-{{ item.ticket_id }}">
+    <h2 id="history-confirm-title-{{ item.ticket_id }}">연결하시겠습니까?</h2>
+    {% if item.can_link %}
+      <p>#{{ item.ticket_number }} {{ item.title }}을 현재 티켓 #{{ ticket.ticket_number }}에 연결합니다. 고객에게 안내를 발송한 뒤 #{{ item.ticket_number }}을 종료합니다.</p>
+      {% if item.channel == 'gmail' %}<p class="detail-caption">지원 메일함에서 티켓 연결 안내 발송을 허용한 경우에만 연결할 수 있습니다.</p>{% endif %}
+      <form method="post" action="{% url 'tickets:inquiry-decision' ticket.ticket_id %}{% querystring %}">
+        {% csrf_token %}<input type="hidden" name="target_id" value="{{ item.ticket_id }}">
+        <button class="desk-button desk-button-solid" name="decision" value="merge">연결</button>
+        <button type="button" class="desk-button" data-close-dialog autofocus>취소</button>
+      </form>
+    {% else %}
+      <p>{% if ticket.status == '해결' %}현재 티켓이 종료되었습니다.{% elif item.current %}현재 티켓은 자기 자신과 연결할 수 없습니다.{% elif not can_decide_inquiry %}현재 티켓 담당 상담사 또는 해당 팀장이 연결할 수 있습니다.{% else %}선택한 티켓의 채널과 연결 조건을 확인해 주세요.{% endif %}</p>
+      <form method="dialog"><button type="submit" class="desk-button" autofocus>닫기</button></form>
+    {% endif %}
+  </dialog>
+{% endif %}
+{% endfor %}

@@ -1,0 +1,36 @@
+<section class="ticket-summary-history" data-map-summary-panel aria-labelledby="ticket-summary-heading">
+  <h2 id="ticket-summary-heading">AI 요약 이력</h2>
+  {% if summary_runs %}
+    <nav class="settings-toolbar" aria-label="현재 티켓의 요약 실행">
+      {% for run in summary_runs %}
+        <a class="desk-button" data-map-summary-link href="{{ summary_page_link }}&amp;summary_run={{ run.run_id }}"
+           {% if run.run_id == ai_run.id %}aria-current="page"{% endif %}>{{ run.created_at|date:"Y/m/d H:i:s" }} · {{ run.method_label|default:"생성 방식 기록 없음" }}</a>
+      {% endfor %}
+    </nav>
+  {% elif not summary_missing %}
+    <p>{% if summary_previous %}이 페이지에 요약 실행 기록이 없습니다.{% else %}이 티켓의 요약 실행 기록이 없습니다.{% endif %}</p>
+  {% endif %}
+  {% if summary_previous or summary_next %}
+    <nav class="settings-toolbar" aria-label="요약 실행 목록 페이지">
+      {% if summary_previous %}<a class="desk-button" data-map-summary-link href="{{ summary_link }}&amp;summary_page={{ summary_previous }}">이전</a>{% endif %}
+      {% if summary_next %}<a class="desk-button" data-map-summary-link href="{{ summary_link }}&amp;summary_page={{ summary_next }}">다음</a>{% endif %}
+    </nav>
+  {% endif %}
+
+  {% if summary_missing %}<p role="status">이 티켓에서 조회할 수 있는 요약 실행 기록이 없습니다.</p>{% endif %}
+  {% if ai_run %}
+    <p class="desk-sub ai-execution-id">실행 ID {{ ai_run.id }}</p>
+    <div class="mapping-panel mapping-panel-with-details ai-trace">
+      <nav class="ai-trace-graph" aria-label="AI 요약 근거 경로">
+        {% for key, label in ai_stages %}
+          <a class="desk-button" data-map-summary-link href="{{ summary_page_link }}&amp;summary_run={{ ai_run.id }}&amp;summary_step={{ key }}"
+             {% if key == ai_stage %}aria-current="step"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <section class="mapping-inspector ai-trace-details" aria-label="선택한 요약 단계 상세">
+        <h3>{{ ai_title }}</h3>
+        {% include "preferences/lineage_ai_summary.html" %}
+      </section>
+    </div>
+  {% endif %}
+</section>

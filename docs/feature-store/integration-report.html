@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feature Store 동기 저장과 학습 연결 검증</title>
+  <style>
+    :root { color: #1d1d1f; background: #fff; font: 17px/1.55 "SF Pro Text", system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .wrap { width: min(100% - 44px, 960px); margin: auto; }
+    nav { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 12px 0; font-size: .85rem; }
+    a { color: #0066cc; }
+    a:focus-visible { outline: 2px solid #0071e3; outline-offset: 3px; }
+    header, section { padding: clamp(44px, 8vw, 94px) 0; }
+    header { background: #000; color: #fff; }
+    section:nth-child(even) { background: #f5f5f7; }
+    h1, h2 { line-height: 1.12; letter-spacing: -.035em; font-weight: 650; margin: 0 0 18px; }
+    h1 { font-size: clamp(2.25rem, 6vw, 4rem); max-width: 17ch; }
+    h2 { font-size: clamp(1.75rem, 4vw, 2.4rem); }
+    p { max-width: 72ch; margin: 0 0 13px; }
+    .lead { color: #eee; font-size: clamp(1.08rem, 2.3vw, 1.38rem); }
+    .meta { font-size: .85rem; color: #ccc; }
+    .table { overflow-x: auto; margin-top: 17px; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { border-bottom: 1px solid #d8d8dc; padding: 12px 14px 12px 0; vertical-align: top; }
+    th[scope="row"] { min-width: 7.5rem; }
+    figure { margin: 26px 0 0; }
+    .chart { height: 240px; }
+    .chart[hidden] { display: none; }
+    footer { padding: 27px 0; font-size: .85rem; }
+    @media print { nav { display: none; } header, section { padding: 24px 0; background: #fff; color: #000; } .lead, .meta { color: #000; } }
+  </style>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <nav class="wrap" aria-label="보고서 목차">
+    <a href="#integration">통합 시험</a>
+    <a href="#regression">회귀 시험</a>
+    <a href="api-다이어그램.md">API 다이어그램</a>
+  </nav>
+  <header>
+    <div class="wrap">
+      <p class="meta">Redis 기반 선행 검증 · 격리 Docker · 합성 VoC</p>
+      <h1>Feature Store 동기 저장과 학습 연결</h1>
+      <p class="lead">통합 시험 13개 항목이 통과했습니다. Online 저장 응답으로 받은 키로 두 모델을 실행했고, 그 키를 확정 정답과 연결해 학습 파일을 만들었습니다.</p>
+    </div>
+  </header>
+  <main>
+    <section id="integration">
+      <div class="wrap">
+        <h2>실제 저장소와 두 모델로 확인</h2>
+        <p>KLUE-BERT와 A.X Encoder가 Feature Store에서 본문을 읽어 감성을 분류했습니다. 운영 DB에 추론 성공을 기록한 뒤 두 요청의 피처를 Offline에 복사했습니다.</p>
+        <div class="table">
+          <table>
+            <thead><tr><th scope="col">확인 항목</th><th scope="col">결과</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">동시 재전송</th><td>같은 요청 12건이 모두 같은 키로 성공했습니다. 같은 ID에 다른 입력을 섞은 시험은 6건 성공, 6건 충돌이었고 DB에 한 행만 남았습니다.</td></tr>
+              <tr><th scope="row">Redis 복구</th><td>Redis 연결 중단과 Redis 쓰기 거절 때 생성 API가 HTTP 503을 반환했습니다. 복구 뒤 같은 ID와 본문으로 생성에 성공했습니다. 대기 중이던 실제 분류 요청도 완료됐고 Offline 복사는 한 건이었습니다.</td></tr>
+              <tr><th scope="row">추론 실패</th><td>모델 호출이 세 번 실패하자 분류 요청이 실패로 끝났고 Offline에는 피처를 남기지 않았습니다.</td></tr>
+              <tr><th scope="row">Offline 조회</th><td>순서와 기준 시각을 지켰습니다. 250건 요청은 성공했고 251건은 거절했습니다.</td></tr>
+              <tr><th scope="row">학습 데이터</th><td>운영 DB의 확정 정답과 피처 키를 연결했습니다. 고정 평가 티켓을 뺀 뒤 학습 Parquet 2행을 저장하고 피처 출처를 확인했습니다.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>이전 비동기 버전에서는 두 모델의 Argo 학습과 평가, 결과 모델의 MLflow 등록까지 확인했습니다. 이번 동기 버전의 학습 시험 범위는 학습 파일 생성까지입니다.</p>
+      </div>
+    </section>
+    <section id="regression">
+      <div class="wrap">
+        <h2>회귀 시험 결과</h2>
+        <figure>
+          <div class="chart" hidden><canvas id="checks" role="img" aria-label="분류 서버 20건, 추론 서버 7건, 학습 데이터 4건, Django 학습 25건, 학습 화면 6건 통과"></canvas></div>
+          <div class="table">
+            <table id="regression-counts">
+              <thead><tr><th scope="col">시험 묶음</th><th scope="col">통과 건수</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">분류 서버</th><td>20</td></tr>
+                <tr><th scope="row">추론 서버</th><td>7</td></tr>
+                <tr><th scope="row">학습 데이터</th><td>4</td></tr>
+                <tr><th scope="row">Django 학습</th><td>25</td></tr>
+                <tr><th scope="row">학습 화면</th><td>6</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </figure>
+        <p>통합 시험 13개 항목 중 하나에 분류 회귀 시험 묶음이 포함됩니다.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/apple/DESIGN.md">Apple 디자인 지침</a>
+    · <a href="https://www.chartjs.org/docs/latest/samples/bar/horizontal.html">Chart.js 가로 막대 샘플</a>
+  </footer>
+  <script>
+    window.addEventListener('DOMContentLoaded', () => {
+      if (!window.Chart) return;
+      const rows = [...document.querySelectorAll('#regression-counts tbody tr')];
+      const canvas = document.getElementById('checks');
+      canvas.parentElement.hidden = false;
+      new Chart(canvas, {
+        type: 'bar',
+        data: {
+          labels: rows.map(row => row.cells[0].textContent),
+          datasets: [{ label: '통과 건수', data: rows.map(row => Number(row.cells[1].textContent)), backgroundColor: '#0066cc' }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { x: { beginAtZero: true, ticks: { precision: 0 } } }
+        }
+      });
+    });
+  </script>
+</body>
+</html>

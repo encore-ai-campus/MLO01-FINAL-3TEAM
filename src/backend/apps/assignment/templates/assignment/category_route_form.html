@@ -1,0 +1,12 @@
+{% extends "preferences/form.html" %}
+{% block form_fields %}
+  <p><strong>{{ category.name }}</strong></p>
+  <input type="hidden" name="category_id" value="{{ category.category_id }}">
+  <p>
+    <label for="routing-team">담당 부서</label>
+    <select id="routing-team" name="team_id">
+      <option value="">미배정</option>
+      {% for team in teams %}<option value="{{ team.team_id }}"{% if team.team_id == category.team_id %} selected{% endif %}>{{ team.name }}</option>{% endfor %}
+    </select>
+  </p>
+{% endblock %}

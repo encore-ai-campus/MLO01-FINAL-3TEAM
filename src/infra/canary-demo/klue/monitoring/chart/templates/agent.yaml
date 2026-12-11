@@ -1,0 +1,124 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      scrape_timeout: 5s
+    scrape_configs:
+      - job_name: voc-live-model
+        static_configs:
+        {{- range $route, $version := .Values.models }}
+          - targets: ["{{ $.Values.modelRelease }}-{{ $version }}:8080"]
+            labels: {rollout: "{{ $route }}", model_version: "{{ $version }}", namespace: "{{ $.Release.Namespace }}"}
+        {{- end }}
+      {{- if .Values.sentimentRollout }}
+      - job_name: voc-sentiment-traefik
+        static_configs:
+          - targets: ["voc-sentiment-traefik.voc-traffic.svc:9100"]
+            labels: {namespace: {{ .Release.Namespace | quote }}}
+      - job_name: voc-sentiment-model
+        # Scrape current Pods so a reused connection cannot keep reading the previous model.
+        kubernetes_sd_configs:
+          - role: endpointslice
+            namespaces:
+              names: [{{ .Release.Namespace | quote }}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpointslice_port_name, __meta_kubernetes_endpointslice_endpoint_conditions_ready]
+            regex: {{ printf "%s-sentiment-(stable|canary);http;true" (.Values.modelRelease | trunc 40 | trimSuffix "-" | regexQuoteMeta) | quote }}
+            action: keep
+          - source_labels: [__meta_kubernetes_service_name]
+            regex: '.*-sentiment-(stable|canary)'
+            target_label: lane
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+      {{- end }}
+    remote_write:
+      - url: {{ required "Set the private Prometheus remote write URL" .Values.remoteWriteUrl | quote }}
+        write_relabel_configs:
+          - source_labels: [__name__]
+            regex: 'up|voc_model_.*|traefik_service_requests_total|traefik_service_request_duration_seconds_.*'
+            action: keep
+{{- if .Values.sentimentRollout }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}
+rules:
+  - apiGroups: [""]
+    resources: [services, pods]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ .Release.Name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ .Release.Name }}, namespace: {{ .Release.Namespace | quote }}}
+{{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-wal
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}}
+      annotations:
+        config-hash: {{ .Values | toJson | sha256sum }}
+    spec:
+      automountServiceAccountToken: {{ .Values.sentimentRollout }}
+      {{- if .Values.sentimentRollout }}
+      serviceAccountName: {{ .Release.Name }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0
+          imagePullPolicy: IfNotPresent
+          args: ["--agent", "--config.file=/config/prometheus.yml", "--storage.agent.path=/wal", "--web.listen-address=127.0.0.1:9090"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {cpu: 300m, memory: 160Mi}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: wal, mountPath: /wal}
+      volumes:
+        - name: config
+          configMap: {name: {{ .Release.Name }}}
+        - name: wal
+          persistentVolumeClaim: {claimName: {{ .Release.Name }}-wal}

@@ -1,0 +1,46 @@
+<section class="desk-card lineage-result-graph" data-trace-graph aria-labelledby="trace-heading">
+  <h2 id="trace-heading">결과 리니지</h2>
+  <p class="desk-sub">노드 또는 연결선을 선택해 사용한 입력과 처리 기록을 확인하세요.</p>
+  <div class="lineage-graph-scroll" tabindex="0" role="region" aria-label="결과에서 원천으로 이어지는 그래프">
+    <div class="lineage-graph-row">
+      {% for step in graph.root %}{% include "preferences/lineage_result_step.html" %}{% endfor %}
+      {% if graph.branches %}
+      <div class="lineage-graph-branches">
+        {% for step in graph.branches %}
+        <div class="lineage-graph-row">{% include "preferences/lineage_result_step.html" %}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% if graph.tail %}
+    <div class="lineage-graph-row lineage-graph-member">
+      <p>{% if purpose == "train" %}학습{% else %}평가{% endif %} · {{ graph.dataset_version }}</p>
+      {% for step in graph.tail %}{% include "preferences/lineage_result_step.html" %}{% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  <div class="lineage-graph-details" aria-label="선택한 기록 상세">
+    {% for step in graph.details %}
+    <section id="trace-node-{{ step.key }}" data-trace-detail tabindex="-1">
+      <h3>{{ step.title }}</h3>
+      <p>{{ step.value|default_if_none:"기록 없음" }}</p>
+      <dl>
+        {% for label, value in step.fields %}<dt>{{ label }}</dt><dd>{{ value|default_if_none:"기록 없음" }}</dd>{% endfor %}
+      </dl>
+      {% if step.link %}<p><a class="settings-inline-link" href="{{ step.link.1 }}">{{ step.link.0 }}</a></p>{% endif %}
+      {% if step.key == "source" and actor.can_read %}
+        {% firstof event.ticket_id member.ticket_id as source_ticket %}
+        {% if source_ticket %}<p><a class="settings-inline-link" href="{% url 'tickets:detail' source_ticket %}">현재 티켓 본문 보기</a></p>{% endif %}
+      {% endif %}
+    </section>
+    {% if step.edge %}
+    <section id="trace-edge-{{ step.edge.key }}" data-trace-detail tabindex="-1">
+      <h3>{{ step.edge.title }}</h3>
+      <dl>
+        {% for label, value in step.edge.fields %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+    </section>
+    {% endif %}
+    {% endfor %}
+  </div>
+</section>

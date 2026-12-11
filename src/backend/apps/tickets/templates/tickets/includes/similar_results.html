@@ -1,0 +1,12 @@
+<div data-result-count="{{ similar_items|length }}" data-result-status="{{ similar_status }}">
+  {% if similar_items %}
+    <ul class="detail-history-items">
+      {% for item in similar_items %}
+        <li>{% include "tickets/includes/history_row.html" with preview_prefix="similar-preview-" %}</li>
+      {% endfor %}
+    </ul>
+    {% for item in similar_items %}
+      {% include "tickets/includes/ticket_preview.html" with preview_prefix="similar-preview-" preview_label="유사 티켓" reply=item.reply %}
+    {% endfor %}
+  {% endif %}
+</div>

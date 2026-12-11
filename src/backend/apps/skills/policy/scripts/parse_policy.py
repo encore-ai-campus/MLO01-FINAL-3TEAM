@@ -1,0 +1,47 @@
+"""Route uploads using the declared extension and validate each underlying package."""
+from io import BytesIO
+from pathlib import Path
+from struct import error as StructError
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
+
+from lxml.etree import XMLSyntaxError
+from openpyxl.utils.exceptions import CellCoordinatesException, IllegalCharacterError, InvalidFileException
+from pptx.exc import PythonPptxError
+
+from .document import FILE_SIZE_ERROR, MAX_FILE, DocumentError, checked_members
+from .parse_docx import parse_docx
+from .parse_excel import parse_excel
+from .parse_hwpx import parse_hwpx
+from .parse_pdf import parse_pdf
+from .parse_pptx import parse_pptx
+
+FORMATS = ("docx", "hwpx", "xlsx", "xlsm", "pptx", "pdf")
+UNSUPPORTED_FORMAT = "지원하지 않는 파일 형식입니다."
+
+
+def parse_policy(filename, content):
+    fmt = Path(filename).suffix.lower().lstrip(".")
+    if fmt not in FORMATS:
+        raise DocumentError(UNSUPPORTED_FORMAT)
+    if not content or len(content) > MAX_FILE:
+        raise DocumentError(FILE_SIZE_ERROR)
+    try:
+        if fmt == "pdf":
+            return parse_pdf(content)
+        if fmt == "docx":
+            return parse_docx(filename, content)
+        with ZipFile(BytesIO(content)) as archive:
+            checked_members(archive)
+            if fmt == "hwpx":
+                return parse_hwpx(archive)
+            if fmt == "pptx":
+                return parse_pptx(archive, content)
+            return parse_excel(archive, content, fmt)
+    except DocumentError:
+        raise
+    except (BadZipFile, StructError, ZlibError, XMLSyntaxError, ParseError, InvalidFileException,
+            CellCoordinatesException, IllegalCharacterError, PythonPptxError, ArithmeticError, LookupError,
+            TypeError, AttributeError, ValueError, RuntimeError, OSError, EOFError) as error:
+        raise DocumentError(f"{fmt.upper()} 파일을 읽을 수 없습니다. 원본 편집기에서 해당 형식으로 다시 저장해 주세요.") from error

@@ -1,0 +1,24 @@
+{% extends "preferences/base.html" %}
+{% block title %}카테고리별 담당 부서{% endblock %}
+{% block settings_content %}
+<div class="desk-heading">
+  <h2>카테고리별 담당 부서</h2>
+  <a class="desk-button" href="{% url 'assignment:index' %}">돌아가기</a>
+</div>
+<section class="settings-table-wrap settings-directory-table settings-route-table" data-settings-refresh="category-routes">
+  <table class="desk-table">
+    <thead><tr><th scope="col">카테고리</th><th scope="col">담당 부서</th><th scope="col" class="settings-directory-action-cell">관리</th></tr></thead>
+    <tbody>
+      {% for category in categories %}
+        <tr>
+          <th scope="row">{{ category.name }}</th>
+          <td>{{ category.team_name|default:"미배정" }}</td>
+          <td class="settings-directory-action-cell"><div class="settings-directory-actions">
+            <a class="desk-button" href="?category={{ category.category_id }}" data-settings-modal aria-haspopup="dialog" aria-label="{{ category.name }} 담당 부서 수정">수정</a>
+          </div></td>
+        </tr>
+      {% empty %}<tr><td colspan="3">회사 도메인에 등록된 카테고리가 없습니다.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

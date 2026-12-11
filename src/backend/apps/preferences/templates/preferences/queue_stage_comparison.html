@@ -1,0 +1,20 @@
+<section class="desk-card">
+  <div class="desk-heading"><h2>경로별 단계 지표</h2>
+    <div class="stage-toolbar">
+      <label>입력 건수 <select data-compare-size>{% for value, label in sizes %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label>
+      <button class="desk-button" type="button" data-stage-load disabled>단계별 지표 불러오기</button>
+    </div>
+  </div>
+  <p class="desk-sub">두 경로 모두 SQLite 수집 대기열에서 시작하고 PostgreSQL에 Bronze 원본과 Silver 정제 결과를 저장합니다.</p>
+  <p role="status" class="desk-sub" data-stage-status>완료 실행을 선택한 뒤 지표를 불러오세요.</p>
+  <div class="queue-table stage-table-wrap"><table class="stage-comparison">
+    <thead><tr><th scope="col">처리 단계</th><th scope="col">Kafka 사용</th><th scope="col">Kafka 비사용 · PostgreSQL 대기열</th></tr></thead>
+    <tbody data-comparison></tbody>
+    <tbody data-stage-panels></tbody>
+  </table></div>
+  <p class="desk-sub" data-match></p>
+  <details class="processing-disclosure"><summary>지표 읽는 법</summary>
+    <p>전체 처리량은 Silver에 저장된 이벤트 수를 전체 소요 시간으로 나눈 값입니다. 각 단계는 표본 수, 이벤트당 평균·P95, 구간 처리량으로 표시합니다. 구간 처리량은 해당 단계의 완료 건수를 첫 시작부터 마지막 완료까지의 시간으로 나눕니다.</p>
+    <p>Kafka 요청·결과 사이 지연에는 대기와 전달 시간이 포함됩니다. 과거 실행에 기록되지 않은 구간은 —로 표시합니다.</p>
+  </details>
+</section>

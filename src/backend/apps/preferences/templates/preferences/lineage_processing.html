@@ -1,0 +1,69 @@
+<section class="desk-card lineage-stage" id="lineage-processing" aria-labelledby="processing-title">
+  <header>
+    <h2 id="processing-title">처리 기록</h2>
+    <a class="desk-button" href="?view=replay&amp;q={{ q|urlencode }}">Kafka 전달 기록 보기</a>
+  </header>
+  <dl class="lineage-timeline">
+    <div><dt>원본 수신</dt><dd>{{ event.received_at|date:"Y/m/d H:i:s" }}</dd></div>
+    <div><dt>정제 요청 등록</dt><dd>{{ event.queued_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+    <div><dt>Kafka 정제 요청 발행</dt><dd>{{ event.published_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}{% if event.requested_body_version %}<small>본문 버전 {{ event.requested_body_version }}</small>{% endif %}</dd></div>
+    <div><dt>최초 Silver 저장</dt><dd>{{ event.standardized_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+    {% if event.ticket_id %}
+    <div><dt>최근 담당자 배정</dt><dd>{{ event.last_assigned_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+    {% endif %}
+  </dl>
+  <details class="lineage-disclosure" id="lineage-processing-errors">
+    <summary>오류 상세{% if processing_errors %} · {{ processing_errors|length }}건{% endif %}</summary>
+    {% for error in processing_errors %}
+      <h3>원문 순화 결과 저장 · {{ error.recorded_at|date:"Y/m/d H:i:s" }}</h3>
+      <p>{{ error.error_type }}{% if error.sqlstate %} · SQLSTATE {{ error.sqlstate }}{% endif %}</p>
+      <pre class="ai-trace-text"><code>{{ error.statement }}</code></pre>
+    {% empty %}
+      <p>이 이벤트의 원문 순화 결과 저장에서 기록된 SQL 오류가 없습니다.</p>
+    {% endfor %}
+  </details>
+  {% if reviews %}
+  <details class="lineage-disclosure"{% if not event.schema_version %} open{% endif %}>
+    <summary>입력 검토 기록</summary>
+    <div class="settings-table-wrap"><table class="desk-table" aria-label="입력 검토 기록">
+      <thead><tr><th scope="col">시각</th><th scope="col">사유</th><th scope="col">Kafka 토픽</th></tr></thead>
+      <tbody>{% for review in reviews %}<tr><td>{{ review.recorded_at|date:"Y/m/d H:i:s" }}</td><td>{{ review.reason_label }}</td><td><code>{{ review.topic }}</code></td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  <details id="lineage-comparison" class="lineage-disclosure" open{% if event.source_channel_type == "discord" and silver_json %} data-lineage-fields{% endif %}>
+    <summary>원본과 변환 결과 비교</summary>
+    <p class="desk-sub">비교에 필요한 필드만 표시합니다. 본문은 처음 120자까지 문자만 가려 공백을 비교할 수 있습니다.</p>
+    {% if event.source_channel_type == "discord" and silver_json %}
+    <div class="lineage-field-bridge" data-field-bridge aria-live="polite" hidden>
+      <code></code><strong></strong><code></code><p></p>
+    </div>
+    {% endif %}
+    <div class="lineage-comparison">
+      <section><h3>Bronze 원본</h3><pre><code>{{ bronze_json }}</code></pre></section>
+      <section><h3>Silver v4 저장값</h3>{% if silver_json %}<pre><code>{{ silver_json }}</code></pre>{% else %}<p class="desk-sub">저장된 Silver 기록이 없습니다.</p>{% endif %}</section>
+    </div>
+    {% if event.source_channel_type == "discord" and silver_json %}
+    <div class="lineage-field-controls" data-field-controls role="group" aria-label="필드 비교 조작" hidden>
+      <button class="desk-button" type="button" data-field-previous>이전 필드</button>
+      <button class="desk-button" type="button" data-field-next>다음 필드</button>
+    </div>
+    {% endif %}
+    <div class="settings-table-wrap"><table class="desk-table" aria-label="원본과 Silver 필드 대응">
+      <thead><tr><th scope="col">확인 항목</th><th scope="col">Bronze 원본 필드</th><th scope="col">Silver v4 필드</th></tr></thead>
+      <tbody>
+        {% if event.source_channel_type == "discord" and silver_json %}
+        <tr><th scope="row"><button type="button" data-field-select disabled>원본 ID</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}id</code></td><td><code>source_message_id</code></td></tr>
+        <tr><th scope="row"><button type="button" data-field-select disabled>채널</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}channel_id</code></td><td><code>source_channel_id</code></td></tr>
+        <tr><th scope="row"><button type="button" data-field-select disabled>시간</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}timestamp</code></td><td><code>occurred_at · received_at</code></td></tr>
+        <tr><th scope="row"><button type="button" data-field-select disabled>본문</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}content</code></td><td><code>body_text</code></td></tr>
+        {% else %}
+        <tr><th scope="row">원천 ID</th><td><code>source_message_id</code></td><td><code>source_message_id</code></td></tr>
+        <tr><th scope="row">채널</th><td><code>source_channel_type</code>{% if event.source_channel_type == "discord" %} · <code>channel_id</code>{% endif %}</td><td><code>source_channel_type</code>{% if event.source_channel_type == "discord" %} · <code>source_channel_id</code>{% endif %}</td></tr>
+        <tr><th scope="row">시각</th><td><code>{% if event.source_channel_type == "discord" %}timestamp{% else %}internalDate{% endif %}</code> · <code>received_at</code></td><td><code>occurred_at</code> · <code>received_at</code></td></tr>
+        <tr><th scope="row">본문</th><td>{% if event.source_channel_type == "discord" %}<code>content</code>{% else %}Gmail MIME 본문{% endif %}</td><td><code>body_text</code>{% if event.silver_body_length %} · {{ event.silver_body_length }}자{% endif %}</td></tr>
+        {% endif %}
+      </tbody>
+    </table></div>
+  </details>
+</section>

@@ -1,0 +1,62 @@
+models:
+  stable:
+    version: stub-v1
+    customerFeatures: false
+    backend: "" # Optional image override, e.g. voc_models.classifier:load.
+    image: {repository: voc-classifier, tag: stub-1, digest: ""}
+  canary:
+    version: stub-v2
+    customerFeatures: false
+    backend: "" # Optional image override, e.g. voc_models.classifier:load.
+    image: {repository: voc-classifier, tag: stub-1, digest: ""}
+  category: null # The first sentiment promotion pins the category model.
+
+modelInit:
+  servingImage: {repository: voc-klue-api, tag: local, digest: ""}
+  image: {repository: voc-model-init, tag: local, digest: ""}
+  secretName: ""
+
+routing:
+  sentiment:
+    canaryPercent: 0
+
+sentimentRollout:
+  enabled: false
+  trafficEnabled: false
+  model: stable
+  includeReplays: false
+  traefikURL: http://voc-sentiment-traefik.voc-traffic.svc
+  prometheusAddress: ""
+  policy:
+    steps:
+      - {weight: 10, waitSeconds: 330, checkCount: 3}
+      - {weight: 50, waitSeconds: 330, checkCount: 3}
+    httpErrorPercent: 5
+    httpP95Ratio: 1.5
+    modelP95Ratio: 1.5
+    minSamples: 30
+    cpuPercent: 80
+    memoryPercent: 85
+
+featureStoreSecret: ""
+
+worker:
+  enabled: false
+  intelSentimentPercent: null
+  companyUUID: ""
+  schemaMode: migrate
+  feastSecret: ""
+  databaseSecret:
+    name: voc-classification-db
+    key: DATABASE_URL
+  image: {repository: voc-classification-worker, tag: dev-1, digest: ""}
+
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+resources:
+  model:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  worker:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 500m, memory: 192Mi}

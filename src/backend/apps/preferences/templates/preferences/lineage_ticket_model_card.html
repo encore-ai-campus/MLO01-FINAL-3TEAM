@@ -1,0 +1,8 @@
+<article class="desk-card lineage-ticket-model">
+  <h4>{{ model_label }}</h4>
+  {% if model_result %}
+    <p><strong>{{ model_result.served_version|default:"응답 모델 기록 없음" }}</strong>{% if model_result.served_route %} · {{ model_result.served_route }}{% endif %}</p>
+    {% if model_result.label %}<p class="desk-sub">분류 결과 {{ model_result.label }}</p>{% endif %}
+    <a class="desk-button" data-map-classification-link href="{{ result_query }}&amp;q={{ q|urlencode }}&amp;classification={{ model_result.request_id }}">실행 이력 확인</a>
+  {% else %}<p>적용된 실행 기록 없음</p>{% endif %}
+</article>

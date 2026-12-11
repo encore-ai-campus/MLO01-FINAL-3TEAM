@@ -1,0 +1,177 @@
+{{- $options := .Values.sentimentRollout }}
+{{- if and $options.trafficEnabled (not $options.enabled) }}
+{{- fail "sentimentRollout.trafficEnabled requires sentimentRollout.enabled" }}
+{{- end }}
+{{- if $options.enabled }}
+{{- if and (eq $options.model "canary") (not $options.trafficEnabled) }}
+{{- fail "Turn on sentimentRollout.trafficEnabled before deploying the candidate" }}
+{{- end }}
+{{- $name := include "voc.sentimentName" . }}
+{{- $model := index .Values.models $options.model }}
+{{- range $lane := list "stable" "canary" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $lane }}
+  annotations: {argocd.argoproj.io/sync-wave: "-2"}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: sentiment-rollout
+    rollouts-pod-template-hash: pending
+  ports: [{name: http, port: 8080, targetPort: http}]
+{{- end }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: sentiment-analysis
+  annotations:
+    kubernetes.io/ingress.class: voc-sentiment
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  headers:
+    customRequestHeaders: {X-Voc-Analysis: first-sentiment}
+---
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  name: api-weighted
+  annotations:
+    kubernetes.io/ingress.class: voc-sentiment
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  weighted:
+    services:
+      - {name: {{ $name }}-stable, port: 8080, weight: 100}
+      - {name: {{ $name }}-canary, port: 8080, weight: 0}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sentiment-predict
+  annotations:
+    kubernetes.io/ingress.class: voc-sentiment
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: Path(`/v1/predict`) && Method(`POST`)
+      middlewares: [{name: sentiment-analysis}]
+      services: [{name: api-weighted, kind: TraefikService}]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: {{ $name }}
+  annotations:
+    voc.model/promotion-policy: {{ $options.policy | toJson | quote }}
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 600
+  progressDeadlineAbort: true
+  analysis:
+    successfulRunHistoryLimit: 99
+    unsuccessfulRunHistoryLimit: 99
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: sentiment-rollout
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: sentiment-rollout
+        voc.model/version: {{ include "voc.modelVersion" $model | quote }}
+      {{- if or $model.modelUri $model.customerFeatures $model.deploymentRequest }}
+      annotations:
+        {{- if $model.modelUri }}
+        voc.model/uri: {{ $model.modelUri | quote }}
+        {{- end }}
+        {{- if $model.customerFeatures }}
+        voc.model/customer-features: "true"
+        {{- end }}
+        {{- with $model.deploymentRequest }}
+        voc.model/deployment-request: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+    spec:
+      {{- include "voc.modelPodSpec" (dict "root" . "model" $model "rollout" true) | nindent 6 }}
+  strategy:
+    canary:
+      stableService: {{ $name }}-stable
+      canaryService: {{ $name }}-canary
+      maxSurge: 1
+      maxUnavailable: 0
+      trafficRouting:
+        traefik:
+          weightedTraefikServiceName: api-weighted
+      steps:
+        {{- $previousWeight := 0 }}
+        {{- range $index, $step := $options.policy.steps }}
+        {{- if le (int $step.weight) $previousWeight }}
+        {{- fail "Canary step weights must increase" }}
+        {{- end }}
+        {{- $previousWeight = int $step.weight }}
+        - setWeight: {{ $step.weight }}
+        - analysis:
+            templates: [{templateName: {{ include "voc.sentimentAnalysisName" (dict "name" $name "index" $index) }}}]
+            args:
+              - name: stable-hash
+                valueFrom: {podTemplateHashValue: Stable}
+              - name: canary-hash
+                valueFrom: {podTemplateHashValue: Latest}
+              - name: deployment-request
+                value: {{ $model.deploymentRequest | default "" | quote }}
+        {{- end }}
+{{- if .Values.worker.enabled }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "voc.workerName" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "voc.workerName" . }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [rollouts]
+    resourceNames: [{{ $name }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [{{ $name }}-stable, {{ $name }}-canary]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get]
+  {{- if and $options.trafficEnabled (ne .Values.worker.intelSentimentPercent nil) }}
+  - apiGroups: [argoproj.io]
+    resources: [rollouts]
+    resourceNames: [vip-intel-identity-preview]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [vip-intel-identity-preview-stable, vip-intel-identity-preview-canary]
+    verbs: [get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "voc.workerName" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "voc.workerName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "voc.workerName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

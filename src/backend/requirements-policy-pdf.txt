@@ -1,0 +1,4 @@
+# Install in the PDF worker's own venv. The web tokenizer is pinned independently.
+pdfplumber>=0.11.7,<0.12
+cryptography>=46,<50
+docling==2.156.0

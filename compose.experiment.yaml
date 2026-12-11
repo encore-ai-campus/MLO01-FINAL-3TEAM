@@ -1,0 +1,117 @@
+name: voc-queue-experiment
+
+x-queue-flink: &queue-flink
+  image: voc-queue-experiment-flink:local
+  profiles: [postgres]
+  secrets: [postgres_password]
+  volumes: [queue_checkpoints:/opt/flink/checkpoints]
+  environment:
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: queue-jobmanager
+      parallelism.default: 1
+      taskmanager.numberOfTaskSlots: 2
+      execution.checkpointing.interval: 10s
+      execution.checkpointing.dir: file:///opt/flink/checkpoints
+      restart-strategy.type: fixed-delay
+      restart-strategy.fixed-delay.attempts: 2147483647
+      restart-strategy.fixed-delay.delay: 5s
+
+services:
+  postgres:
+    extends: {file: compose.yaml, service: postgres}
+    ports: ["127.0.0.1:15442:5432"]
+
+  kafka:
+    extends: {file: compose.yaml, service: kafka}
+    profiles: [kafka]
+
+  init-db-topics:
+    extends: {file: compose.yaml, service: init-db-topics}
+    profiles: [kafka]
+    image: voc-queue-experiment-collector:local
+
+  publish:
+    extends: {file: compose.yaml, service: publish}
+    profiles: [kafka]
+    image: voc-queue-experiment-collector:local
+    volumes: [sqlite_spool:/data]
+
+  db-worker:
+    extends: {file: compose.yaml, service: db-worker}
+    profiles: [kafka]
+    image: voc-queue-experiment-collector:local
+    environment:
+      DISCORD_CHANNEL_ID: "1"
+      VOC_COMPANY: voc-queue-experiment
+    volumes: [form_categories:/data/form-categories]
+
+  jobmanager:
+    extends: {file: compose.yaml, service: jobmanager}
+    profiles: [kafka]
+    image: voc-queue-experiment-flink:local
+    ports: !override ["127.0.0.1:18181:8081"]
+
+  taskmanager:
+    extends: {file: compose.yaml, service: taskmanager}
+    profiles: [kafka]
+    image: voc-queue-experiment-flink:local
+
+  experiment-runner:
+    build:
+      context: ./src
+      dockerfile: collector/Dockerfile
+    image: voc-queue-experiment-collector:local
+    profiles: [ui, kafka, postgres]
+    entrypoint: ["python", "-m", "collector.experiment"]
+    restart: unless-stopped
+    init: true
+    environment:
+      VOC_COMPANY: voc-queue-experiment
+    secrets: [postgres_password]
+    volumes: [sqlite_spool:/spool/kafka, queue_spool:/spool/postgres]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  queue-jobmanager:
+    <<: *queue-flink
+    extends: {file: compose.yaml, service: jobmanager}
+    command: ["standalone-job", "--job-classname", "voc.PostgresQueueJob"]
+    ports: !override ["127.0.0.1:18184:8081"]
+    depends_on: !override
+      experiment-runner: {condition: service_healthy}
+
+  queue-taskmanager:
+    <<: *queue-flink
+    extends: {file: compose.yaml, service: taskmanager}
+    depends_on: !override
+      queue-jobmanager: {condition: service_started}
+
+  ticket-desk:
+    extends: {file: compose.yaml, service: ticket-desk}
+    profiles: [ui]
+    ports: !override ["127.0.0.1:18182:8000"]
+    environment:
+      VOC_QUEUE_EXPERIMENT_URL: http://experiment-runner:8080
+    secrets: !override [postgres_password, django_secret_key]
+    depends_on: !override
+      experiment-runner: {condition: service_healthy}
+
+volumes:
+  pg_data:
+  kafka_data:
+  flink_checkpoints:
+  sqlite_spool:
+  queue_spool:
+  queue_checkpoints:
+  form_categories:
+
+secrets:
+  postgres_password:
+    file: ./.local/queue-experiment/postgres-password
+  django_secret_key:
+    file: ./.local/queue-experiment/django-secret-key

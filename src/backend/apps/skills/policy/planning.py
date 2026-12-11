@@ -1,0 +1,106 @@
+"""Route a question to permitted read operations without inventing policy decisions."""
+import re
+from difflib import SequenceMatcher
+from http.client import HTTPException
+from pathlib import Path
+
+from apps.skills.ollama import instructions, run_skill
+from apps.skills.policy.retrieval import bm25_chunks, terms
+
+PLAN = Path(__file__).with_name("question_plan.md")
+MAX_PARTS = 3
+TOO_MANY = "확인할 내용이 많습니다. 한 번에 세 가지씩 나누어 질문해 주시겠어요?"
+SCHEMA = {"type": "object", "required": ["parts"], "additionalProperties": False, "properties": {
+    "parts": {"type": "array", "minItems": 1, "maxItems": MAX_PARTS + 1, "items": {
+        "type": "object", "required": ["question"], "additionalProperties": False,
+        "properties": {"question": {"type": "string", "minLength": 1, "maxLength": 400}}}}}}
+
+
+def read_operation(question):
+    """Match read-tool descriptions, defaulting to clause search for an unknown subject."""
+    descriptions = dict(block.split("\n", 1) for block in instructions(PLAN.with_name("route.md")).split("\n\n"))
+    catalog = descriptions["catalog"]
+    catalog_words = "".join(catalog.split())
+    subjects = re.findall(r"(?:^|\s)([가-힣A-Za-z]{2,}?)(?:은|는|을|를|이|가)(?=\s|[?？]|$)", question)
+    if any(word not in catalog_words for word in subjects):
+        return "policy"
+    words = set(terms(question))
+    if not words or len(words & set(terms(catalog))) < len(words) / 3:
+        return "policy"
+    matches = bm25_chunks(question, [(name, name, text) for name, text in descriptions.items()], 2)
+    return "catalog" if matches[:1] == ["catalog"] else "policy"
+
+
+def comparison_parts(question):
+    """Distribute a shared comparison criterion over two explicitly named subjects."""
+    match = re.fullmatch(r"([^?？]+?)(?:과|와)\s+([^?？]+?)의\s+([^?？]+?)(?:을|를)\s*비교(?:해|하|해\s*주)[^?？]*[?？]?", question)
+    if not match:
+        return []
+    first, second, criterion = (part.strip() for part in match.groups())
+    if not all((first, second, criterion)) or first == second:
+        return []
+    return [f"{subject}의 {criterion}은?" for subject in (first, second)]
+
+
+def comparison_peers(question):
+    parts = comparison_parts(question)
+    return dict(zip(parts, reversed(parts)))
+
+
+def plan_question(question):
+    compared = comparison_parts(question)
+    if compared:
+        return dict.fromkeys(compared, "policy")
+    numbered = re.split(r"(?:^|\n)\s*\d+[.)]\s+", question)
+    if len(numbered) > 2 and not numbered[0].strip():
+        return {part.strip(): read_operation(part.strip()) for part in numbered[1:] if part.strip()} or {question: "policy"}
+    sentences = [p.strip() for p in re.split(r"(?<=[?？])\s+(?=\S)", question) if p.strip()]
+    grouped = []
+    for sentence in sentences:
+        # Keep elliptical follow-ups with their antecedent, even in a longer list.
+        dependent = re.match(r"^(?:그러면|그럼|그때|둘\s*다|양쪽\s*다)\b", sentence)
+        elliptical = re.fullmatch(r"(?:언제|어디|얼마|어떻게)(?:부터|까지|서)?(?:요|예요)?[?？]", sentence)
+        if grouped and (dependent or elliptical):
+            grouped[-1] += " " + sentence
+        else:
+            grouped.append(sentence)
+    if len(grouped) == 1 and len(sentences) > 1:
+        return {question: read_operation(question)}
+    sentences = grouped
+    if len(sentences) > 1 and all(part.endswith(("?", "？")) for part in sentences):
+        contextual = []
+        for index, sentence in enumerate(sentences):
+            # Korean additive focus ("X까지 ...") can depend on the preceding condition.
+            previous = sentences[index - 1] if index else ""
+            if previous and re.match(r"^(?!언제|어디|몇|얼마|무엇)\S+까지\s+", sentence):
+                sentence = f"{sentence} (앞서 문의한 내용: {previous})"
+            contextual.append(sentence)
+        return {part: read_operation(part) for part in contextual}
+    try:
+        parts = run_skill(PLAN, {"질문": question}, SCHEMA).get("parts")
+        if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS + 1:
+            raise ValueError("invalid question count")
+        plan = {}
+        original = "".join(question.split())
+        consumed = 0
+        for item in parts:
+            if not isinstance(item, dict):
+                raise ValueError("invalid read operation")
+            query = item.get("question")
+            if not isinstance(query, str) or not 1 <= len(query.strip()) <= 400:
+                raise ValueError("invalid question")
+            if not set(re.findall(r"\d+", query)) <= set(re.findall(r"\d+", question)):
+                raise ValueError("invented qualifier")
+            if len(parts) > 1:
+                rewritten = "".join(query.split())
+                match = SequenceMatcher(None, original[consumed:], rewritten, autojunk=False).find_longest_match()
+                if match.size < max(2, min(5, len(rewritten) // 3)):
+                    raise ValueError("unanchored subquestion")
+                consumed += match.a + match.size
+            text = question if len(parts) == 1 else query.strip()
+            plan[text] = "policy"
+        if len(plan) <= MAX_PARTS:
+            return {part: read_operation(part) for part in plan}
+        return plan
+    except (OSError, HTTPException, ValueError):
+        return {part: read_operation(part) for part in sentences or [question]}

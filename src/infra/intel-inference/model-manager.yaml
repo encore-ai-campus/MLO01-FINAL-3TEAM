@@ -1,0 +1,24 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: voc-inference
+  name: vip-argocd-model-patch
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [voc-model-stable, voc-model-canary]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: voc-inference
+  name: vip-argocd-model-patch
+subjects:
+  - kind: ServiceAccount
+    name: vip-argocd-inference-reader
+    namespace: voc-inference
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: vip-argocd-model-patch

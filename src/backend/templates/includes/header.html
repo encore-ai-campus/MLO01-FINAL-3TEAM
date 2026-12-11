@@ -1,0 +1,56 @@
+{% load static %}
+<header class="desk-bar" data-desk-header {% if actor %}data-staff-id="{{ actor.staff_user_id }}"{% endif %}>
+  <div class="desk-brand-group">
+    <a class="brand" href="{% if actor.can_view_voc == False %}{% url 'index' %}{% else %}{% url 'workspace:home' %}{% endif %}" aria-label="V.I.P 업무 홈">
+      <img src="{% static 'shared/vip-logo.webp' %}" alt="V.I.P (VOC intelligence Platform)" width="231" height="35">
+    </a>
+    {% if actor.company_name %}<span class="desk-company" title="{{ actor.company_name }}">{{ actor.company_name }}</span>{% endif %}
+  </div>
+  {% if actor %}{% firstof actor.name actor.email as account_name %}
+  {% if actor.can_read %}
+  <details class="desk-popover" data-desk-popover data-notifications-url="{% url 'workspace:notifications' %}">
+    <summary class="desk-bell-trigger" aria-label="알림">
+      <svg aria-hidden="true"><use href="#desk-bell"></use></svg>
+      <span class="desk-bell-count" data-alert-count hidden></span>
+    </summary>
+    <section class="desk-alert-panel" aria-labelledby="desk-alert-title">
+      <header class="desk-alert-heading">
+        <h2 id="desk-alert-title">알림</h2>
+        <span class="desk-alert-count" data-alert-heading-count hidden></span>
+        <button type="button" class="desk-alert-close" data-close-popover aria-label="알림 닫기">×</button>
+      </header>
+      <p data-alert-message role="status">알림을 불러오는 중입니다.</p>
+      <ul class="desk-alert-list" aria-label="알림 이력" tabindex="0" data-alert-list hidden></ul>
+    </section>
+  </details>
+  {% endif %}
+  <details class="desk-popover desk-account-popover" data-desk-popover>
+    <summary class="desk-account" aria-label="내 계정 {{ account_name }} · 온라인">
+      <span class="desk-avatar" aria-hidden="true">{{ account_name|first }}<span class="desk-presence" data-current-status data-status="online"></span></span>
+      <span class="desk-account-name" data-account-name>{{ account_name }}</span>
+      <svg aria-hidden="true"><use href="#desk-down"></use></svg>
+    </summary>
+    <div class="desk-account-menu" aria-label="내 계정 메뉴">
+      <details class="desk-status-menu">
+        <summary class="desk-menu-row">상태 변경 <svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
+        <div class="desk-status-options" aria-label="상태 선택">
+          <button type="button" class="desk-menu-row" data-pick-status="online" aria-pressed="true"><span class="desk-presence" data-status="online"></span>온라인</button>
+          <button type="button" class="desk-menu-row" data-pick-status="meeting" aria-pressed="false"><span class="desk-presence" data-status="meeting"></span>회의</button>
+          <button type="button" class="desk-menu-row" data-pick-status="away" aria-pressed="false"><span class="desk-presence" data-status="away"></span>자리 비움</button>
+          <button type="button" class="desk-menu-row" data-pick-status="offline" aria-pressed="false"><span class="desk-presence" data-status="offline"></span>오프라인</button>
+        </div>
+      </details>
+      {% if "profile" not in actor.restricted_menu_codes %}<a class="desk-menu-row" href="{% url 'accounts:account' %}">계정 관리</a>{% endif %}
+      <button type="button" id="desk-logout" class="desk-menu-row" aria-haspopup="dialog">로그아웃</button>
+    </div>
+  </details>
+  <dialog id="desk-logout-confirm" class="desk-confirm-dialog" aria-labelledby="desk-logout-title">
+    <h2 id="desk-logout-title">로그아웃하시겠습니까?</h2>
+    <form method="post" action="{% url 'accounts:logout' %}">
+      {% csrf_token %}
+      <button type="submit" class="desk-button desk-button-solid">로그아웃</button>
+      <button type="button" class="desk-button" data-cancel-logout autofocus>취소</button>
+    </form>
+  </dialog>
+  {% endif %}
+</header>

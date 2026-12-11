@@ -1,0 +1,29 @@
+<section class="desk-card">
+  <div class="desk-heading"><div><h2>우리 회사 데이터 품질</h2>
+    <p class="desk-sub">선택 기간에 Bronze로 들어온 회사 범위의 원본을 기준으로 집계합니다.</p></div>
+    <nav class="queue-tabs" aria-label="집계 기간">
+      <a class="desk-button" href="?view=quality&amp;days=1"{% if days == "1" %} aria-current="page"{% endif %}>최근 24시간</a>
+      <a class="desk-button" href="?view=quality&amp;days=7"{% if days == "7" %} aria-current="page"{% endif %}>최근 7일</a>
+    </nav>
+  </div>
+  {% if notice %}<p role="status">{{ notice }}</p>{% else %}
+  <dl class="processing-metrics">
+    <div><dt>Bronze 유입</dt><dd>{{ quality.captured }}건</dd></div>
+    <div><dt>Silver 저장</dt><dd>{{ quality.stored }}건</dd></div>
+    <div><dt>검토 필요</dt><dd>{{ quality.review }}건</dd></div>
+    <div><dt>처리 대기</dt><dd>{{ quality.pending }}건</dd></div>
+  </dl>
+  <div class="queue-table"><table>
+    <caption>채널별 검토 사유</caption>
+    <thead><tr><th scope="col">채널</th><th scope="col">사유</th><th scope="col">건수</th><th scope="col">원본 이력</th></tr></thead>
+    <tbody>
+      {% for reason in quality_reasons %}
+      <tr><td>{{ reason.channel }}</td><td>{{ reason.label }}</td><td>{{ reason.count }}건</td><td>
+        <a class="settings-inline-link" href="?view=event&amp;q={{ reason.example|urlencode }}">대표 이벤트 열기</a>
+      </td></tr>
+      {% empty %}<tr><td colspan="4">선택 기간의 검토 기록이 없습니다.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+  <p><a class="desk-button" href="?view=validation&amp;tab=processing#processing-quality">합성 실험 데이터 품질 보기</a></p>
+</section>

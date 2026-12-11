@@ -1,0 +1,227 @@
+const widget = document.querySelector('[data-policy-widget]');
+if (widget) {
+  const launch = widget.querySelector('.policy-launch');
+  const panel = widget.querySelector('#policy-panel');
+  const form = panel.querySelector('form');
+  const input = form.elements.question;
+  const status = panel.querySelector('[data-status]');
+  const progress = panel.querySelector('[data-progress]');
+  const questionEcho = panel.querySelector('[data-question-echo]');
+  const alternatives = panel.querySelector('[data-alternatives]');
+  const results = panel.querySelector('[data-results]');
+  const response = panel.querySelector('[data-response]');
+  const content = panel.querySelector('.policy-content');
+  let requestId = 0;
+  let controller;
+  let searchResult;
+
+  const stageLabels = {
+    plan: '질문 분석 중 · 무엇을 확인할지 정리하고 있어요.',
+    search: '검색 중 · 현재 시행 중인 규정을 찾고 있어요.',
+    compose: '답변 작성 중 · 질문에 적용되는 조건을 살펴보고 있어요.',
+    verify: '확인 중 · 인용할 조항과 규정 버전을 대조하고 있어요.',
+  };
+
+  function begin(question, message) {
+    controller?.abort();
+    controller = new AbortController();
+    questionEcho.textContent = '“' + question + '”';
+    questionEcho.hidden = false;
+    progress.hidden = false;
+    progress.textContent = message;
+    content.scrollTop = 0;
+    status.textContent = '';
+    response.setAttribute('aria-busy', 'true');
+    return ++requestId;
+  }
+
+  function finish(id) {
+    if (id !== requestId) return;
+    progress.hidden = true;
+    progress.textContent = '';
+    response.removeAttribute('aria-busy');
+  }
+
+  function toggle(open) {
+    panel.hidden = !open;
+    launch.setAttribute('aria-expanded', String(open));
+    launch.textContent = open ? '규정 찾기 닫기' : '사내 규정 찾기';
+    (open ? input : launch).focus();
+  }
+  launch.addEventListener('click', () => toggle(panel.hidden));
+  panel.querySelector('[data-close]').addEventListener('click', () => toggle(false));
+  panel.addEventListener('keydown', event => { if (event.key === 'Escape') toggle(false); });
+
+  function element(tag, content) {
+    const node = document.createElement(tag);
+    node.textContent = content;
+    return node;
+  }
+
+  function showAnswer(data, parent) {
+    const answer = element('p', data.answer);
+    answer.className = 'policy-answer';
+    parent.append(answer);
+    if (!data.quotes.length) return;
+    parent.append(element('strong', '관련 조항'));
+    const sections = new Map();
+    for (const quote of data.quotes) {
+      let details = sections.get(quote.section_id);
+      if (!details) {
+        details = document.createElement('details');
+        const headings = quote.heading_path.split(' › ');
+        const article = headings.findLast(heading => /^제\s*\d+\s*조/.test(heading)) || headings.at(-1);
+        const clause = article.replace(/^(제\s*\d+\s*조(?:의\s*\d+)?)\s*[（(](.+)[）)]$/, '$1 〈$2〉');
+        const label = clause === quote.title ? quote.title : quote.title + ' · ' + clause;
+        details.append(element('summary', label), element('small',
+          '등록 버전 v' + quote.version_no + (quote.effective_from ? ' · ' + quote.effective_from + ' 시행' : '')));
+        sections.set(quote.section_id, details);
+        parent.append(details);
+      }
+      details.append(element('small', quote.location), element('blockquote', quote.text));
+    }
+  }
+
+  function renderAnswer(data) {
+    response.replaceChildren();
+    if (data.trace_url) {
+      const trace = element('a', '근거 추적');
+      trace.href = data.trace_url;
+      trace.className = 'desk-button';
+      response.append(trace);
+    }
+    if (!data.parts) {
+      showAnswer(data, response);
+      return;
+    }
+    const labels = {confirmed: '확인됨', unconfirmed: '근거 미확인', needs_clarification: '추가 정보 필요'};
+    if (data.coverage) {
+      const {confirmed, total} = data.coverage;
+      response.append(element('p', total + '개 항목 중 ' + confirmed + '개 확인'));
+    }
+    for (const part of data.parts) {
+      const group = element('section', '');
+      group.className = 'policy-part';
+      group.append(element('h3', part.label || part.question));
+      if (labels[part.status]) group.append(element('small', labels[part.status]));
+      showAnswer(part, group);
+      response.append(group);
+    }
+  }
+
+  async function request(url, options, onStage) {
+    const res = await fetch(url, options);
+    if (res.ok && res.headers.get('content-type')?.includes('application/x-ndjson')) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (true) {
+          const {value, done} = await reader.read();
+          buffer += decoder.decode(value, {stream: !done});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            const event = JSON.parse(line);
+            if (event.error) throw new Error(event.error);
+            if (event.result) return event.result;
+            if (stageLabels[event.stage]) onStage?.(stageLabels[event.stage]);
+          }
+          if (done) throw new Error('답변 연결이 끊겼습니다. 다시 검색해 주세요.');
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail?.message || '요청을 처리하지 못했습니다.');
+    return data;
+  }
+
+  async function readSection(section, question) {
+    const id = begin(question, '선택하신 조항에서 이 질문의 근거를 확인할게요.');
+    response.replaceChildren();
+    try {
+      const url = widget.dataset.answer.replace('00000000-0000-0000-0000-000000000000', section);
+      const data = await request(url, {method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value},
+                                       body: new URLSearchParams({question}), signal: controller.signal});
+      if (id !== requestId) return;
+      const source = data.source;
+      alternatives.hidden = true;
+      response.append(element('h3', '답변'), element('p', data.answer),
+        element('h3', '근거'), element('p', source.title + ' · v' + source.version_no + ' · ' + source.effective_from + ' 시행'),
+        element('small', source.heading_path + ' · ' + source.source_locator));
+      if (data.partial) response.append(element('small', '선택한 조항의 일부를 바탕으로 발췌했습니다.'));
+      for (const quote of data.quotes) {
+        const details = element('details', '');
+        details.append(element('summary', quote.location), element('blockquote', quote.text));
+        response.append(details);
+      }
+      const original = element('details', '');
+      original.open = !data.quotes.length;
+      original.append(element('summary', '조항 원문 보기'), element('p', source.body_text));
+      response.append(original);
+      const back = element('button', '다른 조항 선택');
+      back.type = 'button';
+      back.className = 'desk-button';
+      back.addEventListener('click', () => {
+        if (searchResult) {
+          renderAnswer(searchResult.data);
+          questionEcho.textContent = '“' + searchResult.question + '”';
+        }
+        alternatives.hidden = false;
+        alternatives.open = true;
+        results.querySelector('button')?.focus();
+        status.textContent = '답변을 받을 조항을 선택하세요.';
+      });
+      response.append(back);
+      status.textContent = '답변을 확인하세요.';
+      content.scrollTop = 0;
+    } catch (error) {
+      if (id === requestId) status.textContent = error.message;
+    } finally {
+      finish(id);
+    }
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const question = input.value.trim();
+    if (!question) return;
+    const id = begin(question, '질문하신 내용을 사내 규정에서 확인할게요.');
+    searchResult = null;
+    results.replaceChildren();
+    alternatives.open = false;
+    alternatives.hidden = true;
+    response.replaceChildren();
+    try {
+      const data = await request(widget.dataset.search, {
+        method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value,
+          Accept: window.ReadableStream ? 'application/x-ndjson' : 'application/json'},
+        body: new URLSearchParams({question}), signal: controller.signal,
+      }, label => { if (id === requestId) progress.textContent = label; });
+      if (id !== requestId) return;
+      status.textContent = '';
+      searchResult = {data, question};
+      renderAnswer(data);
+      content.scrollTop = 0;
+      for (const part of data.parts || [{...data, question}]) {
+        if (!part.unavailable || !part.items?.length) continue;
+        alternatives.hidden = false;
+        if (data.parts) results.append(element('h3', part.question));
+        for (const item of part.items) {
+          const button = element('button', '');
+          button.type = 'button';
+          button.className = 'policy-result';
+          button.append(element('strong', item.title + ' · ' + item.heading_path), element('small', item.excerpt || item.source_locator));
+          button.addEventListener('click', () => readSection(item.section_id, part.question));
+          results.append(button);
+        }
+      }
+    } catch (error) {
+      if (id === requestId) status.textContent = error.message;
+    } finally {
+      finish(id);
+    }
+  });
+}

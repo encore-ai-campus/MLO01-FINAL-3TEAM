@@ -1,0 +1,4 @@
+<button type="button" class="detail-sentiment-bar" data-message-sentiment-toggle
+        aria-controls="detail-message-sentiment-review" aria-expanded="false"
+        aria-label="메시지 감성 변경{% if current_sentiment %} (현재 {{ current_sentiment }}){% endif %}"
+        {% if not current_sentiment %}hidden{% endif %}></button>
