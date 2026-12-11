@@ -29,6 +29,14 @@ jobs:
           values=(--set-string stable.image=fixture:stable,stable.version=fixture-v1,canary.image=fixture:canary,canary.modelUri=models:/fixture/2,modelInit.image=fixture:loader,modelInit.artifactSecret=fixture)
           helm lint --strict "$chart" "${values[@]}"
           helm template inference "$chart" "${values[@]}" >/dev/null
+          helm template inference "$chart" "${values[@]}" --set-string featureStoreSecret=fixture-feature-store --set canary.customerFeatures=false >/tmp/intel-body-v1.yaml
+          test "$(grep -c 'name: FEATURE_STORE_URL' /tmp/intel-body-v1.yaml)" = 2
+          test "$(grep -c 'name: FEATURE_STORE_TOKEN' /tmp/intel-body-v1.yaml)" = 2
+          test "$(grep -c 'name: FEATURE_STORE_RELEASE_ID' /tmp/intel-body-v1.yaml)" = 2
+          if helm template inference "$chart" "${values[@]}" --set-string featureStoreSecret=fixture-feature-store --set canary.customerFeatures=true >/dev/null 2>&1; then
+            echo "Helm accepted a customer-history Canary with body-v1 enabled" >&2
+            exit 1
+          fi
           if helm template inference "$chart" "${values[@]}" --set-string canary.modelUri=models:/fixture/latest >/dev/null 2>&1; then exit 1; fi
       - name: Validate Helm chart and both routing limits
         env:

@@ -1,3 +1,6 @@
+{{- if and .Values.featureStoreSecret .Values.canary.customerFeatures }}
+{{- fail "body-v1 Feature Store requires a body-only canary (customerFeatures=false)" }}
+{{- end }}
 {{- range $lane := list "stable" "canary" }}
 {{- $model := index $.Values $lane }}
 {{- $canary := eq $lane "canary" }}
@@ -87,6 +90,15 @@ spec:
             - {name: OMP_NUM_THREADS, value: "2"}
             - {name: MKL_NUM_THREADS, value: "2"}
             - {name: TOKENIZERS_PARALLELISM, value: "false"}
+            {{- if $.Values.featureStoreSecret }}
+            {{- range $key := list "FEATURE_STORE_URL" "FEATURE_STORE_TOKEN" "FEATURE_STORE_RELEASE_ID" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.featureStoreSecret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
           resources:
             requests: {cpu: 500m, memory: 768Mi}
             limits: {cpu: "4", memory: 2Gi}
