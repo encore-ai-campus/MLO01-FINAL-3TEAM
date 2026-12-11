@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 import psycopg
 from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from metrics import observe_request, metrics_response
 from store import FEATURE_FIELDS, OnlineStore, database, feature, release_id, scylla_session
 
 
@@ -99,6 +100,7 @@ async def lifespan(application):
 
 
 app = FastAPI(title="VoC Feature Store", lifespan=lifespan)
+app.middleware("http")(observe_request)
 auth = [Depends(authorize)]
 
 
@@ -108,6 +110,11 @@ auth = [Depends(authorize)]
 @app.exception_handler(ConnectionException)
 def storage_unavailable(_request, _error):
     return JSONResponse({"detail": "Feature storage temporarily unavailable"}, status_code=503)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return metrics_response()
 
 
 @app.get("/livez")

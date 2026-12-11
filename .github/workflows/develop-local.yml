@@ -95,6 +95,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)
+          docker build -f src/feature_store/Dockerfile -t voc-feature-store:ci src/feature_store
+          docker run --rm -i --network none --entrypoint python voc-feature-store:ci - < src/feature_store/test_metrics.py
           docker build -f src/monitoring/Dockerfile -t voc-metrics:ci src/monitoring
           docker run --rm --network none --entrypoint python voc-metrics:ci -c 'import exporter, runtime_snapshot; assert runtime_snapshot.SCHEMA == 1'
           MONITOR_READER_PASSWORD=fixture-reader psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/monitoring/schema.sql
@@ -133,4 +135,4 @@ jobs:
           while IFS= read -r file; do
             psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "src/$file" >/dev/null
           done < src/collector/schema-order.txt
-          python -m unittest ml.training.test_history ml.training.test_dataset_safety ml.training.test_progress
+          python -m unittest ml.training.test_history ml.training.test_dataset_safety ml.training.test_progress ml.training.test_feature_store_workflow

@@ -412,8 +412,28 @@ ORDER BY registry_version DESC NULLS LAST,workflow_ref LIMIT 100
         moved(old.GUARD[0],4,(0,22,24,7),title="DB 워커 후보 정책 및 복귀 기록",
               description="레거시 회사별 worker guard. 실제 Argo Rollout 트래픽이 아님."),
         moved(old.GUARD[1],5,(0,29,24,6),title="DB 워커 저장 정책"),
-        row(100,"진단 · 문의별 분류 실행 기록",35,[
-            moved(old.GUARD[3],101,(0,36,24,12)),
+        note(20,"Feature Store · body-v1",(0,35,24,3),
+             "HTTP 지표는 구성된 Feature Store API 스크레이프이며 개발 환경과 운영 환경을 구분합니다. "
+             "Job 집계는 운영 DB의 감성 분류 기록입니다. DB에 기록된 복사 완료는 Offline 저장소 직접 실사와 다릅니다. "
+             "Feast 호출 횟수·DB 실제 저장량은 별도 계측 없이는 표시하지 않습니다."),
+        state(21,"Feature Store API scrape",(0,38,6,4),fresh("up",'{job="voc-feature-store"}'),
+              legend="{{environment}}",description="Prometheus 실제 스크레이프 상태; 미설정은 미수집."),
+        prom(22,"Feature Store API 요청률",(6,38,18,7),
+             'sum by(environment,operation)(rate(voc_feature_store_http_requests_total[5m]))',
+             unit="reqps",legend="{{environment}} {{operation}}",description="실제 API 요청률, 5분 창."),
+        prom(23,"Feature Store HTTP 오류",(0,45,12,8),
+             'sum by(environment,operation,status)(increase(voc_feature_store_http_requests_total{status=~"4..|5.."}[$__range]))',
+             legend="{{environment}} {{operation}} {{status}}",description="HTTP 401/409/422/503 등 실제 응답별 증가량."),
+        prom(24,"Feature Store API p95",(12,45,12,8),
+             'histogram_quantile(0.95, sum by(environment,operation,le)(rate(voc_feature_store_http_request_duration_seconds_bucket[5m])))',
+             unit="s",legend="{{environment}} {{operation}}",description="서버 처리 시간 히스토그램 5분 창."),
+        sql(25,"감성 분류 · Feature Store 적용 현황",(0,53,24,8),
+            """SELECT release AS "Release",feature_state AS "피처 상태",job_state AS "Job 상태",
+                      jobs AS "Job 수",keyed AS "피처 키 기록",copied AS "복사 기록",copy_pending AS "복사 대기"
+               FROM voc_monitor.feature_store_jobs ORDER BY release,feature_state,job_state""",
+            description="운영 PostgreSQL의 실제 감성 Job 집계. unconfigured는 피처 전환 전 기록."),
+        row(100,"진단 · 문의별 분류 실행 기록",61,[
+            moved(old.GUARD[3],101,(0,62,24,12)),
         ]),
     ],variables=[
         old.query_variable("company","회사", """SELECT DISTINCT ON (company_uuid) company_name AS __text,company_uuid::text AS __value
