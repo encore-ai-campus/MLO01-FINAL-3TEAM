@@ -1,0 +1,10 @@
+{% load l10n %}
+<section class="analytics-card analytics-backlog"{% if hover_backlog and pending.total %} data-hover-donut{% endif %}>
+  <h2>{{ pending_title }}</h2><p class="analytics-muted">조회 시점 기준</p>
+  {% if hover_backlog and pending.total %}<div class="analytics-hover-plot analytics-donut-plot">{% endif %}
+  <div class="analytics-donut" style="background:{{ pending.background }}"{% if hover_backlog and pending.total %} tabindex="0" role="img" aria-label="{{ pending_title }}" aria-description="좌우 화살표로 구간별 건수와 비율을 확인할 수 있습니다."{% endif %}><div><strong>{{ pending.total }}건</strong><span>현재 미처리</span></div></div>
+  {% if hover_backlog and pending.total %}<div class="analytics-chart-tooltip" role="status" hidden></div></div>{% endif %}
+  <ul class="analytics-backlog-items">{% for label,count,percent,color in pending.rows %}
+    <li{% if hover_backlog %} data-donut-count="{{ count|unlocalize }}"{% endif %}><span class="analytics-dot" style="background:{{ color }}"></span><span>{{ label }}</span><strong>{{ count }}건 ({{ percent }}%)</strong></li>
+  {% endfor %}</ul>
+</section>

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% load static %}
+{% block styles %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'preferences/settings.css' %}?v=12">
+{% endblock %}
+{% block content %}
+  <section class="settings-page{% if management_section == 'hr' %} settings-hr{% endif %}{% block settings_page_class %}{% endblock %}">
+    {% if management_tab %}
+      {% include "preferences/management_tabs.html" %}
+      <div class="settings-management-body{% if management_tab == 'staff' or management_tab == 'departments' %} settings-management-directory{% endif %}">
+    {% endif %}
+    {% block settings_content %}{% endblock %}
+    {% if management_tab %}</div>{% endif %}
+  </section>
+  <p class="settings-save-notice" role="status" data-settings-notice{% if request.GET.changed != '1' and request.GET.saved != '1' and request.GET.published != '1' and request.GET.updated != '1' and request.GET.deleted != '1' %} hidden{% endif %}>{% if request.GET.changed == '1' %}비밀번호 변경이 완료되었습니다{% elif request.GET.published == '1' %}게시가 완료되었습니다{% elif request.GET.updated == '1' %}수정되었습니다{% elif request.GET.deleted == '1' %}삭제가 완료되었습니다{% elif request.GET.saved == '1' %}저장되었습니다{% endif %}</p>
+  <dialog class="settings-dialog settings-remote-dialog" data-settings-remote aria-labelledby="settings-remote-title">
+    <div class="desk-heading">
+      <h2 id="settings-remote-title"></h2>
+      <button type="button" class="desk-button" data-settings-close>닫기</button>
+    </div>
+    <p role="alert" data-settings-dialog-error hidden></p>
+    <div data-settings-remote-body></div>
+  </dialog>
+{% endblock %}
+{% block scripts %}
+  {{ block.super }}
+  <script defer src="{% static 'preferences/settings.js' %}?v=3"></script>
+{% endblock %}

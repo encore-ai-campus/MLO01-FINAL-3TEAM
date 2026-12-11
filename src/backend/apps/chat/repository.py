@@ -1,0 +1,321 @@
+"""Tenant-scoped policy draft, publication and counselor queries."""
+import hashlib
+from pathlib import Path
+
+from apps.skills.policy.keywords import keywords
+from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
+from config.database import fetch_rows
+
+VERSION = """
+    SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
+           v.effective_from, v.effective_to, v.published_at
+    FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
+"""
+ACTIVE = """
+    AND v.published_at IS NOT NULL AND v.effective_from <= %s
+    AND (v.effective_to IS NULL OR v.effective_to > %s)
+"""
+
+
+def categories(cursor, company):
+    cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND active ORDER BY name", (company,))
+    return [row[0] for row in cursor.fetchall()]
+
+
+def add_category(cursor, company, name):
+    cursor.execute("""
+        INSERT INTO knowledge.category(company_id,name) VALUES (%s,%s)
+        ON CONFLICT (company_id,name) DO UPDATE SET active=true
+    """, (company, name))
+
+
+def remove_category(cursor, company, name):
+    cursor.execute("UPDATE knowledge.category SET active=false WHERE company_id=%s AND name=%s AND active",
+                   (company, name))
+    return cursor.rowcount > 0
+
+
+def document_info(cursor, company, document):
+    cursor.execute("""
+        SELECT d.document_id,d.title,d.category,v.version_no AS latest,
+               (SELECT left(s.body_text,140) FROM knowledge.section s
+                WHERE s.version_id=v.version_id ORDER BY s.section_order LIMIT 1) AS excerpt
+        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        WHERE d.company_id=%s AND d.document_id=%s ORDER BY v.version_no DESC LIMIT 1
+    """, (company, document))
+    return next(iter(fetch_rows(cursor)), None)
+
+
+def delete_document(cursor, company, document, expected):
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
+                   (company, document))
+    if not cursor.fetchone():
+        return False
+    cursor.execute("SELECT max(version_no) FROM knowledge.document_version WHERE company_id=%s AND document_id=%s",
+                   (company, document))
+    if cursor.fetchone()[0] != expected:
+        raise RevisionConflict
+    cursor.execute("""
+        SELECT version_id FROM knowledge.document_version
+        WHERE company_id=%s AND document_id=%s ORDER BY version_id FOR UPDATE
+    """, (company, document))
+    versions = [row[0] for row in cursor]
+    cursor.execute("DELETE FROM knowledge.answer_trace WHERE company_id=%s AND version_ids && %s::uuid[]",
+                   (company, versions))
+    cursor.execute("DELETE FROM knowledge.document_version WHERE company_id=%s AND document_id=%s", (company, document))
+    cursor.execute("DELETE FROM knowledge.document WHERE company_id=%s AND document_id=%s", (company, document))
+    return True
+
+
+def upload_target(cursor, company, title, category):
+    cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND name=%s AND active FOR SHARE",
+                   (company, category))
+    if not cursor.fetchone():
+        return None
+    cursor.execute("""
+        INSERT INTO knowledge.document(company_id, title, category) VALUES (%s,%s,%s)
+        ON CONFLICT (company_id, category, title) DO NOTHING
+    """, (company, title, category))
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s",
+                   (company, title, category))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+class RevisionConflict(ValueError):
+    pass
+
+
+def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None):
+    company = actor["company_id"]
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
+                   (company, document_id))
+    if not cursor.fetchone():
+        return None
+    digest = hashlib.sha256(content).hexdigest()
+    cursor.execute("SELECT coalesce(max(version_no),0)+1 FROM knowledge.document_version WHERE document_id=%s",
+                   (document_id,))
+    next_no = cursor.fetchone()[0]
+    cursor.execute("""
+        SELECT version_id FROM knowledge.document_version
+        WHERE document_id=%s AND file_sha256=%s AND effective_from=%s AND (%s::integer IS NULL OR version_no=%s)
+        ORDER BY version_no DESC LIMIT 1
+    """, (document_id, digest, start, expected, expected))
+    duplicate = cursor.fetchone()
+    if duplicate:
+        return duplicate[0]
+    if expected is not None and expected != next_no:
+        raise RevisionConflict
+    cursor.execute("""
+        INSERT INTO knowledge.document_version
+          (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by,source_format)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING version_id
+    """, (company, document_id, next_no, start, filename, content, digest, actor["staff_user_id"],
+          Path(filename).suffix.lower()[1:]))
+    version_id = cursor.fetchone()[0]
+    cursor.executemany("""
+        INSERT INTO knowledge.section(version_id, section_order, heading_path, body_text, source_locator, source_positions)
+        VALUES (%s,%s,%s,%s,%s,%s)
+    """, [(version_id, i, s["heading"], s["body"], s["locator"], s["positions"])
+          for i, s in enumerate(sections, 1)])
+    return version_id
+
+
+def document_list(cursor, company, query, limit, offset):
+    # Pick one version per document, including an older revision when only it matches.
+    match = """
+        AND (strpos(lower(d.title), lower(%(q)s)) > 0 OR strpos(lower(d.category), lower(%(q)s)) > 0
+             OR strpos(lower(v.original_name), lower(%(q)s)) > 0 OR EXISTS (
+                 SELECT 1 FROM knowledge.section s WHERE s.version_id=v.version_id
+                 AND (strpos(lower(s.heading_path), lower(%(q)s)) > 0
+                      OR strpos(lower(s.body_text), lower(%(q)s)) > 0)))
+    """ if query else ""
+    cursor.execute("""
+        SELECT d.document_id, d.category, d.title, selected.*
+        FROM knowledge.document d
+        CROSS JOIN LATERAL (
+            SELECT v.version_id, v.version_no, v.effective_from, v.published_at
+            FROM knowledge.document_version v WHERE v.document_id=d.document_id AND v.company_id=d.company_id
+        """ + match + """
+            ORDER BY v.version_no DESC LIMIT 1
+        ) selected
+        WHERE d.company_id=%(company)s ORDER BY d.category, d.title, d.document_id
+        LIMIT %(limit)s OFFSET %(offset)s
+    """, {"q": query, "company": company, "limit": limit, "offset": offset})
+    return fetch_rows(cursor)
+
+
+def version_history(cursor, company, document, limit, offset):
+    cursor.execute("""
+        SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader,
+               v.effective_from, v.effective_to, v.published_at
+        FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
+        JOIN public.staff_user u ON u.company_id=v.company_id AND u.staff_user_id=v.uploaded_by
+        WHERE d.company_id=%s AND d.document_id=%s
+        ORDER BY v.version_no DESC LIMIT %s OFFSET %s
+    """, (company, document, limit, offset))
+    return fetch_rows(cursor)
+
+
+def preview(cursor, company, version):
+    cursor.execute(VERSION + " WHERE d.company_id=%s AND v.version_id=%s", (company, version))
+    item = next(iter(fetch_rows(cursor)), None)
+    if item:
+        cursor.execute("SELECT heading_path,body_text,source_locator,source_positions FROM knowledge.section "
+                       "WHERE version_id=%s ORDER BY section_order", (version,))
+        item["sections"] = fetch_rows(cursor)
+        for section in item["sections"]:
+            section["lines"] = list(zip(section["source_positions"], section["body_text"].splitlines(), strict=True))
+    return item
+
+
+def publish(cursor, company, version):
+    cursor.execute("""
+        SELECT d.document_id FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        WHERE d.company_id=%s AND v.version_id=%s FOR UPDATE OF d
+    """, (company, version))
+    row = cursor.fetchone()
+    if not row:
+        return False
+    cursor.execute("UPDATE knowledge.document_version SET published_at=now() "
+                   "WHERE version_id=%s AND published_at IS NULL", (version,))
+    if cursor.rowcount:
+        # The next start date is exclusive. A higher revision wins ties on the same date.
+        cursor.execute("""
+            WITH periods AS (
+              SELECT version_id, lead(effective_from) OVER (ORDER BY effective_from, version_no) AS end_date
+              FROM knowledge.document_version WHERE document_id=%s AND published_at IS NOT NULL
+            )
+            UPDATE knowledge.document_version v SET effective_to=p.end_date
+            FROM periods p WHERE v.version_id=p.version_id AND v.effective_to IS DISTINCT FROM p.end_date
+        """, row)
+    return True
+
+
+def search(cursor, company, question, today):
+    terms = keywords(question)
+    if not terms:
+        return []
+    cursor.execute("""
+        SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from, s.heading_path, s.source_locator,
+               left(s.body_text, 140) AS excerpt
+        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        JOIN knowledge.section s USING(version_id)
+        CROSS JOIN LATERAL (
+          SELECT sum((strpos(lower(d.title), term)>0)::int * 3 + (strpos(lower(d.category), term)>0)::int * 2
+                   + (strpos(lower(s.heading_path), term)>0)::int * 3 + (strpos(lower(s.body_text), term)>0)::int) AS score
+          FROM unnest(%s::text[]) AS terms(term)
+        ) matches
+        WHERE d.company_id=%s AND matches.score>0
+    """ + ACTIVE + " ORDER BY matches.score DESC,d.title,d.document_id,s.section_order LIMIT 12",
+                   (terms, company, today, today))
+    return fetch_rows(cursor)
+
+
+def active_sections(cursor, company, sections, today):
+    cursor.execute("""
+        SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from,
+               v.version_id, v.original_name, v.source_format, s.heading_path, s.source_locator, s.body_text, s.source_positions
+        FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id, rank)
+        JOIN knowledge.section s ON s.section_id=hit.id
+        JOIN knowledge.document_version v USING(version_id)
+        JOIN knowledge.document d USING(company_id,document_id) WHERE d.company_id=%s
+    """ + ACTIVE + " ORDER BY hit.rank", (sections, company, today, today))
+    return fetch_rows(cursor)
+
+
+def active_section(cursor, company, section, today):
+    return next(iter(active_sections(cursor, company, [section], today)), None)
+
+
+def active_titles(cursor, company, today):
+    cursor.execute("""
+        SELECT d.title FROM knowledge.document d
+        WHERE d.company_id=%s AND EXISTS (
+            SELECT 1 FROM knowledge.document_version v
+            WHERE v.company_id=d.company_id AND v.document_id=d.document_id
+    """ + ACTIVE + ") ORDER BY d.title, d.document_id", (company, today, today))
+    return [row[0] for row in cursor]
+
+
+def active_versions(cursor, company, today):
+    cursor.execute("SELECT version_id FROM knowledge.document_version v WHERE company_id=%s " + ACTIVE,
+                   (company, today, today))
+    return [row[0] for row in cursor]
+
+
+ACTIVE_CHUNKS = """
+    JOIN voc.embedding_item i USING(item_id)
+    JOIN knowledge.section s USING(section_id)
+    JOIN knowledge.document_version v USING(version_id)
+    JOIN knowledge.document d USING(company_id,document_id)
+    WHERE d.company_id=%s AND i.encoded_generation=i.generation AND c.model_name=%s AND c.model_revision=%s
+""" + ACTIVE
+
+
+def lexical_chunks(cursor, company, question, today, model, revision, limit):
+    cursor.execute("""
+        SELECT c.chunk_id::text,s.section_id,
+               concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
+        FROM voc.embedding_chunk c
+    """ + ACTIVE_CHUNKS, (company, model, revision, today, today))
+    return bm25_chunks(question, cursor, limit)
+
+
+def matched_chunks(cursor, company, hits, today, model, revision, limit=6):
+    cursor.execute("""
+        SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
+               ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span,
+               c.chunk_id, substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS chunk_text
+        FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
+        JOIN voc.embedding_chunk c ON c.chunk_id=hit.id
+    """ + ACTIVE_CHUNKS + " ORDER BY hit.rank LIMIT %s", (hits, company, model, revision, today, today, limit))
+    return fetch_rows(cursor)
+
+
+def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *, audit=None):
+    dense = matched_chunks(cursor, company, hits, today, model, revision, limit) if hits else []
+    dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
+    spans = {}
+    lexical = []
+    if dense:
+        lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit)
+        lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit) if lexical_hits else []
+        ranked = hybrid_candidates(dense, lexical) if lexical else dense[:6]
+        for match in dense + lexical:
+            spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
+        items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
+        method = "hybrid" if lexical else "semantic"
+    else:
+        items = search(cursor, company, question, today)
+        method = "keyword"
+    # A matching chunk can end before the condition or exception in the same clause.
+    ids = [item["section_id"] for item in items[:6]]
+    sources = active_sections(cursor, company, ids, today) if ids else []
+    for source in sources:
+        source["hit_spans"] = sorted(spans.get(source["section_id"], ()))
+        hit = dense_ranks.get(source["section_id"])
+        if hit:
+            rank, (start, end, first, last) = hit
+            if start or end < len(source["body_text"].rstrip("\n")):
+                positions = source["source_positions"]
+                first_position, last_position = positions[first - 1], positions[last - 1]
+                location = first_position if first == last else f"{first_position} ~ {last_position}"
+                source["dense_passage"] = (rank, location)
+    if audit is not None:
+        parsed_ids = list(dict.fromkeys(row["section_id"] for row in [*items, *dense, *lexical]))
+        audit["parsed"] = active_sections(cursor, company, parsed_ids, today) if parsed_ids else []
+        audit["search"] = (
+            [{"kind": kind, "rank": rank, **row} for kind, rows in (("semantic", dense), ("bm25", lexical))
+             for rank, row in enumerate(rows, 1)]
+            if dense else [{"kind": "keyword", "rank": rank, **row} for rank, row in enumerate(items, 1)]
+        )
+    return items, sources, method
+
+
+def active_ids(cursor, company, ids, today):
+    cursor.execute("""
+        SELECT s.section_id FROM knowledge.section s JOIN knowledge.document_version v USING(version_id)
+        WHERE v.company_id=%s AND s.section_id=ANY(%s::uuid[])
+    """ + ACTIVE, (company, ids, today, today))
+    return {str(row[0]) for row in cursor}

@@ -1,0 +1,14 @@
+{% if management_section == "work" %}
+  <h1 class="settings-personal-title">업무 관리</h1>
+  <nav class="settings-tabs" aria-label="업무 관리 메뉴">
+    <a href="{% url 'preferences:messenger' %}"{% if management_tab == "messenger" %} aria-current="page"{% endif %}>메신저 연동</a>
+    <a href="{% url 'assignment:index' %}"{% if management_tab == "assignment" %} aria-current="page"{% endif %}>자동 배정</a>
+
+  </nav>
+{% else %}
+  <h1 class="settings-personal-title">인사 관리</h1>
+  <nav class="settings-tabs" aria-label="인사 관리 메뉴">
+    <a href="{% url 'accounts:staff-directory' %}"{% if management_tab == "staff" %} aria-current="page"{% endif %}>사원 관리</a>
+    <a href="{% url 'accounts:departments' %}"{% if management_tab == "departments" %} aria-current="page"{% endif %}>부서 관리</a>
+  </nav>
+{% endif %}

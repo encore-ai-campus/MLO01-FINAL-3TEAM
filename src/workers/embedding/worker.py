@@ -1,0 +1,217 @@
+"""Serve counselor searches and share one encoder with ticket and policy indexing."""
+import json
+import logging
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+
+from encoder import Encoder, Task
+
+
+LOG = logging.getLogger("ticket-embeddings")
+BATCH = 1
+ROUTES = {"/query": Task.TICKET_QUERY, "/v1/query/policy": Task.POLICY_QUERY,
+          "/v1/documents": Task.POLICY_DOCUMENT}
+MODEL_IDS = {"qwen3": "Qwen/Qwen3-Embedding-0.6B", "kure-v1": "nlpai-lab/KURE-v1"}
+QUEUE = """
+    WITH queued AS (
+        SELECT company_id,event_id,body_version,preprocess_version,queued_at FROM voc.ticket_analysis_outbox
+        WHERE analysis_kind='embedding' AND published_at IS NULL
+        ORDER BY queued_at,event_id LIMIT %s
+    )
+    SELECT q.*,t.ticket_id,t.embedding_model,t.embedding IS NOT NULL AS ready FROM queued q
+    LEFT JOIN public.ticket_message m ON m.source_event_id=q.event_id
+    LEFT JOIN public.visible_ticket t ON t.ticket_id=m.ticket_id AND t.company_id=q.company_id
+    ORDER BY q.queued_at,q.event_id
+"""
+BACKFILL = """
+    (SELECT ticket_id FROM public.visible_ticket WHERE embedding_model IS NULL OR embedding IS NULL
+     ORDER BY created_at DESC,ticket_id LIMIT %(limit)s)
+    UNION ALL
+    (SELECT ticket_id FROM public.visible_ticket WHERE embedding_model < %(model)s AND embedding IS NOT NULL
+     LIMIT %(limit)s)
+    UNION ALL
+    (SELECT ticket_id FROM public.visible_ticket WHERE embedding_model > %(model)s AND embedding IS NOT NULL
+     LIMIT %(limit)s)
+    LIMIT %(limit)s
+"""
+
+
+def next_batch(db, key):
+    jobs = db.execute(QUEUE, (BATCH,)).fetchall()
+    if jobs:
+        ids = list(dict.fromkeys(r["ticket_id"] for r in jobs
+                                 if r["ticket_id"] and (not r["ready"] or r["embedding_model"] != key)))
+    else:
+        ids = [r["ticket_id"] for r in db.execute(BACKFILL, {"model": key, "limit": BATCH})]
+    if ids:
+        rows = db.execute("""SELECT t.ticket_id,t.embedding_revision,voc.ticket_embedding_text(t.ticket_id) AS body
+                             FROM unnest(%s::uuid[]) WITH ORDINALITY AS wanted(id,pos)
+                             JOIN public.visible_ticket t ON t.ticket_id=wanted.id ORDER BY wanted.pos""",
+                          (ids,)).fetchall()
+    else:
+        rows = []
+    return jobs, rows
+
+
+def store_batch(db, encoder, key, jobs, rows):
+    # An edit invalidates the vector and increments the revision during inference.
+    # Only take row locks to persist a result that still matches its input.
+    vectors = encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET) if rows else []
+    with db.transaction():
+        for row, vector in zip(rows, vectors, strict=True):
+            db.execute("""UPDATE public.ticket SET embedding=%s::vector,embedding_model=%s
+                          WHERE ticket_id=%s AND embedding_revision=%s""",
+                       (json.dumps(vector), key, row["ticket_id"], row["embedding_revision"]))
+        for job in jobs:
+            db.execute("""UPDATE voc.ticket_analysis_outbox SET published_at=clock_timestamp()
+                          WHERE company_id=%(company_id)s AND event_id=%(event_id)s AND body_version=%(body_version)s
+                            AND preprocess_version=%(preprocess_version)s AND analysis_kind='embedding'
+                            AND published_at IS NULL""", job)
+
+
+def drain_tickets(db, encoder):
+    key = encoder.key
+    if not key:
+        return
+    jobs, rows = next_batch(db, key)
+    if jobs or rows:
+        with encoder.queue.ticket_backlog():
+            while jobs or rows:
+                store_batch(db, encoder, key, jobs, rows)
+                key = encoder.key
+                if not key:
+                    return
+                jobs, rows = next_batch(db, key)
+
+
+def connect():
+    dsn = os.environ.get("DATABASE_URL", "dbname=voc")
+    secret = Path("/run/secrets/postgres_password")
+    options = {}
+    if not psycopg.conninfo.conninfo_to_dict(dsn).get("password") and not os.getenv("PGPASSWORD") and secret.is_file():
+        options["password"] = secret.read_text().strip()
+    return psycopg.connect(dsn, autocommit=True, row_factory=dict_row, **options)
+
+
+def watch_checkpoint(encoder):
+    last_key = None
+    while True:
+        try:
+            key = encoder.refresh()
+            if key and key != last_key:
+                LOG.info("Active embedding revision: %s", key)
+            last_key = key
+        except Exception:
+            LOG.exception("Embedding checkpoint refresh will retry")
+        time.sleep(2)
+
+
+def index_loop(encoder):
+    # The HTTP service can load the mounted model even while PostgreSQL is offline.
+    threading.Thread(target=watch_checkpoint, args=(encoder,), daemon=True, name="embedding-checkpoint").start()
+    while True:
+        try:
+            with connect() as db:
+                # One indexer per database; HTTP replicas can still serve queries.
+                if not db.execute("SELECT pg_try_advisory_lock(129731, 19487) AS acquired").fetchone()["acquired"]:
+                    time.sleep(2)
+                    continue
+                db.execute("LISTEN voc_ticket_embedding_pending")
+                while True:
+                    drain_tickets(db, encoder)
+                    # The timeout also picks up old rows and recovers missed notifications.
+                    for _ in db.notifies(timeout=2, stop_after=1):
+                        pass
+        except Exception:
+            LOG.exception("Ticket embedding indexer will retry")
+            time.sleep(5)
+
+
+def encode_request(encoder, task, data):
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    document = task is Task.POLICY_DOCUMENT
+    if document:
+        document_type = data.get("document_type")
+        if document_type not in ("ticket", "policy"):
+            raise ValueError("document_type must be ticket or policy")
+        if document_type == "ticket":
+            task = Task.TICKET
+    elif "document_type" in data:
+        raise ValueError("document_type is only valid for documents")
+
+    if not any(field in data for field in ("items", "revision", "mode")):
+        text = data.get("text")
+        if not isinstance(text, str) or len(text) > 16000:
+            raise ValueError("Invalid text")
+        return encoder.encode(data.get("model"), [text], task=task)[0]
+
+    mode = "document" if document else "query"
+    items = data.get("items")
+    if ("text" in data or data.get("mode", mode) != mode or not isinstance(items, list)
+            or not 1 <= len(items) <= (4 if document else 1)):
+        raise ValueError("Invalid mode or batch size")
+    ids = []
+    texts = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid item")
+        ident, text = item.get("id"), item.get("text")
+        if (type(ident) not in (int, str) or ident == "" or ident in ids
+                or not isinstance(text, str) or not text.strip() or len(text) > 16000):
+            raise ValueError("Invalid item id or text")
+        ids.append(ident)
+        texts.append(text)
+    revision, model = data.get("revision"), data.get("model")
+    if not isinstance(revision, str) or not isinstance(model, str):
+        raise ValueError("Expected model and revision")
+    if MODEL_IDS.get(revision.partition(":")[0]) != model:
+        raise LookupError("Model and revision do not match")
+    vectors = encoder.encode(revision, texts, task=task)
+    return {"model": model, "revision": revision,
+            "items": [{"id": ident, "vector": vec} for ident, vec in zip(ids, vectors, strict=True)]}
+
+
+def query_handler(encoder):
+    class Query(BaseHTTPRequestHandler):
+        def do_POST(self):
+            task = ROUTES.get(self.path)
+            if task is None:
+                return self.send_error(404)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= (800000 if task is Task.POLICY_DOCUMENT else 120000):
+                    return self.send_error(400)
+                data = json.loads(self.rfile.read(size))
+                result = encode_request(encoder, task, data)
+            except LookupError:
+                return self.send_error(409)
+            except (ValueError, TypeError):
+                return self.send_error(400)
+            except RuntimeError:
+                LOG.exception("Embedding inference failed")
+                return self.send_error(503)
+            body = json.dumps(result, allow_nan=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    return Query
+
+
+if __name__ == "__main__":
+    import torch
+
+    logging.basicConfig(level=logging.INFO)
+    torch.set_num_threads(4)
+    encoder = Encoder(os.environ.get("TICKET_EMBEDDING_MODEL_DIR", "/models/active"))
+    threading.Thread(target=index_loop, args=(encoder,), daemon=True).start()
+    ThreadingHTTPServer(("0.0.0.0", 8080), query_handler(encoder)).serve_forever()

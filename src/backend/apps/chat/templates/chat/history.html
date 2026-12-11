@@ -1,0 +1,24 @@
+{% extends "chat/management_base.html" %}
+{% block title %}{{ document.title }} · 버전 정보{% endblock %}
+{% block settings_page_class %} policy-documents-page{% endblock %}
+{% block policy_heading %}버전 정보{% endblock %}
+{% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
+{% block policy_content %}
+  <section class="desk-card settings-account-card">
+    <h2>{{ document.title }}</h2>
+    <p>{{ document.category }}</p>
+    <ol class="policy-document-list">
+      {% for item in items %}
+        <li>
+          <div class="policy-document-info">
+            <strong>v{{ item.version_no }} · {% if item.published_at %}게시됨{% else %}초안{% endif %}</strong>
+            <span>{{ item.original_name }}</span>
+            <small>등록 {{ item.uploaded_at|date:"Y-m-d H:i" }}{% if item.uploader %} ({{ item.uploader }}){% endif %} · 시행 {{ item.effective_from|date:"Y-m-d" }}{% if item.published_at %} · 게시 {{ item.published_at|date:"Y-m-d H:i" }}{% endif %}{% if item.effective_to %} · 대체 {{ item.effective_to|date:"Y-m-d" }}{% endif %}</small>
+          </div>
+          <a class="desk-button" aria-label="v{{ item.version_no }} 미리보기" href="{% url 'policy:preview' item.version_id %}?back={{ request.get_full_path|urlencode:'' }}">미리보기</a>
+        </li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% include "chat/pagination.html" %}
+{% endblock %}

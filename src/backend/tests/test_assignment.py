@@ -1,0 +1,756 @@
+"""Exercise category assignment with the existing PostgreSQL ticket schema."""
+import json
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+import psycopg2
+from argon2 import PasswordHasher
+from django.db import DataError, connection
+from django.urls import reverse
+from django.test import Client, SimpleTestCase, override_settings
+from django.utils import timezone
+from psycopg2 import sql
+from psycopg2.extensions import make_dsn
+from psycopg2.extras import Json
+
+from apps.assignment.management.commands.assign_classified_tickets import assign_form_tickets, assign_next
+from apps.tickets import softening
+from tests.database import use_database
+
+
+RESULT_URL = "/api/internal/ticket-assignments/category-result"
+TEST_TOKEN = "test-assignment-worker"
+
+
+class WorkerEndpointTests(SimpleTestCase):
+    @override_settings(VOC_ASSIGNMENT_WORKER_TOKEN=TEST_TOKEN)
+    def test_invalid_auth_and_missing_category_never_apply(self):
+        client = Client(enforce_csrf_checks=True)
+        with patch("apps.assignment.presentation.views.apply_category_result") as apply:
+            self.assertEqual(client.post(RESULT_URL, {}, content_type="application/json").status_code, 403)
+            for body in ({}, {"category_id": []}, {"category_id": ""}):
+                response = client.post(RESULT_URL, body, content_type="application/json",
+                                       HTTP_AUTHORIZATION=f"Bearer {TEST_TOKEN}")
+                self.assertEqual(response.status_code, 422)
+            apply.assert_not_called()
+
+
+@unittest.skipUnless(os.environ.get("VOC_TICKET_TEST_ADMIN_DSN"), "Set VOC_TICKET_TEST_ADMIN_DSN for PostgreSQL tests")
+class AssignmentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(override_settings(VOC_ASSIGNMENT_WORKER_TOKEN=TEST_TOKEN))
+        create_dsn = os.environ["VOC_TICKET_TEST_ADMIN_DSN"]
+        name = "assignment_test_" + uuid4().hex
+        cls.create_database(create_dsn, name, "CREATE DATABASE {}")
+        cls.addClassCleanup(cls.create_database, create_dsn, name, "DROP DATABASE {}")
+        cls.dsn = make_dsn(create_dsn, dbname=name)
+        cls.cn = psycopg2.connect(cls.dsn)
+        cls.cn.autocommit = True
+        cls.addClassCleanup(cls.cn.close)
+        cls.cursor = cls.cn.cursor()
+        cls.addClassCleanup(cls.cursor.close)
+        collector = Path(__file__).resolve().parents[2] / "collector"
+        for schema in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql", "channel_intake_schema.sql",
+                       "ticket_recontact_schema.sql", "ticket_recontact_activation.sql"):
+            cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
+        cls.cursor.execute((collector.parent / "workers/classification/schema.sql").read_text(encoding="utf-8"))
+        cls.enterClassContext(use_database(cls.dsn))
+
+    @staticmethod
+    def create_database(dsn, name, statement):
+        with closing(psycopg2.connect(dsn)) as cn, cn.cursor() as cursor:
+            cn.autocommit = True
+            cursor.execute(sql.SQL(statement).format(sql.Identifier(name)))
+
+    def insert(self, sql, *params):
+        self.cursor.execute(sql, params)
+        value = self.cursor.fetchone()[0]
+        return str(value) if isinstance(value, UUID) else value
+
+    def setUp(self):
+        self.client = Client()
+        self.tenant = "qa" + uuid4().hex
+        self.email = f"admin@{self.tenant}.test"
+        self.domain = self.insert("INSERT INTO domain(name) VALUES ('업종') RETURNING domain_id")
+        self.company = self.insert("""
+            INSERT INTO company(email_domain,domain_id) VALUES (%s,%s) RETURNING company_id
+        """, f"{self.tenant}.test", self.domain)
+        self.channel = self.insert("""
+            INSERT INTO channel(company_id,type,name) VALUES (%s,'gmail','Gmail') RETURNING channel_id
+        """, self.company)
+        self.cursor.execute("INSERT INTO voc.ticket_source_connection VALUES(%s,'gmail','account','',%s,%s)",
+                            (self.tenant, self.company, self.channel))
+        self.teams = [self.insert("INSERT INTO team(company_id,name) VALUES (%s,%s) RETURNING team_id",
+                                  self.company, name) for name in ("배송", "환불")]
+        self.categories = [self.insert("INSERT INTO category(domain_id,name) VALUES (%s,%s) RETURNING category_id",
+                                       self.domain, name) for name in ("배송 지연", "환불 지연", "기타")]
+        self.staff = []
+        for team, email in zip(self.teams, (self.email, f"agent@{self.tenant}.test")):
+            self.staff.append(self.insert("""
+                INSERT INTO staff_user(company_id,team_id,email,password_hash,role)
+                VALUES (%s,%s,%s,%s,'admin') RETURNING staff_user_id
+            """, self.company, team, email, PasswordHasher().hash("TestPass12!")))
+        for employee in self.staff:
+            self.cursor.execute("""
+                INSERT INTO staff_permission SELECT %s,permission_id FROM permission
+                WHERE code IN ('ticket.read','ticket.handle')
+            """, (employee,))
+            self.cursor.execute("INSERT INTO staff_assignment_policy VALUES (%s,%s,true,1,'after_all')",
+                                (self.company, employee))
+        self.assertEqual(self.client.post("/api/auth/login", {"email": self.email, "password": "TestPass12!"},
+                                          content_type="application/json").status_code, 200)
+        for category, team in zip(self.categories, self.teams):
+            response = self.client.post("/settings/assignment/category-routes/", {
+                "category_id": category, "team_id": team,
+            })
+            self.assertEqual(response.status_code, 302, response.content)
+
+    def ticket(self, *, sender=None, thread="thread"):
+        event_id = str(uuid4())
+        self.cursor.execute("INSERT INTO voc.bronze_message VALUES(%s,%s,'gmail','account',%s,'qa',now(),'{}','{}')",
+                            (event_id, self.tenant, event_id))
+        self.cursor.execute("""
+            INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                source_message_id,source_conversation_id,message_kind,sender_ref,body_text,body_version,received_at,source_metadata_json)
+            VALUES (4,%s,%s,'gmail','account',%s,%s,'customer_inquiry',%s,'배송 상담',1,now(),
+                   '{"label_ids":[],"to_addresses":[]}')
+        """, (event_id, self.tenant, event_id, thread, sender or event_id))
+        ticket_id = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event_id)
+        return event_id, ticket_id
+
+    def result(self, event_id, category_id, body_version=1, status=200):
+        response = self.client.post(RESULT_URL, {
+            "company_uuid": self.company, "event_id": event_id, "category_uuid": category_id,
+            "preprocess_version": 1, "body_version": body_version,
+        }, content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {TEST_TOKEN}")
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json()
+
+    parent = "1574583810085879871"
+    guild = "1567812692176019546"
+
+    def enable_discord(self):
+        channel = self.insert("INSERT INTO channel(company_id,type,name) VALUES (%s,'discord','문의') RETURNING channel_id",
+                              self.company)
+        self.cursor.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'discord',%s,%s,%s,%s,now())",
+                            (self.tenant, self.guild, self.parent, self.company, channel))
+
+    def discord_message(self, message, room, *, root=None, category=None, include_category=True):
+        event = str(uuid4())
+        context = {"channel_id": room, "is_thread": bool(root)}
+        if root:
+            context.update(form_parent=self.parent, form_root=root, form_requester="42")
+            if root == message:
+                context["form_title"] = "문의 제목"
+            if include_category:
+                context["form_category_id"] = category or self.categories[0]
+        self.cursor.execute("""
+            INSERT INTO voc.bronze_message VALUES (%s,%s,'discord',%s,%s,'discord_gateway',now(),%s,'{}')
+        """, (event, self.tenant, self.guild, message, Json(context)))
+        self.cursor.execute("INSERT INTO voc.standardize_outbox(event_id) VALUES (%s)", (event,))
+        self.cursor.execute("""
+            INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,body_version,
+                received_at,source_metadata_json) VALUES (4,%s,%s,'discord',%s,%s,%s,%s,'unknown','42','문의 본문',1,now(),'{}')
+        """, (event, self.tenant, self.guild, message, room, room))
+        self.assertEqual(self.insert("SELECT verified_message_kind FROM voc.standardize_outbox WHERE event_id=%s", event),
+                         "customer_inquiry" if root else None)
+        self.cursor.execute("UPDATE voc.silver_message SET message_kind='customer_inquiry' WHERE event_id=%s", (event,))
+        return event
+
+    def test_thread_only_projection_and_form_assignment(self):
+        self.enable_discord()
+        # An old queued parent message stays out even when its Silver kind was already confirmed.
+        self.discord_message("100", self.parent)
+        reply = self.discord_message("201", "20", root="200")
+        self.assertEqual(self.insert("SELECT reason FROM voc.ticket_projection_issue WHERE event_id=%s", reply),
+                         "discord_form_root_pending")
+        root = self.discord_message("200", "20", root="200")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 1)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s", ticket), 2)
+        self.assertEqual(self.insert("SELECT array_agg(analysis_kind ORDER BY analysis_kind) FROM voc.ticket_analysis_outbox WHERE event_id=%s",
+                                     root), ["embedding", "sentiment"])
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.cursor.execute("SELECT assigned_team_id::text,assignee_id::text FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cursor.fetchone(), (self.teams[0], self.staff[1]))
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (ticket,))
+        self.cursor.execute("SELECT voc.project_ticket(%s)", (reply,))
+        self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "답변완료")
+        self.discord_message("202", "20", root="200")
+        self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "미처리")
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s", ticket), 3)
+        later = self.discord_message("300", "30", root="300")
+        self.assertEqual(self.insert("SELECT inquiry_state FROM ticket WHERE source_event_id=%s", later), "standalone")
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertFalse(assign_form_tickets(self.company))  # The sole eligible counselor is at capacity.
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", later))
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (ticket,))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", later), self.staff[1])
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id)
+                                       WHERE ticket_id=%s AND code='assigned'""", ticket), 1)
+        self.assertFalse(assign_form_tickets(self.company))
+
+    def test_uncategorized_forms_get_classified_and_replies_stay_with_their_thread(self):
+        self.enable_discord()
+        reply = self.discord_message("201", "20", root="200", include_category=False)
+        first = self.discord_message("200", "20", root="200", include_category=False)
+        second = self.discord_message("300", "30", root="300", include_category=False)
+        for event in (first, second):
+            self.cursor.execute("""SELECT title,category_id,is_category_manual,category_status,inquiry_state
+                                   FROM ticket WHERE source_event_id=%s""", (event,))
+            self.assertEqual(self.cursor.fetchone(), ("문의 제목", None, False, "pending", "standalone"))
+            self.assertEqual(self.insert("""SELECT array_agg(analysis_kind ORDER BY analysis_kind)
+                                            FROM voc.ticket_analysis_outbox WHERE event_id=%s""", event),
+                             ["category", "embedding", "sentiment"])
+        self.cursor.execute("SELECT voc.project_ticket(%s)", (reply,))
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_message m JOIN ticket t USING(ticket_id)
+                                        WHERE t.source_event_id=%s AND m.source_event_id=%s""", first, reply), 1)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 2)
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.result(first, self.categories[0])
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE source_event_id=%s", first), self.staff[1])
+
+    def test_discord_sentiment_review_yields_only_to_new_negative_messages(self):
+        self.enable_discord()
+        self.cursor.execute("""
+            UPDATE voc.ticket_source_connection SET discord_message_analysis_from=clock_timestamp()
+            WHERE source_company_id=%s AND source_channel_type='discord'
+        """, (self.tenant,))
+        root = self.discord_message("800", "80", root="800")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.cursor.execute("""
+            UPDATE ticket SET assignee_id=%s,sentiment='긍정',sentiment_status='succeeded' WHERE ticket_id=%s
+        """, (self.staff[0], ticket))
+
+        def classify(event, sentiment):
+            self.cursor.execute("""
+                UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment=%s,
+                    softening_state=CASE WHEN %s='부정' THEN 'pending' END WHERE event_id=%s
+            """, (sentiment, sentiment, event))
+            self.assertEqual(self.cursor.rowcount, 1)
+
+        def verify_display(sentiment):
+            self.assertEqual(self.insert("SELECT sentiment FROM ticket WHERE ticket_id=%s", ticket), sentiment)
+            detail = self.client.get(f"/api/tickets/{ticket}/inquiry-display")
+            self.assertEqual(detail.status_code, 200, detail.content)
+            self.assertEqual(detail.json()["ticket"]["sentiment_label"], sentiment)
+            negative_list = self.client.get("/api/tickets", {"sentiment": "부정"})
+            self.assertEqual(negative_list.status_code, 200, negative_list.content)
+            self.assertEqual(ticket in [row["ticket_uuid"] for row in negative_list.json()["items"]],
+                             sentiment == "부정")
+
+        def review(sentiment):
+            response = self.client.post(f"/tickets/{ticket}/category/", {"sentiment": sentiment})
+            self.assertEqual(response.status_code, 302, response.content)
+            verify_display(sentiment)
+
+        old_negative = self.discord_message("801", "80", root="800")
+        old_pending = self.discord_message("802", "80", root="800")
+        classify(old_negative, "부정")
+        verify_display("부정")
+        review("긍정")
+        classify(old_pending, "부정")
+        verify_display("긍정")
+        classify(self.discord_message("803", "80", root="800"), "중립")
+        verify_display("긍정")
+        classify(self.discord_message("804", "80", root="800"), "부정")
+        verify_display("부정")
+        review("긍정")
+        review("중립")
+        classify(self.discord_message("805", "80", root="800"), "긍정")
+        verify_display("중립")
+        classify(self.discord_message("806", "80", root="800"), "부정")
+        verify_display("부정")
+        self.assertEqual(self.insert("""
+            SELECT array_agg(detail_json->>'sentiment_after' ORDER BY created_at)
+            FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=%s AND code='ticket_sentiment_changed'
+        """, ticket), ["긍정", "긍정", "중립"])
+
+    def test_message_sentiment_review_keeps_ticket_and_softening_in_sync(self):
+        self.enable_discord()
+        self.cursor.execute("UPDATE voc.ticket_source_connection SET discord_message_analysis_from=now() "
+                            "WHERE source_company_id=%s AND source_channel_type='discord'", (self.tenant,))
+        root = self.discord_message("900", "90", root="900")
+        self.cursor.execute("""
+            UPDATE voc.bronze_message SET context_json=context_json||'{"form_title":"ORD-900 문의 제목"}'::jsonb
+            WHERE event_id=%s
+        """, (root,))
+        followup = self.discord_message("901", "90", root="900")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment='긍정'
+            WHERE event_id IN (%s,%s)
+        """, (root, followup))
+        ticket_form = f"/tickets/{ticket}/category/"
+        self.assertEqual(self.client.post(ticket_form, {"sentiment": "중립"}).status_code, 302)
+
+        def review(event, sentiment, version="1:1", status=204):
+            message = self.insert("SELECT ticket_message_id FROM ticket_message WHERE source_event_id=%s", event)
+            response = self.client.post(f"/api/tickets/{ticket}/messages/{message}/sentiment", {
+                "sentiment": sentiment, "analysis_version": version,
+            }, content_type="application/json")
+            self.assertEqual(response.status_code, status, response.content)
+
+        def stored_sentiment():
+            return self.insert("SELECT sentiment FROM ticket WHERE ticket_id=%s", ticket)
+
+        def stored_message(event):
+            self.cursor.execute("""
+                SELECT sentiment,softening_state,softened_title,softened_body FROM voc.ticket_message_analysis
+                WHERE event_id=%s
+            """, (event,))
+            return self.cursor.fetchone()
+
+        review(root, "부정", version="1:2", status=409)
+        review(root, "부정")
+        self.assertEqual(stored_sentiment(), "부정")
+        self.assertEqual(stored_message(root), ("부정", "pending", None, None))
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (root,))
+        def canary_result(title, body, *, event_id, trace):
+            self.assertEqual((title, body, event_id), ("ORD-900 문의 제목", "문의 본문", UUID(root)))
+            trace.update(route="canary", model="rewrite-v1", requested_model="rewrite-v1", input_title=title,
+                         fallbacks=[{"route": "gemma", "reason": "timeout", "field": "-"}])
+            return {"title": "순화 제목", "body": "순화 본문"}
+
+        with (
+            patch.object(softening, "request_softening", side_effect=canary_result) as rewrite,
+            self.assertLogs(softening.LOGGER, level="INFO") as logs,
+        ):
+            self.assertTrue(softening.process_one())
+            rewrite.assert_called_once()
+        self.assertIn("body_version=1 preprocess_version=1 attempt=1 route=canary model='rewrite-v1'", logs.output[0])
+        self.assertEqual(stored_message(root), ("부정", "succeeded", "순화 제목", "순화 본문"))
+        self.cursor.execute("""
+            SELECT softening_trace FROM voc.ticket_message_analysis WHERE event_id=%s AND body_version=1 AND preprocess_version=1
+        """, (root,))
+        saved = self.cursor.fetchone()[0]
+        self.assertEqual((saved["route"], saved["model"], saved["requested_model"]), ("canary", "rewrite-v1", "rewrite-v1"))
+        self.assertTrue(saved["recorded_at"])
+        trace = self.client.get("/lineage/", {"view": "flow", "target": "ai", "kind": "softening", "ticket": ticket})
+        self.assertEqual(trace.status_code, 200)
+        for text in ("Canary · rewrite-v1", "요청 모델", "Gemma 전환 사유", "ORD-900 문의 제목", "순화 본문"):
+            self.assertIn(text, trace.text)
+        self.assertEqual(self.client.get("/lineage/", {
+            "view": "flow", "target": "ai", "kind": "softening", "ticket": uuid4(),
+        }).status_code, 404)
+        self.assertEqual(self.client.post(ticket_form, {"sentiment": "긍정"}).status_code, 302)
+        detail = self.client.get(reverse("tickets:detail", args=[ticket]))
+        self.assertEqual(detail.status_code, 200)
+        html = detail.content.decode()
+        for sentiment in ("부정", "긍정"):
+            self.assertEqual(html.count(f'data-inquiry-sentiment-badge data-emotion="{sentiment}"'), 1)
+        self.assertEqual(self.insert("""
+            SELECT detail_json->>'sentiment_before' FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=%s AND code='ticket_sentiment_changed' ORDER BY created_at DESC LIMIT 1
+        """, ticket), "부정")
+        review(root, "중립")
+        self.assertEqual(stored_message(root), ("중립", None, None, None))
+        self.cursor.execute("""
+            SELECT t.title,m.body FROM voc.ticket_display t JOIN voc.ticket_message_display m USING(ticket_id)
+            WHERE m.source_event_id=%s
+        """, (root,))
+        self.assertEqual(self.cursor.fetchone(), ("ORD-900 문의 제목", "문의 본문"))
+
+        review(followup, "부정")
+        self.assertEqual(stored_sentiment(), "부정")
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s", (followup,))
+        worked, job = softening.claim()
+        self.assertTrue(worked)
+        self.assertEqual((str(job["event_id"]), job["title"]), (followup, None))
+        review(followup, "중립")
+        with (patch.object(softening, "claim", return_value=(True, job)),
+              patch.object(softening, "request_softening", return_value={"body": "늦게 도착한 순화 본문"})):
+            self.assertTrue(softening.process_one())
+        self.assertEqual(stored_message(followup), ("중립", None, None, None))
+        self.assertEqual(stored_sentiment(), "긍정")
+
+    def test_softening_comparison_keeps_retries_and_records_result_sql_errors(self):
+        self.enable_discord()
+        self.cursor.execute("UPDATE voc.ticket_source_connection SET discord_message_analysis_from=now() "
+                            "WHERE source_company_id=%s AND source_channel_type='discord'", (self.tenant,))
+        event = self.discord_message("920", "92", root="920")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event)
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',sentiment='부정',
+                softening_state='pending',softening_ready_at='-infinity' WHERE event_id=%s
+        """, (event,))
+
+        def succeed(title, body, *, event_id, trace):
+            trace.update(route="gemma", model="rewrite-v1")
+            return {"body": "저장된 순화 본문"}
+
+        with patch.object(softening, "request_softening", side_effect=succeed):
+            self.assertTrue(softening.process_one())
+
+        self.cursor.execute("""
+            UPDATE voc.ticket_message_analysis SET softening_state='pending',softened_body=NULL,
+                softening_ready_at='-infinity' WHERE event_id=%s
+        """, (event,))
+
+        def invalid_result(title, body, *, event_id, trace):
+            trace.update(route="canary", model="rewrite-v2")
+            return {"title": "private-input-" * 10, "body": "미저장 결과"}
+
+        with patch.object(softening, "request_softening", side_effect=invalid_result), self.assertRaises(DataError):
+            softening.process_one()
+
+        self.cursor.execute("""
+            SELECT sqlstate,statement FROM voc.ticket_processing_db_error WHERE company_id=%s AND event_id=%s
+        """, (self.company, event))
+        sqlstate, statement = self.cursor.fetchone()
+        self.assertEqual(sqlstate, "22001")
+        self.assertIn("UPDATE voc.ticket_message_analysis", statement)
+        self.assertNotIn("private-input-", statement)
+
+        self.cursor.execute("UPDATE voc.ticket_message_analysis SET softening_ready_at='-infinity' WHERE event_id=%s",
+                            (event,))
+
+        def fail_rewrite(title, body, *, event_id, trace):
+            trace.update(route="canary", model="rewrite-v2")
+            raise softening.RewriteError("blame_retained", "body")
+
+        with patch.object(softening, "request_softening", side_effect=fail_rewrite):
+            self.assertTrue(softening.process_one())
+
+        self.cursor.execute("""
+            SELECT run_id,attempt_no,outcome,softened_body FROM voc.ticket_softening_run
+            WHERE company_id=%s AND event_id=%s ORDER BY attempt_no
+        """, (self.company, event))
+        before, after = self.cursor.fetchall()
+        self.assertEqual(before[1:], (1, "succeeded", "저장된 순화 본문"))
+        self.assertEqual(after[1:], (3, "failed", None))
+        self.cursor.execute("UPDATE public.staff_user SET role='super_admin' WHERE staff_user_id=%s", (self.staff[0],))
+        url = "/lineage/"
+        query = {"view": "flow", "target": "ticket", "q": ticket, "panel": "history"}
+        listing = self.client.get(url, query)
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn('data-map-history-tab', listing.text)
+        self.assertIn('data-map-history-panel', listing.text)
+        self.assertNotIn('id="softening-comparison"', listing.text)
+        self.assertIn("SQLSTATE 22001", listing.text)
+        comparison = self.client.get(url, dict(query, compare="1"))
+        self.assertEqual(comparison.status_code, 200)
+        body = comparison.text.split('id="softening-comparison"', 1)
+        self.assertEqual(len(body), 2)
+        self.assertIn("저장된 순화 본문", body[1])
+        self.assertIn("blame_retained", body[1])
+        self.assertIn(f"이전 실행 · 실행 #{before[0]}", body[1])
+        self.assertIn(f"이후 실행 · 실행 #{after[0]}", body[1])
+        self.assertEqual(body[1].count("<dt>처리 시각</dt>"), 2)
+        self.assertLess(body[1].index("rewrite-v1"), body[1].index("rewrite-v2"))
+        self.assertNotIn('type="radio"', listing.text)
+        self.assertIn("UPDATE", listing.text)
+
+
+        for label in ("사용자 ID", "작업 매개변수", "노트북"):
+            self.assertIn(label, listing.text)
+        filtered = self.client.get(url, dict(query, history_operation="sql_error", history_actor="system"))
+        self.assertIn("<summary>SQLSTATE 22001</summary>", filtered.text)
+        self.assertNotIn('name="before_run"', filtered.text)
+        self.assertNotIn("<summary>rewrite-v1</summary>", filtered.text)
+        run_filter = self.client.get(url, dict(query, history_run=before[0]))
+        self.assertIn("<summary>rewrite-v1</summary>", run_filter.text)
+        self.assertNotIn("<summary>rewrite-v2</summary>", run_filter.text)
+        today = timezone.localdate().isoformat()
+        same_day = self.client.get(url, dict(query, history_from=today, history_to=today))
+        self.assertIn("<summary>rewrite-v1</summary>", same_day.text)
+        self.assertIn("<summary>rewrite-v2</summary>", same_day.text)
+        self.assertIn('type="date"', same_day.text)
+        self.assertNotIn('type="datetime-local"', same_day.text)
+        wrong_range = self.client.get(url, dict(query, history_from="2099-01-02", history_to="2099-01-01"))
+        self.assertIn("종료일은 시작일 이후여야 합니다.", wrong_range.text)
+
+        response = self.client.get(url, dict(query, before_run=before[0], after_run=after[0]))
+        self.assertEqual(response.status_code, 200)
+        for label in ("순화 결과 비교", "rewrite-v1", "rewrite-v2", "저장된 순화 본문", "blame_retained", "SQLSTATE 22001"):
+            self.assertIn(label, response.text)
+        self.assertNotIn("private-input-", response.text)
+
+        invalid = self.client.get(url, dict(query, before_run=before[0], after_run=before[0]))
+        self.assertIn("서로 다른 실행 두 건", invalid.text)
+        old_link = self.client.get(url, dict(query, panel="softening", before_run=before[0], after_run=after[0]))
+        self.assertEqual(old_link.status_code, 302)
+        self.assertIn("panel=history", old_link.url)
+
+    def test_web_reply_to_discord_form_and_customer_followup(self):
+        self.check_web_reply_round_trip(include_category=True)
+
+    def test_web_reply_after_automatic_form_classification(self):
+        self.check_web_reply_round_trip(include_category=False)
+
+    def check_web_reply_round_trip(self, *, include_category):
+        self.enable_discord()
+        root = self.discord_message("700", "70", root="700", include_category=include_category)
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        if include_category:
+            self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        else:
+            self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[1],))
+            self.result(root, self.categories[0])
+            self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+        self.discord_message("701", "70", root="700", include_category=include_category)
+        endpoint = reverse("tickets:messages", args=[ticket])
+        data = {"message_type": "reply", "body": "배송 상태를 확인했습니다.", "request_key": str(uuid4())}
+        with TemporaryDirectory() as folder:
+            token = Path(folder) / "discord_token"
+            token.write_text("test-bot-token\n")
+            with (patch.dict(os.environ, {"TASK3_REPLY_CONNECTIONS": "", "VOC_DISCORD_REPLY_SOURCE_COMPANY": self.tenant,
+                                          "VOC_DISCORD_REPLY_PARENT_ID": self.parent}),
+                  patch("apps.tickets.delivery.TEAM_DISCORD_TOKEN", token),
+                  patch("apps.tickets.delivery.request_json", side_effect=[
+                      {"id": "70", "type": 12, "parent_id": self.parent, "guild_id": self.guild},
+                      {"id": "702", "channel_id": "70"},
+                  ]) as discord):
+                self.assertEqual(self.client.post(endpoint, data).status_code, 302)
+                self.assertEqual(self.client.post(endpoint, data).status_code, 302)
+                self.assertEqual(discord.call_count, 2)
+                lookup = discord.call_args_list[0]
+                self.assertEqual(lookup.args, ("https://discord.com/api/v10/channels/70",))
+                self.assertEqual(lookup.kwargs, {"authorization": "Bot test-bot-token"})
+                url, raw, content_type, auth = discord.call_args.args
+                self.assertEqual((url, content_type, auth),
+                                 ("https://discord.com/api/v10/channels/70/messages", "application/json", "Bot test-bot-token"))
+                self.assertEqual(json.loads(raw), {"content": data["body"], "allowed_mentions": {"parse": [], "replied_user": False},
+                                                   "message_reference": {"message_id": "701", "fail_if_not_exists": True}})
+                memo = dict(data, message_type="memo", request_key=str(uuid4()))
+                self.assertEqual(self.client.post(endpoint, memo).status_code, 302)
+                self.assertEqual(discord.call_count, 2)
+        self.cursor.execute("""
+            SELECT delivery_status,provider_message_id,t.status FROM ticket t JOIN ticket_message m USING(ticket_id)
+            WHERE t.ticket_id=%s AND m.request_key=%s
+        """, (ticket, data["request_key"]))
+        self.assertEqual(self.cursor.fetchone(), ("sent", "702", "답변완료"))
+        followup = self.discord_message("703", "70", root="700", include_category=include_category)
+        self.assertEqual(self.insert("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", followup), ticket)
+        self.assertEqual(self.insert("SELECT status FROM ticket WHERE ticket_id=%s", ticket), "미처리")
+
+    def test_team_reply_rejects_another_thread_and_legacy_parent(self):
+        self.enable_discord()
+        root = self.discord_message("800", "80", root="800")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", root)
+        self.cursor.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.staff[0], ticket))
+        other = self.discord_message("900", "90", root="900")
+        self.cursor.execute("UPDATE ticket_message SET ticket_id=%s WHERE source_event_id=%s", (ticket, other))
+
+        def assert_rejected():
+            payload = {"message_type": "reply", "body": "답변", "request_key": str(uuid4())}
+            with patch("apps.tickets.delivery.send_reply") as send:
+                response = self.client.post(f"/api/tickets/{ticket}/messages", payload, content_type="application/json")
+                self.assertEqual(response.status_code, 409, response.content)
+                self.assertIn("REPLY_ROUTE_UNAVAILABLE", response.text)
+                send.assert_not_called()
+
+        assert_rejected()
+        # An unregistered latest message must not silently fall back to the earlier form.
+        self.cursor.execute("UPDATE voc.bronze_message SET context_json=context_json-'form_parent' WHERE event_id=%s",
+                            (other,))
+        assert_rejected()
+        # Represent a ticket created from parent chat before the form-only change.
+        self.cursor.execute("DELETE FROM ticket_message WHERE source_event_id=%s", (other,))
+        self.cursor.execute("UPDATE voc.bronze_message SET context_json=%s WHERE event_id=%s",
+                            (Json({"channel_id": self.parent, "is_thread": False}), root))
+        self.cursor.execute("UPDATE voc.silver_message SET source_channel_id=%s,source_conversation_id='800' WHERE event_id=%s",
+                            (self.parent, root))
+        assert_rejected()
+
+    def test_concurrent_form_assignment_respects_capacity(self):
+        self.enable_discord()
+        for n in range(3):
+            root = str(500 + n)
+            self.discord_message(root, str(50 + n), root=root)
+        start = Barrier(2)
+
+        def run_worker():
+            try:
+                start.wait(timeout=5)
+                return assign_form_tickets(self.company)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(run_worker) for _ in range(2)]
+            self.assertEqual(sum(result.result(timeout=10) for result in results), 1)
+        self.cursor.execute("""
+            SELECT count(*),count(assignee_id),count(distinct assignee_id),count(assigned_team_id)
+            FROM ticket WHERE company_id=%s
+        """, (self.company,))
+        self.assertEqual(self.cursor.fetchone(), (3, 2, 2, 3))
+        self.assertEqual(self.insert("""
+            SELECT count(*) FROM ticket_event e JOIN event_type et USING(event_type_id)
+            JOIN ticket t USING(ticket_id) WHERE t.company_id=%s AND et.code='assigned'
+        """, self.company), 2)
+
+    def test_route_removed_after_submission_waits_for_mapping(self):
+        self.enable_discord()
+        root = self.discord_message("400", "40", root="400", category=self.categories[2])
+        self.assertFalse(assign_form_tickets(self.company))
+        self.assertIsNone(self.insert("SELECT assigned_team_id FROM ticket WHERE source_event_id=%s", root))
+        self.cursor.execute("INSERT INTO ticket_category_team_route VALUES (%s,%s,%s,%s)",
+                            (self.company, self.domain, self.categories[2], self.teams[1]))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE source_event_id=%s", root), self.teams[1])
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s", self.company), 1)
+
+    def test_review_gets_an_owner_and_linking_refills_the_freed_slot(self):
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=2,refill_mode='immediate' "
+                            "WHERE staff_user_id=%s", (self.staff[0],))
+        original_event, original = self.ticket(sender="repeat-customer")
+        self.result(original_event, self.categories[0])
+        event, review = self.ticket(sender="repeat-customer", thread="different-thread")
+        job = self.insert("""
+            INSERT INTO voc.classification_job(company_id,event_id,preprocess_version,body_version,analysis_kind,
+                route,model_version,model_url,state,applied,finished_at)
+            VALUES (%s,%s,1,1,'category','stable','klue-v1','fixture','succeeded',true,now()) RETURNING request_id
+        """, self.company, event)
+        self.cursor.execute("INSERT INTO voc.classification_projection VALUES (%s,'category',%s,%s,'succeeded')",
+                            (review, job, self.categories[0]))
+        self.cursor.execute("UPDATE ticket SET category_status='succeeded',category_id=%s WHERE ticket_id=%s",
+                            (self.categories[0], review))
+        self.assertFalse(assign_next(self.company, "klue-v1"))  # Intake is still classifying.
+        self.assertTrue(self.insert("SELECT voc.resolve_inquiry(%s,%s)", self.company, review))
+        self.assertTrue(assign_next(self.company, "klue-v1"))
+        self.assertFalse(assign_next(self.company, "klue-v1"))
+        self.cursor.execute("SELECT inquiry_state,assigned_team_id::text,assignee_id::text FROM ticket WHERE ticket_id=%s",
+                            (review,))
+        self.assertEqual(self.cursor.fetchone(), ("review", self.teams[0], self.staff[0]))
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id) "
+                                     "WHERE ticket_id=%s AND code='assigned'", review), 1)
+
+        waiting_event, waiting = self.ticket()
+        self.assertIsNone(self.result(waiting_event, self.categories[0])["assignee_uuid"])
+        decision = self.client.post(f"/api/tickets/{review}/inquiry-decision",
+                                    {"decision": "link", "target_id": original}, content_type="application/json")
+        self.assertEqual(decision.status_code, 200, decision.content)
+        self.assertEqual(self.insert("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", waiting), self.staff[0])
+        self.assertEqual(self.result(event, self.categories[1])["outcome"], "linked")
+        self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", review), self.categories[0])
+
+    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=True)
+    def test_random_assignment_respects_team_slots_and_duplicate_delivery(self):
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0], self.staff[1]))
+        first, _ = self.ticket()
+        second, _ = self.ticket()
+        waiting, _ = self.ticket()
+        with patch("apps.assignment.services.random.choice", side_effect=lambda eligible: eligible[-1]) as choose:
+            assigned = self.result(first, self.categories[0])
+            self.assertEqual(self.result(first, self.categories[0])["outcome"], "already_applied")
+            other = self.result(second, self.categories[0])
+            self.assertEqual({assigned["assignee_uuid"], other["assignee_uuid"]}, set(self.staff))
+            self.assertIsNone(self.result(waiting, self.categories[0])["assignee_uuid"])
+            self.assertTrue(choose.called)
+
+    def test_assignment_duplicate_and_manual_change(self):
+        event, ticket = self.ticket()
+        wait_event, wait_ticket = self.ticket()
+        original = self.result(event, self.categories[0])
+        self.assertEqual(original["assigned_team_uuid"], self.teams[0])
+        self.assertEqual(original["assignee_uuid"], self.staff[0])
+        self.assertEqual(self.result(event, self.categories[0])["outcome"], "already_applied")
+        self.result(event, self.categories[1], status=409)
+        assigned_count = self.insert("""
+            SELECT count(*) FROM ticket_event JOIN event_type USING (event_type_id)
+            WHERE ticket_id=%s AND code='assigned'
+        """, ticket)
+        self.assertEqual(assigned_count, 1)
+        self.assertIsNone(self.result(wait_event, self.categories[0])["assignee_uuid"])
+
+        url = f"/api/tickets/{ticket}/category"
+        payload = {"category_uuid": self.categories[1], "reason": "카테고리 확인"}
+        response = self.client.post(url, payload, content_type="application/json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["category_uuid"], self.categories[1])
+        self.assertEqual(response.json()["assigned_team_uuid"], self.teams[0])
+        self.assertEqual(response.json()["assignee_uuid"], self.staff[0])
+        retry = self.client.post(url, payload, content_type="application/json")
+        self.assertEqual(retry.json()["outcome"], "already_applied")
+        self.assertEqual(self.insert("""
+            SELECT count(*) FROM ticket_event JOIN event_type USING (event_type_id)
+            WHERE ticket_id=%s AND code='ticket_category_changed' AND actor_id=%s
+        """, ticket, self.staff[0]), 1)
+
+        detail_url = f"/tickets/{ticket}/"
+        response = self.client.post(detail_url + "category/", {"category_id": self.categories[2]})
+        self.assertEqual((response.status_code, response.url), (302, detail_url))
+        self.cursor.execute("""
+            SELECT category_id::text,assigned_team_id::text,assignee_id::text,category_review_reason
+            FROM ticket WHERE ticket_id=%s
+        """, (ticket,))
+        self.assertEqual(self.cursor.fetchone(), (self.categories[2], self.teams[0], self.staff[0], None))
+        invalid = self.client.post(url, {"category_uuid": str(uuid4())}, content_type="application/json")
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(self.result(event, self.categories[0])["outcome"], "manual_preserved")
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", wait_ticket))
+
+    def test_abstention_missing_route_stale_and_completion_refill(self):
+        event, ticket = self.ticket()
+        self.cursor.execute("UPDATE voc.silver_message SET body_version=2 WHERE event_id=%s", (event,))
+        self.assertEqual(self.result(event, self.categories[0])["outcome"], "stale_result")
+        self.assertEqual(self.result(event, None, 2)["review_reason"], "classification_abstained")
+        self.assertIsNone(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ticket))
+        manual = self.client.post(f"/api/tickets/{ticket}/category", {"category_uuid": self.categories[0]},
+                                  content_type="application/json")
+        self.assertEqual(manual.status_code, 403, manual.content)
+        self.assertEqual(self.insert("SELECT category_review_reason FROM ticket WHERE ticket_id=%s", ticket),
+                         "classification_abstained")
+        other_event, _ = self.ticket()
+        self.assertEqual(self.result(other_event, self.categories[2])["review_reason"], "no_team_mapping")
+
+        event, ticket = self.ticket()
+        self.result(event, self.categories[0])
+        wait_event, waiting = self.ticket()
+        self.assertIsNone(self.result(wait_event, self.categories[0])["assignee_uuid"])
+        with patch("apps.tickets.delivery.send_reply", return_value="test-message-id"):
+            response = self.client.post(f"/api/tickets/{ticket}/messages", {
+                "message_type": "reply", "body": "배송 안내", "request_key": str(uuid4()),
+            }, content_type="application/json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting),
+                         self.staff[0])
+
+    def test_analysis_form_saves_only_selected_values_and_unassigns_on_team_change(self):
+        event, ticket = self.ticket()
+        self.assertEqual(self.result(event, self.categories[0])["assignee_uuid"], self.staff[0])
+        form = f"/tickets/{ticket}/category/"
+        detail_url = f"/tickets/{ticket}/?scope=mine"
+        page = self.client.get(form, {"scope": "mine"})
+        self.assertEqual(page.status_code, 200, page.content)
+        for field in ("sentiment", "category_id", "team_id"):
+            self.assertIn(f'name="{field}"', page.text)
+
+        def stored():
+            self.cursor.execute("""
+                SELECT sentiment,sentiment_status,category_id::text,assigned_team_id::text,assignee_id::text
+                FROM ticket WHERE ticket_id=%s
+            """, (ticket,))
+            return self.cursor.fetchone()
+
+        self.assertEqual(self.client.post(form + "?scope=mine", {"sentiment": "중립"}).url, detail_url)
+        self.assertEqual(stored(), ("중립", "succeeded", self.categories[0], self.teams[0], self.staff[0]))
+        invalid = self.client.post(form, {"team_id": str(uuid4()), "sentiment": "부정"})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(stored()[0], "중립")
+        changed = self.client.post(form, {"team_id": self.teams[1], "category_id": self.categories[2]})
+        self.assertEqual(changed.status_code, 302, changed.content)
+        self.assertEqual(stored(), ("중립", "succeeded", self.categories[2], self.teams[1], None))
+        self.assertEqual(self.client.post(form, {"sentiment": "긍정"}).status_code, 403)
+        self.cursor.execute("""
+            SELECT code FROM event_type JOIN ticket_event USING(event_type_id)
+            WHERE ticket_id=%s AND actor_id=%s ORDER BY code
+        """, (ticket, self.staff[0]))
+        self.assertEqual([row[0] for row in self.cursor.fetchall()],
+                         ["ticket_category_changed", "ticket_sentiment_changed", "ticket_team_reassigned"])

@@ -1,0 +1,1 @@
+{% load ticket_ui %}{% with color=value|badge_color display=label|default:value %}{% if color %}<span class="ticket-badge badge-{{ color }}">{{ display }}</span>{% else %}{{ display }}{% endif %}{% endwith %}

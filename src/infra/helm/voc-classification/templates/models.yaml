@@ -1,0 +1,89 @@
+{{- $models := list .Values.models.stable .Values.models.canary }}
+{{- if and .Values.sentimentRollout.trafficEnabled .Values.models.canary.modelUri }}
+{{- /* Traefik serves this candidate. A second Deployment could block the Rollout sync wave. */ -}}
+{{- $models = list .Values.models.stable }}
+{{- else if eq (include "voc.modelVersion" .Values.models.stable) (include "voc.modelVersion" .Values.models.canary) }}
+{{- fail "Stable and Canary must identify distinct model releases" }}
+{{- end }}
+{{- $category := include "voc.categoryModel" . | fromYaml }}
+{{- $categoryVersion := include "voc.modelVersion" $category }}
+{{- $shared := false }}
+{{- range $model := $models }}
+{{- if eq $categoryVersion (include "voc.modelVersion" $model) }}
+{{- if ne (include "voc.modelPodSpec" (dict "root" $ "model" $category)) (include "voc.modelPodSpec" (dict "root" $ "model" $model)) }}
+{{- fail "Category and sentiment require distinct versions when their model settings differ" }}
+{{- end }}
+{{- $shared = true }}
+{{- end }}
+{{- end }}
+{{- if not $shared }}
+{{- $models = append $models $category }}
+{{- end }}
+{{- range $model := $models }}
+{{- $version := include "voc.modelVersion" $model }}
+{{- $name := include "voc.modelName" (dict "root" $ "version" $version) }}
+{{- $kinds := "sentiment" }}
+{{- if eq $version $categoryVersion }}
+{{- $kinds = ternary "sentiment,category" "category" $shared }}
+{{- end }}
+{{- if eq $name (include "voc.workerName" $) }}
+{{- fail (printf "Model version %s conflicts with the worker Deployment name" $version) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: PruneLast=true
+  labels:
+    {{- include "voc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: model
+    voc.model/version: {{ $version | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels:
+      {{- include "voc.labels" $ | nindent 6 }}
+      app.kubernetes.io/component: model
+      voc.model/version: {{ $version | quote }}
+  template:
+    metadata:
+      labels:
+        {{- include "voc.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: model
+        voc.model/version: {{ $version | quote }}
+      annotations:
+        {{- if $model.modelUri }}
+        voc.model/uri: {{ $model.modelUri | quote }}
+        {{- end }}
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "8080"
+    spec:
+      {{- include "voc.modelPodSpec" (dict "root" $ "model" $model "analysisKinds" $kinds) | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: PruneLast=true
+  labels:
+    {{- include "voc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: model
+    voc.model/version: {{ $version | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "voc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: model
+    voc.model/version: {{ $version | quote }}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+{{ end -}}

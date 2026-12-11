@@ -1,0 +1,21 @@
+{% extends "chat/management_base.html" %}
+{% load static %}
+{% block title %}규정 카테고리 편집{% endblock %}
+{% block policy_heading %}카테고리 편집{% endblock %}
+{% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
+{% block policy_content %}
+<div data-settings-modal-content data-settings-size="compact">
+  <form method="post" class="desk-card settings-account-card settings-form policy-upload">
+    {% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}"><label>{{ form.name.label }} {{ form.name }}</label> {{ form.name.errors }}
+    <div class="settings-actions"><button class="desk-button desk-button-solid" type="submit" name="action" value="add">저장</button></div>
+  </form>
+  <ul class="desk-card settings-account-card policy-versions">
+    {% for name in names %}
+    <li><span>{{ name }}</span><form method="post">{% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}">
+      <input type="hidden" name="name" value="{{ name }}">
+      <button class="desk-button" name="action" value="delete" aria-label="{{ name }} 카테고리 삭제">삭제</button>
+    </form></li>
+    {% empty %}<li>카테고리를 추가하면 규정 등록 화면에서 선택할 수 있습니다.</li>{% endfor %}
+  </ul>
+</div>
+{% endblock %}

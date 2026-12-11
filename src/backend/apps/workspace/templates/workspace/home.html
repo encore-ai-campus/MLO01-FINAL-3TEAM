@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% load static %}
+{% block title %}업무 홈{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'workspace/home.css' %}">{% endblock %}
+{% block content %}
+<section id="desk-home-view" data-owner="{{ actor.company_id }}:{{ actor.staff_user_id }}" aria-labelledby="desk-home-title">
+  <div class="desk-heading">
+    <div><h1 id="desk-home-title">업무 홈</h1><p class="desk-sub">{{ actor.name|default:actor.email }}님의 오늘 업무를 확인하세요.</p></div>
+    <a id="desk-display-link" class="desk-button" href="{% url 'preferences:display' %}?from=home"><svg aria-hidden="true"><use href="#desk-settings"/></svg>화면 설정</a>
+  </div>
+  <div id="desk-cards" class="desk-stack">
+    <section class="desk-card" data-card="performance">
+      <h2>내 실적</h2>
+      {% include "workspace/performance.html" %}
+    </section>
+    <section class="desk-card" data-card="tickets" data-home-tickets-url="{% url 'tickets:list-api' %}"
+             data-detail-api="{% url 'tickets:detail-api' ticket_id='TICKET_UUID' %}">
+      <div class="home-card-heading">
+        <h2>내게 할당된 티켓 <span class="desk-count" data-home-ticket-count hidden></span></h2>
+        <a class="home-card-link" href="{% url 'tickets:list' %}?scope=mine">전체 보기</a>
+      </div>
+      <p data-home-ticket-status role="status">티켓을 불러오는 중입니다.</p>
+      <ul class="home-assigned-tickets" data-home-ticket-list></ul>
+      {% url 'tickets:detail' ticket_id='00000000-0000-0000-0000-000000000000' as detail_url %}
+      {% include "workspace/ticket_preview.html" with detail_url=detail_url %}
+    </section>
+    <section class="desk-card" data-card="requests">
+      <h2>보관함</h2>
+      <p>나에게 들어온 검토 요청</p>
+      <a class="desk-ticket-list-link" href="{% url 'workspace:inbox' %}?tab=review">전체 보기</a>
+    </section>
+  </div>
+  <p id="desk-empty" class="desk-card" hidden>표시할 카드가 없습니다. 화면 설정에서 카드를 추가할 수 있습니다.</p>
+</section>
+{{ actor.display_preferences_json.cards|json_script:"desk-saved-cards" }}
+{% endblock %}
+{% block scripts %}
+<script defer src="{% static 'workspace/home.js' %}"></script>
+<script defer src="{% static 'workspace/performance.js' %}"></script>
+{% endblock %}

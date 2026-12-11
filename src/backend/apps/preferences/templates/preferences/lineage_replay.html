@@ -1,0 +1,28 @@
+<section class="lineage-stage desk-card" aria-labelledby="replay-title">
+  <header>
+    <div>
+      <h2 id="replay-title">Kafka 전달 기록</h2>
+      <p><code>{{ event.event_id }}</code> · {{ event.source_channel_type }}</p>
+    </div>
+    <a class="desk-button" href="?view=event&amp;q={{ q|urlencode }}#lineage-processing">처리 기록 돌아가기</a>
+  </header>
+  <dl class="lineage-timeline">
+    <div><dt>Bronze 원본</dt><dd>1건</dd></div>
+    <div><dt>Silver 저장</dt><dd>{% if event.schema_version %}1건 · 본문 버전 {{ event.body_version }}{% else %}기록 없음{% endif %}</dd></div>
+    <div><dt>티켓 적재</dt><dd>{% if event.ticket_id %}1건 · #{{ event.ticket_number }}{% else %}기록 없음{% endif %}</dd></div>
+    <div><dt>담당자 배정</dt><dd>{% if event.ticket_id %}{{ event.assignments }}건{% else %}기록 없음{% endif %}</dd></div>
+  </dl>
+  <div class="settings-table-wrap"><table class="desk-table" aria-label="재전송 및 중복 처리 이력">
+    <thead><tr><th scope="col">Kafka 기록</th><th scope="col">본문 버전</th><th scope="col">관측 건수</th><th scope="col">중복 미반영</th><th scope="col">마지막 관측 시각</th></tr></thead>
+    <tbody>
+      {% for row in replay_records %}
+      <tr><td>{{ row.stage }}</td><td>{{ row.body_version|default_if_none:"—" }}</td><td>{{ row.deliveries }}회</td>
+        <td>{% if row.topic == "voc.standardize.request.v4" %}—{% else %}{{ row.duplicates }}회{% endif %}</td>
+        <td>{{ row.last_received|date:"Y/m/d H:i:s" }}</td></tr>
+      {% empty %}
+      <tr><td colspan="5">이 유형의 Kafka 관측 기록이 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="desk-sub">같은 이벤트의 서로 다른 Kafka 오프셋을 집계합니다. {% if mode == "flink" %}Flink는 정제 요청을 처리하며, 중복 미반영은 Silver 저장 단계에서 확인합니다.{% else %}중복 미반영은 Bronze 저장 단계에서 확인합니다.{% endif %} 위의 티켓·배정 건수는 현재 연결된 전체 기록입니다.</p>
+</section>

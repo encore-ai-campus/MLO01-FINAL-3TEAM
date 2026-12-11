@@ -1,0 +1,21 @@
+{% extends "chat/management_base.html" %}
+{% load static %}
+{% block title %}{{ item.title }} · 규정 미리보기{% endblock %}
+{% block policy_heading %}{{ item.title }} · v{{ item.version_no }}{% endblock %}
+{% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
+{% block policy_content %}
+  <p>{{ item.category }} · {{ item.original_name }} · {{ item.effective_from|date:"Y-m-d" }} 시행{% if item.effective_to %} · {{ item.effective_to|date:"Y-m-d" }}부터 대체{% endif %}</p>
+  {% if item.published_at %}<p>게시됨</p>{% else %}
+  <form method="post" class="desk-card settings-account-card settings-form" action="{% url 'policy:publish' item.version_id %}">{% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}">
+    {% if item.source_format == "pdf" %}<p>원본 PDF의 해당 쪽과 아래 조항을 대조하세요. OCR로 표시된 줄은 금액·기한과 표의 조건이 맞는지 확인하세요.</p>
+    {% else %}<p>원문과 아래 조항의 조건·예외를 확인하세요. 그림 안의 글자는 추출 대상에서 제외됩니다.</p>{% endif %}
+    {% if item.source_format == "xlsx" or item.source_format == "xlsm" %}<p>보이는 시트·행·열의 값만 표시합니다. 수식은 파일에 저장된 마지막 계산값을 사용합니다.</p>{% endif %}
+    {% if item.source_format == "pptx" %}<p>보이는 슬라이드의 텍스트와 표를 표시합니다. 차트와 SmartArt에 있는 규정은 본문이나 표로 옮겨 주세요.</p>{% endif %}
+    <div class="settings-actions"><button type="submit" class="desk-button desk-button-solid">이 버전 게시</button></div>
+  </form>{% endif %}
+  {% for section in item.sections %}
+    <article class="desk-card settings-account-card policy-preview"><h2>{{ section.heading_path }}</h2>
+      <small>{{ section.source_locator }}</small>
+      {% for position, text in section.lines %}<p><small>{{ position }}</small><br>{{ text }}</p>{% endfor %}</article>
+  {% endfor %}
+{% endblock %}

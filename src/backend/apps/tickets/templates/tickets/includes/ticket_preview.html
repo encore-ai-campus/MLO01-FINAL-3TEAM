@@ -1,0 +1,30 @@
+{% load ticket_ui %}
+<dialog class="detail-ticket-preview" id="{{ preview_prefix }}{{ item.ticket_id }}"
+  aria-labelledby="{{ preview_prefix }}title-{{ item.ticket_id }}">
+  <header>
+    <h2 id="{{ preview_prefix }}title-{{ item.ticket_id }}">티켓 미리보기</h2>
+    <button type="button" class="desk-button" data-close-dialog>닫기</button>
+  </header>
+  <div class="detail-ticket-preview-body">
+    <p class="detail-caption">{{ preview_label }}</p>
+    <p class="detail-caption detail-ticket-number">#{{ item.ticket_number }}</p>
+    <h3>{{ item.title }}</h3>
+    <p class="detail-caption">{{ item.channel|channel_label }} · {{ item|analysis_label:'category' }} · {{ item.source_received_at|detail_time }} 접수</p>
+    {% if item.original_body %}
+      <section><h4>고객 문의</h4><p>{{ item.original_body }}</p></section>
+    {% endif %}
+    {% if reply %}
+      <section><h4>최근 상담사 답변</h4><p>{{ reply }}</p></section>
+    {% elif item.recent_body and item.recent_body != item.original_body %}
+      <section>
+        <h4>{% if item.recent_type == 'reply' %}최근 상담사 답변{% else %}최근 고객 문의{% endif %}</h4>
+        <p>{{ item.recent_body }}</p>
+      </section>
+    {% endif %}
+    <div class="detail-history-connect">
+      {% if allow_link %}<button type="button" class="desk-button desk-button-solid"
+        {% if item.status != '해결' %}aria-haspopup="dialog" data-detail-dialog="history-confirm-{{ item.ticket_id }}"{% else %}disabled{% endif %}>티켓 연결</button>{% endif %}
+      <a href="{% url 'tickets:detail' item.ticket_id %}{% querystring memos=None %}" class="desk-button">티켓으로 이동</a>
+    </div>
+  </div>
+</dialog>

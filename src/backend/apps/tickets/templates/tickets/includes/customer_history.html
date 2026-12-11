@@ -1,0 +1,27 @@
+{% load ticket_ui %}
+<details class="detail-history detail-customer-history" open>
+  <summary><span>고객 문의 이력</span><small>{{ history_items|length }}건</small><svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
+  <ul class="detail-history-items">
+    {% for item in history_items %}
+      <li>
+        {% include "tickets/includes/history_row.html" with preview_prefix="history-preview-" %}
+      </li>
+    {% endfor %}
+  </ul>
+  {% if inquiry_pending %}
+    <div class="detail-review-actions">
+      {% if ticket.inquiry_late %}
+        <p class="detail-caption">마감 전에 채널에 도착했지만 종료 뒤 수집된 문의입니다.</p>
+      {% elif ticket.inquiry_state == 'classifying' %}
+        <p class="detail-caption">분류 결과를 기다리고 있습니다.</p>
+      {% elif can_decide_inquiry and not has_linkable_ticket %}
+        <p class="detail-caption">현재 연결 가능한 후보가 없습니다.</p>
+      {% endif %}
+      {% if can_decide_inquiry %}
+        <form method="post" action="{% url 'tickets:inquiry-decision' ticket.ticket_id %}{% querystring %}">
+          {% csrf_token %}<button class="desk-button" name="decision" value="standalone">새 티켓으로 처리</button>
+        </form>
+      {% endif %}
+    </div>
+  {% endif %}
+</details>

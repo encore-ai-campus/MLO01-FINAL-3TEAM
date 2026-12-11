@@ -1,0 +1,65 @@
+# Qwen3 임베딩과 상담사 검색
+
+모델 서버는 Qwen/Qwen3-Embedding-0.6B의 고정 학습 리비전으로 입력 한 건당 L2 정규화된 1,024차원 벡터 하나를 반환한다. 원본 벡터는 PostgreSQL에 보관한다. Qdrant는 다시 만들 수 있는 코사인 검색 색인이다. 규정 답변은 검색된 원문을 기존 Ollama의 Qwen에 전달해 생성한다.
+
+## 원문과 처리 순서
+
+- Silver v4 고객 문의가 업무 티켓으로 투영되면 분류용 작업과 임베딩 작업이 각각 예약된다. 임베딩 워커는 `public.visible_ticket.title`과 그 티켓의 `public.ticket_message.body`를 읽는다. 메시지는 `sender_type='customer' AND message_type='inquiry'`인 행 중 `created_at, ticket_message_id`가 가장 앞선 한 건이다. Silver의 `title`과 `body_text`에서 업무 제목과 문의가 만들어지며 Discord 루트 폼은 `form_title`을 사용한다. CSV로 만든 업무 티켓도 같은 규칙을 따른다.
+- 규정 업로드에서는 기존 파서가 `knowledge.section.heading_path`, `body_text`, 줄별 `source_positions`를 만든다. 원본 파일과 버전은 `knowledge.document_version`에 보존된다.
+- PostgreSQL 트리거가 같은 트랜잭션에서 `voc.embedding_item`을 pending으로 만든다. 티켓 워커와 규정 워커는 같은 Python 명령 `run_embedding_worker`를 각각 `--document-type ticket`과 `--document-type policy`로 실행한다. 각 워커는 기존 `ticket_id` 또는 `section_id`로 대상을 골라 `FOR UPDATE SKIP LOCKED`로 3분간 선점한다. 긴 규정의 모델 응답을 기다리는 동안에도 티켓 워커는 새 티켓을 전송할 수 있다. 모델을 호출하기 전에 DB 트랜잭션을 닫는다. 원문이 다시 바뀌면 이전 임대의 결과는 폐기한다. 일시 장애는 5초부터 최대 10분까지 간격을 늘려 재시도한다.
+- 워커가 원문을 **먼저** 분할하고 조각별로 문서 인코더를 호출한다. 체크포인트의 `tokenizer.json`에서 잘림과 배치 패딩을 해제한 상태로 제목·구분자·본문을 함께 센다. 정책 기본값은 512토큰 중 8개를 서빙 포맷에 남기고 최대 504토큰, 반복 제목은 최대 96토큰이다. 문단·표 행의 줄바꿈을 우선하고 아주 긴 한 줄은 여러 구간으로 나눈다. 구간은 새 본문 부분을 순서대로 읽으며 시작·끝 줄과 문자 오프셋을 보존한다.
+- `voc.embedding_chunk`에 구간 UUID, 원문 범위, 모델명·리비전, `embedding vector(1024)`를 함께 저장한다. `voc.embedding_index_outbox`가 Qdrant upsert/delete를 전달한다. 색인에는 회사·자료 종류·모델·리비전·출처 ID와 규정 버전이 들어간다.
+- Qdrant 티켓 검색을 설정하면 웹이 제목과 첫 고객 문의를 질의로 보낸다. 후보 청크의 코사인 점수는 PostgreSQL 원본 벡터로 계산한다. 같은 회사·도메인에서 현재 티켓보다 먼저 접수된 티켓을 최대 5건 반환한다. 필터에서 제외되는 후보가 검색 목록을 채우면 해당 범위의 저장된 청크에서 나머지 후보를 확인한다.
+- 청크 검색이 꺼져 있거나 결과가 없으면 기존 `public.ticket.embedding` 검색을 사용한다. 이 벡터는 모델 서버가 티켓 단위로 적재하고, 청크 벡터는 별도 설정한 워커가 적재한다. 유사 티켓 API는 두 경로 모두 `ready`와 점수·전송된 답변을 반환한다. 벡터 준비 중에는 API가 `preparing`을 반환하고 상세 화면은 키워드 미리보기를 제공한다.
+- 규정은 시행 중인 게시 버전의 상위 3개 조항을 검색해 원문을 인용한다. 색인 미완료·인코더 시간 초과·규정용 주소 미설정 시 기존 규정 키워드 검색이 동작한다.
+
+## 모델 서버와의 계약
+
+프로젝트의 `ticket-embeddings` 서비스는 `/v1/documents`로 적재 요청을, `/query`와 `/v1/query/policy`로 티켓·규정 질의를 받는다. 질문은 요청당 1건이다. 적재 요청에는 최상위 `document_type`이 필수다. 티켓이면 `ticket`, 사내 규정이면 `policy`를 보내며 한 배치에는 같은 종류의 청크 1~4개가 들어간다. 같은 배치의 각 ID는 한 번씩 응답해야 한다. 순서는 자유다.
+
+```json
+{
+  "model": "Qwen/Qwen3-Embedding-0.6B",
+  "revision": "example-revision",
+  "mode": "document",
+  "document_type": "policy",
+  "items": [{"id": "0", "text": "제2조 환불\n미사용 이용권은 결제 후 7일 이내에 환불을 신청할 수 있다."}]
+}
+```
+
+응답은 `{model, revision, items: [{id, vector}]}` 형식의 JSON이며 `vector`에는 유한 수치 1,024개가 들어간다. 공통 질의 요청은 `model`, `revision`, `mode="query"`, `items` 네 필드를 보낸다. 티켓용 `/query`는 기존 형식인 `{"model":"<전체 워커 리비전>","text":"질문"}`도 받고 숫자 배열을 직접 반환한다. 요청한 리비전이 활성 리비전과 다르면 청크 검색을 건너뛰고 위의 티켓 단위 검색을 시도한다.
+
+모델 서버가 대기 요청을 처리하는 순서는 실시간 질의(규정 질문과 유사 티켓 조회), 티켓 적재, 규정 적재 순이다. `document_type`은 스케줄링에 사용하며 임베딩할 텍스트는 각 항목의 `text`다. 모델은 텍스트 한 건의 추론이 끝날 때마다 우선순위를 다시 확인한다. 규정 청크 네 개를 함께 보내도 첫 번째를 처리하는 동안 질문이 들어오면 두 번째 청크보다 질문을 먼저 처리한다. 운영 체크포인트로 혼합 부하에서 질의 대기시간과 적재 처리량을 확인한다.
+
+티켓 질문에는 유사 이슈를 찾는 지시문, 규정 질문에는 질문의 근거 조항을 찾는 지시문을 각 서빙 경로에서 적용한다. 문서는 원문을 그대로 인코딩한다. 질의용 지시문은 URL로 구분한다. 규정 전용 주소를 구성하기 전에는 규정 검색이 키워드를 사용한다. 온라인 질의에는 지시문·서빙 포맷용 64토큰을 확보한다. 448토큰을 넘는 티켓 질의는 앞부분과 마지막 고객 요청을 함께 사용하고, 조건이 긴 규정 질문은 원문 전체로 키워드 검색한다. 실제 두 지시문의 토큰 예산은 담당자가 제공한 체크포인트로 확인한다.
+
+## 설정과 최초 검증
+
+배포 Mac의 `web.json` 옆 `embedding.env` 예시다. 아래 URL은 같은 Compose 네트워크의 기본 모델 서버를 가리킨다. 리비전에는 모델 서버 로그의 `Active embedding revision` 전체 값을 넣는다. `embedding-tokenizer/tokenizer.json`에는 문서 서빙 체크포인트에서 내보낸 파일을 둔다. 배포 프로필은 그 디렉터리를 웹·워커의 `/config/embedding`에 읽기 전용으로 연결한다. 토크나이저가 준비될 때까지 문서 작업은 대기한다.
+
+```dotenv
+VOC_EMBEDDING_REVISION=example-revision
+VOC_EMBEDDING_DOCUMENT_URL=http://ticket-embeddings:8080/v1/documents
+VOC_EMBEDDING_TICKET_QUERY_URL=http://ticket-embeddings:8080/query
+VOC_EMBEDDING_TICKET_QUERY_FORMAT=legacy
+VOC_EMBEDDING_POLICY_QUERY_URL=http://ticket-embeddings:8080/v1/query/policy
+VOC_EMBEDDING_DOCUMENT_BATCH=1
+```
+
+- 티켓 전용 기존 서버를 쓰면 `legacy`를 설정한다. 공통 형식의 온라인 서버를 쓰면 `common`을 설정한다. 티켓 질의 주소를 생략하면 common 모드에서만 문서 주소를 공유한다. 규정 질의에는 규정 지시문이 설정된 독립 주소를 지정한다.
+- `VOC_EMBEDDING_API_TOKEN` 또는 Compose secret `embedding_api_token`으로 Bearer 인증을 설정할 수 있다. Compose 서비스 이름을 쓰려면 호출할 웹·워커와 모델 서버 간 DNS·네트워크 연결이 필요하다.
+- 실시간 질의는 6초, 문서 배치는 30초까지 기다린다. 초기 적재 배치는 1이다. 긴 규정 적재 중 티켓과 질문을 함께 넣어 다음 추론 순서, 질문의 왕복 시간, 규정 적재 재개를 모델 서버에서 확인한다. 설정 파일 갱신 후 `docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker embedding-policy-worker`로 적용한다.
+- 리비전 교체 중 이전 모델로 검색하려면 `VOC_EMBEDDING_QUERY_REVISION`과 필요시 `VOC_EMBEDDING_QUERY_TOKENIZER_FILE`에 검색용 리비전·파일 경로를 지정한다. 두 리비전을 동시에 서빙하는 경로가 필요하다. 학습 가중치·토크나이저·전처리가 달라지면 고정 리비전을 갱신하고 원문에서 다시 인코딩한다.
+- 첫 검증은 유사 티켓의 정답 포함률(상위 5건), 규정 질문의 정답 조항 포함률(상위 3개)과 인용 원문을 각각 확인한다. 긴 표 끝의 예외, 근거 없는 질문, 타사 티켓·미게시/만료 규정 제외를 함께 점검한다. 초기 적재를 켠 상태에서 질문 p95와 키워드 전환 빈도를 측정한다.
+
+```sql
+SELECT state, model_revision, count(*) FROM voc.embedding_item GROUP BY 1, 2;
+SELECT model_name, model_revision, count(*) FROM voc.embedding_chunk GROUP BY 1, 2;
+SELECT operation, count(*) FROM voc.embedding_index_outbox GROUP BY 1;
+```
+
+컬렉션이 사라지면 워커가 PostgreSQL 원본으로 다시 채운다. 수동 재구축도 모델 추론을 호출하지 않는다.
+
+```sh
+docker compose -f web.json run --rm --no-deps embedding-worker python manage.py run_embedding_worker --rebuild-index --index-only --once
+```

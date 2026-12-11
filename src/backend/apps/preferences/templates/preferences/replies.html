@@ -1,0 +1,76 @@
+{% extends "preferences/personal.html" %}
+{% load static %}
+{% block title %}개인 설정 · 신속답변{% endblock %}
+{% block personal_content %}
+<div data-settings-refresh="replies">
+<div class="settings-replies-bar">
+  <nav class="settings-tabs" aria-label="신속답변 사용 범위">
+    <a href="?scope=personal"{% if reply_scope == "personal" %} aria-current="page"{% endif %}>내 신속답변</a>
+    <a href="?scope=team"{% if reply_scope == "team" %} aria-current="page"{% endif %}>팀 신속답변</a>
+  </nav>
+  {% if reply_scope == "personal" or can_edit_team %}
+    <a class="desk-button desk-button-solid settings-reply-create" data-settings-modal aria-haspopup="dialog" href="{% url 'preferences:reply-create' %}{% if reply_scope == 'team' %}?scope=team{% endif %}">신속답변 등록</a>
+  {% endif %}
+</div>
+{% if reply_scope == "team" and not can_edit_team %}
+  <p class="desk-sub">팀에 소속된 직원 중 팀별 신속답변 편집 권한이 있는 직원이 등록할 수 있습니다.</p>
+{% endif %}
+
+<form method="get" class="settings-form settings-reply-search" data-reply-search>
+  <input type="hidden" name="scope" value="{{ reply_scope }}">
+  <input type="hidden" name="favorites" value="{{ form.favorites.value|yesno:'true,false' }}">
+  <div>{{ form.q.label_tag }}{{ form.q }}{{ form.q.errors }}</div>
+  <div>{{ form.category.label_tag }}{{ form.category }}{{ form.category.errors }}</div>
+  <button class="desk-button settings-reply-submit" type="submit">검색</button>
+  <button class="desk-button settings-favorites-filter" type="submit" name="favorites" value="{{ form.favorites.value|yesno:'false,true' }}"
+          aria-pressed="{{ form.favorites.value|yesno:'true,false' }}"><span aria-hidden="true">☆</span> 즐겨찾기만</button>
+  {{ form.scope.errors }}
+</form>
+
+<div class="settings-table-wrap settings-replies-table">
+  <table class="desk-table">
+    <thead><tr><th scope="col" colspan="2">이름</th><th scope="col">카테고리</th><th scope="col">사용 범위</th><th scope="col">최근 수정</th><th scope="col">관리</th></tr></thead>
+    <tbody>
+      {% for reply in replies %}
+        <tr>
+          <td class="settings-favorite-cell">
+            <form method="post">
+              {% csrf_token %}<input type="hidden" name="reply_id" value="{{ reply.reply_id }}">
+              <button class="settings-favorite" type="submit" name="favorite" value="{{ reply.is_favorite|yesno:'remove,add' }}"
+                      aria-pressed="{{ reply.is_favorite|yesno:'true,false' }}" aria-label="{{ reply.name }} 즐겨찾기">
+                {% if reply.is_favorite %}<img src="{% static 'preferences/star-filled.svg' %}" alt="">
+                {% else %}<img src="{% static 'preferences/star-outline.svg' %}" alt="">{% endif %}
+              </button>
+            </form>
+          </td>
+          <th scope="row">{{ reply.name }}</th>
+          <td>{{ reply.category_name }}</td>
+          <td>{% if reply.scope == "team" %}{{ reply.team_name }}{% else %}내 신속답변{% endif %}</td>
+          <td><time datetime="{{ reply.updated_at|date:'c' }}">{{ reply.updated_at|date:"Y-m-d" }}</time></td>
+          <td><div class="settings-reply-actions">
+            <button class="desk-button" type="button" data-settings-dialog aria-haspopup="dialog"
+                    aria-controls="reply-preview-{{ reply.reply_id }}">미리보기</button>
+            {% if reply.scope == "personal" or can_edit_team %}
+              <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'preferences:reply-edit' reply.reply_id %}">편집</a>
+            {% endif %}
+          </div></td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="6" class="settings-replies-empty">조건에 맞는 신속답변이 없습니다.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% for reply in replies %}
+  <dialog class="settings-dialog settings-reply-preview" id="reply-preview-{{ reply.reply_id }}"
+          aria-labelledby="reply-title-{{ reply.reply_id }}">
+    <p class="desk-sub">본문 미리보기</p>
+    <h2 id="reply-title-{{ reply.reply_id }}">{{ reply.name }}</h2>
+    <p class="desk-sub">{% if reply.scope == "team" %}{{ reply.team_name }}{% else %}내 신속답변{% endif %} · {{ reply.category_name }}</p>
+    <div class="settings-reply-preview-body">{{ reply.body|linebreaksbr }}</div>
+    <form method="dialog" class="settings-actions"><button type="submit" class="desk-button desk-button-solid">닫기</button></form>
+  </dialog>
+{% endfor %}
+</div>
+{% endblock %}

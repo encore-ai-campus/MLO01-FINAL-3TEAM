@@ -1,0 +1,16 @@
+{% if step.edge %}
+<a class="lineage-graph-edge" data-trace-edge="{{ step.edge.key }}" href="#trace-edge-{{ step.edge.key }}">
+  <span>{{ step.edge.title }}</span>
+</a>
+{% endif %}
+<a class="lineage-graph-node" data-trace-node="{{ step.key }}" href="#trace-node-{{ step.key }}">
+  <strong>{{ step.title }}</strong>
+  <span>{{ step.value|default_if_none:"기록 없음" }}</span>
+  {% if step.fields %}
+  <dl class="lineage-node-preview">
+    {% for label, value in step.fields|slice:":2" %}
+    <dt>{{ label }}</dt><dd>{{ value|default_if_none:"—" }}</dd>
+    {% endfor %}
+  </dl>
+  {% endif %}
+</a>

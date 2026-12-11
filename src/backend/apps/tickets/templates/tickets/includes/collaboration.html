@@ -1,0 +1,76 @@
+<div class="ticket-actions detail-collaboration">
+  <button class="desk-button" type="button" data-detail-dialog="detail-transfer-dialog">이관하기</button>
+  <button class="desk-button" type="button" data-detail-dialog="detail-review-dialog">검토 요청</button>
+  {% if assignment_recipients %}
+    <button class="desk-button" type="button" data-detail-dialog="detail-followup-dialog">팔로업 등록</button>
+    <dialog id="detail-followup-dialog"{% if followup_error %} data-reopen{% endif %} aria-labelledby="detail-followup-title">
+      <div class="detail-dialog-heading"><h2 id="detail-followup-title">팔로업 등록</h2>
+        <button type="button" class="desk-button" data-close-dialog>닫기</button></div>
+      <form method="post" action="{% url 'tickets:register-followup' ticket.ticket_id %}{% querystring %}">
+        {% csrf_token %}
+        <label>담당자
+          <select name="assignee_id" required>
+            {% for person in assignment_recipients %}
+              <option value="{{ person.staff_user_id }}"{% if person.staff_user_id|stringformat:"s" == followup_form.assignee_id.value|stringformat:"s" %} selected{% endif %}>{{ person.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>기한<input type="datetime-local" name="scheduled_at" required value="{{ followup_form.scheduled_at.value|default_if_none:'' }}"></label>
+        {% if followup_error %}<p class="detail-send-error" role="alert">{{ followup_error }}</p>{% endif %}
+        <button class="desk-button desk-button-solid" type="submit">등록</button>
+      </form>
+    </dialog>
+  {% endif %}
+  <button class="desk-button detail-close-ticket" type="button"{% if can_act_on_ticket and not delivery_uncertain %} aria-haspopup="dialog" data-detail-dialog="detail-close-dialog"{% else %} disabled{% endif %}>티켓 종료</button>
+  <dialog id="detail-transfer-dialog" aria-labelledby="detail-transfer-title">
+    <div class="detail-dialog-heading"><h2 id="detail-transfer-title">이관하기</h2>
+      <button type="button" class="desk-button" data-close-dialog>닫기</button></div>
+    {% if not can_act_on_ticket %}
+      <p>현재 담당 상담사만 이관을 요청할 수 있습니다.</p>
+    {% elif delivery_uncertain %}<p>기존 답변의 발송 결과를 확인한 뒤 이관할 수 있습니다.</p>
+    {% elif transfer_recipients %}
+    <form method="post" enctype="multipart/form-data" action="{% url 'tickets:transfer' ticket.ticket_id %}{% querystring %}">
+      {% csrf_token %}
+      <label>이름 또는 팀 검색 <input type="search" data-recipient-search="detail-transfer-recipient"></label>
+      <label>새 담당자 <select name="recipient_id" id="detail-transfer-recipient" required><option value="">선택</option>
+        {% for recipient in transfer_recipients %}<option value="{{ recipient.staff_user_id }}">{{ recipient.name }}{% if recipient.team %} · {{ recipient.team }}{% endif %}</option>{% endfor %}
+      </select></label>
+      <label>이관 메시지 <textarea name="reason" required></textarea></label>
+      <label>첨부 답변 <textarea name="attached_reply"></textarea></label>
+      <label>첨부파일 <input type="file" name="reference_files" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"></label>
+      <button class="desk-button desk-button-solid">이관 요청</button>
+    </form>
+    {% else %}<p>선택할 수 있는 상담사가 없습니다.</p>{% endif %}
+  </dialog>
+  <dialog id="detail-review-dialog" aria-labelledby="detail-review-title">
+    <div class="detail-dialog-heading"><h2 id="detail-review-title">검토 요청</h2>
+      <button type="button" class="desk-button" data-close-dialog>닫기</button></div>
+    {% if assignment_recipients %}
+    <form method="post" enctype="multipart/form-data" action="{% url 'tickets:review-requests' ticket.ticket_id %}{% querystring %}">
+      {% csrf_token %}
+      <label>이름 또는 팀 검색 <input type="search" data-recipient-search="detail-review-recipient"></label>
+      <label>검토 담당자 <select name="recipient_id" id="detail-review-recipient" required><option value="">선택</option>
+        {% for person in assignment_recipients %}
+          {% if person.staff_user_id != actor.staff_user_id %}
+            <option value="{{ person.staff_user_id }}">{{ person.name }}{% if person.team %} · {{ person.team }}{% endif %}</option>
+          {% endif %}
+        {% endfor %}
+      </select></label>
+      <label>상세 메모 <textarea name="memo" required></textarea></label>
+      <label>참고 텍스트 <textarea name="reference_text"></textarea></label>
+      <label>첨부파일 <input type="file" name="reference_files" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"></label>
+      <button class="desk-button desk-button-solid">검토 요청</button>
+    </form>
+    {% else %}<p>선택할 수 있는 상담사가 없습니다.</p>{% endif %}
+  </dialog>
+</div>
+{% if can_act_on_ticket and not delivery_uncertain %}
+  <dialog id="detail-close-dialog" class="desk-confirm-dialog" aria-labelledby="detail-close-title">
+    <h2 id="detail-close-title">종료하시겠습니까?</h2>
+    <form method="post" action="{% url 'tickets:close' ticket.ticket_id %}{% querystring %}">
+      {% csrf_token %}
+      <button class="desk-button desk-button-solid" type="submit">종료</button>
+      <button class="desk-button" type="button" data-close-dialog autofocus>취소</button>
+    </form>
+  </dialog>
+{% endif %}

@@ -1,0 +1,11 @@
+{% load ticket_ui %}
+<button type="button" class="detail-history-row" aria-haspopup="dialog"{% if item.current %} aria-current="page"{% endif %}
+  data-detail-dialog="{{ preview_prefix }}{{ item.ticket_id }}">
+  <span class="detail-history-badge" data-status="{{ item.status }}">{{ item.status }}</span>
+  <strong class="detail-history-title">{{ item.title }}</strong>
+  <span class="detail-history-meta">
+    {% if item.score != None %}<small class="detail-history-score">유사도 {{ item.score|floatformat:3 }}</small>{% endif %}
+    <time datetime="{{ item.source_received_at|timestamp }}">{{ item.source_received_at|date:"Y/m/d" }}</time>
+  </span>
+  <svg class="detail-history-chevron" aria-hidden="true"><use href="#desk-right"></use></svg>
+</button>

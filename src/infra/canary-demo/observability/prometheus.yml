@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+
+scrape_configs:
+  - job_name: voc-classifier
+    static_configs:
+      - targets:
+          - voc-classification-stub-v1:8080
+          - voc-classification-stub-v2:8080
+  - job_name: voc-sentiment-traefik
+    static_configs:
+      - targets: ["voc-sentiment-traefik.voc-traffic.svc:9100"]
+        labels: {namespace: voc-ml}
+  - job_name: voc-sentiment-model
+    static_configs:
+      - targets: ["voc-classification-sentiment-stable:8080"]
+        labels: {namespace: voc-ml, lane: stable}
+      - targets: ["voc-classification-sentiment-canary:8080"]
+        labels: {namespace: voc-ml, lane: canary}

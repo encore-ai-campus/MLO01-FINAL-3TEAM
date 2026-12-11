@@ -1,0 +1,86 @@
+{{- if .Values.sentimentRollout.enabled }}
+{{- $root := . }}
+{{- $name := include "voc.sentimentName" . }}
+{{- $address := required "Set sentimentRollout.prometheusAddress to the reachable Prometheus base URL" .Values.sentimentRollout.prometheusAddress }}
+{{- $policy := .Values.sentimentRollout.policy }}
+{{- $httpError := divf $policy.httpErrorPercent 100 }}
+{{- $cpuLimit := divf (get $policy "cpuPercent" | default 80) 100 }}
+{{- $memoryLimit := divf (get $policy "memoryPercent" | default 85) 100 }}
+{{- $namespace := .Release.Namespace | quote }}
+{{- range $index, $step := $policy.steps }}
+{{- $window := printf "%ds" (int $step.waitSeconds) }}
+{{- $checks := $step.checkCount | default 3 }}
+{{- $stable := include "voc.sentimentSignals" (dict "namespace" $root.Release.Namespace "name" $name "lane" "stable" "hash" "{{args.stable-hash}}" "window" $window) | fromJson }}
+{{- $canary := include "voc.sentimentSignals" (dict "namespace" $root.Release.Namespace "name" $name "lane" "canary" "hash" "{{args.canary-hash}}" "window" $window) | fromJson }}
+{{- $httpSamples := printf "(%s >= %v) and on() (%s >= %v)" (index $stable "http-requests") $policy.minSamples (index $canary "http-requests") $policy.minSamples }}
+{{- $modelSamples := printf "(%s >= %v) and on() (%s >= %v)" (index $stable "model-count") $policy.minSamples (index $canary "model-count") $policy.minSamples }}
+{{- $modelTargets := printf "(max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"stable\"}) == 1) and on() (max(up{job=\"voc-sentiment-model\",namespace=%s,lane=\"canary\"}) == 1)" $namespace $namespace }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "voc.sentimentAnalysisName" (dict "name" $name "index" $index) }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+    voc.model/promotion-policy: {{ $policy | toJson | quote }}
+spec:
+  args:
+    - name: stable-hash
+    - name: canary-hash
+    - name: deployment-request
+      value: ""
+    - name: policy-json
+      value: {{ $policy | toJson | quote }}
+  measurementRetention:
+    - metricName: live-sentiment
+      limit: {{ $checks }}
+  metrics:
+    - name: live-sentiment
+      count: {{ $checks }}
+      initialDelay: {{ $window | quote }}
+      interval: {{ $window | quote }}
+      failureLimit: 0
+      consecutiveErrorLimit: 0
+      consecutiveSuccessLimit: {{ $checks }}
+      successCondition: len(result) == 15 && result[0] == 1
+      failureCondition: len(result) != 15 || result[0] != 1
+      provider:
+        prometheus:
+          address: {{ $address | quote }}
+          timeout: 5
+          query: |
+            # Slot zero is the existing decision. Remaining slots retain the observations
+            # from this very query. Argo keeps values without labels, so sort by slot offset.
+            sort(
+              label_replace((
+            (vector(8) unless on() (max(up{job="voc-sentiment-traefik",namespace={{ $namespace }}}) == 1))
+            or on() (vector(2) unless on() ({{ $httpSamples }}))
+            or on() (-100 * ({{ index $stable "http-error-rate" }} > 0.05))
+            or on() (vector(3) and on() ({{ index $canary "http-error-rate" }} > {{ $httpError }}))
+            or on() (vector(4) and on() ({{ index $canary "http-p95" }} > ({{ $policy.httpP95Ratio }} * {{ index $stable "http-p95" }})))
+            or on() (vector(8) unless on() ({{ $modelTargets }}))
+            or on() (vector(2) unless on() ({{ $modelSamples }}))
+            or on() (vector(5) and on() ({{ index $canary "model-p95" }} > ({{ $policy.modelP95Ratio }} * {{ index $stable "model-p95" }})))
+            or on() (vector(6) and on() ({{ index $canary "cpu" }} > {{ $cpuLimit }}))
+            or on() (vector(7) and on() ({{ index $canary "memory" }} > {{ $memoryLimit }}))
+            or on() (
+              vector(1)
+              and on() ({{ index $stable "http-error-rate" }} <= 0.05)
+              and on() ({{ index $canary "http-error-rate" }} <= {{ $httpError }})
+              and on() ({{ index $canary "http-p95" }} <= ({{ $policy.httpP95Ratio }} * {{ index $stable "http-p95" }}))
+              and on() ({{ index $canary "model-p95" }} <= ({{ $policy.modelP95Ratio }} * {{ index $stable "model-p95" }}))
+              and on() ({{ index $canary "cpu" }} <= {{ $cpuLimit }})
+              and on() ({{ index $canary "memory" }} <= {{ $memoryLimit }})
+            )
+            or on() vector(8)
+              ), "slot", "00", "", "")
+{{- $signals := list "http-requests" "model-count" "http-error-rate" "http-p95" "model-p95" "cpu" "memory" }}
+{{- range $slot, $key := $signals }}
+{{- range $laneIndex, $lane := list $stable $canary }}
+{{- $index := add (mul $slot 2) $laneIndex 1 }}
+              or {{ include "voc.sentimentObservation" (dict "index" $index "query" (index $lane $key)) }}
+{{- end }}
+{{- end }}
+            )
+{{- end }}
+{{- end }}

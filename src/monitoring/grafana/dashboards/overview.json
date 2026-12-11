@@ -1,0 +1,2022 @@
+{
+  "uid": "voc-overview",
+  "title": "01 · 통합 운영 현황",
+  "tags": [
+    "VoC",
+    "voc-operations-v2",
+    "voc-liquid-glass"
+  ],
+  "schemaVersion": 41,
+  "version": 3,
+  "editable": false,
+  "timezone": "Asia/Seoul",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 통합 운영 현황",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 데이터 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류 모델 및 Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩 및 검색",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 모델 학습 및 품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1001,
+      "title": "V.I.P  /  Operations Overview",
+      "type": "text",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 2
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**전체 운영 현황** · 실시간 Prometheus / 현재 DB 집계 · 조회 범위와 집계 기준은 패널 설명 참조"
+      }
+    },
+    {
+      "id": 1002,
+      "title": "관측 대상 가용률",
+      "description": "관측된 scrape 대상 중 up=1 비율. 서비스 SLA가 아님.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "100*sum(up)/count(up)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "—",
+          "decimals": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#F47688"
+              },
+              {
+                "value": 80,
+                "color": "#F4BE69"
+              },
+              {
+                "value": 100,
+                "color": "#57D9B1"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 30,
+          "titleSize": 12
+        }
+      }
+    },
+    {
+      "id": 1003,
+      "title": "Kafka 적체",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 4,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum(voc_kafka_consumer_lag) and on() (voc_observation_available{metric=\"kafka\"}==1)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#57D9B1"
+              },
+              {
+                "value": 1,
+                "color": "#F4BE69"
+              },
+              {
+                "value": 100,
+                "color": "#F47688"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 30,
+          "titleSize": 12
+        }
+      }
+    },
+    {
+      "id": 1004,
+      "title": "Mac 모델 연산 · 기간",
+      "description": "선택 구간 카운터 증가 추정치.",
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum(increase(voc_model_canary_prediction_seconds_count{job=\"voc-sentiment-model\"}[$__range]))",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#719EFF"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 30,
+          "titleSize": 12
+        }
+      }
+    },
+    {
+      "id": 1005,
+      "title": "원문 누적 · DB",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT bronze AS value FROM voc_monitor.inventory",
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#64D3E8"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 30,
+          "titleSize": 12
+        }
+      }
+    },
+    {
+      "id": 1006,
+      "title": "처리 대기 · DB",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT sum(pending) AS value FROM voc_monitor.queue_backlog",
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#57D9B1"
+              },
+              {
+                "value": 1,
+                "color": "#F4BE69"
+              },
+              {
+                "value": 100,
+                "color": "#F47688"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 30,
+          "titleSize": 12
+        }
+      }
+    },
+    {
+      "id": 1007,
+      "title": "중단 Rollout",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 20,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum(voc_ops_rollout_aborted)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#57D9B1"
+              },
+              {
+                "value": 1,
+                "color": "#F47688"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 30,
+          "titleSize": 12
+        }
+      }
+    },
+    {
+      "id": 1008,
+      "title": "서비스별 실행률 · 5분",
+      "description": "5분간 수집된 실행 상태의 평균. 빈 칸은 미관측.",
+      "type": "volkovlabs-echarts-panel",
+      "pluginVersion": "7.1.0",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "avg_over_time(voc_ops_container_running[5m])",
+          "legendFormat": "{{service}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "interval": "5m"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "renderer": "svg",
+        "map": "none",
+        "editorMode": "code",
+        "editor": {
+          "format": "none"
+        },
+        "themeEditor": {
+          "name": "default",
+          "config": "{}"
+        },
+        "getOption": "\nconst P={blue:'#719EFF',cyan:'#64D3E8',mint:'#57D9B1',amber:'#F4BE69',red:'#F47688',violet:'#AD98EF',text:'#E9EDF8',muted:'#A5B1C6',grid:'rgba(167,186,215,.12)',dim:'#384454'};\nconst ss=context.panel.data.series||[];\nconst arr=v=>Array.from(v||[]);\nconst num=s=>s.fields.find(f=>f.type==='number');\nconst tim=s=>s.fields.find(f=>f.type==='time');\nconst valid=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));\nconst last=s=>{const a=arr(num(s)?.values);for(let i=a.length-1;i>=0;i--)if(valid(a[i]))return Number(a[i]);return null};\nconst name=(s,k)=>num(s)?.labels?.[k]??s.fields.find(f=>f.labels?.[k])?.labels?.[k]??s.name??s.refId??'';\nconst values=k=>Object.fromEntries(ss.map(s=>[name(s,k),last(s)]).filter(([k,v])=>v!==null));\nconst ref=r=>{const s=ss.find(s=>s.refId===r);return s?last(s):null};\nconst comma=v=>valid(v)?Math.round(Number(v)).toLocaleString('ko-KR'):'—';\nconst base={backgroundColor:'transparent',animation:false,textStyle:{fontFamily:'Inter, -apple-system, BlinkMacSystemFont, Apple SD Gothic Neo, sans-serif',fontSize:11,color:P.text},tooltip:{confine:true,backgroundColor:'#141C29',borderColor:'#34435A',textStyle:{color:P.text,fontSize:12}},color:[P.blue,P.mint,P.violet,P.cyan,P.amber,P.red]};\nconst empty=()=>({...base,graphic:[{type:'text',left:'center',top:'middle',style:{text:'조회 구간의 표본 없음',fill:P.muted,fontSize:12}}]});\nconst txt=(x,y,t,size=12,color=P.muted,weight=400)=>({type:'text',left:x,top:y,style:{text:t,fill:color,fontSize:size,fontWeight:weight,fontFamily:'Inter, sans-serif'}});\nconst axis={axisLabel:{color:P.muted,fontSize:10},axisLine:{lineStyle:{color:P.grid}},axisTick:{show:false},splitLine:{lineStyle:{color:P.grid}}};\nconst fmtT=t=>new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t));\n\nif(!ss.length)return empty();const wanted=ss.filter(s=>num(s)&&tim(s));if(!wanted.length)return empty();\nconst timeSet=new Set(), rows=wanted.map(s=>({n:name(s,'service'),t:arr(tim(s).values),v:arr(num(s).values)})).sort((a,b)=>a.n.localeCompare(b.n));for(const r of rows)for(const t of r.t)timeSet.add(Number(t));const times=[...timeSet].sort((a,b)=>a-b),idx=new Map(times.map((t,i)=>[t,i]));const data=[];rows.forEach((r,j)=>r.t.forEach((t,i)=>{if(valid(r.v[i]))data.push([idx.get(Number(t)),j,100*Number(r.v[i])])}));if(!data.length)return empty();\nreturn {...base,grid:{left:15,right:12,top:7,bottom:28,containLabel:true},tooltip:{...base.tooltip,position:'top',formatter:p=>rows[p.value[1]].n+' · '+fmtT(times[p.value[0]])+'<br/>'+p.value[2].toFixed(0)+'% 관측 실행률'},xAxis:{type:'category',data:times.map(fmtT),axisLabel:{color:P.muted,fontSize:9,interval:Math.max(0,Math.ceil(times.length/7)-1)},axisTick:{show:false},axisLine:{show:false}},yAxis:{type:'category',data:rows.map(r=>r.n),inverse:true,axisLabel:{color:P.muted,fontSize:10,width:125,overflow:'truncate'},axisTick:{show:false},axisLine:{show:false}},visualMap:{min:0,max:100,type:'piecewise',orient:'horizontal',left:'center',bottom:0,itemWidth:9,itemHeight:8,textStyle:{color:P.muted,fontSize:9},pieces:[{value:0,label:'중단',color:P.red},{gt:0,lt:100,label:'부분 실행',color:P.amber},{value:100,label:'실행',color:'#399A87'}]},series:[{type:'heatmap',data,progressive:2000,itemStyle:{borderColor:'#111722',borderWidth:1},emphasis:{itemStyle:{borderColor:P.text,borderWidth:1}}}]};\n"
+      }
+    },
+    {
+      "id": 1009,
+      "title": "데이터 품질 분포",
+      "description": "현재 DB · 원문 상태 구성비",
+      "type": "volkovlabs-echarts-panel",
+      "pluginVersion": "7.1.0",
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 6,
+        "h": 7
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT states.status, count(q.status)::double precision AS value\nFROM (VALUES ('stored'),('pending'),('review')) AS states(status)\nLEFT JOIN voc_monitor.data_quality q ON q.status=states.status\nGROUP BY states.status ORDER BY states.status",
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "renderer": "svg",
+        "map": "none",
+        "editorMode": "code",
+        "editor": {
+          "format": "none"
+        },
+        "themeEditor": {
+          "name": "default",
+          "config": "{}"
+        },
+        "getOption": "\nconst P={blue:'#719EFF',cyan:'#64D3E8',mint:'#57D9B1',amber:'#F4BE69',red:'#F47688',violet:'#AD98EF',text:'#E9EDF8',muted:'#A5B1C6',grid:'rgba(167,186,215,.12)',dim:'#384454'};\nconst ss=(context.panel.data.series||[]).flatMap(s=>{\n const fields=s.fields||[];const labels=fields.filter(f=>f.type==='string');\n const n=fields.find(f=>f.type==='number');\n if(!labels.length||!n||fields.some(f=>f.type==='time'))return [s];\n return Array.from(n.values||[]).map((v,i)=>({...s,fields:[{...n,values:[v],labels:Object.fromEntries(labels.map(f=>[f.name,Array.from(f.values||[])[i]]))}]}));\n});\nconst arr=v=>Array.from(v||[]);\nconst num=s=>s.fields.find(f=>f.type==='number');\nconst tim=s=>s.fields.find(f=>f.type==='time');\nconst valid=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));\nconst last=s=>{const a=arr(num(s)?.values);for(let i=a.length-1;i>=0;i--)if(valid(a[i]))return Number(a[i]);return null};\nconst name=(s,k)=>num(s)?.labels?.[k]??s.fields.find(f=>f.labels?.[k])?.labels?.[k]??s.name??s.refId??'';\nconst values=k=>Object.fromEntries(ss.map(s=>[name(s,k),last(s)]).filter(([k,v])=>v!==null));\nconst ref=r=>{const s=ss.find(s=>s.refId===r);return s?last(s):null};\nconst comma=v=>valid(v)?Math.round(Number(v)).toLocaleString('ko-KR'):'—';\nconst base={backgroundColor:'transparent',animation:false,textStyle:{fontFamily:'Inter, -apple-system, BlinkMacSystemFont, Apple SD Gothic Neo, sans-serif',fontSize:11,color:P.text},tooltip:{confine:true,backgroundColor:'#141C29',borderColor:'#34435A',textStyle:{color:P.text,fontSize:12}},color:[P.blue,P.mint,P.violet,P.cyan,P.amber,P.red]};\nconst empty=()=>({...base,graphic:[{type:'text',left:'center',top:'middle',style:{text:'조회 구간의 표본 없음',fill:P.muted,fontSize:12}}]});\nconst txt=(x,y,t,size=12,color=P.muted,weight=400)=>({type:'text',left:x,top:y,style:{text:t,fill:color,fontSize:size,fontWeight:weight,fontFamily:'Inter, sans-serif'}});\nconst axis={axisLabel:{color:P.muted,fontSize:10},axisLine:{lineStyle:{color:P.grid}},axisTick:{show:false},splitLine:{lineStyle:{color:P.grid}}};\nconst fmtT=t=>new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t));\n\nconst m=values('status');if(!['stored','pending','review'].every(k=>valid(m[k])))return empty();\nconst total=m.stored+m.pending+m.review;if(!total)return empty();\nconst data=[{name:'저장 완료',value:m.stored,itemStyle:{color:P.mint}},{name:'처리 대기',value:m.pending,itemStyle:{color:P.amber}},{name:'검토 필요',value:m.review,itemStyle:{color:P.red}}];\nreturn {...base,tooltip:{...base.tooltip,trigger:'item',formatter:'{b}: {c}건 ({d}%)'},graphic:[txt('center','34%',(100*m.stored/total).toFixed(1)+'%',27,P.text,650),txt('center','52%','저장 완료율',11),txt('center','63%',comma(total)+'건 원문',11)],legend:{bottom:3,left:'center',icon:'circle',itemWidth:8,itemHeight:8,textStyle:{color:P.muted,fontSize:10},formatter:n=>n+' '+comma(data.find(d=>d.name===n)?.value)},series:[{type:'pie',radius:['55%','76%'],center:['50%','47%'],avoidLabelOverlap:true,label:{show:false},labelLine:{show:false},itemStyle:{borderRadius:4,borderColor:'#111722',borderWidth:2},data}]};\n"
+      }
+    },
+    {
+      "id": 1010,
+      "title": "컨테이너 상태 구성비",
+      "description": "Healthcheck가 존재하는 서비스의 관측 상태만 포함.",
+      "type": "volkovlabs-echarts-panel",
+      "pluginVersion": "7.1.0",
+      "gridPos": {
+        "x": 18,
+        "y": 6,
+        "w": 6,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "sum by(state)(voc_ops_container_health == 1)",
+          "legendFormat": "{{state}}",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "renderer": "svg",
+        "map": "none",
+        "editorMode": "code",
+        "editor": {
+          "format": "none"
+        },
+        "themeEditor": {
+          "name": "default",
+          "config": "{}"
+        },
+        "getOption": "\nconst P={blue:'#719EFF',cyan:'#64D3E8',mint:'#57D9B1',amber:'#F4BE69',red:'#F47688',violet:'#AD98EF',text:'#E9EDF8',muted:'#A5B1C6',grid:'rgba(167,186,215,.12)',dim:'#384454'};\nconst ss=context.panel.data.series||[];\nconst arr=v=>Array.from(v||[]);\nconst num=s=>s.fields.find(f=>f.type==='number');\nconst tim=s=>s.fields.find(f=>f.type==='time');\nconst valid=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));\nconst last=s=>{const a=arr(num(s)?.values);for(let i=a.length-1;i>=0;i--)if(valid(a[i]))return Number(a[i]);return null};\nconst name=(s,k)=>num(s)?.labels?.[k]??s.fields.find(f=>f.labels?.[k])?.labels?.[k]??s.name??s.refId??'';\nconst values=k=>Object.fromEntries(ss.map(s=>[name(s,k),last(s)]).filter(([k,v])=>v!==null));\nconst ref=r=>{const s=ss.find(s=>s.refId===r);return s?last(s):null};\nconst comma=v=>valid(v)?Math.round(Number(v)).toLocaleString('ko-KR'):'—';\nconst base={backgroundColor:'transparent',animation:false,textStyle:{fontFamily:'Inter, -apple-system, BlinkMacSystemFont, Apple SD Gothic Neo, sans-serif',fontSize:11,color:P.text},tooltip:{confine:true,backgroundColor:'#141C29',borderColor:'#34435A',textStyle:{color:P.text,fontSize:12}},color:[P.blue,P.mint,P.violet,P.cyan,P.amber,P.red]};\nconst empty=()=>({...base,graphic:[{type:'text',left:'center',top:'middle',style:{text:'조회 구간의 표본 없음',fill:P.muted,fontSize:12}}]});\nconst txt=(x,y,t,size=12,color=P.muted,weight=400)=>({type:'text',left:x,top:y,style:{text:t,fill:color,fontSize:size,fontWeight:weight,fontFamily:'Inter, sans-serif'}});\nconst axis={axisLabel:{color:P.muted,fontSize:10},axisLine:{lineStyle:{color:P.grid}},axisTick:{show:false},splitLine:{lineStyle:{color:P.grid}}};\nconst fmtT=t=>new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t));\n\nconst m=values(\"state\"),aliases={\"healthy\": \"정상\", \"unhealthy\": \"이상\", \"starting\": \"시작 중\"},colors={\"healthy\": \"#57D9B1\", \"unhealthy\": \"#F47688\", \"starting\": \"#F4BE69\"};\nconst data=Object.entries(m).filter(([k,v])=>valid(v)&&v>=0).map(([k,v],i)=>({name:aliases[k]||k,value:v,itemStyle:{color:colors[k]||base.color[i%base.color.length]}}));\nconst total=data.reduce((a,b)=>a+b.value,0);if(!data.length)return empty();\nif(total===0)return {...base,graphic:[txt('center','40%','0',28,P.text,650),txt('center','58%','조회 구간 합계',11)],series:[{type:'pie',radius:['56%','76%'],center:['50%','47%'],silent:true,label:{show:false},data:[{value:1,itemStyle:{color:P.dim}}]}]};\nreturn {...base,tooltip:{...base.tooltip,trigger:'item',formatter:p=>p.name+'<br/>'+comma(p.value)+\"개\"+' · '+p.percent+'%'},graphic:[txt('center','37%',comma(total),27,P.text,650),txt('center','55%','합계',11)],legend:{bottom:3,left:'center',icon:'circle',itemWidth:8,itemHeight:8,textStyle:{color:P.muted,fontSize:10},formatter:n=>n+' '+comma(data.find(d=>d.name===n)?.value)},series:[{type:'pie',radius:['54%','76%'],center:['50%','47%'],label:{show:false},itemStyle:{borderRadius:4,borderColor:'#101722',borderWidth:2},data}]};\n"
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "일별 데이터 처리량 · DB",
+      "description": "조회 종료일 포함 최근 7개 KST 달력일. Bronze 전체 유입, Silver 고객문의, 운영 분류 완료 건수는 각각 별개 집계이며 전환율이 아님.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "WITH events AS (\n SELECT received_at AS ts, 'Bronze 원문' AS series FROM voc_monitor.data_quality\n UNION ALL SELECT standardized_at, 'Silver 문의' FROM voc_monitor.standardized_inquiries\n UNION ALL SELECT ended_at, '분류 완료' FROM voc_monitor.inference\n WHERE api='classification' AND traffic='operational' AND ended_at IS NOT NULL AND error IS NULL\n)\nSELECT to_char(ts AT TIME ZONE 'Asia/Seoul','MM-DD') AS day,series,count(*)::double precision AS \"Value\"\nFROM events WHERE ts >= ((date_trunc('day',$__timeTo()::timestamptz AT TIME ZONE 'Asia/Seoul') - interval '6 days') AT TIME ZONE 'Asia/Seoul') AND ts <= $__timeTo()::timestamptz\nGROUP BY 1,2 ORDER BY 1,2",
+          "rawQuery": true,
+          "editorMode": "code",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 90,
+            "gradientMode": "opacity",
+            "axisPlacement": "auto",
+            "axisColorMode": "text",
+            "scaleDistribution": {
+              "type": "linear"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xField": "day",
+        "xTickLabelRotation": 0,
+        "stacking": "none",
+        "groupWidth": 0.8,
+        "barWidth": 0.85,
+        "showValue": "never",
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "series",
+            "rowField": "day",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "id": 1011,
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 10,
+        "h": 8
+      }
+    },
+    {
+      "id": 1012,
+      "title": "Stable / Canary 트래픽 설정 비중",
+      "description": "Traefik 설정 가중치이며 실제 요청량 비중과 다름.",
+      "type": "volkovlabs-echarts-panel",
+      "pluginVersion": "7.1.0",
+      "gridPos": {
+        "x": 10,
+        "y": 13,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_ops_traefik_weight_percent",
+          "legendFormat": "{{lane}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "interval": "5m"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "renderer": "svg",
+        "map": "none",
+        "editorMode": "code",
+        "editor": {
+          "format": "none"
+        },
+        "themeEditor": {
+          "name": "default",
+          "config": "{}"
+        },
+        "getOption": "\nconst P={blue:'#719EFF',cyan:'#64D3E8',mint:'#57D9B1',amber:'#F4BE69',red:'#F47688',violet:'#AD98EF',text:'#E9EDF8',muted:'#A5B1C6',grid:'rgba(167,186,215,.12)',dim:'#384454'};\nconst ss=context.panel.data.series||[];\nconst arr=v=>Array.from(v||[]);\nconst num=s=>s.fields.find(f=>f.type==='number');\nconst tim=s=>s.fields.find(f=>f.type==='time');\nconst valid=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));\nconst last=s=>{const a=arr(num(s)?.values);for(let i=a.length-1;i>=0;i--)if(valid(a[i]))return Number(a[i]);return null};\nconst name=(s,k)=>num(s)?.labels?.[k]??s.fields.find(f=>f.labels?.[k])?.labels?.[k]??s.name??s.refId??'';\nconst values=k=>Object.fromEntries(ss.map(s=>[name(s,k),last(s)]).filter(([k,v])=>v!==null));\nconst ref=r=>{const s=ss.find(s=>s.refId===r);return s?last(s):null};\nconst comma=v=>valid(v)?Math.round(Number(v)).toLocaleString('ko-KR'):'—';\nconst base={backgroundColor:'transparent',animation:false,textStyle:{fontFamily:'Inter, -apple-system, BlinkMacSystemFont, Apple SD Gothic Neo, sans-serif',fontSize:11,color:P.text},tooltip:{confine:true,backgroundColor:'#141C29',borderColor:'#34435A',textStyle:{color:P.text,fontSize:12}},color:[P.blue,P.mint,P.violet,P.cyan,P.amber,P.red]};\nconst empty=()=>({...base,graphic:[{type:'text',left:'center',top:'middle',style:{text:'조회 구간의 표본 없음',fill:P.muted,fontSize:12}}]});\nconst txt=(x,y,t,size=12,color=P.muted,weight=400)=>({type:'text',left:x,top:y,style:{text:t,fill:color,fontSize:size,fontWeight:weight,fontFamily:'Inter, sans-serif'}});\nconst axis={axisLabel:{color:P.muted,fontSize:10},axisLine:{lineStyle:{color:P.grid}},axisTick:{show:false},splitLine:{lineStyle:{color:P.grid}}};\nconst fmtT=t=>new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t));\n\nconst rows=ss.filter(s=>num(s)&&tim(s));if(!rows.length)return empty();const stable=rows.find(s=>name(s,'lane')==='stable'),canary=rows.find(s=>name(s,'lane')==='canary');if(!stable||!canary)return empty();\nconst make=(s,n,c)=>({name:n,type:'bar',stack:'weight',barMaxWidth:11,itemStyle:{color:c},data:arr(tim(s).values).map((t,i)=>[Number(t),valid(arr(num(s).values)[i])?Number(arr(num(s).values)[i]):null])});\nreturn {...base,graphic:[txt(12,5,'Stable  '+comma(last(stable))+'%',17,P.blue,650),txt('53%',5,'Canary  '+comma(last(canary))+'%',17,P.violet,650)],grid:{left:5,right:8,top:34,bottom:6,containLabel:true},tooltip:{...base.tooltip,trigger:'axis',axisPointer:{type:'shadow'}},xAxis:{type:'time',...axis,axisLabel:{...axis.axisLabel,formatter:fmtT}},yAxis:{type:'value',min:0,max:100,...axis,axisLabel:{...axis.axisLabel,formatter:'{value}%'}},series:[make(stable,'Stable',P.blue),make(canary,'Canary',P.violet)]};\n"
+      }
+    },
+    {
+      "id": 1013,
+      "title": "Intel 임베딩 메모리",
+      "description": "실제 메모리 / 컨테이너 한도",
+      "type": "volkovlabs-echarts-panel",
+      "pluginVersion": "7.1.0",
+      "gridPos": {
+        "x": 18,
+        "y": 13,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "100*voc_embedding_container_memory_bytes{component=\"intel\"} / on(component) voc_embedding_container_memory_limit_bytes{component=\"intel\"}",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_embedding_container_memory_bytes{component=\"intel\"}",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "voc_embedding_container_memory_limit_bytes{component=\"intel\"}",
+          "legendFormat": "",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "renderer": "svg",
+        "map": "none",
+        "editorMode": "code",
+        "editor": {
+          "format": "none"
+        },
+        "themeEditor": {
+          "name": "default",
+          "config": "{}"
+        },
+        "getOption": "\nconst P={blue:'#719EFF',cyan:'#64D3E8',mint:'#57D9B1',amber:'#F4BE69',red:'#F47688',violet:'#AD98EF',text:'#E9EDF8',muted:'#A5B1C6',grid:'rgba(167,186,215,.12)',dim:'#384454'};\nconst ss=context.panel.data.series||[];\nconst arr=v=>Array.from(v||[]);\nconst num=s=>s.fields.find(f=>f.type==='number');\nconst tim=s=>s.fields.find(f=>f.type==='time');\nconst valid=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));\nconst last=s=>{const a=arr(num(s)?.values);for(let i=a.length-1;i>=0;i--)if(valid(a[i]))return Number(a[i]);return null};\nconst name=(s,k)=>num(s)?.labels?.[k]??s.fields.find(f=>f.labels?.[k])?.labels?.[k]??s.name??s.refId??'';\nconst values=k=>Object.fromEntries(ss.map(s=>[name(s,k),last(s)]).filter(([k,v])=>v!==null));\nconst ref=r=>{const s=ss.find(s=>s.refId===r);return s?last(s):null};\nconst comma=v=>valid(v)?Math.round(Number(v)).toLocaleString('ko-KR'):'—';\nconst base={backgroundColor:'transparent',animation:false,textStyle:{fontFamily:'Inter, -apple-system, BlinkMacSystemFont, Apple SD Gothic Neo, sans-serif',fontSize:11,color:P.text},tooltip:{confine:true,backgroundColor:'#141C29',borderColor:'#34435A',textStyle:{color:P.text,fontSize:12}},color:[P.blue,P.mint,P.violet,P.cyan,P.amber,P.red]};\nconst empty=()=>({...base,graphic:[{type:'text',left:'center',top:'middle',style:{text:'조회 구간의 표본 없음',fill:P.muted,fontSize:12}}]});\nconst txt=(x,y,t,size=12,color=P.muted,weight=400)=>({type:'text',left:x,top:y,style:{text:t,fill:color,fontSize:size,fontWeight:weight,fontFamily:'Inter, sans-serif'}});\nconst axis={axisLabel:{color:P.muted,fontSize:10},axisLine:{lineStyle:{color:P.grid}},axisTick:{show:false},splitLine:{lineStyle:{color:P.grid}}};\nconst fmtT=t=>new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t));\n\nconst val=ref('A');if(val===null)return empty();\nconst used=ref('B'),lim=ref('C');\nconst color=val>=90?P.red:val>=70?P.amber:P.mint;\nconst gib=v=>valid(v)?(v/1073741824).toFixed(2)+' GiB':'—';\nreturn {...base,graphic:[txt('center','76%','사용 '+gib(used)+'  /  한도 '+gib(lim),11),txt('center','87%','Intel 임베딩 컨테이너',10)],series:[{type:'gauge',startAngle:205,endAngle:-25,center:['50%','53%'],radius:'86%',min:0,max:100,splitNumber:4,axisLine:{lineStyle:{width:13,color:[[.7,'#243C39'],[.9,'#50412F'],[1,'#583540']]}},progress:{show:true,width:13,roundCap:true,itemStyle:{color}},pointer:{show:false},axisTick:{show:false},splitLine:{distance:3,length:5,lineStyle:{color:P.dim,width:1}},axisLabel:{distance:12,color:P.muted,fontSize:9},detail:{valueAnimation:false,offsetCenter:[0,'-5%'],formatter:'{value}%',color:P.text,fontSize:26,fontWeight:650},data:[{value:Number(val.toFixed(1))}]}]};\n"
+      }
+    },
+    {
+      "id": 2000,
+      "title": "상세 분석 · 펼쳐서 보기",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 19,
+          "title": "웹 HTTP · MinIO 실제 준비",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 24,
+            "h": 5
+          },
+          "description": "호스트에서 HTTP 상태 조회. 설정하지 않은 probe는 미수집.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_web_http_ready",
+              "legendFormat": "웹 HTTP",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_minio_http_ready",
+              "legendFormat": "Intel 2 MinIO",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 14,
+          "title": "최신 develop 배포 일치",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 27,
+            "w": 24,
+            "h": 5
+          },
+          "description": "Git HEAD와 실제 배포 마커 비교. 스냅샷이 없으면 미수집.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_release_matches",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 2,
+          "title": "Flink 정제 작업",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 32,
+            "w": 24,
+            "h": 5
+          },
+          "description": "실제 Job 상태가 RUNNING인지 확인. Job 관측 자체가 없으면 미수집.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "max(voc_flink_job_state{state=\"RUNNING\"} and (time()-timestamp(voc_flink_job_state{state=\"RUNNING\"}) < 60)) or (0 * max(voc_flink_job_state and (time()-timestamp(voc_flink_job_state) < 60)))",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 6,
+          "title": "수집기 준비 상태",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 37,
+            "w": 24,
+            "h": 5
+          },
+          "description": "최근 120초 내 수집기 상태 기록이 있는 경우만 표시.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "(voc_collector_ready and (time()-timestamp(voc_collector_ready) < 60)) and on(channel) (time()-voc_collector_status_observed_seconds < 120)",
+              "legendFormat": "{{channel}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 7,
+          "title": "모델 API 준비 상태",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 42,
+            "w": 24,
+            "h": 5
+          },
+          "description": "실제 Rollout 및 Intel preview 경로. 이 상태만으로 분배 비율이나 추론 성공을 판단하지 않습니다.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "(voc_model_ready{job=~\"voc-sentiment-model|vip-intel-model\"} and (time()-timestamp(voc_model_ready{job=~\"voc-sentiment-model|vip-intel-model\"}) < 60))",
+              "legendFormat": "{{job}} / {{lane}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 3,
+          "title": "임베딩 준비 상태",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 47,
+            "w": 24,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "(voc_embedding_gateway_ready{job=\"voc-embedding-gateway\"} and (time()-timestamp(voc_embedding_gateway_ready{job=\"voc-embedding-gateway\"}) < 60))",
+              "legendFormat": "Gateway",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "(voc_embedding_gateway_remote_ready{job=\"voc-embedding-gateway\"} and (time()-timestamp(voc_embedding_gateway_remote_ready{job=\"voc-embedding-gateway\"}) < 60))",
+              "legendFormat": "Intel 2",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            },
+            {
+              "refId": "C",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "(voc_embedding_gateway_fallback_ready{job=\"voc-embedding-gateway\"} and (time()-timestamp(voc_embedding_gateway_fallback_ready{job=\"voc-embedding-gateway\"}) < 60))",
+              "legendFormat": "Mac Standby",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 10,
+          "title": "임베딩 활성 경로",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 52,
+            "w": 24,
+            "h": 5
+          },
+          "description": "intel/mac/none 중 현재 활성 경로.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_embedding_gateway_backend == 1",
+              "legendFormat": "{{backend}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 8,
+          "title": "현재 Kafka Lag",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 57,
+            "w": 24,
+            "h": 5
+          },
+          "description": "수집 대상 consumer group별 지연 합계. 서로 다른 그룹의 동일 토픽을 포함.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "short",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 1
+                  },
+                  {
+                    "color": "red",
+                    "value": 100
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "sum(voc_kafka_consumer_lag) and on() (voc_observation_available{metric=\"kafka\"} == 1)",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 9,
+          "title": "현재 파이프라인 대기",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 62,
+            "w": 24,
+            "h": 5
+          },
+          "description": "DB 스냅샷. 선택 기간이 아닌 현재 적체이며 상세는 파이프라인 화면.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "voc-postgres"
+              },
+              "rawSql": "SELECT stage AS \"단계\",pending AS \"건수\" FROM voc_monitor.queue_backlog ORDER BY stage",
+              "rawQuery": true,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        },
+        {
+          "id": 17,
+          "title": "Argo CD 동기화 및 작업",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 67,
+            "w": 24,
+            "h": 7
+          },
+          "description": "동기화·Health·마지막 작업을 별개로 표시. 값 1은 해당 상태.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_argocd_sync",
+              "legendFormat": "{{app}} / {{state}}",
+              "instant": true,
+              "range": false,
+              "format": "table",
+              "editorMode": "code"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_argocd_health",
+              "legendFormat": "{{app}} / {{state}}",
+              "instant": true,
+              "range": false,
+              "format": "table",
+              "editorMode": "code"
+            },
+            {
+              "refId": "C",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_argocd_operation",
+              "legendFormat": "{{app}} / {{state}}",
+              "instant": true,
+              "range": false,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {}
+        },
+        {
+          "id": 16,
+          "title": "Mac 운영 컨테이너 실행",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 74,
+            "w": 24,
+            "h": 5
+          },
+          "description": "Docker running. 개별 HTTP 성공과 별개.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_container_running",
+              "legendFormat": "{{service}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 20,
+          "title": "RunPod Worker 및 요청 큐",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 79,
+            "w": 24,
+            "h": 5
+          },
+          "description": "Health API 결과. LLM 생성 호출 없이 수집.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_runpod_workers{state=~\"ready|unhealthy\"}",
+              "legendFormat": "Worker {{state}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_runpod_jobs{state=~\"inQueue|inProgress\"}",
+              "legendFormat": "{{state}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 18,
+          "title": "학습·스토리지 Deployment Ready",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 84,
+            "w": 24,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_training_deployment_ready",
+              "legendFormat": "{{service}} / Ready",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_training_deployment_desired",
+              "legendFormat": "{{service}} / Desired",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 15,
+          "title": "CD 커밋",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 89,
+            "w": 24,
+            "h": 5
+          },
+          "description": "deployed / remote",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_ops_release_revision",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {}
+        },
+        {
+          "id": 11,
+          "title": "Flink 체크포인트 경과",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 94,
+            "w": 24,
+            "h": 5
+          },
+          "description": "마지막 성공 후 경과 시간. 임계값은 운영 참고이며 승격 조건과 무관.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "s",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 60
+                  },
+                  {
+                    "color": "red",
+                    "value": 180
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "time()-voc_flink_last_checkpoint_seconds",
+              "legendFormat": "",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 12,
+          "title": "메트릭 수집 상태",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 99,
+            "w": 24,
+            "h": 5
+          },
+          "description": "현재 존재하는 UP 시계열 수. 누락된 대상을 정상으로 간주하지 않음.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "count by(job)(up == 1 and (time()-timestamp(up) < 60))",
+              "legendFormat": "{{job}}",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center",
+            "text": {
+              "valueSize": 20,
+              "titleSize": 11
+            }
+          }
+        },
+        {
+          "id": 13,
+          "title": "최근 분류 실패 기록",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 104,
+            "w": 24,
+            "h": 7
+          },
+          "description": "운영/재생 구분은 분류 상세에서 확인. 실패 기록이 없으면 빈 목록.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "voc-postgres"
+              },
+              "rawSql": "\nSELECT ended_at AS \"종료 시각\",ticket_number AS \"티켓\",analysis_kind AS \"업무\",rollout AS \"경로\",\n       model_version AS \"응답 버전\",error AS \"오류 코드\"\nFROM voc_monitor.inference WHERE api='classification' AND error IS NOT NULL AND ended_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\nORDER BY ended_at DESC LIMIT 30\n",
+              "rawQuery": true,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        }
+      ]
+    }
+  ]
+}

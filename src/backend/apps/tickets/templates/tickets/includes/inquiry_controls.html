@@ -1,0 +1,8 @@
+<div class="detail-inquiry-controls">
+  {% if mark_softened %}
+    <span class="detail-message-sentiment" data-inquiry-sentiment-badge data-emotion="{{ current_sentiment|default_if_none:'' }}"{% if not current_sentiment %} hidden{% endif %}>{{ current_sentiment|default_if_none:'' }}</span>
+  {% endif %}
+  <button type="button" class="desk-button" data-inquiry-original aria-pressed="false"{% if state != '순화됨' and state != '감성 분석 실패' and state != '순화 실패' %} hidden{% endif %}>원문보기</button>
+  {% if allow_retry %}<button type="button" class="desk-button" data-inquiry-retry{% if state != '감성 분석 실패' and state != '순화 실패' %} hidden{% endif %}>다시 시도</button>{% endif %}
+  <small class="detail-caption" data-inquiry-error role="status" hidden></small>
+</div>

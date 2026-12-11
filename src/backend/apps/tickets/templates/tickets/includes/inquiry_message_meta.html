@@ -1,0 +1,7 @@
+{% load ticket_ui %}
+<div class="detail-message-meta">
+  <time class="detail-customer-time"{% if received %} datetime="{{ received|timestamp }}" data-received-tooltip-text="{{ received|message_full_time }}"{% endif %}>{% if received %}{{ received|message_time }}{% endif %}</time>
+  {% if not message or message.message_type == 'inquiry' %}
+    {% if not message or ticket.analysis_enabled or state or current_sentiment %}{% include 'tickets/includes/inquiry_controls.html' with allow_retry=can_conduct mark_softened=True %}{% endif %}
+  {% endif %}
+</div>

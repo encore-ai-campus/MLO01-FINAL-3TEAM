@@ -1,0 +1,133 @@
+{{- if .Values.worker.enabled }}
+{{- $rollout := .Values.sentimentRollout }}
+{{- $stable := include "voc.modelVersion" .Values.models.stable }}
+{{- $category := include "voc.categoryModel" . | fromYaml }}
+{{- $categoryVersion := include "voc.modelVersion" $category }}
+{{- $canary := ternary .Values.models.canary.version (include "voc.modelVersion" .Values.models.canary) $rollout.trafficEnabled }}
+{{- $directCanaryFeatures := and (not $rollout.trafficEnabled) .Values.models.canary.customerFeatures }}
+{{- $rolloutFeatures := and $rollout.trafficEnabled (index .Values.models $rollout.model).customerFeatures }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "voc.workerName" . }}
+  labels:
+    {{- include "voc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    {{- if $rollout.enabled }}
+    type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "voc.labels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "voc.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      {{- if $rollout.enabled }}
+      serviceAccountName: {{ include "voc.workerName" . }}
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
+      securityContext:
+        {{- include "voc.podSecurity" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: prepare-schema
+          image: {{ include "voc.image" .Values.worker.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: [{{ .Values.worker.schemaMode | quote }}]
+          env:
+            {{- include "voc.databaseEnv" . | nindent 12 }}
+          securityContext:
+            {{- include "voc.security" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.worker | nindent 12 }}
+      containers:
+        - name: worker
+          image: {{ include "voc.image" .Values.worker.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["run"]
+          securityContext:
+            {{- include "voc.security" . | nindent 12 }}
+          env:
+            {{- include "voc.databaseEnv" . | nindent 12 }}
+            - name: DEMO_COMPANY_UUID
+              value: {{ required "worker.companyUUID is required when worker.enabled=true" .Values.worker.companyUUID | quote }}
+            {{- if .Values.featureStoreSecret }}
+            {{- include "voc.featureStoreEnv" (dict "secret" .Values.featureStoreSecret "keys" (list "FEATURE_STORE_URL" "FEATURE_STORE_TOKEN" "FEATURE_STORE_RELEASE_ID")) | nindent 12 }}
+            {{- end }}
+            - name: STABLE_URL
+              value: http://{{ include "voc.modelName" (dict "root" . "version" $stable) }}:8080
+            - name: CANARY_URL
+              value: http://{{ include "voc.modelName" (dict "root" . "version" $canary) }}:8080
+            - name: STABLE_MODEL_VERSION
+              value: {{ $stable | quote }}
+            - name: CATEGORY_URL
+              value: http://{{ include "voc.modelName" (dict "root" . "version" $categoryVersion) }}:8080
+            - name: CATEGORY_MODEL_VERSION
+              value: {{ $categoryVersion | quote }}
+            - name: CATEGORY_CUSTOMER_FEATURES
+              value: {{ ternary "1" "0" ($category.customerFeatures | default false) | quote }}
+            - name: CANARY_MODEL_VERSION
+              value: {{ $canary | quote }}
+            {{- if or .Values.models.stable.customerFeatures $directCanaryFeatures }}
+            - name: STABLE_CUSTOMER_FEATURES
+              value: {{ ternary "1" "0" (.Values.models.stable.customerFeatures | default false) | quote }}
+            - name: CANARY_CUSTOMER_FEATURES
+              value: {{ ternary "1" "0" ($directCanaryFeatures | default false) | quote }}
+            {{- end }}
+            {{- if or .Values.worker.feastSecret .Values.models.stable.customerFeatures $category.customerFeatures $directCanaryFeatures $rolloutFeatures }}
+            - name: FEAST_REGISTRY_URL
+              valueFrom:
+                secretKeyRef: {name: {{ required "worker.feastSecret is required for customer features" .Values.worker.feastSecret | quote }}, key: FEAST_REGISTRY_URL}
+            - name: FEAST_REDIS_CONNECTION
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.worker.feastSecret | quote }}, key: FEAST_REDIS_CONNECTION}
+            {{- end }}
+            - name: SENTIMENT_CANARY_PERCENT
+              value: {{ ternary 0 .Values.routing.sentiment.canaryPercent $rollout.trafficEnabled | quote }}
+            {{- if $rollout.enabled }}
+            - name: VOC_SENTIMENT_ROLLOUT_NAME
+              value: {{ include "voc.sentimentName" . | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            {{- if $rollout.trafficEnabled }}
+            - name: VOC_SENTIMENT_TRAEFIK_URL
+              value: {{ $rollout.traefikURL | quote }}
+            {{- if ne .Values.worker.intelSentimentPercent nil }}
+            - name: VOC_INTEL_SENTIMENT_PERCENT
+              value: {{ .Values.worker.intelSentimentPercent | quote }}
+            - name: VOC_INTEL_SENTIMENT_ROLLOUT_NAME
+              value: vip-intel-identity-preview
+            - name: VOC_INTEL_SENTIMENT_TRAEFIK_URL
+              value: {{ printf "%s/vip-intel-identity-preview" (trimSuffix "/" $rollout.traefikURL) | quote }}
+            {{- end }}
+            {{- if $rollout.includeReplays }}
+            - name: VOC_GUARD_REPLAYS
+              value: "1"
+            {{- end }}
+            {{- end }}
+            {{- end }}
+          readinessProbe:
+            exec: {command: ["test", "-f", "/tmp/worker-ready"]}
+            periodSeconds: 3
+          resources:
+            {{- toYaml .Values.resources.worker | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+{{- end }}

@@ -1,0 +1,10 @@
+stable:
+  image: ""
+  version: ""
+canary:
+  image: ""
+  modelUri: ""
+  customerFeatures: true
+modelInit:
+  image: ""
+  artifactSecret: ""

@@ -1,0 +1,68 @@
+<div class="queue-monitor validation-view" data-validation="{{ tab }}" data-url="{% url 'queue-monitoring-validation' tab %}">
+{% if tab == "channel" %}
+  <section class="desk-card">
+    <h2>채널 이벤트 검증</h2>
+    <p class="desk-sub">합성 Gmail·Discord 원본을 기존 어댑터에 입력하고 실험 Kafka 브로커에서 해당 이벤트를 읽습니다.</p>
+    <form data-validation-form>{% csrf_token %}
+      <label>채널 <select name="channel"><option value="gmail">Gmail</option><option value="discord">Discord</option></select></label>
+      <button class="desk-button desk-button-solid" name="action" value="new">합성 문의 수신</button>
+      <button class="desk-button" name="action" value="replay" disabled>같은 원본 ID 다시 수신</button>
+    </form>
+    <p role="status" data-validation-status>수집 기록을 불러오는 중입니다.</p>
+    <p data-event-identity></p>
+    <a class="desk-button" data-processing-link hidden>이 이벤트의 처리·저장 검증 열기</a>
+    <div class="queue-table">
+      <table><thead><tr><th>확인 항목</th><th>원본 값</th><th>형식 검사</th></tr></thead><tbody data-event-fields></tbody></table>
+    </div>
+  </section>
+  <section class="desk-card evidence-pair">
+    <div><h2>채널 입력 JSON</h2><pre data-source>아직 수집 기록이 없습니다.</pre></div>
+    <div><h2>실제 Kafka 원문 이벤트</h2><p data-offset></p><pre data-broker>아직 브로커 읽기 기록이 없습니다.</pre></div>
+  </section>
+{% else %}
+  <section class="desk-card">
+    <h2>600건/초 산정 근거</h2>
+    <p class="desk-sub">고객사 수와 상담사 수의 기준을 먼저 고르고, 일 문의량과 피크 구간을 입력합니다. 확인한 수치에는 실측을 표시하세요.</p>
+    <form class="capacity-form" data-capacity>
+      <label>고객사 수 (가정) <input type="number" min="1" max="1000" name="companies" value="2" required></label>
+      <label>상담사 수 (가정) <input type="number" min="1" name="agents" value="3000" required></label>
+      <label>상담사 수 기준 <select name="scope"><option value="">미확인</option><option value="total">고객사 합산</option><option value="company">고객사당</option></select></label>
+      <label>상담사당 일 문의 <input type="number" min="0.01" step="any" name="daily" required>
+        <select aria-label="일 문의량 근거" name="daily_basis"><option>가정</option><option>실측</option></select></label>
+      <label>하루 문의 중 피크 비중 (%) <input type="number" min="0.01" max="100" step="any" name="peak" required>
+        <select aria-label="피크 비중 근거" name="peak_basis"><option>가정</option><option>실측</option></select></label>
+      <label>피크 구간 길이 (분) <input type="number" min="0.01" max="1440" step="any" name="minutes" required>
+        <select aria-label="피크 구간 근거" name="minutes_basis"><option>가정</option><option>실측</option></select></label>
+      <label>문의당 이벤트 수 <input type="number" min="0.01" step="any" name="events" required>
+        <select aria-label="문의당 이벤트 수 근거" name="events_basis"><option>가정</option><option>실측</option></select></label>
+    </form>
+    <p class="desk-sub">피크 초당 이벤트 = 전체 상담사 × 상담사당 일 문의 × 피크 비중 × 문의당 이벤트 ÷ 피크 구간 초</p>
+    <p role="status" data-capacity-result></p>
+    <details class="processing-disclosure"><summary>산정 입력 예</summary>
+      <p>고객사 6곳 합산 상담사 3,000명, 상담사당 일 문의 14건, 피크 비중 10%, 피크 구간 60분, 문의당 이벤트 3건을 가정하면 하루 문의 42,000건, 피크 평균 3.5 이벤트/초입니다.</p>
+      <p>원문·정제 요청·정제 결과를 모두 세면 문의당 3건으로 잡을 수 있습니다. 아래 실험의 목표 입력률은 SQLite로 넣는 원문 이벤트 수를 기준으로 합니다.</p>
+    </details>
+  </section>
+  <section class="desk-card">
+    <h2>Kafka 수집 부하 실행</h2>
+    <p class="desk-sub">합성 입력을 SQLite에 등록하고 실제 Kafka 수신과 실험용 티켓 DB 저장을 측정합니다. 입력 종료 후 남은 티켓이 저장되는 구간도 기록합니다.</p>
+    <form data-validation-form>{% csrf_token %}
+      <label>목표 합성 입력률 <select name="rate"><option value="10">10건/초</option><option value="100">100건/초</option><option value="600">600건/초</option></select></label>
+      <label>입력 시간 <select name="duration"><option value="5">5초</option><option value="30">30초</option><option value="60">1분</option><option value="300">5분</option></select></label>
+      <button class="desk-button desk-button-solid">부하 실험 실행</button>
+    </form>
+    <p role="status" data-validation-status>부하 기록을 불러오는 중입니다.</p>
+    <label>최근 실행 <select data-load-history><option value="">최근 실행 없음</option></select></label>
+    <div class="queue-table"><table>
+      <thead><tr><th>단계</th><th>누적 건수</th><th>입력 시간 동안 평균</th><th>최고 구간 처리율</th></tr></thead>
+      <tbody data-load-results></tbody>
+    </table></div>
+    <figure class="load-figure">
+      <figcaption data-plot-caption>실행 후 단계별 처리율을 표시합니다.</figcaption>
+      <ul class="load-key"><li>합성 수집 입력</li><li>Kafka 원문 수신</li><li>티켓 DB 저장 완료</li></ul>
+      <svg data-load-chart viewBox="0 0 760 246" role="img" aria-label="실행 경과 시간에 따른 단계별 초당 처리율"></svg>
+    </figure>
+  </section>
+{% endif %}
+  <p role="alert" data-validation-error hidden></p>
+</div>

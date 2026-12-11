@@ -1,0 +1,4 @@
+<form class="logout-form" method="post" action="{% url 'platform_operators:logout' %}">
+  {% csrf_token %}
+  <button type="submit" class="button">로그아웃</button>
+</form>

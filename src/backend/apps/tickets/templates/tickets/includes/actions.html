@@ -1,0 +1,77 @@
+<section class="ticket-actions detail-compose-area" aria-label="답변 작성">
+  <div class="detail-grip"{% if customer_deleted_discord_thread %} aria-hidden="true"{% else %} tabindex="0" role="separator" aria-label="작성란 높이" aria-orientation="horizontal"{% endif %}><span></span></div>
+  <form class="detail-composer" method="post" enctype="multipart/form-data" action="{% url 'tickets:messages' ticket.ticket_id %}{% querystring %}"
+        data-reply-available="{{ reply_available|yesno:'true,false' }}"{% if customer_deleted_discord_thread %} data-compose-locked aria-disabled="true"{% endif %}>
+    {% csrf_token %}
+    <div class="detail-mode-control">
+      <button type="button" id="detail-mode-toggle" class="detail-mode-button" aria-controls="detail-mode-options" aria-expanded="false"{% if customer_deleted_discord_thread %} disabled{% endif %}>
+        <svg aria-hidden="true"><use href="#desk-reply"></use></svg><span>답변하기</span>
+        <svg aria-hidden="true"><use href="#desk-down"></use></svg>
+      </button>
+      <div id="detail-mode-options" class="detail-compose-popover detail-mode-options" hidden>
+        <button type="button" data-compose-mode="reply" aria-pressed="true"><svg aria-hidden="true"><use href="#desk-reply"></use></svg>답변하기<span class="detail-mode-check" aria-hidden="true">✓</span></button>
+        <button type="button" data-compose-mode="memo" aria-pressed="false"><svg aria-hidden="true"><use href="#desk-note"></use></svg>내부메모<span class="detail-mode-check" aria-hidden="true">✓</span></button>
+        <button type="button" id="detail-quick-open" aria-controls="detail-quick-panel" aria-expanded="false"{% if not reply_available %} disabled{% endif %}><svg aria-hidden="true"><use href="#desk-bolt"></use></svg>신속답변</button>
+      </div>
+    </div>
+    <fieldset class="detail-draft" data-compose-draft="reply"{% if not reply_available %} disabled{% endif %}>
+      {% if reply_available %}
+        <input type="hidden" name="request_key" value="{{ request_key }}">
+        <input type="hidden" name="message_type" value="reply">
+        {% if gmail_route.recipient %}
+          <p class="detail-caption" data-gmail-recipient>Gmail 회신 · 받는 사람 <strong>{{ gmail_route.recipient }}</strong></p>
+          <input type="hidden" name="gmail_source_event" value="{{ gmail_route.event }}">
+          <input type="hidden" name="gmail_recipient" value="{{ gmail_route.recipient }}">
+        {% endif %}
+      {% endif %}
+      {% if not customer_deleted_discord_thread %}
+        {% if delivery_uncertain %}<p class="detail-delivery-notice" id="detail-reply-reason" role="status">전송 결과 확인 필요 · 확인 전에는 내부메모를 작성할 수 있습니다.</p>
+        {% elif gmail_route.error %}<p class="detail-delivery-notice" id="detail-reply-reason" role="status">{{ gmail_route.error }} 내부메모는 작성할 수 있습니다.</p>
+        {% elif inquiry_pending and ticket.assignee_id == actor.staff_user_id %}<p class="detail-caption" id="detail-reply-reason">연결 여부를 결정한 뒤 답변을 보내 주세요.</p>{% endif %}
+      {% endif %}
+      {% if retry_message.attachments and reply_available %}
+        <input type="hidden" name="reuse_retry_files" value="0"><label class="detail-reuse-files"><input type="checkbox" name="reuse_retry_files" value="1" checked> 다시 보낼 때 기존 첨부파일 유지</label>
+      {% endif %}
+      {% if retry_message and reply_available %}<input type="hidden" name="retry_message" value="{{ retry_message.ticket_message_id }}">{% endif %}
+      <textarea id="ticket-reply-body" name="body" required rows="4" maxlength="2000" aria-label="답변 내용" placeholder="답변을 입력해 주세요."
+        aria-describedby="detail-character-count{% if not reply_available and not customer_deleted_discord_thread %} detail-reply-reason{% endif %}"{% if not reply_available %} disabled{% endif %}>{% if reply_available %}{{ retry_draft }}{% endif %}</textarea>
+      <input type="file" name="reference_files" aria-label="답변 첨부파일" multiple hidden{% if not reply_available %} disabled{% endif %}>
+      {% if retry_draft and reply_available %}<p class="detail-send-error" role="status">이전 답변을 보내지 못했습니다. 내용을 확인한 뒤 다시 보내거나 이관할 수 있습니다.</p>{% endif %}
+    </fieldset>
+    <fieldset class="detail-draft" data-compose-draft="memo" hidden disabled>
+      <input type="hidden" name="request_key" value="{{ memo_request_key }}">
+      <input type="hidden" name="message_type" value="memo">
+      <textarea id="ticket-memo-body" name="body" required rows="4" maxlength="2000" aria-label="내부 메모 내용"
+        aria-describedby="detail-character-count" placeholder="내부 담당자에게만 표시되는 메모를 입력해 주세요."></textarea>
+      <input type="file" name="reference_files" aria-label="내부 메모 첨부파일" multiple hidden>
+    </fieldset>
+    <div class="detail-picked-files" hidden>
+      <ul id="detail-attachment-list" aria-label="선택한 첨부파일"></ul>
+    </div>
+    <p class="detail-send-error" id="detail-attachment-error" role="alert" hidden></p>
+    <div class="detail-commit">
+      <div class="detail-compose-tools">
+        <button type="button" class="detail-compose-icon" id="detail-emoji-toggle" aria-controls="detail-emoji-options" aria-expanded="false" aria-label="이모지"{% if not reply_available %} disabled{% endif %}><svg aria-hidden="true"><use href="#desk-smile"></use></svg></button>
+        <button type="button" class="detail-compose-icon" data-compose-upload="image" aria-label="이미지"{% if not reply_available %} disabled{% endif %}><svg aria-hidden="true"><use href="#desk-image"></use></svg></button>
+        <button type="button" class="detail-compose-icon" data-compose-upload="file" aria-label="파일 첨부"{% if not reply_available %} disabled{% endif %}><svg aria-hidden="true"><use href="#desk-clip"></use></svg></button>
+        <span id="detail-character-count">0 / 2,000</span>
+        <div class="detail-compose-popover detail-emoji-options" id="detail-emoji-options" aria-label="이모지 선택" hidden></div>
+      </div>
+      <div class="detail-submit-actions">
+        {% if not reply_available and not customer_deleted_discord_thread and not delivery_uncertain and not gmail_route.error and ticket.assignee_id != actor.staff_user_id %}
+          <p class="detail-send-error detail-reply-owner-notice" id="detail-reply-reason">현재 담당 상담사만 답변을 보낼 수 있습니다.</p>
+        {% endif %}
+        <button class="desk-button desk-button-solid detail-reply-submit" type="submit"{% if not reply_available %} disabled{% endif %}>{% if reply_available and retry_draft %}다시 보내기{% else %}전송{% endif %}</button>
+      </div>
+    </div>
+    {% if reply_available %}
+      {{ quick_replies|json_script:"detail-quick-data" }}
+      <section id="detail-quick-panel" class="detail-compose-popover detail-quick-panel" aria-label="신속답변" hidden>
+        <label for="detail-quick-search">신속답변</label>
+        <input type="search" id="detail-quick-search" placeholder="제목 또는 내용 검색" autocomplete="off">
+        <p id="detail-quick-empty" class="detail-caption" role="status" hidden>일치하는 신속답변이 없습니다.</p>
+        <ul id="detail-quick-results" aria-label="신속답변 검색 결과"></ul>
+      </section>
+    {% endif %}
+  </form>
+</section>

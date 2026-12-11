@@ -1,0 +1,15 @@
+.archive-tabs { display: flex; flex-wrap: wrap; align-items: center; column-gap: 20px; row-gap: 3px; }
+.archive-sections { margin-top: 16px; font-size: 16px; }
+.archive-tabs--secondary { font-size: 14px; }
+.archive-tabs > a {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 36px;
+  padding: 5px 2px; border-bottom: 2px solid transparent; color: var(--desk-muted); text-decoration: none;
+}
+.archive-tabs > a:hover, .archive-tabs > a[aria-current="page"] { color: var(--heading); }
+.archive-tabs > a[aria-current="page"] { border-bottom-color: var(--primary); font-weight: 650; }
+.archive-tabs > a:focus-visible { outline-offset: 2px; }
+.archive-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+.archive-search input[type="search"] {
+  flex: 0 1 400px; width: 100%; min-width: min(130px, 100%); height: 40px; padding-inline: 14px;
+  border: 1px solid var(--desk-line); border-radius: 7px; background: var(--paper); color: inherit; font-size: 14px;
+}

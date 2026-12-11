@@ -1,0 +1,31 @@
+<section data-map-ticket-models aria-labelledby="ticket-model-overview"{% if show_history %} hidden{% endif %}>
+  <h3 id="ticket-model-overview">적용 모델</h3>
+  <div class="lineage-ticket-models">
+    {% include "preferences/lineage_ticket_model_card.html" with model_result=analysis_models.sentiment model_label="감정분석" %}
+    {% include "preferences/lineage_ticket_model_card.html" with model_result=analysis_models.category model_label="카테고리 분류" %}
+    <article class="desk-card lineage-ticket-model">
+      <h4>원문 순화</h4>
+      {% if ai_can_softening %}
+        {% for row in ticket_softening_runs %}
+          <p><strong>{{ row.trace.model|default:"모델 기록 없음" }}</strong>{% if row.route_label %} · {{ row.route_label }}{% endif %}</p>
+          <p class="desk-sub">{{ row.state_label }} · 본문 v{{ row.body_version }}</p>
+        {% empty %}<p>순화 실행 기록 없음</p>{% endfor %}
+        <a class="desk-button" data-map-softening-link href="{{ result_query }}&amp;q={{ q|urlencode }}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;panel=softening">순화 전후와 실행 기록</a>
+      {% else %}<p>티켓 열람 권한 필요</p>{% endif %}
+    </article>
+    <article class="desk-card lineage-ticket-model">
+      <h4>AI 요약</h4>
+      {% if ai_can_summary %}
+        {% if latest_summary_run %}
+          {% if latest_summary_run.model %}
+            <p><strong>{{ latest_summary_run.model }}</strong>{% if latest_summary_run.provider %} · {{ latest_summary_run.provider }}{% endif %}</p>
+          {% elif latest_summary_run.method == "model" %}
+            <p>최종 모델 기록 없음</p>
+          {% endif %}
+          <p class="desk-sub">{{ latest_summary_run.method_label|default:"생성 방식 기록 없음" }} · {{ latest_summary_run.created_at|date:"Y/m/d H:i" }}</p>
+        {% else %}<p>요약 실행 기록 없음</p>{% endif %}
+        <a class="desk-button" data-map-summary-link href="{{ summary_link }}">실행 이력 확인</a>
+      {% else %}<p>요약 이력 열람 권한 필요</p>{% endif %}
+    </article>
+  </div>
+</section>

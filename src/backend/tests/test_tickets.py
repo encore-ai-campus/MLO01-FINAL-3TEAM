@@ -1,0 +1,2838 @@
+"""Test the API against the real PostgreSQL schema in a newly created disposable database."""
+import json
+import os
+import re
+import unittest
+from base64 import b64decode
+from contextlib import closing
+from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+import psycopg2
+from argon2 import PasswordHasher
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from docx import Document
+
+from apps.tickets import discord_form_intake
+from config.http import DeskError
+from tests.database import use_database
+from tests.test_counselor_skills import policy_file
+from tests.test_policy_formats import excel_file, hwpx_file, pptx_file, xlsm_file
+from tests.test_policy_pdf import SAMPLE as PDF_SAMPLE
+from psycopg2 import sql
+from psycopg2.extensions import make_dsn
+
+from tests.policy_model_fixture import select_policy_row
+
+
+SRC = Path(__file__).resolve().parents[2]
+
+
+@unittest.skipUnless(os.environ.get("VOC_TICKET_TEST_ADMIN_DSN"), "Set VOC_TICKET_TEST_ADMIN_DSN for PostgreSQL tests")
+class TicketTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        admin_dsn = os.environ["VOC_TICKET_TEST_ADMIN_DSN"]
+        database = "ticket_api_test_" + uuid4().hex
+        with closing(psycopg2.connect(admin_dsn)) as admin, admin.cursor() as cursor:
+            admin.autocommit = True
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+        cls.addClassCleanup(cls.drop_db, admin_dsn, database)
+        cls.dsn = make_dsn(admin_dsn, dbname=database)
+        cls.cn = psycopg2.connect(cls.dsn)
+        cls.cn.autocommit = True
+        cls.addClassCleanup(cls.cn.close)
+        cls.cur = cls.cn.cursor()
+        cls.addClassCleanup(cls.cur.close)
+        for filename in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql",
+                         "followup_schema.sql", "knowledge_schema.sql"):
+            cls.cur.execute((SRC / "collector" / filename).read_text(encoding="utf-8"))
+        password_hash = PasswordHasher().hash("SamplePass1!")
+        cls.employees = []
+        cls.tickets = []
+        for i in (1, 2):
+            tenant = f"tenant-{i}"
+            company, domain, employee = (str(uuid4()) for _ in range(3))
+            cls.cur.execute("INSERT INTO domain(domain_id,name) VALUES (%s,%s)", (domain, tenant))
+            cls.cur.execute("INSERT INTO company(company_id,email_domain,domain_id) VALUES (%s,%s,%s)",
+                            (company, f"qa{i}.test", domain))
+            cls.cur.execute("INSERT INTO staff_user(staff_user_id,company_id,email,name,password_hash) "
+                            "VALUES (%s,%s,%s,'시험 상담사',%s)", (employee, company, f"agent1@qa{i}.test", password_hash))
+            cls.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+                            (employee,))
+            cls.employees.append(employee)
+            if i == 1:
+                cls.cur.execute("INSERT INTO team(company_id,name) VALUES (%s,'배송팀') RETURNING team_id", (company,))
+                cls.team = str(cls.cur.fetchone()[0])
+            for ch in ("gmail", "discord"):
+                cls.cur.execute("INSERT INTO channel(company_id,type,name) VALUES (%s,%s,%s) RETURNING channel_id",
+                                (company, ch, ch))
+                channel = cls.cur.fetchone()[0]
+                room = "101" if ch == "discord" else ""
+                cls.cur.execute("INSERT INTO voc.ticket_source_connection VALUES(%s,%s,%s,%s,%s,%s)",
+                                (tenant, ch, "account", room, company, channel))
+                message_count = (2 if i == 1 else 11) if ch == "gmail" else 1
+                for num in range(1, message_count + 1):
+                    ident = str(uuid4())
+                    moment = f"2024-02-{num:02}T16:00:00Z"
+                    cls.cur.execute("INSERT INTO voc.bronze_message VALUES(%s,%s,%s,'account',%s,'qa',%s,'{}','{}')",
+                                    (ident, tenant, ch, str(num), moment))
+                    cls.cur.execute("""
+                        INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                            source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,
+                            body_text,body_version,received_at,source_metadata_json)
+                        VALUES (4,%s,%s,%s,'account',%s,'thread',%s,'customer_inquiry','customer_10',%s,1,%s,%s)
+                        """, (ident, tenant, ch, str(num), room or None, '배송 요청 '+str(num), moment,
+                              '{}' if room else '{"label_ids":[],"to_addresses":[]}'))
+                    cls.cur.execute("SELECT ticket_id FROM ticket WHERE source_event_id=%s", (ident,))
+                    cls.tickets.append(str(cls.cur.fetchone()[0]))
+
+        a, b, discord, *_ = cls.tickets
+        cls.cur.execute("UPDATE ticket SET assigned_team_id=%s WHERE ticket_id IN (%s,%s)", (cls.team,a,b))
+        cls.cur.execute("""
+            UPDATE ticket SET assignee_id=%s,status='보류',sentiment='부정',sentiment_status='succeeded'
+            WHERE ticket_id=%s""", (cls.employees[0],b))
+        cls.cur.execute("INSERT INTO ticket_duplicate_candidate(ticket_id,candidate_ticket_id) VALUES (%s,%s)",
+                        sorted((a,discord)))
+        for name in ("ticket_recontact_schema.sql", "ticket_recontact_activation.sql"):
+            cls.cur.execute((SRC / "collector" / name).read_text(encoding="utf-8"))
+        cls.enterClassContext(use_database(cls.dsn))
+
+    @staticmethod
+    def drop_db(dsn, name):
+        with closing(psycopg2.connect(dsn)) as admin, admin.cursor() as cursor:
+            admin.autocommit = True
+            cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+
+    def setUp(self):
+        self.client = Client()
+
+    def test_ticket_displays_last_sentiment_during_and_after_failed_reclassification(self):
+        self.login()
+        ticket_id = self.tickets[1]
+        update = "UPDATE ticket SET sentiment_status=%s WHERE ticket_id=%s"
+        self.addCleanup(self.cur.execute, update, ("succeeded", ticket_id))
+        for state in ("running", "failed"):
+            with self.subTest(state=state):
+                self.cur.execute(update, (state, ticket_id))
+                response = self.client.get(f"/tickets/{ticket_id}/")
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('data-emotion="부정">부정</span>', response.text)
+
+    def test_super_admin_can_read_customer_work_pages_within_company(self):
+        self.login()
+        staff_id = self.employees[0]
+        set_role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.cur.execute(set_role, ("super_admin", staff_id))
+        self.addCleanup(self.cur.execute, set_role, ("agent", staff_id))
+        for path in ("/tickets/", "/inbox/", "/follow-up/", f"/tickets/{self.tickets[0]}/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 200)
+        self.assertEqual(self.client.get(f"/tickets/{self.tickets[-1]}/").status_code, 404)
+        self.assertIn('data-follow-dialog="follow-register"', self.client.get("/follow-up/").text)
+        track = f"/api/follow-up/tracks/{self.tickets[0]}"
+        self.assertEqual(self.client.post(track).status_code, 201)
+        self.assertEqual(self.client.delete(track).status_code, 204)
+
+        self.assertEqual(self.client.post("/settings/policies/", {"current_password": "SamplePass1!"}).status_code, 302)
+        self.assertEqual(self.client.get("/settings/policies/manage/").status_code, 200)
+        catalog = reverse("policy:categories")
+        documents = reverse("policy:documents")
+        category = "슈퍼어드민 업로드 검증"
+        self.assertEqual(self.client.post(catalog, {"action": "add", "name": category}).status_code, 302)
+        self.addCleanup(
+            self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s AND company_id="
+            "(SELECT company_id FROM staff_user WHERE staff_user_id=%s)", (category, staff_id),
+        )
+        upload = self.client.post(documents, {
+            "title": "슈퍼어드민 등록 문서", "category": category, "effective_from": "2025-01-01",
+            "document": SimpleUploadedFile("policy.docx", policy_file()),
+        })
+        self.assertEqual(upload.status_code, 302, upload.text)
+        preview = self.client.get(upload.url)
+        self.assertEqual(preview.status_code, 200)
+        key = (preview.context["item"]["document_id"],)
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", key)
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", key)
+
+    def test_ticket_detail_registers_followup_and_opens_panel_on_row_selection(self):
+        self.login()
+        ticket = self.tickets[2]
+        detail = reverse("tickets:detail", args=(ticket,))
+        register = reverse("tickets:register-followup", args=(ticket,))
+        payload = {"assignee_id": self.employees[0],
+                   "scheduled_at": (timezone.now() + timedelta(hours=2)).isoformat()}
+        self.assertNotIn('data-detail-dialog="detail-followup-dialog"', self.client.get(detail).text)
+        self.assertEqual(self.client.post(register, payload).status_code, 403)
+        self.grant_conduct()
+        self.assertContainsHTML(self.client.get(detail), 'data-detail-dialog="detail-followup-dialog"')
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        self.assertEqual(csrf_client.post(register, payload).status_code, 403)
+        headers = {"HTTP_X_CSRFTOKEN": csrf_client.cookies["csrftoken"].value}
+        invalid = csrf_client.post(register, {**payload, "scheduled_at": "bad"}, **headers)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn('id="detail-followup-dialog" data-reopen', invalid.text)
+        foreign = csrf_client.post(register, {**payload, "assignee_id": self.employees[1]}, **headers)
+        self.assertEqual(foreign.status_code, 404)
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash)
+            SELECT company_id,'followup-detail@qa1.test','후속 담당자',password_hash
+            FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
+        """, (self.employees[0],))
+        assignee = str(self.cur.fetchone()[0])
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (assignee,))
+        self.cur.execute("""
+            INSERT INTO staff_permission SELECT %s,permission_id FROM permission
+            WHERE code IN ('ticket.read','ticket.handle')
+        """, (assignee,))
+        self.addCleanup(self.cur.execute, "DELETE FROM followup_track WHERE ticket_id=%s", (ticket,))
+        self.addCleanup(self.cur.execute, "DELETE FROM followup_contact WHERE ticket_id=%s", (ticket,))
+        payload["assignee_id"] = assignee
+        registered = csrf_client.post(register, payload, **headers)
+        self.assertEqual(registered.status_code, 302, registered.text)
+        followup_url = reverse("followup:page")
+        self.assertEqual(registered["Location"], f"{followup_url}?tab=tracked&notice=registered")
+        repeated = csrf_client.post(register, payload, **headers)
+        self.assertEqual(repeated.status_code, 302)
+        self.assertEqual(repeated["Location"], registered["Location"].replace("notice=registered", "notice=existing"))
+        listing = csrf_client.get(registered["Location"])
+        row_url = f"{followup_url}?tab=tracked&selected={ticket}"
+        self.assertContainsHTML(listing, f'href="{row_url.replace("&", "&amp;")}#follow-detail"')
+        self.assertNotIn('id="follow-detail"', listing.text)
+        self.assertNotIn("follow-page-with-drawer", listing.text)
+        selected = csrf_client.get(row_url)
+        for value in ("추적 티켓 상세", 'data-selected', f'href="{detail}"', "follow-page-with-drawer"):
+            self.assertContainsHTML(selected, value)
+        closed = csrf_client.get(selected.context["close_detail_url"])
+        self.assertNotIn('id="follow-detail"', closed.text)
+        self.assertContainsHTML(closed, "#follow-detail")
+        self.assertContainsHTML(csrf_client.get(reverse("followup:page"), {"tab": "scheduled"}), "후속 담당자")
+        self.assertEqual(csrf_client.get(reverse("followup:page"), {
+            "tab": "scheduled", "selected": str(uuid4()),
+        }).context["detail"], None)
+        self.cur.execute("SELECT count(*), min(assignee_id::text) FROM followup_contact WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cur.fetchone(), (1, assignee))
+        self.cur.execute("SELECT assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertIsNone(self.cur.fetchone()[0])
+
+    def test_followup_tracking_notifications_and_contact_completion(self):
+        base = "/api/follow-up"
+        tracked = self.tickets[0]
+        self.assertEqual(self.client.get(base + "/tracks").status_code, 401)
+        self.login()
+        track = base + "/tracks/" + tracked
+        self.assertEqual(self.client.post(base + "/tracks/" + self.tickets[-1]).status_code, 404)
+        self.assertEqual(self.client.post(track).status_code, 201)
+        self.assertEqual(self.client.post(track).status_code, 200)
+        self.assertEqual(self.client.get(base + "/tracks").json()["items"][0]["ticket_uuid"], tracked)
+        self.assertEqual(self.client.get(base + "/notifications").json()["count"], 0)
+        writer = Client()
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash)
+            SELECT company_id,'followup@qa1.test','메모 작성자',password_hash
+            FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
+        """, (self.employees[0],))
+        staff = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (staff,))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE staff_user_id IN (%s,%s)",
+                        (staff, self.employees[0]))
+        self.cur.execute("""
+            INSERT INTO staff_permission SELECT %s,permission_id FROM permission
+            WHERE code IN ('ticket.read','ticket.handle')
+        """, (staff,))
+        logged_in = writer.post("/api/auth/login", {"email": "followup@qa1.test", "password": "SamplePass1!"},
+                                content_type="application/json")
+        self.assertEqual(logged_in.status_code, 200)
+        self.cur.execute("""
+            INSERT INTO staff_permission SELECT %s,permission_id FROM permission
+            WHERE code='ticket.handle' ON CONFLICT DO NOTHING
+        """, (self.employees[0],))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM staff_permission USING permission
+            WHERE staff_permission.permission_id=permission.permission_id
+              AND staff_user_id=%s AND code IN ('ticket.handle','chat.handle')
+        """, (self.employees[0],))
+        for client in (self.client, writer):
+            self.assertEqual(client.post(f"/api/tickets/{tracked}/memos", {"body": "팔로업 메모"},
+                                         content_type="application/json").status_code, 201)
+        self.assertEqual(writer.post(f"/api/tickets/{self.tickets[-1]}/memos", {"body": "권한 밖 메모"},
+                                     content_type="application/json").status_code, 404)
+        event = str(uuid4())
+        message = "followup-" + event
+        self.cur.execute("""
+            INSERT INTO voc.bronze_message VALUES(%s,'tenant-1','gmail','account',%s,'qa',now(),'{}','{}')
+        """, (event, message))
+        self.cur.execute("""
+            INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                source_message_id,source_conversation_id,message_kind,sender_ref,
+                body_text,body_version,received_at,source_metadata_json)
+            VALUES (4,%s,'tenant-1','gmail','account',%s,'thread','customer_inquiry','customer_10',
+                    '배송 후속 문의',1,now(),'{"label_ids":[],"to_addresses":[]}')
+        """, (event, message))
+        self.cur.execute("SELECT ticket_id FROM ticket WHERE source_event_id=%s", (event,))
+        followup = str(self.cur.fetchone()[0])
+        self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s",
+                        (event,))
+        notifications = self.client.get(base + "/notifications").json()
+        self.assertEqual(notifications["count"], 2)
+        self.assertEqual(self.client.get(base + "/notifications", {"summary": "1"}).json(),
+                         {"count": 2, "ticket_count": 1})
+        header_alerts = self.client.get(reverse("workspace:notifications")).json()["items"]
+        updates = [item for item in header_alerts if item["kind"] == "followup"]
+        self.assertEqual(len(updates), 2)
+        self.assertTrue(all(item["tracked_ticket"] == tracked for item in updates))
+        state = self.client.get(reverse("followup:page-data")).json()
+        self.assertEqual(state["tracks"][0]["ticket_uuid"], tracked)
+        self.assertEqual({item["kind"] for item in state["notifications"]}, {"memo", "customer_inquiry"})
+        self.assertEqual({item["kind"] for item in notifications["items"]}, {"memo", "customer_inquiry"})
+        self.assertEqual(next(item for item in notifications["items"] if item["kind"] == "customer_inquiry")
+                         ["related_ticket_uuid"], followup)
+        self.cur.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (tracked,))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET status='미처리' WHERE ticket_id=%s", (tracked,))
+        self.assertEqual(self.client.get(base + "/notifications").json()["count"], 1)
+        self.assertEqual(writer.get(base + "/notifications").json()["count"], 0)
+
+        contacts = base + "/contacts"
+        response = self.client.post(contacts, {
+            "ticket_uuid": tracked, "assignee_uuid": self.employees[0],
+            "reason": "배송 안내", "scheduled_at": "2026-11-25T14:00:00+09:00",
+        }, content_type="application/json")
+        self.assertEqual(response.status_code, 201, response.text)
+        ident = response.json()["contact_uuid"]
+        self.assertEqual(self.client.get(contacts, {"q": "배송 안내", "source": "ticket"}).json()["items"][0]
+                         ["contact_uuid"], ident)
+        self.assertEqual(writer.get(f"{contacts}/{ident}").status_code, 404)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        self.assertEqual(csrf_client.post(f"{contacts}/{ident}/complete").status_code, 403)
+        done = {"result": "배송 완료 확인", "contacted_at": "2026-11-25T14:12:00+09:00"}
+        for result, expected in ((done, 200), (done, 200), ({**done, "result": "다름"}, 409)):
+            response = self.client.post(f"{contacts}/{ident}/complete", result, content_type="application/json")
+            self.assertEqual(response.status_code, expected, response.text)
+        self.assertEqual(self.client.get(contacts).json()["items"], [])
+        result = self.client.get(contacts, {"state": "completed", "q": "배송 완료"}).json()["items"][0]
+        self.assertEqual(result["completed_by_uuid"], self.employees[0])
+        self.assertNotEqual(result["scheduled_at"], result["contacted_at"])
+        self.assertEqual(self.client.get(result["source_url"]).status_code, 200)
+        self.assertEqual(self.client.delete(track).status_code, 204)
+        self.assertEqual(self.client.get(base + "/tracks").json()["items"], [])
+        self.assertEqual(self.client.get(base + "/notifications").json()["count"], 0)
+
+        self.cur.execute("""
+            INSERT INTO chat(company_id,customer_id,domain_id,channel_id,status,waiting_at)
+            SELECT company_id,customer_id,domain_id,channel_id,'waiting',now()
+            FROM ticket WHERE ticket_id=%s RETURNING chat_id
+        """, (tracked,))
+        chat = str(self.cur.fetchone()[0])
+        self.cur.execute("""
+            INSERT INTO chat_message(chat_id,sender_type,message_type,body,sent_at)
+            VALUES (%s,'customer','inquiry','배송지 변경 상담',now())
+        """, (chat,))
+        appointment = {"chat_uuid": chat, "assignee_uuid": self.employees[0],
+                       "reason": "상담 후 연락", "scheduled_at": "2026-11-26T10:30:00+09:00"}
+        self.assertEqual(self.client.post(contacts, appointment, content_type="application/json").status_code, 403)
+        self.cur.execute("""
+            INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='chat.handle'
+        """, (self.employees[0],))
+        response = self.client.post(contacts, appointment, content_type="application/json")
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(self.client.get(contacts, {"source": "ticket"}).json()["items"], [])
+        [consultation] = self.client.get(contacts, {"source": "chat", "q": "배송지 변경"}).json()["items"]
+        self.assertEqual(self.client.get(consultation["source_url"]).json()["messages"][0]["body"], "배송지 변경 상담")
+        self.assertEqual(writer.get(consultation["source_url"]).status_code, 403)
+        chat_page = reverse("followup:chat-page", args=[chat])
+        state = self.client.get(reverse("followup:page-data")).json()
+        self.assertTrue(any(item["chat_uuid"] == chat for item in state["contacts"]))
+        self.assertContainsHTML(self.client.get(chat_page), "배송지 변경 상담")
+        self.assertEqual(writer.get(chat_page).status_code, 403)
+        self.login(company=2)
+        self.assertEqual(self.client.get(f"{contacts}/{ident}").status_code, 404)
+
+    def test_followup_sidebar_requires_admin_role_and_dashboard_grant_in_current_session(self):
+        self.login()
+        url = reverse("followup:page")
+        staff = self.employees[0]
+        self.cur.execute("SELECT permission_id FROM permission WHERE code='analytics.read'")
+        permission = self.cur.fetchone()[0]
+        remove = "DELETE FROM staff_permission WHERE staff_user_id=%s AND permission_id=%s"
+        self.addCleanup(self.cur.execute, remove, (staff, permission))
+
+        before = self.client.get(url)
+        self.assertEqual(before.status_code, 200)
+        self.assertNotIn('href="/analytics/"', before.content.decode())
+        self.cur.execute("INSERT INTO staff_permission(staff_user_id,permission_id) VALUES (%s,%s)", (staff, permission))
+        agent = self.client.get(url)
+        self.assertEqual(agent.status_code, 200)
+        self.assertNotIn('href="/analytics/"', agent.text)
+        set_role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.addCleanup(self.cur.execute, set_role, ("agent", staff))
+        self.cur.execute(set_role, ("admin", staff))
+        self.assertContainsHTML(self.client.get(url), 'href="/analytics/"')
+        self.cur.execute(remove, (staff, permission))
+        revoked = self.client.get(url)
+        self.assertEqual(revoked.status_code, 200)
+        self.assertNotIn('href="/analytics/"', revoked.content.decode())
+
+    def test_followup_page_and_api_mutations_use_django(self):
+        page_url = reverse("followup:page")
+        self.assertEqual(self.client.get(page_url).status_code, 302)
+        self.login()
+        self.assertContainsHTML(self.client.get(reverse("workspace:inbox")), f'href="{page_url}"')
+        page = self.client.get(page_url)
+        for value in ('id="follow-title"', 'id="follow-register"', "followup/page.css", "followup/page.js", "shared/vip-logo.webp"):
+            self.assertContainsHTML(page, value)
+        ticket = self.tickets[1]
+        register = reverse("followup:track-schedule")
+        state = reverse("followup:page-data")
+        self.assertTrue(any(item["ticket_uuid"] == ticket for item in self.client.get(state).json()["tickets"]))
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        data = {"ticket_uuid": ticket, "scheduled_at": (timezone.now() + timedelta(hours=2)).isoformat()}
+        headers = {"HTTP_X_CSRFTOKEN": csrf_client.cookies["csrftoken"].value}
+        request_json = {"content_type": "application/json"}
+        self.assertEqual(csrf_client.post(register, data, **request_json).status_code, 403)
+        self.assertEqual(csrf_client.post(register, {**data, "scheduled_at": timezone.now().isoformat()},
+                                          **request_json, **headers).status_code, 422)
+        created = csrf_client.post(register, data, **request_json, **headers)
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(csrf_client.post(register, data, **request_json, **headers).status_code, 409)
+        snapshot = csrf_client.get(state).json()
+        [contact] = [row for row in snapshot["contacts"] if row["contact_uuid"] == created.json()["contact_uuid"]]
+        [tracked] = snapshot["tracks"]
+        self.assertNotIn(ticket, {item["ticket_uuid"] for item in snapshot["tickets"]})
+        self.assertEqual(contact["reason"], "추적 후속 연락")
+        self.assertEqual(contact["assignee_uuid"], self.employees[0])
+        self.assertTrue(contact["reminders_started_at"])
+        self.assertIsNone(contact["reminders_stopped_at"])
+        completed = csrf_client.post(contact["complete_url"],
+                                     {"result": "고객 확인", "contacted_at": timezone.now().isoformat()},
+                                     **request_json, **headers)
+        self.assertEqual(completed.status_code, 200, completed.text)
+        self.assertEqual(completed.json()["result"], "고객 확인")
+        self.assertTrue(completed.json()["reminders_stopped_at"])
+        self.assertEqual(csrf_client.delete(tracked["remove_url"], **headers).status_code, 204)
+        self.assertEqual(csrf_client.get("/api/follow-up/tracks").json()["items"], [])
+        self.assertTrue(any(item["result"] == "고객 확인" for item in csrf_client.get(state).json()["contacts"]))
+
+    def test_followup_html_forms_render_and_persist_state(self):
+        self.login()
+        page = reverse("followup:page")
+        ticket = self.tickets[0]
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        self.assertContainsHTML(csrf_client.get(page), f'value="{ticket}"')
+        headers = {"HTTP_X_CSRFTOKEN": csrf_client.cookies["csrftoken"].value}
+        register = {"action": "register", "ticket_id": ticket, "scheduled_at": "2000-01-01T12:00"}
+        self.assertEqual(csrf_client.post(page, register).status_code, 403)
+        invalid = csrf_client.post(page, register, **headers)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn("현재보다 늦은 추적 날짜와 시각을 입력해 주세요.", invalid.text)
+        register["scheduled_at"] = timezone.localtime(timezone.now() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        tracked = csrf_client.post(page, register, follow=True, **headers)
+        self.assertContainsHTML(tracked, "추적을 등록했습니다.")
+        self.assertNotIn('id="follow-detail"', tracked.text)
+        selected = csrf_client.get(page, {"selected": ticket})
+        self.assertContainsHTML(selected, f'href="{reverse("tickets:detail", args=[ticket])}"')
+        self.assertContainsHTML(csrf_client.get(page, {"q": "no-matching-ticket"}), "조회 결과 0건")
+        self.assertContainsHTML(csrf_client.get(page, {"tab": "scheduled"}), "추적 후속 연락")
+        contacts = csrf_client.get(reverse("followup:page-data")).json()["contacts"]
+        [contact] = [row for row in contacts if row["ticket_uuid"] == ticket and row["contacted_at"] is None]
+        response = csrf_client.post(page + "?tab=scheduled&selected=" + contact["contact_uuid"], {
+            "action": "complete", "contact_uuid": contact["contact_uuid"], "result": "Django 폼으로 연락 완료",
+            "contacted_at": timezone.now().isoformat(),
+        }, follow=True, **headers)
+        self.assertContainsHTML(response, "연락 완료를 저장했습니다.")
+        self.assertContainsHTML(response, "Django 폼으로 연락 완료")
+        response = csrf_client.post(page, {"action": "untrack", "ticket_id": ticket}, follow=True, **headers)
+        self.assertContainsHTML(response, "추적을 해제했습니다.")
+        self.assertContainsHTML(response, "조회 결과 0건")
+
+    def test_inbox_links_received_transfers_and_reviews_to_their_own_ticket(self):
+        transfer_ticket, review_ticket = self.tickets[:2]
+        recipient, outsider = self.employees
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash)
+            SELECT company_id,'agent2@qa1.test','요청 상담사',password_hash FROM staff_user WHERE staff_user_id=%s
+            RETURNING staff_user_id
+        """, (recipient,))
+        sender = self.cur.fetchone()[0]
+        self.addCleanup(self.delete_inbox_fixture, sender)
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'", (sender,))
+        requests = {}
+        for kind, ticket, receiver, memo in (
+            ("transfer", transfer_ticket, recipient, "배송 담당 변경"),
+            ("review", review_ticket, recipient, "응대 문구 검토"),
+            ("outside", review_ticket, outsider, "다른 회사 요청"),
+            ("other", review_ticket, sender, "다른 상담사 요청"),
+        ):
+            self.cur.execute("""
+                INSERT INTO collab_request(ticket_id,requester_id,recipient_id,request_type,memo)
+                VALUES (%s,%s,%s,%s,%s) RETURNING collab_request_id
+            """, (ticket, sender, receiver, "transfer" if kind == "transfer" else "review", memo))
+            requests[kind] = self.cur.fetchone()[0]
+        self.cur.execute("""
+            INSERT INTO collab_request_attachment(collab_request_id,original_filename,content_type,storage_key,size_bytes)
+            VALUES (%s,'검토.txt','text/plain','private/fixture',12)
+        """, (requests["review"],))
+        url = reverse("workspace:notifications")
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.login()
+        self.cur.execute("""
+            UPDATE company SET name='encore mall' WHERE company_id=(
+                SELECT company_id FROM staff_user WHERE staff_user_id=%s)
+        """, (recipient,))
+        self.addCleanup(self.cur.execute, "UPDATE company SET name=NULL WHERE email_domain='qa1.test'")
+        self.assertContainsHTML(self.client.get(reverse("accounts:account")), "encore mall")
+        home = self.client.get(reverse("workspace:home"))
+        self.assertContainsHTML(home, 'class="desk-company" title="encore mall"')
+        self.assertContainsHTML(home, "data-notifications-url")
+        items = self.client.get(url).json()["items"]
+        transfer = next(item for item in items if item["kind"] == "transfer")
+        self.assertIn("배송 담당 변경", transfer["body"])
+        self.assertTrue(transfer["unread"])
+        self.assertEqual(self.client.get(transfer["url"]).status_code, 200)
+        for kind, ticket, memo in (("transfer", transfer_ticket, "배송 담당 변경"), ("review", review_ticket, "응대 문구 검토")):
+            with self.subTest(kind=kind):
+                page = self.client.get("/inbox/", {"tab": kind, "request": requests[kind]})
+                self.assertContainsHTML(page, memo)
+                detail = reverse("tickets:detail", args=[ticket])
+                self.assertContainsHTML(page, f'href="{detail}">티켓 열기')
+                self.assertEqual(self.client.get(detail).status_code, 200)
+        self.assertContainsHTML(page, "검토.txt")
+        self.assertEqual({tab: (count, attention) for tab, _, count, attention in page.context["tabs"]},
+                         {"transfer": (1, 1), "review": (1, 1), "sent_transfer": (0, 0), "sent_review": (0, 0)})
+        self.assertContainsHTML(page, "검토 대기")
+        self.assertNotIn('class="inbox-unread-label"', page.text)
+        self.assertNotIn("private/fixture", page.text)
+        self.assertNotIn("다른 상담사 요청", page.text)
+        self.assertEqual(self.client.get("/inbox/", {"request": requests["other"]}).status_code, 404)
+        read = reverse("workspace:inbox-read", args=["request", requests["review"]])
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        self.assertEqual(csrf_client.post(read).status_code, 403)
+        first = csrf_client.post(read, HTTP_X_CSRFTOKEN=csrf_client.cookies["csrftoken"].value)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self.client.post(read).json()["read_at"], first.json()["read_at"])
+        self.assertIn("응대 문구 검토", self.client.get("/inbox/", {"tab": "review", "scope": "unread"}).text)
+        read_page = self.client.get("/inbox/", {"tab": "review"})
+        self.assertContainsHTML(read_page, "검토 대기")
+        self.assertEqual(read_page.context["tabs"][1][2:], (1, 1))
+        reply = reverse("workspace:inbox-reply", args=[requests["review"]])
+        self.assertEqual(self.client.post(reply, {"body": "확인했습니다."}).status_code, 200)
+        self.assertEqual(self.client.post(reply, {"body": "확인했습니다."}).status_code, 200)
+        self.assertEqual(self.client.post(reply, {"body": "다른 답변"}).status_code, 409)
+        self.login(2)
+        self.assertFalse(self.client.get(url).json()["items"])
+        self.assertContainsHTML(self.client.get(reverse("accounts:account")), "qa2.test")
+        self.assertNotIn("다른 회사 요청", self.client.get("/inbox/", {"tab": "review"}).text)
+        self.assertEqual(self.client.post(read).status_code, 404)
+        self.client.post("/api/auth/login", {"email": "agent2@qa1.test", "password": "SamplePass1!"}, content_type="application/json")
+        self.cur.execute("SELECT collab_review_reply_id FROM collab_review_reply WHERE collab_request_id=%s", (requests["review"],))
+        reply_id = self.cur.fetchone()[0]
+        sent_transfer = self.client.get("/inbox/", {"tab": "sent_transfer", "request": requests["transfer"]})
+        self.assertContainsHTML(sent_transfer, "보낸 이관 요청 상세")
+        self.assertContainsHTML(sent_transfer, "수락 대기")
+        self.assertNotIn('id="request-accept"', sent_transfer.text)
+        sent_review = self.client.get("/inbox/", {"tab": "sent_review", "request": requests["review"]})
+        self.assertContainsHTML(sent_review, "보낸 검토 요청 상세")
+        self.assertContainsHTML(sent_review, "새 답변")
+        self.assertContainsHTML(sent_review, "확인했습니다.")
+        self.assertNotIn("다른 회사 요청", sent_review.text)
+        self.assertContainsHTML(self.client.get("/inbox/", {"tab": "reply", "request": reply_id}), "확인했습니다.")
+        reply_alert = next(item for item in self.client.get(url).json()["items"] if item["kind"] == "review")
+        self.assertIn("확인했습니다.", reply_alert["body"])
+        self.assertEqual(reply_alert["url"], reverse("workspace:request", args=[reply_id]))
+        self.assertTrue(reply_alert["unread"])
+        self.assertEqual(self.client.post(reverse("workspace:inbox-read", args=["reply", reply_id])).status_code, 200)
+        self.assertFalse(next(item for item in self.client.get(url).json()["items"] if item["kind"] == "review")["unread"])
+        sent_review = self.client.get("/inbox/", {"tab": "sent_review", "scope": "unread"})
+        self.assertIn("확인했습니다.", sent_review.text)
+        self.assertEqual(sent_review.context["tabs"][3][2:], (2, 0))
+        self.assertContainsHTML(self.client.get("/inbox/", {"tab": "reply", "scope": "unread"}), "확인했습니다.")
+
+    def delete_inbox_fixture(self, sender):
+        for table in ("collab_review_reply", "collab_request_attachment"):
+            self.cur.execute(sql.SQL("""
+                DELETE FROM {} WHERE collab_request_id IN (
+                    SELECT collab_request_id FROM collab_request WHERE requester_id=%s
+                )
+            """).format(sql.Identifier(table)), (sender,))
+        self.cur.execute("DELETE FROM collab_request WHERE requester_id=%s", (sender,))
+        self.cur.execute("DELETE FROM staff_user WHERE staff_user_id=%s", (sender,))
+
+    def login(self, company=1):
+        response = self.client.post("/api/auth/login", data={"email": f"agent1@qa{company}.test", "password": "SamplePass1!"}, content_type="application/json")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.cookies["voc_session"]["httponly"])
+
+    def test_archive_groups_requests_and_followup_below_search(self):
+        self.login()
+        for tab, labels, excluded in (
+            ("sent_transfer", ("받은 이관 요청", "보낸 이관 요청"), "받은 검토 요청"),
+            ("sent_review", ("받은 검토 요청", "보낸 검토 요청"), "받은 이관 요청"),
+        ):
+            with self.subTest(tab=tab):
+                response = self.client.get("/inbox/", {"tab": tab, "q": "배송"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn('<h1 id="inbox-title">보관함</h1>', response.text)
+                self.assertLess(response.text.index('class="archive-search"'), response.text.index('class="archive-sections archive-tabs"'))
+                self.assertIn('name="tab" value="' + tab + '"', response.text)
+                self.assertIn('name="q" type="search" value="배송"', response.text)
+                for label in labels:
+                    self.assertIn(label, response.text)
+                self.assertNotIn(excluded, response.text)
+        transfer = self.client.get("/inbox/", {"tab": "transfer", "scope": "unread"})
+        self.assertNotIn('aria-label="요청 확인 상태"', transfer.text)
+        inbox = self.client.get("/inbox/", {"tab": "review", "scope": "unread"}).text
+        self.assertNotIn('aria-label="요청 확인 상태"', inbox)
+        for label in ("보관함 분류", "요청 방향"):
+            navigation = inbox.split(f'aria-label="{label}"', 1)[1].split("</nav>", 1)[0]
+            self.assertEqual(navigation.count('aria-current="page"'), 1)
+            self.assertNotIn("desk-button", navigation)
+        url = reverse("followup:page")
+        self.assertEqual(url, "/inbox/follow-up/")
+        response = self.client.get(url, {"tab": "scheduled", "q": "배송"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn('<h1 id="follow-title">보관함</h1>', response.text)
+        self.assertLess(response.text.index('class="archive-search"'), response.text.index('class="archive-sections archive-tabs"'))
+        for label in ("추적 티켓", "연락 예정", "연락 완료"):
+            self.assertIn(label, response.text)
+        self.assertIn(f'href="{url}" aria-current="page">팔로업', response.text)
+        self.assertIn('aria-current="page">연락 예정</a>', response.text)
+        self.assertEqual(self.client.get("/follow-up/").status_code, 200)
+
+    def test_ticket_views_separate_answered_from_automatically_closed(self):
+        self.login()
+        answered, closed = self.tickets[:2]
+        staff = self.employees[0]
+        for ticket, age in ((answered, 2), (closed, 80)):
+            self.cur.execute("SELECT status, assignee_id, updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+            original = self.cur.fetchone()
+            self.addCleanup(self.cur.execute, "UPDATE ticket SET status=%s, assignee_id=%s, updated_at=%s WHERE ticket_id=%s",
+                            (*original, ticket))
+            self.cur.execute("UPDATE ticket SET status='답변완료', assignee_id=%s WHERE ticket_id=%s", (staff, ticket))
+            message = str(uuid4())
+            sent_at = timezone.now() - timedelta(hours=age)
+            self.cur.execute("""
+                INSERT INTO ticket_message(ticket_message_id, ticket_id, staff_user_id, sender_type,
+                                           message_type, body, delivery_status, sent_at, created_at)
+                VALUES (%s, %s, %s, 'staff', 'reply', '테스트 답변', 'sent', %s, %s)
+            """, (message, ticket, staff, sent_at, sent_at))
+            self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", (message,))
+
+        for view, expected, status in (("answered", answered, "답변완료"), ("closed", closed, "해결")):
+            with self.subTest(view=view):
+                response = self.client.get("/api/tickets", {"scope": "mine", "view": view, "status": "신규"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([(str(row["ticket_uuid"]), row["status"]) for row in response.json()["items"]],
+                                 [(expected, status)])
+        self.assertEqual(self.client.get("/api/tickets", {"scope": "mine", "view": "active"}).json()["total"], 0)
+        self.assertEqual(self.client.get("/api/tickets", {"view": "unknown"}).status_code, 422)
+        default_list = self.client.get("/tickets/", {"scope": "mine"})
+        self.assertEqual(default_list.status_code, 200, default_list.text)
+        self.assertEqual(default_list.context["items"], [])
+        self.assertNotIn('aria-label="티켓 상태"', default_list.text)
+        self.assertRegex(default_list.text, r'검색</button>\s*<button[^>]*id="open-filters"')
+        for status in ("신규", "재문의"):
+            self.assertIn(f'value="{status}" data-default-filter checked', default_list.text)
+        self.assertIn('value="답변완료">답변완료', default_list.text)
+        self.assertIn('value="해결">종료', default_list.text)
+        for status, expected in (("답변완료", answered), ("해결", closed)):
+            listing = self.client.get("/tickets/", {"scope": "mine", "status": status})
+            self.assertEqual(listing.status_code, 200, listing.text)
+            self.assertEqual([str(row["ticket_id"]) for row in listing.context["items"]], [expected])
+        legacy = self.client.get("/tickets/", {"scope": "mine", "view": "answered"})
+        self.assertEqual(legacy.url, "/tickets/?scope=mine&status=%EB%8B%B5%EB%B3%80%EC%99%84%EB%A3%8C")
+        detail = self.client.get(reverse("tickets:detail", args=[answered]), {"scope": "mine", "status": "답변완료", "page": 2})
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertIn('href="/tickets/?scope=mine&amp;status=%EB%8B%B5%EB%B3%80%EC%99%84%EB%A3%8C&amp;page=2"', detail.text)
+
+    def test_ticket_filters_and_sort_menu_preserve_other_query_fields(self):
+        self.login()
+        response = self.client.get("/tickets/", {"scope": "mine", "q": "배송", "status": ["신규", "재문의"], "page": 2})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn('name="assignee"', response.text)
+        self.assertRegex(response.text, r'id="open-filters" aria-label="필터 설정"[^>]*>\s*<svg')
+        sort_form = response.text.split('<form class="ticket-sort"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('name="scope" value="mine"', sort_form)
+        self.assertIn('name="q" value="배송"', sort_form)
+        self.assertIn('name="status" value="신규"', sort_form)
+        self.assertIn('name="status" value="재문의"', sort_form)
+        self.assertNotIn('name="page"', sort_form)
+        self.assertIn('value="received-desc" selected', sort_form)
+        default = self.client.get("/tickets/")
+        self.assertContainsHTML(default, 'aria-sort="descending"')
+        self.assertContainsHTML(default, "접수일자 최신순")
+        dates = [item["created_at"] for item in default.context["items"]]
+        self.assertGreater(len(dates), 1)
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        oldest = self.client.get("/tickets/", {"sort": "received-asc"})
+        self.assertContainsHTML(oldest, 'value="received-asc" selected')
+        self.assertEqual([item["created_at"] for item in oldest.context["items"]], list(reversed(dates)))
+        chosen = self.client.get("/tickets/", {"sort": "updated-desc"})
+        self.assertEqual(chosen.status_code, 200, chosen.text)
+        self.assertIn('value="updated-desc" selected', chosen.text)
+        legacy = self.client.get("/tickets/", {"assignee": self.employees[0], "sort": "updated-desc"})
+        self.assertEqual(legacy.url, "/tickets/?sort=updated-desc")
+
+    def test_category_filter_is_last_and_expands_selected_category_path(self):
+        self.login()
+        self.cur.execute("SELECT domain_id, category_id FROM ticket WHERE ticket_id=%s", (self.tickets[0],))
+        domain, original = self.cur.fetchone()
+        selected = str(uuid4())
+        for key, title in ((selected, "배송 > 국내 배송 > 배송 지연"), (str(uuid4()), "주문·환불")):
+            self.cur.execute("INSERT INTO category (category_id, domain_id, name) VALUES (%s, %s, %s)",
+                             (key, domain, title))
+            self.addCleanup(self.cur.execute, "DELETE FROM category WHERE category_id=%s", (key,))
+        self.cur.execute("UPDATE ticket SET category_id=%s WHERE ticket_id=%s", (selected, self.tickets[0]))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET category_id=%s WHERE ticket_id=%s", (original, self.tickets[0]))
+        response = self.client.get("/tickets/", {"category": selected, "view": "all"}, follow=True)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertLess(response.text.index("<legend>접수 기간</legend>"), response.text.index("<legend>카테고리</legend>"))
+        self.assertRegex(response.text, r"<details open>\s*<summary>배송</summary>")
+        self.assertRegex(response.text, r"<details open>\s*<summary>국내 배송</summary>")
+        self.assertIn(f'name="category" value="{selected}" checked>배송 지연', response.text)
+        self.assertIn("<summary>상위 분류 없음</summary>", response.text)
+        self.assertEqual([str(row["ticket_id"]) for row in response.context["items"]], [self.tickets[0]])
+    def test_similar_tickets_scope_ranking_and_reply(self):
+        current, future = self.tickets[12:14]
+        peers = self.tickets[3:9]
+        other_model = self.tickets[11]
+        endpoint = f"/api/tickets/{current}/similar"
+        self.assertEqual(self.client.get(endpoint).status_code, 401)
+        self.login(company=2)
+        self.assertEqual(self.client.get(f"/api/tickets/{self.tickets[0]}/similar").status_code, 404)
+        self.assertEqual(self.client.get(endpoint).json(), {"status": "preparing", "tickets": []})
+        preview = reverse("tickets:similar", args=[current])
+        self.assertIn(f'data-similar-url="{preview}"', self.client.get(f"/tickets/{current}/").text)
+        rows = [(current,1,0), (future,1,0), (self.tickets[0],1,0), (other_model,1,0)]
+        rows.extend((ticket, 2-i, 1) for i,ticket in enumerate(peers))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET embedding=NULL,embedding_model=NULL WHERE ticket_id=ANY(%s::uuid[])",
+                        ([row[0] for row in rows],))
+        for ticket, x, y in rows:
+            self.cur.execute("UPDATE ticket SET embedding=%s::vector,embedding_model=%s WHERE ticket_id=%s",
+                             (json.dumps([x,y]+[0]*1022), "kure-v1:old" if ticket==other_model else "kure-v1:current", ticket))
+        for body, kind, state in (("전송된 답변", "reply", "sent"), ("내부 메모", "memo", None), ("실패한 답변", "reply", "failed")):
+            self.cur.execute("""INSERT INTO ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,created_at)
+                                VALUES (%s,%s,%s,'staff',%s,%s,clock_timestamp()) RETURNING ticket_message_id""",
+                             (peers[0], self.employees[1], body, kind, state))
+            self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
+        result = self.client.get(endpoint).json()
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual([r["ticket_id"] for r in result["tickets"]], peers[:5])
+        from apps.semantic import Unavailable
+        with patch("apps.tickets.services.semantic.enabled", return_value=True), \
+                patch("apps.tickets.services.query_parts", return_value=["문의"]), \
+                patch("apps.tickets.services.semantic.encode", side_effect=Unavailable("offline")):
+            self.assertEqual(self.client.get(endpoint).json(), result)
+        self.assertEqual(result["tickets"][0]["reply"], "전송된 답변")
+        self.assertLess(result["tickets"][4]["score"], 0)
+        self.assertEqual(result["tickets"][0]["url"], f"/tickets/{peers[0]}/")
+        self.cur.execute("UPDATE ticket SET embedding_model='kure-v1:old' WHERE ticket_id=ANY(%s::uuid[])", (peers[2:],))
+        self.assertEqual([r["ticket_id"] for r in self.client.get(endpoint).json()["tickets"]], peers[:2])
+        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s", (self.employees[1],))
+        self.addCleanup(self.cur.execute, "INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+                        (self.employees[1],))
+        self.assertEqual(self.client.get(endpoint).status_code, 403)
+
+    def test_super_admin_must_own_ticket_to_send_a_customer_reply(self):
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash,role)
+            SELECT company_id,'operator@qa1.test','Operator',password_hash,'super_admin'
+            FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
+        """, (self.employees[0],))
+        operator = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (operator,))
+
+        auth = self.client.post("/api/auth/login", {"email": "operator@qa1.test", "password": "SamplePass1!"},
+                                content_type="application/json")
+        self.assertEqual(auth.status_code, 200)
+        self.assertEqual(self.client.get("/api/tickets").status_code, 200)
+        ticket = self.tickets[2]
+        self.cur.execute("SELECT assignee_id,assigned_team_id,status,updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+        before = self.cur.fetchone()
+        self.addCleanup(self.cur.execute,
+                        "UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,status=%s,updated_at=%s WHERE ticket_id=%s",
+                        (*before, ticket))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        detail_url = reverse("tickets:detail", args=[ticket])
+        assign_url = reverse("tickets:self-assign", args=[ticket])
+        detail = self.client.get(detail_url)
+        self.assertFalse(detail.context["reply_available"])
+        self.assertNotIn('name="message_type" value="reply"', detail.text)
+        self.assertEqual(self.client.post(assign_url, {"assignment_reason": "담당 확인"}).status_code, 409)
+        request_key = str(uuid4())
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_event WHERE ticket_id=%s AND actor_id=%s", (ticket, operator))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE request_key=%s", (request_key,))
+        with patch("apps.tickets.delivery.send_reply", return_value="super-admin-outbound") as send:
+            reply = {
+                "message_type": "reply", "body": "검증용 답변", "request_key": request_key,
+            }
+            endpoint = f"/api/tickets/{ticket}/messages"
+            denied = self.client.post(endpoint, reply, content_type="application/json")
+            self.assertEqual(denied.status_code, 403)
+            send.assert_not_called()
+
+            self.cur.execute("UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ticket,))
+            self.assertContainsHTML(self.client.get(detail_url), "내게 할당하시겠습니까?")
+            self.assertEqual(self.client.post(assign_url, {"assignment_reason": "고객 문의 대응"}).status_code, 302)
+            self.assertContainsHTML(self.client.get(detail_url), 'name="message_type" value="reply"')
+            response = self.client.post(endpoint, reply, content_type="application/json")
+            self.assertEqual(response.status_code, 200, response.text)
+            send.assert_called_once()
+            denied = self.client.post(f"/api/tickets/{self.tickets[-1]}/messages", {
+                "message_type": "reply", "body": "타사 답변", "request_key": str(uuid4()),
+            }, content_type="application/json")
+            self.assertEqual(denied.status_code, 404)
+            send.assert_called_once()
+
+    def test_identity_tenant_permissions_and_logout(self):
+        self.assertEqual(self.client.get("/api/tickets").status_code, 401)
+        self.login()
+        self.assertEqual(self.client.get("/api/auth/me").json()["email"], "agent1@qa1.test")
+        self.assertEqual(self.client.get(f"/api/tickets/{self.tickets[-1]}").status_code, 404)
+        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s", (self.employees[0],))
+        try:
+            for path in ("/api/tickets", "/api/tickets/options", f"/api/tickets/{self.tickets[0]}"):
+                self.assertEqual(self.client.get(path).status_code, 403)
+        finally:
+            self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+                             (self.employees[0],))
+        issued_cookie = self.client.cookies["voc_session"].value
+        self.assertEqual(self.client.post("/api/auth/logout").status_code, 204)
+        self.client.cookies.clear()
+        self.client.cookies["voc_session"] = issued_cookie
+        self.assertEqual(self.client.get("/api/tickets").status_code, 401)
+
+    def test_stable_pages_and_total_after_last_page(self):
+        self.login(company=2)
+        first = self.client.get("/api/tickets", data={"page_size": 10}).json()
+        last = self.client.get("/api/tickets", data={"page_size": 10, "page": 99}).json()
+        self.assertEqual((first["total"], last["total"], last["page"]), (12, 12, 2))
+        self.assertEqual(len(first["items"]), 10)
+        self.assertEqual(len(last["items"]), 2)
+        seen = [row["ticket_uuid"] for row in first["items"] + last["items"]]
+        self.assertEqual(len(set(seen)), 12)
+        desc = self.client.get("/api/tickets", data={"sort": "received-desc"}).json()
+        self.assertEqual(desc["items"][0]["ticket_uuid"], seen[-1])
+
+    def test_independent_filters_search_and_kst_calendar(self):
+        self.login()
+        def items(**params):
+            response = self.client.get("/api/tickets", data=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            return [row["ticket_uuid"] for row in response.json()["items"]]
+
+        a, b, discord, *_ = self.tickets
+        self.assertEqual(items(), [a, discord, b])
+        self.assertEqual(items(team=self.team,assignee="unassigned"), [a])
+        self.assertEqual(items(scope="mine",status="보류",sentiment="부정"), [b])
+        self.assertEqual(items(start="2024-02-02", end="2024-02-02"), [a, discord])
+        self.assertEqual(items(search_by="id",q="#00000002"), [b])
+        self.assertEqual(items(search_by="customer",q="_10"), [a, discord, b])
+        self.assertEqual(items(search_by="customer",q="%"), [])
+        for params in ({"q":"가"*51}, {"days":2}, {"start":"2024-01-01","end":"2024-12-31"},
+                       {"start":"2024-01-01"}, {"assignee":"bad"}, {"sort":"x"}):
+            self.assertEqual(self.client.get("/api/tickets",data=params).status_code, 422)
+        options = self.client.get("/api/tickets/options").json()
+        self.assertEqual([item["id"] for item in options["assignees"]], [self.employees[0]])
+        self.assertEqual(options["teams"], [{"id":self.team,"name":"배송팀"}])
+
+    def test_customer_timeline_and_bidirectional_candidate_visibility(self):
+        a,b,discord,*_ = self.tickets
+        self.login()
+        def detail(ident):
+            response = self.client.get(f"/api/tickets/{ident}")
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+        data = detail(a)
+        self.assertEqual([m["ticket_uuid"] for m in data["messages"]], [a])
+        self.assertEqual(data["ticket"]["customer_id"], "customer_10")
+        self.assertNotIn("customer_email", data["ticket"])
+        self.assertNotIn("staff_user_uuid", data["messages"][0])
+        self.assertEqual([row["ticket_uuid"] for row in data["customer_tickets"]], [b])
+        self.assertEqual([c["ticket_uuid"] for c in data["duplicate_candidates"]], [discord])
+        self.assertEqual([c["ticket_uuid"] for c in detail(discord)["duplicate_candidates"]], [a])
+        self.assertEqual(detail(b)["duplicate_candidates"], [])
+        with self.assertRaises(psycopg2.Error):
+            self.cur.execute("INSERT INTO ticket_duplicate_candidate VALUES (%s,%s)", sorted((a,self.tickets[-1])))
+        self.assertEqual([row["ticket_uuid"] for row in detail(a)["duplicate_candidates"]], [discord])
+        self.assertEqual(data["ticket"]["sentiment_status"], "pending")
+        self.assertIsNone(data["ticket"]["sentiment"])
+        self.assertEqual(self.client.get(f"/api/tickets/{self.tickets[-1]}").status_code, 404)
+        self.cur.execute("UPDATE voc.silver_message SET message_kind='unknown' WHERE event_id="
+                         "(SELECT source_event_id FROM ticket WHERE ticket_id=%s)", (discord,))
+        try:
+            self.assertEqual(detail(a)["duplicate_candidates"], [])
+        finally:
+            self.cur.execute("UPDATE voc.silver_message SET message_kind='customer_inquiry' WHERE event_id="
+                             "(SELECT source_event_id FROM ticket WHERE ticket_id=%s)", (discord,))
+
+
+    def test_desk_html_and_csrf(self):
+        browser = Client(enforce_csrf_checks=True)
+        self.assertEqual(browser.get("/tickets/?scope=mine").status_code, 302)
+        self.assertEqual(browser.get("/login/").status_code, 200)
+        credentials = {"email": "agent1@qa1.test", "password": "SamplePass1!"}
+        self.assertEqual(browser.post("/login/", credentials).status_code, 403)
+        credentials["csrfmiddlewaretoken"] = browser.cookies["csrftoken"].value
+        credentials["next"] = "/tickets/?scope=mine"
+        response = browser.post("/login/", credentials)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/tickets/?scope=mine")
+        self.assertEqual(response.cookies["voc_desk_session"]["path"], "/")
+        self.assertTrue(response.cookies["voc_desk_session"]["httponly"])
+        listing = browser.get(response["Location"])
+        self.assertContainsHTML(listing, "배송 요청 2")
+        detail_path = f"/tickets/{self.tickets[1]}/"
+        self.assertContainsHTML(listing, detail_path + "?scope=mine")
+        detail = browser.get(detail_path + "?scope=mine")
+        self.assertContainsHTML(detail, "배송 요청 2")
+        self.assertContainsHTML(detail, 'class="detail-meta"')
+        self.assertEqual(detail.context["conversation"][0]["body"], "배송 요청 2")
+        self.grant_conduct()
+        detail_url = f"/tickets/{self.tickets[1]}/"
+        memo = {"message_type": "memo", "body": "브라우저 메모", "request_key": str(uuid4())}
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE request_key=%s", (memo["request_key"],))
+        self.assertEqual(browser.post(detail_url + "messages/", memo).status_code, 403)
+        memo["csrfmiddlewaretoken"] = browser.cookies["csrftoken"].value
+        saved = browser.post(detail_url + "messages/?scope=mine", {
+            **memo, "reference_files": [SimpleUploadedFile("상담.pdf", b"%PDF-1.7", "application/pdf")],
+        }, follow=True)
+        self.assertContainsHTML(saved, "브라우저 메모")
+        self.assertEqual(saved.redirect_chain, [(detail_url + "?scope=mine&memos=1", 302)])
+        self.assertContainsHTML(saved, 'data-message-type="memo"')
+        self.assertContainsHTML(saved, "상담.pdf")
+        files = saved.context["conversation"][-1]["attachments"]
+        url = reverse("tickets:message-attachment", args=[self.tickets[1], files[0]["attachment_id"]])
+        self.assertEqual(browser.get(url).content, b"%PDF-1.7")
+        self.assertEqual(Client().get(url).status_code, 302)
+        self.assertEqual(browser.get(f"/tickets/{self.tickets[-1]}/").status_code, 404)
+        self.assertEqual(browser.post("/logout/").status_code, 403)
+        self.assertEqual(browser.post("/logout/", {"csrfmiddlewaretoken":browser.cookies["csrftoken"].value}).status_code, 302)
+        self.assertEqual(browser.get("/tickets/").status_code, 302)
+
+    def test_existing_api_session_can_open_html_without_new_login(self):
+        self.login()
+        token = self.client.cookies["voc_session"].value
+        self.client.cookies.clear()
+        redirect_response = self.client.get("/tickets/?scope=mine")
+        self.assertEqual(redirect_response.status_code, 302)
+        self.assertTrue(redirect_response.url.startswith("/api/auth/resume?"))
+        # The previous browser cookie was scoped to /api, so it first arrives here.
+        self.client.cookies["voc_session"] = token
+        resumed = self.client.get(redirect_response.url)
+        self.assertEqual(resumed.url, "/tickets/?scope=mine")
+        self.assertEqual(resumed.cookies["voc_desk_session"].value, token)
+        self.assertEqual(self.client.get(resumed.url).status_code, 200)
+
+    @patch("apps.tickets.summary.request_title")
+    def test_summary_is_opt_in_scoped_and_uses_only_the_customer_inquiry(self, generate):
+        assigned = self.tickets[1]
+        endpoint = reverse("tickets:summary", args=[assigned])
+        self.assertEqual(self.client.post(endpoint).status_code, 401)
+        self.login()
+        self.assertEqual(self.client.post(endpoint).status_code, 403)
+        self.grant_conduct()
+        self.assertEqual(self.client.post(reverse("tickets:summary", args=[self.tickets[-1]])).status_code, 404)
+        self.assertEqual(self.client.get(endpoint).status_code, 405)
+        browser = Client(enforce_csrf_checks=True)
+        browser.cookies = self.client.cookies.copy()
+        page = browser.get(reverse("tickets:detail", args=[assigned]))
+        self.assertContainsHTML(page, 'id="ticket-summary-toggle"')
+        self.assertNotIn("checked", re.search(r'<input[^>]*id="ticket-summary-toggle"[^>]*>', page.text)[0])
+        self.assertEqual(browser.post(endpoint).status_code, 403)
+        generate.assert_not_called()
+
+        note = self.client.post(reverse("tickets:add-memo", args=[assigned]), {"body": "내부 전용 메모"})
+        self.assertEqual(note.status_code, 201)
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s",
+                        (note.json()["ticket_message_uuid"],))
+        generate.return_value = "배송 요청"
+        summary = browser.post(endpoint, {"body": "브라우저에서 보낸 답변 초안"},
+                               HTTP_X_CSRFTOKEN=browser.cookies["csrftoken"].value)
+        self.assertEqual(summary.json(), {"mode": "summary", "text": "배송 요청", "partial": False})
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[0], [{"role": "user", "content": "배송 요청 2"}])
+        generate.side_effect = TimeoutError()
+        self.assertEqual(browser.post(endpoint, HTTP_X_CSRFTOKEN=browser.cookies["csrftoken"].value).status_code, 503)
+        generate.side_effect = None
+        generate.return_value = "입력 문장을 그대로 복사했어요."
+        self.assertEqual(browser.post(endpoint, HTTP_X_CSRFTOKEN=browser.cookies["csrftoken"].value).status_code, 502)
+
+    @patch("apps.skills.handover.scripts.summarize.run_skill")
+    def test_handover_endpoint_reads_only_sent_replies(self, model):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[1]
+        self.cur.execute("""INSERT INTO ticket_message(ticket_id,sender_type,message_type,body,created_at)
+                            VALUES (%s,'customer','inquiry',%s,now()) RETURNING ticket_message_id""",
+                         (ticket, "도착 예정일을 알 수 없어 배송 일정을 확인해 주실 수 있나요?"))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
+        for kind, state in (("memo", None), ("reply", "failed"), ("reply", "sent")):
+            self.cur.execute("""
+                INSERT INTO ticket_message(ticket_id,staff_user_id,sender_type,message_type,body,delivery_status,created_at)
+                VALUES (%s,%s,'staff',%s,%s,%s,now()) RETURNING ticket_message_id
+            """, (ticket, self.employees[0], kind, "상담 기록 " + str(state), state))
+            self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
+        model.return_value = {"topic": "", "summary": "배송 일정 확인을 문의했다.", "sources": [2]}
+        response = self.client.post(reverse("tickets:summary", args=[ticket]), {"view": "handover"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["text"], "배송 일정 확인을 문의했다.")
+        evidence = str(model.call_args.args[1])
+        self.assertIn("상담 기록 sent", evidence)
+        self.assertNotIn("상담 기록 failed", evidence)
+        self.assertNotIn("상담 기록 None", evidence)
+        trace_url = response.json()["trace_url"]
+        trace = self.client.get(trace_url + "&ai_step=messages")
+        self.assertEqual(trace.status_code, 200)
+        self.assertIn("상담 기록 sent", trace.text)
+        self.assertNotIn("상담 기록 failed", trace.text)
+        self.assertNotIn("상담 기록 None", trace.text)
+        cited = self.client.get(trace_url + "&ai_step=evidence")
+        self.assertIn("도착 예정일을 알 수 없어", cited.text)
+        self.assertNotIn("상담 기록 sent", cited.text)
+        self.assertEqual(self.client.post(reverse("tickets:summary", args=[self.tickets[-1]]),
+                                          {"view": "handover"}).status_code, 404)
+
+    @patch("apps.skills.handover.scripts.summarize.run_skill")
+    def test_foreign_handover_summary_and_retry_message(self, model):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[1]
+        body = "Where is order AB-204?"
+        self.cur.execute("""INSERT INTO ticket_message(ticket_id,sender_type,message_type,body,created_at)
+                            VALUES (%s,'customer','inquiry',%s,now()) RETURNING ticket_message_id""", (ticket, body))
+        message_id, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", (message_id,))
+        endpoint = reverse("tickets:summary", args=[ticket])
+        model.side_effect = [
+            {"summary": body, "sources": [2]}, {"2": "AB-204 주문은 어디 있나요?"},
+            {"summary": "AB-204 주문의 위치를 문의했다.", "sources": [2]},
+        ]
+        response = self.client.post(endpoint, {"view": "handover"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["text"], "AB-204 주문의 위치를 문의했다.")
+        self.assertEqual(response.json()["evidence"], [str(message_id)])
+
+        model.side_effect = None
+        model.return_value = {"summary": body, "sources": [2]}
+        failure = self.client.post(endpoint, {"view": "handover"})
+        self.assertEqual(failure.status_code, 502)
+        self.assertEqual(failure.json()["detail"]["code"], "SUMMARY_INVALID")
+        self.assertIn("다시 시도", failure.json()["detail"]["message"])
+        self.assertNotIn(body, failure.json()["detail"]["message"])
+
+    def unlock_policy(self, **fields):
+        response = self.client.post(reverse("policy:entry"), {"current_password": "SamplePass1!", **fields})
+        self.assertEqual(response.status_code, 302, response.text)
+        return response
+
+    def delete_test_policy(self, document):
+        url = reverse("policy:delete", args=[document])
+        latest = self.client.get(url).context["item"]["latest"]
+        prompt = self.client.post(url, {"stage": "confirm", "version": latest})
+        result = self.client.post(url, {"stage": "delete", "intent": prompt.context["intent"],
+                                        "current_password": "SamplePass1!"})
+        self.assertEqual(result.status_code, 302, result.text)
+
+    def test_policy_progress_precedes_work_and_requires_counselor_access(self):
+        self.login()
+        endpoint = reverse("policy:answer_question")
+        def post(question):
+            return self.client.post(endpoint, {"question": question}, HTTP_ACCEPT="application/x-ndjson")
+
+        self.assertEqual(post("교환 기한은 언제인가요?").status_code, 403)
+        self.grant_conduct()
+        with patch("apps.chat.views.plan_question", side_effect=[
+                {"등록 규정": "catalog"}, {"환불 신청 기한": "policy", "카드 명세 반영 기한": "policy"}]):
+            catalog = post("회사 사내규정 목록 알려줘")
+            self.assertEqual(json.loads(list(catalog.streaming_content)[-1])["result"]["method"], "catalog")
+            compound = self.client.post(endpoint, {"question": "환불 신청 기한과 카드 명세 반영 시점은?"}).json()
+            self.assertEqual([part["question"] for part in compound["parts"]], ["환불 신청 기한", "카드 명세 반영 기한"])
+        self.enterContext(patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "policy"}))
+        with patch("apps.chat.views.safe_answer", return_value={"answer": "확인했습니다.", "quotes": []}) as answer:
+            response = post("교환 기한은 언제인가요?")
+            self.addCleanup(response.close)
+            self.assertEqual(response["Content-Type"], "application/x-ndjson")
+            stream = iter(response.streaming_content)
+            self.assertEqual(json.loads(next(stream)), {"stage": "plan"})
+            self.assertEqual(json.loads(next(stream)), {"stage": "search"})
+            self.assertEqual(json.loads(next(stream)), {"stage": "compose"})
+            answer.assert_not_called()
+            self.assertEqual(json.loads(next(stream)), {"stage": "verify"})
+            answer.assert_called_once()
+            self.assertEqual(json.loads(next(stream))["result"]["answer"], "확인했습니다.")
+            self.assertEqual(list(stream), [])
+
+    @patch("apps.skills.policy.scripts.answer.run_skill")
+    def test_policy_upload_publish_scope_and_revisions(self, model):
+        self.login()
+        upload = reverse("policy:documents")
+        search = reverse("policy:search")
+        def send(content, start):
+            return self.client.post(upload, {"title": "이용권 정책", "category": "환불", "effective_from": start,
+                                             "document": SimpleUploadedFile("규정.docx", content)})
+        def automatic():
+            q = "환불 신청은 언제까지 가능해요?"
+            with (patch("apps.chat.views.plan_question", return_value={q: "policy"}),
+                  patch("apps.skills.policy.agent.run_skill", select_policy_row({q: ("", ["7일"])}))):
+                return self.client.post(reverse("policy:answer_question"), {"question": "환불 신청은 언제까지 가능해요?"}).json()
+        def catalog():
+            with (
+                patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "catalog"}),
+                patch("apps.chat.views.semantic.enabled", side_effect=AssertionError),
+                patch("apps.chat.views.safe_answer", side_effect=AssertionError),
+            ):
+                return self.client.post(reverse("policy:answer_question"), {"question": "우리 회사 사내규정 뭐가있어?"})
+        self.assertEqual(catalog().status_code, 403)
+        self.assertEqual(self.client.get(search, {"question": "환불"}).status_code, 403)
+        self.assertEqual(send(b"bad", "2024-01-01").status_code, 403)
+        self.grant_conduct()
+        self.assertContainsHTML(self.client.get(reverse("tickets:list")), "data-policy-widget")
+        self.assertEqual(send(policy_file(), "2024-01-01").status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        content = policy_file()
+        self.assertEqual(self.client.post(reverse("policy:categories"), {"action": "add", "name": "환불"}).status_code, 302)
+        draft = send(content, "2024-01-01")
+        self.assertEqual(draft.status_code, 302, draft.text)
+        self.assertEqual(send(content, "2024-01-01").url, draft.url)
+        self.assertContainsHTML(self.client.get(draft.url), "담당 부서 개별 심사")
+        self.assertNotIn("이용권 정책", catalog().json()["answer"])
+        self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
+        self.cur.execute("SELECT section_id FROM knowledge.section WHERE version_id=%s ORDER BY section_order LIMIT 1",
+                         (draft.url.rstrip("/").split("/")[-1],))
+        draft_section = self.cur.fetchone()[0]
+        self.assertEqual(self.client.post(reverse("policy:ask", args=[draft_section]), {"question": "환불"}).status_code, 404)
+        self.assertEqual(automatic()["quotes"], [])
+        self.client.post(draft.url + "publish/")
+        first = self.client.get(search, {"question": "사용한 이용권도 환불돼?"}).json()["items"][0]
+        endpoint = reverse("policy:ask", args=[first["section_id"]])
+        model.return_value = {"evidence": [3]}
+        result = self.client.post(endpoint, {"question": "사용한 이용권의 환불은?"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn("담당 부서 개별 심사", result.json()["quotes"][0]["text"])
+        self.assertEqual(result.json()["quotes"][0]["location"], "표 1 · 2행")
+        self.assertEqual(send(b"broken", "2025-01-01").status_code, 422)
+        future = send(policy_file("새 규정"), "2099-01-01")
+        self.client.post(future.url + "publish/")
+        self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"][0]["version_no"], 1)
+        self.assertEqual({q["version_no"] for q in automatic()["quotes"]}, {1})
+        current = send(policy_file("당일 개정 규정"), "2024-01-01")
+        self.client.post(current.url + "publish/")
+        self.assertEqual(self.client.post(endpoint, {"question": "환불"}).status_code, 404)
+        active = self.client.get(search, {"question": "환불"}).json()["items"][0]
+        self.assertEqual(active["version_no"], 3)
+        inventory = catalog()
+        self.assertIn("no-store", inventory["Cache-Control"])
+        self.assertEqual(inventory.json()["method"], "catalog")
+        self.assertEqual(inventory.json()["answer"].count("이용권 정책"), 1)
+        self.assertEqual(automatic()["quotes"], [])
+        self.login(company=2)
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='chat.handle'",
+                         (self.employees[1],))
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_permission USING permission WHERE "
+                        "staff_permission.permission_id=permission.permission_id AND code='chat.handle' AND staff_user_id=%s",
+                        (self.employees[1],))
+        self.assertEqual(self.client.get(search, {"question": "환불"}).json()["items"], [])
+        self.assertEqual(automatic()["items"], [])
+        self.assertNotIn("이용권 정책", catalog().json()["answer"])
+        self.assertEqual(self.client.post(reverse("policy:ask", args=[active["section_id"]]),
+                                          {"question": "환불"}).status_code, 404)
+        model.assert_called_once()
+
+    @patch("apps.skills.policy.scripts.answer.run_skill", return_value={"evidence": [2]})
+    def test_policy_mixed_format_revision_and_citations(self, model):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "형식 검증"})
+        self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "형식 검증"})
+        url = reverse("policy:documents")
+        fields = {"title": "형식 검증용", "category": "형식 검증", "effective_from": "2024-01-01"}
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("미지원.hwp", b"sample")})
+        self.assertEqual(bad.status_code, 422)
+        self.assertEqual(bad.context["form"].errors["document"], ["지원하지 않는 파일 형식입니다."])
+        formats = [("hwpx", hwpx_file, "구역 1 · 문단 2"), ("xlsm", xlsm_file, "'상담 규정'!A2"),
+                   ("xlsx", excel_file, "'상담 규정'!A2"), ("pptx", pptx_file, "슬라이드 1 · 도형 3 · 문단 1")]
+        for version, (fmt, make_file, locator) in enumerate(formats, 1):
+            content = make_file()
+            def submit(data):
+                return self.client.post(url, {**fields, "document": SimpleUploadedFile("상담." + fmt, data)})
+            self.assertEqual(submit(b"wrong format").status_code, 422)
+            draft = submit(content)
+            self.assertEqual(draft.status_code, 302, draft.text)
+            self.assertEqual(submit(content).url, draft.url)
+            self.cur.execute("SELECT document_id, source_format, original_docx, version_no "
+                             "FROM knowledge.document_version WHERE version_id=%s", (draft.url.split("/")[-2],))
+            document, source_format, original, number = self.cur.fetchone()
+            if version == 1:
+                self.addCleanup(self.delete_test_policy, document)
+            self.assertEqual((source_format, bytes(original), number), (fmt, content, version))
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+            found = self.client.get(reverse("policy:search"), {"question": "형식 검증용"}).json()["items"]
+            item = next(x for x in found if x["title"] == "형식 검증용")
+            self.assertEqual(item["version_no"], version)
+            result = self.client.post(reverse("policy:ask", args=[item["section_id"]]), {"question": "환불"}).json()
+            self.assertEqual(result["quotes"][0]["location"], locator)
+            url, fields = reverse("policy:revise", args=[document]), {"effective_from": "2024-01-01", "expected": version + 1}
+        self.assertEqual(model.call_count, len(formats))
+
+    def test_policy_answers_for_new_tables_and_exceptions(self):
+        from tests.policy_transfer_samples import CASES, sample_documents
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        categories = reverse("policy:categories")
+        category = "문화 시설"
+        self.client.post(categories, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, categories, {"action": "delete", "name": category})
+        for filename, data in sample_documents():
+            draft = self.client.post(reverse("policy:documents"), {
+                "title": filename.rsplit(".", 1)[0], "category": category, "effective_from": "2024-01-01",
+                "document": SimpleUploadedFile(filename, data)})
+            self.assertEqual(draft.status_code, 302, draft.text)
+            doc_id = self.client.get(draft.url).context["item"]["document_id"]
+            self.addCleanup(self.delete_test_policy, doc_id)
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+        endpoint = reverse("policy:answer_question")
+        for pair in CASES:
+            question = " ".join(q for q, _, _ in pair)
+            with self.subTest(question=question):
+                plan = {q: "policy" for q, _, _ in pair}
+                expected = {q: (heading, facts) for q, heading, facts in pair}
+                with (patch("apps.chat.views.plan_question", return_value=plan),
+                      patch("apps.skills.policy.agent.run_skill", select_policy_row(expected))):
+                    response = self.client.post(endpoint, {"question": question})
+                self.assertEqual(response.status_code, 200)
+                parts = response.json()["parts"]
+                self.assertEqual(len(parts), len(pair))
+                for part, (_, heading, facts) in zip(parts, pair):
+                    self.assertEqual({q["heading_path"] for q in part["quotes"]}, {heading})
+                    self.assertTrue(all(q["location"] for q in part["quotes"]))
+                    for fact in facts:
+                        self.assertIn(fact, part["answer"])
+
+    def test_compound_policy_search_reads_independent_current_documents_after_revision(self):
+        from apps.semantic import client as semantic
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        categories = reverse("policy:categories")
+        category = "자료실 운영"
+        self.client.post(categories, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, categories, {"action": "delete", "name": category})
+
+        def publish(title, heading, rule, revision=None):
+            doc = Document()
+            doc.add_heading(heading, level=1)
+            doc.add_paragraph(rule)
+            file = BytesIO()
+            doc.save(file)
+            url = reverse("policy:revise", args=[revision]) if revision else reverse("policy:documents")
+            draft = self.client.post(url, {"title": title, "category": category, "effective_from": "2024-01-01",
+                                          "expected": 2, "document": SimpleUploadedFile("규정.docx", file.getvalue())})
+            self.assertEqual(draft.status_code, 302, draft.text)
+            doc_id = self.client.get(draft.url).context["item"]["document_id"]
+            self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+            if not revision:
+                self.addCleanup(self.delete_test_policy, doc_id)
+            return doc_id
+
+        archive = publish("기록실 이용 내규", "열람증 발급", "기록실 열람증은 방문 신청서를 접수한 뒤 4근무일 이내 발급한다.")
+        publish("악기 대여 지침", "현악기 반납", "현악기 대여자는 반납할 때 활과 보관함을 동관 안내실에 제출한다.")
+        questions = ["회사 사내 규정 리스트 알려줘?", "기록실 열람증 방문 신청서 접수 후 발급 기한은?",
+                     "현악기 반납할 때 활과 보관함을 어디에 제출하나요?"]
+        endpoint = reverse("policy:answer_question")
+
+        def verify(days, version):
+            plan = dict(zip(questions, ("catalog", "policy", "policy"), strict=True))
+            expected = {questions[1]: ("", [days]), questions[2]: ("", ["동관 안내실"])}
+            with (patch("apps.chat.views.plan_question", return_value=plan),
+                  patch("apps.skills.policy.agent.run_skill", select_policy_row(expected)),
+                  patch.object(semantic, "enabled", return_value=True),
+                  patch.object(semantic, "search", side_effect=[semantic.Unavailable(), []]) as search):
+                data = self.client.post(endpoint, {"question": " ".join(questions)}).json()
+            self.assertEqual([call.args[0] for call in search.call_args_list], questions[1:])
+            self.assertEqual(data["coverage"], {"confirmed": 3, "total": 3})
+            inventory, receipt, instrument = data["parts"]
+            for title in ("기록실 이용 내규", "악기 대여 지침"):
+                self.assertIn(title, inventory["answer"])
+            self.assertEqual(inventory["candidate_method"], "catalog")
+            self.assertIn(days, receipt["answer"])
+            self.assertEqual([(q["title"], q["version_no"]) for q in receipt["quotes"]], [("기록실 이용 내규", version)])
+            self.assertIn("동관 안내실", instrument["answer"])
+            self.assertEqual([q["title"] for q in instrument["quotes"]], ["악기 대여 지침"])
+            self.assertTrue(all(q["location"] for q in data["quotes"]))
+
+        verify("4근무일", 1)
+        publish("기록실 이용 내규", "방문 신청 처리", "방문 신청서가 접수된 기록실 열람증은 최대 9근무일 안에 발급한다.", archive)
+        verify("9근무일", 2)
+        missing = "열람증 분실에 따른 배상 규정은?"
+        plan = dict.fromkeys([questions[1], missing], "policy")
+        expected = {questions[1]: ("방문 신청 처리", ["9근무일"]), missing: ("", ["원문에 없는 손해배상 근거"])}
+        with (patch("apps.chat.views.plan_question", return_value=plan),
+              patch("apps.skills.policy.agent.run_skill", select_policy_row(expected))):
+            stream = self.client.post(endpoint, {"question": " ".join(plan)}, HTTP_ACCEPT="application/x-ndjson")
+            result = json.loads(list(stream.streaming_content)[-1])["result"]
+        self.assertEqual(result["coverage"], {"confirmed": 1, "total": 2})
+        known, unknown = result["parts"]
+        self.assertEqual((known["status"], known["quotes"][0]["version_no"]), ("confirmed", 2))
+        self.assertEqual(known["quotes"], result["quotes"])
+        self.assertEqual((unknown["status"], unknown["quotes"]), ("unconfirmed", []))
+        with (patch("apps.chat.views.plan_question", return_value=dict.fromkeys([*questions, "추가 질문"], "policy")),
+              patch.object(semantic, "search", side_effect=AssertionError)):
+            too_many = self.client.post(endpoint, {"question": " ".join(questions) + " 장비 대여 신청은?"}).json()
+        self.assertEqual(too_many["method"], "clarify")
+
+    @patch("apps.skills.policy.scripts.answer.run_skill", return_value={"evidence": [3]})
+    def test_pdf_draft_publish_and_scanned_amount_citation(self, model):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "PDF 검증"})
+        self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "PDF 검증"})
+        url = reverse("policy:documents")
+        fields = {"title": "상담용 PDF", "category": "PDF 검증", "effective_from": "2024-01-01"}
+        response = self.client.get(url)
+        self.assertContainsHTML(response, ".pptx, .pdf")
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("손상.pdf", b"%PDF-1.7 invalid")})
+        self.assertEqual(bad.status_code, 422)
+        content = PDF_SAMPLE.read_bytes()
+        draft = self.client.post(url, {**fields, "document": SimpleUploadedFile("규정.PDF", content)})
+        self.assertEqual(draft.status_code, 302, draft.text)
+        self.cur.execute("SELECT document_id,source_format,original_docx FROM knowledge.document_version WHERE version_id=%s",
+                         (draft.url.split("/")[-2],))
+        document, fmt, original = self.cur.fetchone()
+        self.addCleanup(self.delete_test_policy, document)
+        self.assertEqual((fmt, bytes(original)), ("pdf", content))
+        self.assertIn("금액·기한", self.client.get(draft.url).text)
+        search = reverse("policy:search")
+        self.assertEqual(self.client.get(search, {"question": "25,000원"}).json()["items"], [])
+        self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
+        found = self.client.get(search, {"question": "25,000원"}).json()["items"]
+        section = next(item for item in found if item["title"] == fields["title"])
+        result = self.client.post(reverse("policy:ask", args=[section["section_id"]]), {"question": "일반 결제 취소"}).json()
+        self.assertIn("25,000원", result["quotes"][0]["text"])
+        self.assertTrue(result["quotes"][0]["location"].startswith("2쪽 · 3행 (OCR"))
+        model.assert_called_once()
+
+    def test_policy_format_check_upgrades_an_existing_database(self):
+        schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
+        with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
+            # Recreate the CHECK installed by the DOCX/HWPX/XLSM release in this transaction.
+            cursor.execute("""
+                ALTER TABLE knowledge.document_version
+                    DROP CONSTRAINT document_version_format_pdf_check,
+                    ADD CONSTRAINT document_version_source_format_check CHECK (source_format IN ('docx','hwpx','xlsm'))
+            """)
+            cursor.execute("INSERT INTO knowledge.document(company_id,title,category) "
+                           "SELECT company_id,'이전 규정','이행 검증' FROM staff_user WHERE staff_user_id=%s "
+                           "RETURNING company_id,document_id", (self.employees[0],))
+            company, document = cursor.fetchone()
+            insert = """INSERT INTO knowledge.document_version
+                        (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by,source_format)
+                        VALUES (%s,%s,%s,CURRENT_DATE,%s,%s,repeat('0',64),%s,%s)"""
+            def add(number, fmt):
+                cursor.execute(insert, (company, document, number, "규정." + fmt, b"previous original", self.employees[0], fmt))
+            add(1, "hwpx")
+            cursor.execute(schema)
+            cursor.execute(schema)
+            add(2, "xlsx")
+            add(3, "pptx")
+            # Also upgrade the five-format CHECK shipped with XLSX/PPTX.
+            cursor.execute("""
+                ALTER TABLE knowledge.document_version DROP CONSTRAINT document_version_format_pdf_check,
+                    ADD CONSTRAINT document_version_supported_format CHECK (source_format IN ('docx','hwpx','xlsm','xlsx','pptx'))
+            """)
+            cursor.execute(schema)
+            add(4, "pdf")
+            constraint = ("SELECT oid FROM pg_constraint WHERE conrelid='knowledge.document_version'::regclass "
+                          "AND conname='document_version_format_pdf_check'")
+            cursor.execute(constraint)
+            oid = cursor.fetchone()
+            cursor.execute(schema)
+            cursor.execute(constraint)
+            self.assertEqual(cursor.fetchone(), oid)
+            cursor.execute("SELECT source_format,original_docx FROM knowledge.document_version "
+                           "WHERE document_id=%s ORDER BY version_no", (document,))
+            rows = cursor.fetchall()
+            self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx", "pdf"])
+            self.assertEqual(bytes(rows[0][1]), b"previous original")
+            with self.assertRaises(psycopg2.errors.CheckViolation):
+                add(5, "hwp")
+
+    def test_policy_library_finds_prior_revisions_and_scopes_history(self):
+        self.login()
+        library = reverse("policy:documents")
+        self.assertEqual(self.client.get(reverse("policy:history", args=[uuid4()])).status_code, 403)
+        for staff in self.employees:
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (staff,))
+            self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (staff,))
+        self.unlock_policy()
+        for name in ("서고 A", "서고 B"):
+            self.client.post(reverse("policy:categories"), {"action": "add", "name": name})
+            self.addCleanup(self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s AND company_id="
+                            "(SELECT company_id FROM staff_user WHERE staff_user_id=%s)", (name, self.employees[0]))
+
+        def upload(url, filename, text, **fields):
+            response = self.client.post(url, {"document": SimpleUploadedFile(filename, policy_file(text)),
+                                              "effective_from": "2024-01-01", **fields})
+            self.assertEqual(response.status_code, 302, response.text)
+            item = self.client.get(response.url).context["item"]
+            if "title" in fields:
+                key = (item["document_id"],)
+                self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", key)
+                self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", key)
+            return item
+
+        old = upload(library, "OLD.docx", "조항의 옛 문구 50%_감면", title="결제 운영", category="서고 B")
+        self.client.post(reverse("policy:publish", args=[old["version_id"]]))
+        revise = reverse("policy:revise", args=[old["document_id"]])
+        new = upload(revise, "NEW.docx", "새 시행 기준", expected=2)
+        upload(library, "별도.docx", "부록", title="보관", category="서고 A")
+        response = self.client.get(library, {"q": "서고"})
+        self.assertEqual([(r["category"], r["version_no"]) for r in response.context["items"]], [("서고 A", 1), ("서고 B", 2)])
+        for term in ("old.DOCX", "50%_감면"):
+            with self.subTest(term=term):
+                hits = self.client.get(library, {"q": term}).context["items"]
+                self.assertEqual([r["version_id"] for r in hits], [old["version_id"]])
+        self.assertEqual(self.client.get(library, {"q": "없는 문서"}).context["items"], [])
+        history = reverse("policy:history", args=[old["document_id"]])
+        back = library + "?q=OLD.docx"
+        timeline = self.client.get(history, {"back": back})
+        self.assertContainsHTML(timeline, "뒤로가기")
+        self.assertEqual(timeline.context["back_url"], back)
+        self.assertEqual(timeline.context["items"][0]["uploader"], "시험 상담사")
+        self.assertEqual([v["version_id"] for v in timeline.context["items"]], [new["version_id"], old["version_id"]])
+        preview_url = reverse("policy:preview", args=[old["version_id"]])
+        preview = self.client.get(preview_url, {"back": timeline.wsgi_request.get_full_path()})
+        self.assertContainsHTML(preview, "뒤로가기")
+        history_url = preview.context["back_url"]
+        self.assertEqual(self.client.get(history_url).context["back_url"], back)
+        with patch("apps.chat.access.ACCESS_AGE", -1):
+            gated = self.client.get(preview_url, {"back": history_url})
+        next_url = self.client.get(gated.url).context["next"]
+        self.assertEqual(self.unlock_policy(next=next_url).url, next_url)
+        self.assertEqual(self.client.get(next_url).context["back_url"], history_url)
+        with patch("apps.chat.views.PAGE_SIZE", 1):
+            first = self.client.get(library, {"q": "서고"})
+            second = self.client.get(library, {"q": "서고", "page": 2})
+            self.assertTrue(first.context["has_next"])
+            self.assertFalse(second.context["has_next"])
+            self.assertEqual(second.context["items"][0]["version_id"], new["version_id"])
+            self.assertEqual(self.client.get(history, {"page": 2}).context["items"][0]["version_id"], old["version_id"])
+        self.login(company=2)
+        self.assertEqual(self.client.get(history).status_code, 302)
+        self.unlock_policy()
+        self.assertEqual(self.client.get(history).status_code, 404)
+        self.assertEqual(self.client.get(library, {"q": "50%_감면"}).context["items"], [])
+
+    def test_policy_category_revision_and_document_deletion(self):
+        self.login()
+        catalog = reverse("policy:categories")
+        documents = reverse("policy:documents")
+        category = {"name": "상담 기준", "action": "add"}
+        self.assertEqual(self.client.post(catalog, category).status_code, 403)
+        for employee in self.employees:
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (employee,))
+            self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (employee,))
+        self.unlock_policy()
+        self.assertEqual(self.client.post(catalog, category).status_code, 302)
+        self.assertContainsHTML(self.client.get(documents), '<option value="상담 기준">')
+        data = policy_file()
+        def submit(url, raw=data, **fields):
+            return self.client.post(url, {"effective_from": "2024-01-01", "document": SimpleUploadedFile("운영.docx", raw), **fields})
+
+        v1 = submit(documents, title="관리 검증", category="상담 기준")
+        self.assertEqual(v1.status_code, 302)
+        self.cur.execute("SELECT document_id FROM knowledge.document_version WHERE version_id=%s",
+                         (v1.url.rstrip("/").split("/")[-1],))
+        identifier = self.cur.fetchone()[0]
+        revise = reverse("policy:revise", args=[identifier])
+        delete = reverse("policy:delete", args=[identifier])
+        self.assertContainsHTML(self.client.get(revise), "v2 개정판 등록")
+        self.assertEqual(self.client.get(catalog, {"back": revise}).context["back_url"], revise)
+        self.assertEqual(self.client.get(catalog, {"back": "//elsewhere.example/"}).context["back_url"], documents)
+        edited = self.client.post(catalog, {**category, "action": "delete", "back": revise}, follow=True)
+        self.assertEqual(edited.context["back_url"], revise)
+        self.assertEqual(self.client.get(delete, {"back": revise}).context["cancel_url"], revise)
+        confirmed = self.client.post(delete, {"stage": "confirm", "version": 1, "back": revise})
+        self.assertEqual(confirmed.context["cancel_url"], revise)
+        self.assertNotIn('value="상담 기준"', self.client.get(documents).text)
+        self.assertEqual(submit(documents, title="차단", category="상담 기준").status_code, 422)
+        v2 = submit(revise, expected=2)
+        self.assertEqual(v2.status_code, 302)
+        self.assertNotEqual(v1.url, v2.url)
+        self.assertEqual(submit(revise, expected=2).url, v2.url)
+        preview_with_parent = submit(revise, expected=2, return_to_form=1)
+        self.assertEqual(self.client.get(preview_with_parent.url).context["back_url"], revise)
+        self.assertEqual(submit(revise, raw=policy_file("개정된 내용"), expected=2).status_code, 409)
+        self.assertContainsHTML(self.client.get(v2.url), "v2")
+        self.assertContainsHTML(self.client.get(delete), "[관리 검증] 정말 삭제하시겠습니까?")
+        posted = self.client.post(v2.url + "publish/", {"back": revise}, follow=True)
+        self.assertEqual(posted.request["PATH_INFO"], documents)
+        self.assertContainsHTML(posted, "게시가 완료되었습니다")
+        self.login(company=2)
+        self.unlock_policy()
+        self.assertEqual(self.client.post(catalog, {**category, "action": "delete"}).status_code, 404)
+        self.assertEqual(self.client.get(revise).status_code, 404)
+        self.assertEqual(self.client.post(delete).status_code, 404)
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.post(delete).status_code, 403)
+        self.assertEqual(submit(revise, expected=3).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        self.assertEqual(self.client.post(delete).status_code, 409)
+        self.delete_test_policy(identifier)
+        self.assertEqual(self.client.get(v1.url).status_code, 404)
+        self.assertEqual(self.client.get(v2.url).status_code, 404)
+        self.assertEqual(self.client.get(delete).status_code, 404)
+        self.assertEqual(self.client.post(catalog, category).status_code, 302)
+        self.assertContainsHTML(self.client.get(documents), '<option value="상담 기준">')
+
+    def test_policy_management_requires_a_fresh_session_bound_password(self):
+        from apps.chat.access import COOKIE
+        gated = reverse("policy:documents")
+        entry = reverse("policy:entry")
+        self.login()
+        self.assertEqual(self.client.get(entry).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        for name in ["documents", "categories", "preview", "revise", "delete", "publish"]:
+            args = {"preview": [uuid4()], "revise": [uuid4()], "delete": [uuid4()], "publish": [uuid4()]}
+            path = reverse("policy:" + name, args=args.get(name))
+            method = self.client.get if name == "preview" else self.client.post
+            self.assertTrue(method(path).url.startswith(entry + "?next="), name)
+        denied = self.client.post(entry, {"current_password": "Incorrect!", "email": "different@example.test"})
+        self.assertEqual(denied.status_code, 422)
+        self.assertNotIn("Incorrect!", denied.text)
+        self.assertEqual(Client(enforce_csrf_checks=True).post(entry).status_code, 403)
+        assignment = reverse("assignment:index")
+        entry_page = self.client.get(entry, HTTP_REFERER="http://testserver" + assignment)
+        self.assertNotIn("뒤로가기", entry_page.text)
+        self.assertNotIn('name="back"', entry_page.text)
+        response = self.unlock_policy(next="//outside.example/", back=assignment)
+        self.assertEqual(response.url, gated)
+        self.assertNotIn("뒤로가기", self.client.get(gated).text)
+        marker = response.cookies[COOKIE]
+        self.assertTrue(marker["httponly"])
+        self.assertEqual(marker["samesite"], "Strict")
+        upload_page = self.client.get(gated)
+        self.assertContainsHTML(upload_page, "등록하고 미리보기")
+        self.assertNotIn("/settings/policies/samples/", upload_page.text)
+        for sample in ("all", "hwpx", "pdf-scan"):
+            self.assertEqual(self.client.get(f"/settings/policies/samples/{sample}/").status_code, 404)
+        self.client.get(reverse("preferences:messenger"), HTTP_SEC_FETCH_DEST="empty")
+        self.assertEqual(self.client.get(gated).status_code, 200)
+        self.client.get(reverse("preferences:messenger"), HTTP_SEC_FETCH_DEST="document")
+        self.assertEqual(self.client.get(gated).status_code, 302)
+        self.unlock_policy()
+        with patch("apps.chat.access.ACCESS_AGE", -1):
+            self.assertEqual(self.client.get(gated).status_code, 302)
+        self.client.cookies[COOKIE] = marker.value + "x"
+        self.assertEqual(self.client.get(gated).status_code, 302)
+        self.login()
+        self.client.cookies[COOKIE] = marker.value
+        self.assertEqual(self.client.get(gated).status_code, 302)
+        self.unlock_policy()
+        self.cur.execute("SELECT password_hash FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
+        old_hash, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET password_hash=%s WHERE staff_user_id=%s",
+                        (old_hash, self.employees[0]))
+        self.cur.execute("UPDATE staff_user SET password_hash=%s WHERE staff_user_id=%s",
+                         (PasswordHasher().hash("ChangedPass2!"), self.employees[0]))
+        self.assertEqual(self.client.get(gated).status_code, 302)
+        self.assertEqual(self.client.post(entry, {"current_password": "SamplePass1!"}).status_code, 422)
+
+    def test_policy_delete_confirms_target_latest_version_visit_and_password(self):
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        catalog, upload = reverse("policy:categories"), reverse("policy:documents")
+        self.client.post(catalog, {"action": "add", "name": "삭제 인증"})
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": "삭제 인증"})
+        def create(title):
+            draft = self.client.post(upload, {"title": title, "category": "삭제 인증", "effective_from": "2024-01-01",
+                                              "document": SimpleUploadedFile("환불.docx", policy_file())})
+            self.assertEqual(draft.status_code, 302, draft.text)
+            return self.client.get(draft.url).context["item"]["document_id"]
+        doc, other = create("삭제 선택"), create("보존 대상")
+        self.addCleanup(self.delete_test_policy, other)
+        url, other_url = (reverse("policy:delete", args=[d]) for d in (doc, other))
+        def confirm(version):
+            return self.client.post(url, {"stage": "confirm", "version": version}).context["intent"]
+        def remove(target, intent, password):
+            return self.client.post(target, {"stage": "delete", "intent": intent, "current_password": password})
+        self.assertIn("정말 삭제하시겠습니까?", self.client.get(url).text)
+        self.assertNotIn('name="current_password"', self.client.get(url).text)
+        intent = confirm(1)
+        for token in ("", intent + "x"):
+            self.assertEqual(remove(url, token, "SamplePass1!").status_code, 409)
+        self.assertEqual(remove(other_url, intent, "SamplePass1!").status_code, 409)
+        with patch("apps.chat.access.DELETE_AGE", -1):
+            self.assertEqual(remove(url, intent, "SamplePass1!").status_code, 409)
+        self.unlock_policy()
+        self.assertEqual(remove(url, intent, "SamplePass1!").status_code, 409)
+        intent = confirm(1)
+        for password in ("", "wrong"):
+            self.assertEqual(remove(url, intent, password).status_code, 422)
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.cookies.update(self.client.cookies)
+        self.assertEqual(csrf.post(url, {"stage": "delete", "intent": intent, "current_password": "SamplePass1!"}).status_code, 403)
+        revision = self.client.post(reverse("policy:revise", args=[doc]), {"expected": 2, "effective_from": "2024-02-01",
+                                    "document": SimpleUploadedFile("개정.docx", policy_file("개정 규정"))})
+        self.assertEqual(revision.status_code, 302)
+        self.assertEqual(remove(url, intent, "SamplePass1!").status_code, 409)
+        self.assertEqual(self.client.get(url).context["item"]["latest"], 2)
+        self.assertEqual(remove(url, confirm(2), "SamplePass1!").status_code, 302)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(other_url).status_code, 200)
+
+    def test_list_link_opens_detail_and_memo_requires_conduct_permission(self):
+        self.login()
+        ticket = self.tickets[0]
+        path = f"/tickets/{ticket}/"
+        listing = self.client.get("/tickets/?scope=all")
+        href = re.search(rf'href="({path}[^"]*)"', listing.text).group(1)
+        self.assertContainsHTML(self.client.get(href), "배송 요청 1")
+        payload = {"message_type": "internal_memo", "body": "내부 확인 🙂", "request_key": str(uuid4())}
+        endpoint = f"/api/tickets/{ticket}/messages"
+        self.assertEqual(self.client.post(endpoint, payload, content_type="application/json").status_code, 403)
+        self.grant_conduct()
+        detail = self.client.get(href)
+        self.assertContainsHTML(detail, 'data-compose-mode="memo"')
+        self.assertNotIn("detail-memo-dialog", detail.text)
+        self.assertContainsHTML(detail, 'type="submit" disabled>전송</button>')
+        self.assertContainsHTML(detail, 'aria-controls="detail-quick-panel" aria-expanded="false" disabled')
+        memo = re.search(r'<fieldset[^>]+data-compose-draft="memo" hidden disabled>.*?</fieldset>', detail.text, re.S)[0]
+        self.assertIn('name="message_type" value="memo"', memo)
+        self.assertNotEqual(detail.context["request_key"], detail.context["memo_request_key"])
+        number = detail.context["ticket"]["ticket_number"]
+        self.assertContainsHTML(detail, f'class="detail-caption detail-ticket-number">#{number}</p>')
+        self.assertContainsHTML(detail, '<h1 id="ticket-detail-title">배송 요청 1</h1>')
+        for label in ("이모지", "이미지", "파일 첨부"):
+            self.assertContainsHTML(detail, f'aria-label="{label}" disabled')
+        self.assertContainsHTML(detail, 'type="file" name="reference_files" aria-label="내부 메모 첨부파일"')
+        row = re.search(rf'data-detail-dialog="history-preview-{ticket}">(.*?)</button>', detail.text, re.S)[1]
+        self.assertNotIn(f"#{number}", row)
+        self.assertLess(row.index("detail-history-badge"), row.index("detail-history-title"))
+        self.assertNotIn("detail-current-ticket", detail.text)
+        self.assertContainsHTML(detail, 'aria-controls="ticket-detail-sidebar"')
+        preview = re.search(rf'<dialog class="detail-ticket-preview" id="history-preview-{ticket}".*?</dialog>', detail.text, re.S)[0]
+        self.assertIn(f'class="detail-caption detail-ticket-number">#{number}</p>', preview)
+        self.assertIn('<h3>배송 요청 1</h3>', preview)
+        self.assertContainsHTML(listing, '<time data-relative')
+        self.assertNotIn('ticket-received-date', listing.text)
+        self.assertNotIn("분석·배정 수정", detail.text)
+        with patch("apps.tickets.delivery.send_reply") as send:
+            denied = self.client.post(endpoint, {**payload, "message_type": "reply"},
+                                      content_type="application/json")
+            self.assertEqual(denied.status_code, 403)
+            send.assert_not_called()
+        first = self.client.post(endpoint, payload, content_type="application/json")
+        again = self.client.post(endpoint, payload, content_type="application/json")
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json(), again.json())
+        self.assertEqual(first.json()["ticket_status"], "신규")
+        self.assertContainsHTML(self.client.get(path), "내부 확인 🙂")
+        data = self.client.get(f"/api/tickets/{ticket}").json()
+        self.assertEqual([memo["body"] for memo in data["memos"]], ["내부 확인 🙂"])
+        self.assertNotIn("내부 확인 🙂", [message["body"] for message in data["messages"]])
+        self.assertEqual(self.client.get(f"/api/tickets/{self.tickets[1]}").json()["memos"], [])
+        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s AND permission_id "
+                         "IN (SELECT permission_id FROM permission WHERE code='ticket.handle')", (self.employees[0],))
+        self.assertNotIn("내부 확인 🙂", self.client.get(path).text)
+        self.assertEqual(self.client.get(f"/api/tickets/{ticket}").json()["memos"], [])
+        self.assertEqual(self.client.get("/api/tickets").json()["total"], 3)
+        self.cur.execute("DELETE FROM ticket_message WHERE request_key=%s", (payload["request_key"],))
+
+    def test_chat_locks_only_after_deletion_confirmed_for_the_inquiry_customer(self):
+        self.login()
+        self.grant_conduct()
+        gmail, _, discord, *_ = self.tickets
+        self.assign_unassigned_ticket(discord)
+        url = reverse("tickets:detail", args=[discord])
+        notice = '<li class="detail-thread-notice detail-caption">고객이 삭제한 문의입니다.</li>'
+        before = self.client.get(url)
+        self.assertNotIn(notice, before.text)
+        self.assertContainsHTML(before, 'data-reply-available="true"')
+        self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (discord,))
+        root = self.cur.fetchone()[0]
+        context = {"form_parent": "42", "channel_id": "101", "form_root": "1", "form_requester": "2002"}
+        self.cur.execute("UPDATE voc.bronze_message SET context_json=%s WHERE event_id=%s", (json.dumps(context), root))
+        self.addCleanup(self.cur.execute, "UPDATE voc.bronze_message SET context_json='{}' WHERE event_id=%s", (root,))
+        deletion = str(uuid4())
+        raw = {"target_id": "101", "user_id": "999", "action_type": 112}
+        self.cur.execute("""
+            INSERT INTO voc.bronze_message VALUES
+                (%s,'tenant-1','discord','account','thread-delete-101','discord_form_thread_delete',now(),%s,%s)
+            """, (deletion, json.dumps(context), json.dumps(raw)))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (deletion,))
+        other_actor = self.client.get(url)
+        self.assertNotIn(notice, other_actor.text)
+        self.assertContainsHTML(other_actor, 'data-reply-available="true"')
+        self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s",
+                         (json.dumps(raw | {"user_id": "2002"}), deletion))
+        deleted = self.client.get(url)
+        self.assertContainsHTML(deleted, notice)
+        self.assertContainsHTML(deleted, 'data-reply-available="false" data-compose-locked aria-disabled="true"')
+        self.assertRegex(deleted.text, r'<textarea id="ticket-reply-body"[^>]* disabled>')
+        for message_type in ("reply", "memo"):
+            response = self.client.post(f"/api/tickets/{discord}/messages",
+                                        {"message_type": message_type, "body": "미저장", "request_key": str(uuid4())},
+                                        content_type="application/json")
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["detail"]["code"], "CUSTOMER_DELETED_INQUIRY")
+        legacy_memo = self.client.post(reverse("tickets:add-memo", args=[discord]),
+                                       {"body": "미저장"}, content_type="application/json")
+        self.assertEqual(legacy_memo.status_code, 409)
+        self.assertEqual(legacy_memo.json()["detail"]["code"], "CUSTOMER_DELETED_INQUIRY")
+        self.assertNotIn(notice, self.client.get(reverse("tickets:detail", args=[gmail])).text)
+
+    def test_discord_bridge_records_deletion_once_without_queueing_a_message(self):
+        source_company = "deletion-test"
+        root = discord_form_intake.source_event_id(source_company, "1001")
+        room, customer = "101", "2002"
+        context = {"form_parent": discord_form_intake.CHANNEL_ID, "channel_id": room,
+                   "form_root": "1001", "form_requester": customer}
+        self.cur.execute("""
+            INSERT INTO voc.bronze_message VALUES
+                (%s,%s,'discord',%s,'1001','discord_form_bridge',now(),%s,'{}')
+            """, (root, source_company, discord_form_intake.GUILD_ID, json.dumps(context)))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (root,))
+        notice = {"thread": room, "root": "1001", "actor": customer}
+        with self.assertRaises(DeskError):
+            discord_form_intake.record_deletion(self.cur, source_company, notice | {"actor": "999"})
+        deletion = discord_form_intake.record_deletion(self.cur, source_company, notice)
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (deletion,))
+        self.assertEqual(discord_form_intake.record_deletion(self.cur, source_company, notice), deletion)
+        self.cur.execute("""
+            SELECT origin, raw_payload_json, EXISTS (SELECT FROM voc.standardize_outbox o WHERE o.event_id=b.event_id)
+            FROM voc.bronze_message b WHERE b.event_id=%s
+            """, (deletion,))
+        self.assertEqual(self.cur.fetchone(), ("discord_form_thread_delete",
+                          {"target_id": room, "user_id": customer, "action_type": 112}, False))
+
+    def test_manual_close_resolves_without_a_reply_and_blocks_further_writes(self):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[2]
+        path = reverse("tickets:detail", args=[ticket])
+        close = reverse("tickets:close", args=[ticket])
+        self.assertEqual(self.client.post(close).status_code, 403)
+        self.assign_unassigned_ticket(ticket)
+        self.cur.execute("SELECT updated_at FROM ticket WHERE ticket_id=%s", (ticket,))
+        updated_at, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, """
+            UPDATE ticket SET manually_closed_at=NULL,updated_at=%s WHERE ticket_id=%s
+        """, (updated_at, ticket))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s
+              AND event_type_id=(SELECT event_type_id FROM event_type WHERE code='ticket_manually_closed')
+        """, (ticket,))
+        page = self.client.get(path)
+        self.assertContainsHTML(page, 'type="button" aria-haspopup="dialog" data-detail-dialog="detail-close-dialog"')
+        self.assertContainsHTML(page, '<h2 id="detail-close-title">종료하시겠습니까?</h2>')
+        self.assertContainsHTML(page, f'action="{close}"')
+        self.assertContainsHTML(page, 'type="button" data-close-dialog autofocus>취소</button>')
+        self.assertEqual(self.client.get(close).status_code, 405)
+        with patch("apps.tickets.action_repository.has_unsettled_reply", return_value=True):
+            self.assertEqual(self.client.post(close).status_code, 409)
+
+        result = self.client.post(close, follow=True)
+        self.assertEqual(result.redirect_chain, [(path, 302)])
+        self.assertContainsHTML(result, 'data-ticket-status="해결"')
+        self.assertNotIn('id="ticket-reply-body"', result.text)
+        self.assertNotIn(f'action="{close}"', result.text)
+        self.assertEqual(self.client.get(f"/api/tickets/{ticket}").json()["ticket"]["status"], "해결")
+        self.assertEqual(self.client.post(close).status_code, 409)
+        self.assertEqual(self.client.post(f"/api/tickets/{ticket}/messages", {
+            "message_type": "reply", "body": "종료 후 답변", "request_key": str(uuid4()),
+        }, content_type="application/json").status_code, 409)
+        self.cur.execute("""
+            SELECT count(*) FROM ticket_event e JOIN event_type et USING(event_type_id)
+            WHERE e.ticket_id=%s AND et.code='ticket_manually_closed' AND e.to_status='해결'
+        """, (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], 1)
+
+    def test_reply_uses_collected_discord_route_and_completes_only_sent_ticket(self):
+        self.login()
+        self.grant_conduct()
+        first, _, discord, *_ = self.tickets
+        self.assign_unassigned_ticket(discord)
+        endpoint = f"/api/tickets/{discord}/messages"
+        payload = {"message_type": "reply", "body": "회신입니다", "request_key": str(uuid4())}
+        with patch("apps.tickets.delivery.send_reply", return_value="outbound-123") as send:
+            sent = self.client.post(endpoint, payload, content_type="application/json")
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json()["ticket_status"], "답변완료")
+        self.assertEqual(send.call_args.args[0]["source_channel_id"], "101")
+        self.assertEqual(send.call_args.args[0]["source_message_id"], "1")
+        untouched = self.client.get(f"/api/tickets/{first}").json()
+        self.assertEqual(untouched["ticket"]["status"], "신규")
+        self.cur.execute("""
+            UPDATE ticket_message SET sent_at=now() - interval '71 hours'
+            WHERE ticket_id=%s AND message_type='reply'
+        """, (discord,))
+        self.assertEqual(self.client.get(f"/api/tickets/{discord}").json()["ticket"]["status"], "답변완료")
+        self.cur.execute("""
+            UPDATE ticket_message SET sent_at=now() - interval '72 hours'
+            WHERE ticket_id=%s AND message_type='reply'
+        """, (discord,))
+        closed = self.client.get(reverse("tickets:detail", args=[discord]))
+        self.assertContainsHTML(closed, 'class="detail-closed"')
+        self.assertNotIn('id="ticket-reply-body"', closed.text)
+        self.assertNotIn('id="ticket-summary-toggle"', closed.text)
+        self.assertEqual(self.client.post(reverse("tickets:summary", args=[discord])).status_code, 409)
+        self.assertEqual(self.client.get(f"/api/tickets/{discord}").json()["ticket"]["status"], "해결")
+        rejected = self.client.post(endpoint, {**payload, "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.cur.execute("DELETE FROM ticket_message WHERE ticket_id=%s AND message_type='reply'", (discord,))
+        self.cur.execute("UPDATE ticket SET status='미처리' WHERE ticket_id=%s", (discord,))
+
+    def test_external_ticket_cannot_be_manually_completed_without_reply(self):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[0]
+        path = reverse("tickets:detail", args=[ticket])
+        complete = reverse("tickets:complete", args=[ticket])
+        self.assertNotIn("처리 완료</button>", self.client.get(path).text)
+        self.assertEqual(self.client.post(complete).status_code, 403)
+        self.assign_unassigned_ticket(ticket)
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET status='미처리' WHERE ticket_id=%s", (ticket,))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event USING event_type WHERE ticket_event.event_type_id=event_type.event_type_id
+              AND ticket_id=%s AND code='ticket_manually_completed'
+        """, (ticket,))
+        self.assertNotIn("처리 완료</button>", self.client.get(path).text)
+        self.assertEqual(self.client.get(complete).status_code, 405)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies.update(self.client.cookies)
+        self.assertEqual(csrf_client.post(complete).status_code, 403)
+
+        with patch("apps.tickets.delivery.send_reply") as send:
+            first = self.client.post(complete + "?scope=mine")
+            self.assertEqual(first.status_code, 409)
+            self.assertEqual(self.client.post(complete).status_code, 409)
+            send.assert_not_called()
+        detail = self.client.get(path)
+        self.assertNotIn('data-ticket-status="답변완료"', detail.text)
+        self.assertNotIn("처리 완료</button>", detail.text)
+        self.cur.execute("""
+            SELECT code,actor_id::text,from_status,to_status FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=%s AND code='ticket_manually_completed'
+        """, (ticket,))
+        self.assertEqual(self.cur.fetchall(), [])
+        self.cur.execute("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND message_type='reply'", (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], 0)
+
+    def test_recontact_decision_and_auto_close(self):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("SELECT company_id,domain_id FROM company WHERE email_domain='qa1.test'")
+        company, domain = self.cur.fetchone()
+        category = str(uuid4())
+        self.cur.execute("INSERT INTO category(category_id,domain_id,name) VALUES (%s,%s,'재문의 검증')", (category, domain))
+        sender = "customer-" + uuid4().hex
+        now = timezone.now()
+        mailbox = "recontact@example.test"
+        root, grant = self.gmail_connection(company, mailbox)
+
+        def receive(thread, when, *, kind="gmail", sender_id=sender, body="고객 재문의"):
+            source = str(uuid4())
+            room = "101" if kind == "discord" else None
+            metadata = '{}' if room else '{"label_ids":[],"to_addresses":[]}'
+            account = "account" if room else mailbox
+            raw = {} if room else {"payload": {"headers": [
+                {"name": "Message-ID", "value": f"<{source}@example.test>"},
+                {"name": "Reply-To", "value": f"{sender_id}@example.test"}]}}
+            self.cur.execute("""
+                INSERT INTO voc.bronze_message VALUES (%s,'tenant-1',%s,%s,%s,'test',clock_timestamp(),'{}',%s)
+            """, (source, kind, account, source, json.dumps(raw)))
+            self.cur.execute("""
+                INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                    source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,
+                    body_version,occurred_at,received_at,source_metadata_json)
+                VALUES (4,%s,'tenant-1',%s,%s,%s,%s,%s,'customer_inquiry',%s,%s,1,%s,clock_timestamp(),%s)
+            """, (source, kind, account, source, thread, room, sender_id, body, when, metadata))
+            self.cur.execute("""
+                UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s RETURNING ticket_id
+            """, (category, source))
+            ticket = str(self.cur.fetchone()[0])
+            self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s", (source,))
+            return ticket, source
+
+        original, _ = receive("recontact-a", now - timedelta(minutes=30))
+        self.assign_unassigned_ticket(original)
+        self.cur.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (original,))
+        self.cur.execute("""
+            INSERT INTO ticket_message(ticket_id,body,sender_type,message_type,delivery_status,sent_at,created_at)
+            VALUES (%s,'이전 답변','staff','reply','sent',%s,%s)
+        """, (original, now - timedelta(minutes=20), now - timedelta(minutes=20)))
+        detail_url = reverse("tickets:detail", args=[original])
+        self.assertContainsHTML(self.client.get(detail_url), "자동 종료 예정")
+
+        recontact_body = "배송 예정일을 다시 확인해 주세요."
+        incoming, source = receive("recontact-a", now - timedelta(minutes=10), body=recontact_body)
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, incoming))
+        self.assertTrue(self.cur.fetchone()[0])
+        self.cur.execute("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", (source,))
+        self.assertEqual(str(self.cur.fetchone()[0]), original)
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, incoming))
+        self.assertFalse(self.cur.fetchone()[0])
+        # Re-applying the schema recovers older links that predate the pending marker.
+        self.cur.execute("UPDATE ticket SET recontact_pending_at=NULL WHERE ticket_id=%s", (original,))
+        self.cur.execute((SRC / "collector" / "ticket_recontact_schema.sql").read_text(encoding="utf-8"))
+        detail = self.client.get(detail_url)
+        self.assertContainsHTML(detail, f"<span data-inquiry-body-text>{recontact_body}</span>")
+        self.assertNotIn("추가 문의 ·", detail.text)
+        self.assertIn('data-ticket-status="재문의"', detail.text)
+        number = self.client.get(f"/api/tickets/{original}").json()["ticket"]["ticket_number"]
+        for status, included in (("재문의", True), ("미처리", True), ("신규", False)):
+            response = self.client.get("/api/tickets", {"status": status, "search_by": "id", "q": f"#{number}"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(original in {row["ticket_uuid"] for row in response.json()["items"]}, included)
+
+        from apps.tickets.delivery import DeliveryError
+
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")):
+            failed = self.client.post(f"/api/tickets/{original}/messages",
+                {"message_type": "reply", "body": "실패한 답변", "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertEqual(failed.json()["ticket_status"], "재문의")
+        self.assertNotIn("자동 종료 예정", detail.text)
+
+        review, manual_source = receive("recontact-b", now - timedelta(minutes=5))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, review))
+        self.assertTrue(self.cur.fetchone()[0])
+        decision = f"/api/tickets/{review}/inquiry-decision"
+        payload = {"decision": "link", "target_id": original}
+        self.assertEqual(self.client.post(decision, payload, content_type="application/json").status_code, 403)
+        self.assign_unassigned_ticket(review)
+        review_page = self.client.get(reverse("tickets:detail", args=[review]))
+        self.assertContainsHTML(review_page, "고객 문의 이력")
+        self.assertNotIn("재문의 연결 검토", review_page.text)
+        self.assertEqual(review_page.text.count(f'data-detail-dialog="history-preview-{original}"'), 1)
+        self.assertEqual(review_page.text.count(f'data-detail-dialog="history-confirm-{original}"'), 1)
+        self.assertContainsHTML(review_page, "연결하시겠습니까?")
+        self.assertIn('data-status="신규"', review_page.text)
+        blocked = self.client.post(f"/api/tickets/{review}/messages",
+            {"message_type": "reply", "body": "검토 중 답변", "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(blocked.status_code, 409)
+        for _ in range(2):
+            self.assertEqual(self.client.post(decision, payload, content_type="application/json").status_code, 200)
+        with patch("apps.tickets.delivery.send_reply", return_value="recontact-outbound") as send:
+            reply = self.client.post(f"/api/tickets/{original}/messages",
+                {"message_type": "reply", "body": "새 답변", "request_key": str(uuid4())}, content_type="application/json")
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(str(send.call_args.args[0]["source_event_id"]), manual_source)
+        self.assertEqual(reply.json()["ticket_status"], "답변완료")
+
+        self.cur.execute("UPDATE ticket_message SET sent_at=%s WHERE ticket_id=%s AND message_type='reply'",
+                         (now - timedelta(hours=73), original))
+        late, _ = receive("recontact-b", now - timedelta(hours=2))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, late))
+        self.cur.execute("SELECT inquiry_state,inquiry_late FROM ticket WHERE ticket_id=%s", (late,))
+        self.assertEqual(self.cur.fetchone(), ("review", True))
+        new, _ = receive("recontact-b", now - timedelta(minutes=1))
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, new))
+        self.cur.execute("SELECT inquiry_state,previous_ticket_id FROM ticket WHERE ticket_id=%s", (new,))
+        state, previous = self.cur.fetchone()
+        self.assertEqual((state, str(previous)), ("standalone", original))
+        self.assertEqual(self.client.get(f"/api/tickets/{original}").json()["ticket"]["status"], "해결")
+        closed_history = self.client.get(reverse("tickets:detail", args=[new]))
+        self.assertIn(f'data-detail-dialog="history-preview-{original}"', closed_history.text)
+        self.assertIn('data-status="해결"', closed_history.text)
+        self.assertNotIn(f'data-detail-dialog="history-confirm-{original}"', closed_history.text)
+
+        # The selected historical ticket closes only after the provider acknowledges its notice.
+        destination, _ = receive("merge-destination", now, sender_id=sender + "-merge")
+        other, other_original = receive("merge-source", now, sender_id=sender + "-merge")
+        self.assign_unassigned_ticket(destination)
+        with patch("apps.tickets.delivery.send_reply", return_value="merge-destination-answered"):
+            answered = self.client.post(f"/api/tickets/{destination}/messages",
+                {"message_type": "reply", "body": "현재 티켓의 이전 답변", "request_key": str(uuid4())},
+                content_type="application/json")
+        self.assertEqual(answered.json()["ticket_status"], "답변완료")
+        merge_endpoint = f"/api/tickets/{destination}/inquiry-decision"
+        merge_payload = {"decision": "merge", "target_id": other}
+        self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (destination,))
+        destination_number = self.cur.fetchone()[0]
+        self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (other,))
+        other_number = self.cur.fetchone()[0]
+        expected_notice = f"이 문의는 #{destination_number}에서 답변드리겠습니다."
+        from apps.tickets import gmail_oauth
+        with patch("apps.tickets.delivery.send_reply") as provider:
+            disabled = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
+            self.assertEqual(disabled.status_code, 409)
+            self.assertEqual(disabled.json()["detail"]["code"], "GMAIL_NOTICE_UNAVAILABLE")
+            provider.assert_not_called()
+        gmail_oauth.save(root, {**grant, "allow_link_notices": True})
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")):
+            failure = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
+        self.assertEqual(failure.status_code, 502)
+        self.assertNotEqual(self.client.get(f"/api/tickets/{other}").json()["ticket"]["status"], "해결")
+        with patch("apps.tickets.delivery.send_reply", return_value="merge-proof") as provider:
+            for _ in range(2):
+                response = self.client.post(merge_endpoint, merge_payload, content_type="application/json")
+                self.assertEqual(response.status_code, 200, response.text)
+            provider.assert_called_once()
+            route, body = provider.call_args.args
+        self.assertEqual(str(route["source_event_id"]), other_original)
+        self.assertEqual(body, expected_notice)
+        other_detail = self.client.get(f"/api/tickets/{other}").json()
+        self.assertEqual(other_detail["ticket"]["status"], "해결")
+        self.assertIn(expected_notice, [row["body"] for row in other_detail["messages"]])
+        logged = f"#{other_number}가 연결되었습니다."
+        dest_detail = self.client.get(f"/api/tickets/{destination}").json()
+        self.assertEqual(dest_detail["ticket"]["status"], "재문의")
+        self.assertIn(logged, [row["body"] for row in dest_detail["memos"]])
+        self.assertNotIn(logged, [row["body"] for row in dest_detail["messages"]])
+        dest_page = self.client.get(reverse("tickets:detail", args=[destination]))
+        self.assertEqual(dest_page.text.count(f'data-detail-dialog="history-preview-{other}"'), 2)
+        self.assertNotIn(f'data-detail-dialog="history-confirm-{other}"', dest_page.text)
+        other_page = self.client.get(reverse("tickets:detail", args=[other]))
+        self.assertIn("에서 답변드리겠습니다.", other_page.text)
+        self.assertIn(f'data-detail-dialog="history-preview-{destination}"', other_page.text)
+        self.assertIn("티켓으로 이동", other_page.text)
+        self.assertIn(f'data-detail-dialog="history-confirm-{destination}"', other_page.text)
+        self.assertIn("현재 티켓이 종료되었습니다.", other_page.text)
+
+        after_link, _ = receive("merge-source", timezone.now() + timedelta(seconds=1), sender_id=sender + "-merge")
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, after_link))
+        self.cur.execute("SELECT inquiry_state,previous_ticket_id FROM ticket WHERE ticket_id=%s", (after_link,))
+        after_state, previous = self.cur.fetchone()
+        self.assertEqual((after_state, str(previous)), ("standalone", other))
+
+        unsure, _ = receive("merge-unknown", timezone.now(), sender_id=sender + "-merge")
+        unsure_payload = {"decision": "merge", "target_id": unsure}
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("unknown")) as provider:
+            for _ in range(2):
+                outcome = self.client.post(merge_endpoint, unsure_payload, content_type="application/json")
+                self.assertEqual(outcome.status_code, 409)
+                self.assertEqual(outcome.json()["detail"]["code"], "DELIVERY_UNCERTAIN")
+            provider.assert_called_once()
+        self.assertNotEqual(self.client.get(f"/api/tickets/{unsure}").json()["ticket"]["status"], "해결")
+
+
+    def test_gmail_counselor_round_trip_and_uncertain_delivery(self):
+        from apps.tickets import delivery, gmail_oauth, gmail_reply
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("SELECT company_id,domain_id FROM company WHERE email_domain='qa1.test'")
+        company, domain = self.cur.fetchone()
+        mailbox, customer = "qa-support@example.test", "qa-customer@example.test"
+        root, grant = self.gmail_connection(company, mailbox)
+        self.cur.execute("INSERT INTO category(domain_id,name) VALUES (%s,'회신 검증') RETURNING category_id", (domain,))
+        category = self.cur.fetchone()[0]
+
+        def receive():
+            event = str(uuid4())
+            raw = {"payload": {"headers": [{"name": "Message-ID", "value": f"<{event}@example.test>"},
+                                           {"name": "Reply-To", "value": customer}]}}
+            self.cur.execute("""INSERT INTO voc.bronze_message VALUES
+                (%s,'tenant-1','gmail',%s,%s,'gmail_api',clock_timestamp(),'{"label":"VOC"}',%s)""",
+                (event, mailbox, event, json.dumps(raw)))
+            self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,
+                source_connection_id,source_message_id,source_conversation_id,message_kind,sender_ref,title,body_text,
+                body_version,received_at,source_metadata_json) VALUES (4,%s,'tenant-1','gmail',%s,%s,'qa-thread',
+                'customer_inquiry','form@example.test','문의','테스트 문의',1,clock_timestamp(),'{"label_ids":["VOC"],"to_addresses":[]}')""",
+                (event, mailbox, event))
+            self.cur.execute("UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE source_event_id=%s RETURNING ticket_id",
+                             (category, event))
+            ident = str(self.cur.fetchone()[0])
+            self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s", (event,))
+            return ident, event
+
+        ticket, event = receive()
+        self.assign_unassigned_ticket(ticket)
+        path = reverse("tickets:detail", args=[ticket])
+        action = reverse("tickets:messages", args=[ticket])
+        payload = {"message_type": "reply", "body": "웹에서 회신합니다.", "request_key": str(uuid4()),
+                   "gmail_source_event": event, "gmail_recipient": customer}
+        gmail_reply.grant_path(root, company, mailbox, "send").unlink()
+        page = self.client.get(path)
+        self.assertContainsHTML(page, gmail_reply.NOT_CONNECTED)
+        self.assertNotIn('name="message_type" value="reply"', page.text)
+        self.assertContainsHTML(page, 'data-compose-draft="reply" disabled')
+        self.assertContainsHTML(page, 'data-compose-mode="memo"')
+        with patch.object(delivery, "request_json") as http:
+            rejected = self.client.post(f"/api/tickets/{ticket}/messages", {**payload, "request_key": str(uuid4())},
+                                        content_type="application/json")
+            self.assertEqual(rejected.json()["message"]["delivery_status"], "failed")
+            self.assertEqual(self.client.post(action, {"message_type": "memo", "body": "내부 확인", "request_key": str(uuid4())}).status_code, 302)
+            http.assert_not_called()
+        gmail_oauth.save(root, grant)
+        page = self.client.get(path)
+        self.assertContainsHTML(page, f'받는 사람 <strong>{customer}</strong>')
+        reply_fields = re.search(r'<fieldset[^>]+data-compose-draft="reply">.*?</fieldset>', page.text, re.S)[0]
+        memo_fields = re.search(r'<fieldset[^>]+data-compose-draft="memo" hidden disabled>.*?</fieldset>', page.text, re.S)[0]
+        self.assertNotIn("gmail_source_event", memo_fields)
+        self.assertNotIn("gmail_recipient", memo_fields)
+        payload = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', reply_fields))
+        self.assertEqual((payload["gmail_source_event"], payload["gmail_recipient"]), (event, customer))
+        payload["body"] = "웹에서 회신합니다."
+        with patch.object(delivery, "request_json", side_effect=[{"access_token": "qa"},
+                          {"id": "google-reply-1", "threadId": "qa-thread"}]) as http:
+            for changed in ({"gmail_source_event": str(uuid4())}, {"gmail_recipient": "other@example.test"}):
+                self.assertEqual(self.client.post(action, {**payload, **changed}).status_code, 409)
+            http.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(self.client.post(action, payload).status_code, 302)
+            self.assertEqual(http.call_count, 2)  # One token exchange and one Gmail send.
+        self.cur.execute("SELECT delivery_status,provider_message_id,sent_at IS NOT NULL FROM ticket_message WHERE request_key=%s",
+                         (payload["request_key"],))
+        self.assertEqual(self.cur.fetchall(), [("sent", "google-reply-1", True)])
+
+        followup, next_event = receive()
+        self.cur.execute("SELECT voc.resolve_inquiry(%s,%s)", (company, followup))
+        self.assertTrue(self.cur.fetchone()[0])
+        self.cur.execute("SELECT ticket_id::text FROM ticket_message WHERE source_event_id=%s", (next_event,))
+        self.assertEqual(self.cur.fetchone()[0], ticket)
+        followup_page = self.client.get(path)
+        fresh_fields = re.search(r'<fieldset[^>]+data-compose-draft="reply">.*?</fieldset>', followup_page.text, re.S)[0]
+        new_reply = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', fresh_fields))
+        self.assertEqual(new_reply["gmail_source_event"], next_event)
+        new_reply["body"] = payload["body"]
+        with patch.object(delivery, "request_json", side_effect=[{"access_token": "qa"}, delivery.DeliveryError("unknown")]) as http:
+            self.assertEqual(self.client.post(action, {**new_reply, "gmail_source_event": event}).status_code, 409)
+            self.assertEqual(self.client.post(action, new_reply).status_code, 302)
+            self.assertEqual(self.client.post(action, {**new_reply, "request_key": str(uuid4())}).status_code, 409)
+            self.assertEqual(http.call_count, 2)
+        self.assertContainsHTML(self.client.get(path), "전송 결과 확인 필요")
+
+    def test_gmail_failure_preserves_status_and_uses_original_headers(self):
+        from apps.tickets.delivery import DeliveryError
+
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[0]
+        self.assign_unassigned_ticket(ticket)
+        self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        source = self.cur.fetchone()[0]
+        raw = {"payload": {"headers": [{"name": "Message-ID", "value": " <original@example.com> "},
+                                      {"name": "Reply-To", "value": "customer@example.test"},
+                                      {"name": "Subject", "value": "원래\r\n 제목"}]}}
+        self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s", (json.dumps(raw), source))
+        self.cur.execute("UPDATE voc.silver_message SET title='원래 제목' WHERE event_id=%s", (source,))
+        self.addCleanup(self.cur.execute, "UPDATE voc.bronze_message SET raw_payload_json='{}' WHERE event_id=%s", (source,))
+        self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET title=NULL WHERE event_id=%s", (source,))
+        key = str(uuid4())
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE request_key=%s", (key,))
+        with patch("apps.tickets.delivery.send_reply", side_effect=DeliveryError("failed")) as send:
+            result = self.client.post(f"/api/tickets/{ticket}/messages",
+                                      {"message_type": "reply", "body": "답변", "request_key": key},
+                                      content_type="application/json")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["message"]["delivery_status"], "failed")
+        self.assertEqual(result.json()["ticket_status"], "신규")
+        route = send.call_args.args[0]
+        self.assertEqual((route["source_conversation_id"], route["rfc_message_id"], route["original_subject"]),
+                         ("thread", "<original@example.com>", "원래 제목"))
+
+    def test_explicit_label_becomes_gold_on_first_successful_reply(self):
+        self.login()
+        self.grant_conduct()
+        source = str(uuid4())
+        self.cur.execute("SELECT clock_timestamp()")
+        arrival = self.cur.fetchone()[0]
+        self.cur.execute("""
+            INSERT INTO voc.bronze_message VALUES (%s,'tenant-1','gmail','account',%s,'test',%s,'{}','{}')
+        """, (source, source, arrival))
+        self.cur.execute("""
+            INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
+                source_message_id,source_conversation_id,message_kind,sender_ref,body_text,
+                body_version,received_at,source_metadata_json)
+            VALUES (4,%s,'tenant-1','gmail','account',%s,'gold-thread','customer_inquiry','gold-customer',
+                '정제 입력입니다',1,%s,'{"label_ids":[],"to_addresses":[]}')
+        """, (source, source, arrival))
+        self.cur.execute("SELECT ticket_id,feature_snapshot_id FROM voc.feature_snapshot WHERE silver_event_id=%s", (source,))
+        ticket, feature = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s",
+                        (source,))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_id=%s AND message_type='reply'",
+                        (ticket,))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.feature_snapshot_label WHERE feature_snapshot_id=%s", (feature,))
+        self.assign_unassigned_ticket(ticket)
+        changed = self.client.post(reverse("assignment:ticket-category", args=[ticket]),
+                                   {"sentiment": "매우 부정", "feature_snapshot_id": str(feature)})
+        self.assertEqual(changed.status_code, 302, changed.text)
+        review = self.client.post(reverse("assignment:ticket-category", args=[ticket]),
+                                  {"is_urgent": "yes", "reason": "배송 확인 필요", "feature_snapshot_id": str(feature)})
+        self.assertEqual(review.status_code, 302, review.text)
+        self.cur.execute("""
+            SELECT r.is_urgent,r.sentiment,e.transfer_reason
+            FROM voc.counselor_review r JOIN ticket_event e ON e.ticket_event_id::text=r.evidence_ref
+            WHERE r.feature_snapshot_id=%s
+        """, (feature,))
+        self.assertEqual(self.cur.fetchall(), [(True, None, "배송 확인 필요")])
+        path = f"/api/tickets/{ticket}/messages"
+        payload = {"message_type": "reply", "body": "고객 답변", "request_key": str(uuid4())}
+        with patch("apps.tickets.delivery.send_reply", return_value="delivery-1") as send:
+            first = self.client.post(path, payload, content_type="application/json")
+            retry = self.client.post(path, payload, content_type="application/json")
+            self.assertEqual((first.status_code, retry.status_code), (200, 200))
+            self.assertEqual(first.json(), retry.json())
+            self.assertEqual(first.json()["ticket_status"], "답변완료")
+        send.assert_called_once()
+        self.cur.execute("""
+            SELECT g.label_kind,g.sentiment_value,m.sent_at IS NOT NULL,g.evidence ? 'ticket_event_uuid',
+                   m.reviewed_feature_snapshot_id
+            FROM voc.feature_snapshot_label g JOIN public.ticket_message m ON m.ticket_message_id=g.completion_message_id
+            WHERE g.feature_snapshot_id=%s
+        """, (feature,))
+        self.assertEqual(self.cur.fetchall(), [("sentiment", "부정", True, True, feature)])
+        self.cur.execute("SELECT sentiment FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], "매우 부정")
+
+    def test_imported_csv_keeps_reply_internal_and_preserves_status(self):
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("""
+            INSERT INTO ticket(company_id,domain_id,channel_id,customer_id,title,
+                               created_at,updated_at,csv_import_kind)
+            SELECT company_id,domain_id,channel_id,customer_id,'기존 상담 이력',
+                   now(),now(),'migration' FROM ticket WHERE ticket_id=%s RETURNING ticket_id,ticket_number,company_id
+        """, (self.tickets[0],))
+        ticket, number, company = self.cur.fetchone()
+        self.cur.execute("SELECT last_number FROM voc.ticket_number_counter WHERE company_id=%s", (company,))
+        self.assertEqual(number, f'{self.cur.fetchone()[0]:08}')
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_id=%s", (ticket,))
+        self.assign_unassigned_ticket(ticket)
+        detail = self.client.get(reverse("tickets:detail", args=[ticket]))
+        self.assertContainsHTML(detail, "팔로업 등록")
+        self.assertNotIn(reverse("tickets:complete", args=[ticket]), detail.text)
+        key = str(uuid4())
+        with patch("apps.tickets.delivery.send_reply") as send:
+            result = self.client.post(f"/api/tickets/{ticket}/messages",
+                                      {"message_type": "reply", "body": "내부 처리 결과", "request_key": key},
+                                      content_type="application/json")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["message"]["delivery_status"], "internal_only")
+        self.assertEqual(result.json()["ticket_status"], "신규")
+        send.assert_not_called()
+
+    def test_transfer_and_review_reach_only_the_recipient(self):
+        self.login()
+        self.grant_conduct()
+        ticket, recipient = self.tickets[0], str(uuid4())
+        self.cur.execute("SELECT company_id,password_hash FROM staff_user WHERE staff_user_id=%s",
+                         (self.employees[0],))
+        company, password_hash = self.cur.fetchone()
+        self.cur.execute("INSERT INTO team(company_id,name) VALUES (%s,'이관 검증팀') RETURNING team_id",
+                         (company,))
+        recipient_team = str(self.cur.fetchone()[0])
+        self.addCleanup(self.cur.execute, "DELETE FROM team WHERE team_id=%s", (recipient_team,))
+        self.cur.execute("""INSERT INTO staff_user(staff_user_id,company_id,email,password_hash,team_id)
+                         VALUES (%s,%s,'receiver@qa1.test',%s,%s)""", (recipient, company, password_hash, self.team))
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN "
+                         "('ticket.read','ticket.handle')", (recipient,))
+        self.cur.execute("INSERT INTO ticket_review_channel (company_id,name) VALUES (%s,'배송 검토') "
+                         "RETURNING review_channel_id", (company,))
+        channel = str(self.cur.fetchone()[0])
+        self.cur.execute("INSERT INTO ticket_review_channel_member VALUES (%s,%s,%s)", (company, channel, recipient))
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (recipient,))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=NULL,assigned_team_id=%s WHERE ticket_id=%s",
+                        (self.team, ticket))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_review_channel WHERE review_channel_id=%s", (channel,))
+        self.addCleanup(self.cur.execute, "DELETE FROM collab_request WHERE ticket_id=%s AND recipient_id=%s",
+                        (ticket, recipient))
+        self.addCleanup(self.cur.execute, "DELETE FROM collab_request_attachment WHERE collab_request_id IN "
+                        "(SELECT collab_request_id FROM collab_request WHERE ticket_id=%s AND recipient_id=%s)",
+                        (ticket, recipient))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_event WHERE ticket_id=%s AND recipient_id=%s",
+                        (ticket, recipient))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+
+        options = self.client.get(f"/api/tickets/{ticket}/collaboration-options").json()
+        self.assertEqual(options["transfer_recipients"][0]["staff_user_uuid"], recipient)
+        transfer = self.client.post(f"/api/tickets/{ticket}/transfer",
+                                    {"recipient_uuid": recipient, "reason": "배송 재확인", "attached_reply": "초안"},
+                                    content_type="application/json")
+        self.assertEqual(transfer.status_code, 201, transfer.text)
+        self.assertEqual(transfer.json()["status"], "pending")
+        transfer_request = transfer.json()["transfer_request_uuid"]
+        accept_url = reverse("tickets:accept-transfer", args=[ticket, transfer_request])
+        self.assertEqual(self.client.post(accept_url).status_code, 404)
+        duplicate = self.client.post(f"/api/tickets/{ticket}/transfer",
+                                     {"recipient_uuid": recipient, "reason": "한 번 더 요청"},
+                                     content_type="application/json")
+        self.assertEqual(duplicate.status_code, 409)
+        review = self.client.post(f"/api/tickets/{ticket}/review-requests",
+                                  {"review_channel_uuid": channel, "memo": "검토해 주세요",
+                                   "attachment": {"content_type": "text/plain", "content": "확인 자료"}},
+                                  content_type="application/json")
+        self.assertEqual(review.status_code, 201, review.text)
+        image = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        image_review = self.client.post(f"/api/tickets/{ticket}/review-requests",
+                                        {"review_channel_uuid": channel, "memo": "이미지 검토",
+                                         "attachment": {"content_type": "image/gif", "content": image}},
+                                        content_type="application/json")
+        self.assertEqual(image_review.status_code, 201, image_review.text)
+        attachment_url = f"/api/ticket-requests/{image_review.json()['review_request_uuid']}/attachment"
+        self.assertEqual(self.client.get("/api/ticket-requests").json()["items"], [])
+        self.assertEqual(self.client.get(attachment_url).status_code, 404)
+        receiver = Client()
+        login = receiver.post("/api/auth/login", {"email": "receiver@qa1.test", "password": "SamplePass1!"},
+                              content_type="application/json")
+        self.assertEqual(login.status_code, 200, login.text)
+        received = receiver.get("/api/ticket-requests").json()["items"]
+        self.assertEqual({item["kind"] for item in received}, {"transfer", "review"})
+        self.assertIn(["reference.gif"], [item["attachment_names"] for item in received])
+        download = receiver.get(attachment_url)
+        self.assertEqual(download.content, b64decode(image))
+        self.assertEqual(download.headers["Content-Type"], "image/gif")
+        self.assertEqual(receiver.get(f"/api/ticket-requests/{review.json()['review_request_uuid']}/attachment")
+                         .content.decode("utf-8"), "확인 자료")
+        self.assertContainsHTML(receiver.get("/inbox/", {"request": image_review.json()["review_request_uuid"]}),
+                                attachment_url)
+        [transfer_item] = [item for item in received if item["kind"] == "transfer"]
+        self.assertEqual((transfer_item["id"], transfer_item["request_status"]), (transfer_request, "pending"))
+        drawer = receiver.get("/inbox/", {"request": transfer_request})
+        self.assertContainsHTML(drawer, f"/tickets/{ticket}/")
+        self.assertContainsHTML(drawer, 'id="request-accept"')
+        self.assertContainsHTML(drawer, "수락 대기")
+        detail_url = f"/tickets/{ticket}/"
+        category_url = detail_url + "category/"
+        self.assertContainsHTML(self.client.get(detail_url), "분석·배정 수정")
+        self.assertNotIn("분석·배정 수정", receiver.get(detail_url).text)
+        self.assertEqual(receiver.get(category_url).status_code, 403)
+        reply_payload = {"message_type": "reply", "body": "담당 상담사 답변", "request_key": str(uuid4())}
+        with patch("apps.tickets.delivery.send_reply") as send:
+            self.assertEqual(receiver.post(detail_url + "messages/", reply_payload).status_code, 403)
+            send.assert_not_called()
+        self.assertNotIn(ticket, [item["ticket_uuid"] for item in receiver.get("/api/tickets?scope=mine").json()["items"]])
+        self.assertIn(ticket, [item["ticket_uuid"] for item in self.client.get("/api/tickets?scope=mine").json()["items"]])
+        self.assertEqual(receiver.post(f"/api/inbox/request/{transfer_request}/read/").status_code, 200)
+        self.cur.execute("SELECT status,decided_at FROM collab_request WHERE collab_request_id=%s", (transfer_request,))
+        self.assertEqual(self.cur.fetchone(), ("pending", None))
+
+        self.cur.execute("UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(receiver.post(accept_url).status_code, 409)
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        self.cur.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (recipient_team, recipient))
+        for _ in range(2):
+            self.assertEqual(receiver.post(accept_url).status_code, 200)
+
+        self.assertIn(ticket, [item["ticket_uuid"] for item in receiver.get("/api/tickets?scope=mine").json()["items"]])
+        self.assertNotIn(ticket, [item["ticket_uuid"] for item in self.client.get("/api/tickets?scope=mine").json()["items"]])
+        self.assertContainsHTML(receiver.get(detail_url), "Gmail 발송 계정 미연결")
+        self.assertNotIn('name="message_type" value="reply"', receiver.get(detail_url).text)
+        self.assertContainsHTML(receiver.get(detail_url), "분석·배정 수정")
+        self.assertEqual(receiver.get(category_url).status_code, 200)
+        self.assertEqual(self.client.post(category_url, {"category_id": str(uuid4())}).status_code, 403)
+        with patch("apps.tickets.delivery.send_reply") as send:
+            self.assertEqual(self.client.post(detail_url + "messages/", reply_payload).status_code, 403)
+            send.assert_not_called()
+        self.cur.execute("SELECT assigned_team_id::text FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], recipient_team)
+        self.cur.execute("SELECT count(*) FROM ticket_event WHERE collab_request_id=%s", (transfer_request,))
+        self.assertEqual(self.cur.fetchone()[0], 1)
+        accepted_drawer = receiver.get("/inbox/", {"request": transfer_request})
+        self.assertContainsHTML(accepted_drawer, "수락 완료")
+        self.assertEqual([(row["status_label"], row["needs_action"]) for row in accepted_drawer.context["rows"]],
+                         [("수락 완료", False)])
+        self.assertEqual(accepted_drawer.context["tabs"][0][2:], (1, 0))
+        sent_drawer = self.client.get("/inbox/", {"tab": "sent_transfer", "request": transfer_request})
+        self.assertContainsHTML(sent_drawer, "수락 완료")
+        self.assertNotIn('id="request-accept"', accepted_drawer.text)
+
+        direct_review = self.client.post(detail_url + "review-requests/", {
+            "recipient_id": recipient, "memo": "개인 검토 요청",
+        })
+        self.assertEqual(direct_review.status_code, 302, direct_review.text)
+        direct = receiver.get("/api/ticket-requests").json()["items"]
+        self.assertIn("개인 검토 요청", [item["memo"] for item in direct if item["kind"] == "review"])
+
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        direct_transfer = self.client.post(detail_url + "transfer/", {
+            "recipient_id": recipient, "reason": "즉시 이관", "attached_reply": "이전 답변",
+            "reference_files": [SimpleUploadedFile("이관.pdf", b"%PDF-1.7", content_type="application/pdf")],
+        })
+        self.assertEqual(direct_transfer.status_code, 302, direct_transfer.text)
+        self.cur.execute("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cur.fetchone()[0], recipient)
+        self.assertContainsHTML(receiver.get(detail_url), "즉시 이관")
+        transferred = next(item for item in receiver.get("/api/ticket-requests").json()["items"] if item["memo"] == "즉시 이관")
+        self.assertCountEqual(transferred["attachment_names"], ["reference.txt", "이관.pdf"])
+        self.cur.execute("""
+            SELECT collab_request_attachment_id FROM collab_request_attachment
+            WHERE collab_request_id=%s AND original_filename='이관.pdf'
+        """, (transferred["id"],))
+        download_url = reverse("tickets:request-attachment-file", args=[transferred["id"], self.cur.fetchone()[0]])
+        self.assertEqual(receiver.get(download_url).content, b"%PDF-1.7")
+        self.assertEqual(self.client.get(download_url).status_code, 404)
+
+    def test_recommendations_follow_saved_category(self):
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[2]
+        self.cur.execute("SELECT company_id,domain_id,assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        company, domain, assignee = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (assignee, ticket))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        detail_url = reverse("tickets:detail", args=[ticket])
+        empty_detail = self.client.get(detail_url)
+        self.assertContainsHTML(empty_detail, 'id="detail-quick-search"')
+        self.assertContainsHTML(empty_detail, 'id="detail-quick-data" type="application/json">[]</script>')
+        categories = []
+        for name in ("제품 불량", "배송 지연"):
+            self.cur.execute("INSERT INTO category(domain_id,name) VALUES (%s,%s) RETURNING category_id", (domain, name))
+            category = self.cur.fetchone()[0]
+            categories.append(category)
+            self.cur.execute("""INSERT INTO quick_reply(company_id,domain_id,category_id,owner_id,name,body)
+                             VALUES (%s,%s,%s,%s,%s,'답변 본문')""", (company, domain, category, self.employees[0], name))
+        self.addCleanup(self.cur.execute, "DELETE FROM category WHERE category_id IN (%s,%s)", tuple(categories))
+        self.addCleanup(self.cur.execute, "DELETE FROM quick_reply WHERE category_id IN (%s,%s)", tuple(categories))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET category_id=NULL,category_status='pending' WHERE ticket_id=%s", (ticket,))
+        path = f"/api/tickets/{ticket}/quick-replies"
+        for category, expected in zip(categories, ("제품 불량", "배송 지연")):
+            self.cur.execute("UPDATE ticket SET category_id=%s,category_status='succeeded' WHERE ticket_id=%s",
+                             (category, ticket))
+            result = self.client.get(path)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual([item["name"] for item in result.json()["items"]], [expected])
+            detail = self.client.get(detail_url)
+            self.assertContainsHTML(detail, 'id="detail-quick-search"')
+            self.assertEqual({item["name"] for item in detail.context["quick_replies"]}, {"제품 불량", "배송 지연"})
+
+    def test_self_assignment_requires_confirming_the_current_owner(self):
+        self.login()
+        unassigned, assigned = self.tickets[:2]
+        detail = reverse("tickets:detail", args=[unassigned])
+        assign_url = reverse("tickets:self-assign", args=[unassigned])
+        self.assertEqual(self.client.post(assign_url, {"assignment_reason": "문의 확인"}).status_code, 403)
+        self.grant_conduct()
+        page = self.client.get(detail)
+        self.assertContainsHTML(page, "내게 할당하시겠습니까?")
+        self.assertContainsHTML(page, 'name="assignment_reason"')
+        self.assertContainsHTML(page, 'maxlength="500" required')
+        self.assertContainsHTML(page, "로그아웃하시겠습니까?")
+        self.assertNotIn("담당자 검색", page.text)
+        self.assertEqual(self.client.get(assign_url).status_code, 405)
+        self.cur.execute("SELECT assignee_id,assigned_team_id,updated_at FROM ticket WHERE ticket_id=%s", (unassigned,))
+        before = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,updated_at=%s WHERE ticket_id=%s",
+                        (*before, unassigned))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s AND event_type_id=(
+                SELECT event_type_id FROM event_type WHERE code='ticket_manually_assigned'
+            )
+        """, (unassigned,))
+        for reason in ({}, {"assignment_reason": ""}, {"assignment_reason": " \t\n "}):
+            self.assertEqual(self.client.post(assign_url, reason).status_code, 422)
+        self.cur.execute("SELECT assignee_id FROM ticket WHERE ticket_id=%s", (unassigned,))
+        self.assertIsNone(self.cur.fetchone()[0])
+        self.assertEqual(self.client.post(assign_url, {"recipient_id": self.employees[1],
+                                                      "assignment_reason": "초기 문의 대응"}).status_code, 302)
+        self.assertEqual(self.client.post(assign_url, {"assignment_reason": "초기 문의 대응"}).status_code, 302)
+        self.cur.execute("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", (unassigned,))
+        self.assertEqual(self.cur.fetchone()[0], self.employees[0])
+        self.cur.execute("""
+            SELECT et.code,e.transfer_reason FROM ticket_event e JOIN event_type et USING(event_type_id)
+            WHERE e.ticket_id=%s AND et.code IN ('ticket_manually_assigned','ticket_self_assignment_notice')
+        """, (unassigned,))
+        self.assertEqual(self.cur.fetchall(), [("ticket_manually_assigned", "초기 문의 대응")])
+        self.login(company=2)
+        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[assigned]),
+                                          {"assignment_reason": "문의 확인"}).status_code, 403)
+        self.login()
+        self.cur.execute("""
+            INSERT INTO staff_user(company_id,email,name,password_hash,role)
+            SELECT company_id,'otherassignee@qa1.test','다른 상담사',password_hash,'agent'
+            FROM staff_user WHERE staff_user_id=%s RETURNING staff_user_id
+        """, (self.employees[0],))
+        other = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (other,))
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'", (other,))
+        self.cur.execute("SELECT assignee_id,assigned_team_id,updated_at FROM ticket WHERE ticket_id=%s", (assigned,))
+        assigned_before = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,updated_at=%s WHERE ticket_id=%s",
+                        (*assigned_before, assigned))
+        self.addCleanup(self.cur.execute, """
+            DELETE FROM ticket_event WHERE ticket_id=%s AND event_type_id IN (
+                SELECT event_type_id FROM event_type WHERE code IN ('ticket_manually_assigned','ticket_self_assignment_notice')
+            )
+        """, (assigned,))
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (other, assigned))
+        assigned_url = reverse("tickets:detail", args=[assigned])
+        assigned_detail = self.client.get(assigned_url)
+        self.assertRegex(assigned_detail.text, r'(?s)<dd class="detail-owner">\s*<span>다른 상담사</span>\s*<button[^>]+data-detail-dialog="detail-self-assign">내게 할당</button>')
+        self.assertContainsHTML(assigned_detail, f'name="expected_assignee" value="{other}"')
+        self.assertContainsHTML(assigned_detail, 'type="submit" disabled>전송</button>')
+        claim_url = reverse("tickets:self-assign", args=[assigned])
+        self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(other)}).status_code, 422)
+        self.assertEqual(self.client.post(claim_url, {"assignment_reason": "고객 문의 대응"}).status_code, 409)
+        self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(uuid4()),
+                                                      "assignment_reason": "고객 문의 대응"}).status_code, 409)
+        self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(other), "assignment_reason": "가" * 501}).status_code, 422)
+        for _ in range(2):
+            self.assertEqual(self.client.post(claim_url, {"expected_assignee": str(other),
+                                                          "assignment_reason": "고객 상담을 이어서 진행"}).status_code, 302)
+        self.cur.execute("SELECT assignee_id::text FROM ticket WHERE ticket_id=%s", (assigned,))
+        self.assertEqual(self.cur.fetchone()[0], self.employees[0])
+        self.assertContainsHTML(self.client.get(assigned_url), 'type="button" disabled>내게 할당</button>')
+        alerts_url = reverse("workspace:notifications")
+        receiver = Client()
+        login = receiver.post("/api/auth/login", {"email": "otherassignee@qa1.test", "password": "SamplePass1!"},
+                              content_type="application/json")
+        self.assertEqual(login.status_code, 200, login.text)
+        alerts = [item for item in receiver.get(alerts_url).json()["items"] if item["kind"] == "assignment"]
+        self.assertEqual(len(alerts), 1)
+        notice = alerts[0]
+        self.assertEqual(notice["url"], assigned_url)
+        self.assertIn("고객 상담을 이어서 진행", notice["body"])
+        self.assertTrue(notice["unread"])
+        self.assertFalse(any(item["kind"] == "assignment" for item in self.client.get(alerts_url).json()["items"]))
+        self.assertEqual(self.client.post(notice["read_url"]).status_code, 404)
+        self.assertEqual(receiver.post(notice["read_url"]).status_code, 200)
+        self.assertFalse(next(item for item in receiver.get(alerts_url).json()["items"] if item["kind"] == "assignment")["unread"])
+
+    @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for the dense cosine integration")
+    def test_semantic_tickets_policies_and_index_rebuild(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        from apps.semantic import client as index, worker
+        from tests.test_semantic import fixture_encoder
+
+        self.enterContext(patch.object(index, "COLLECTION", "test_" + uuid4().hex))
+        self.enterContext(override_settings(EMBEDDING_INDEX_URL=os.environ["VOC_TEST_INDEX_URL"]))
+        policy_started, resume_policy = Event(), Event()
+        calls = self.enterContext(fixture_encoder((policy_started, resume_policy)))
+        index.prepare_index()
+        self.addCleanup(index.index_request, "DELETE", allow_missing=True)
+        related, current, unrelated = self.tickets[:3]
+        foreign = self.tickets[-1]
+        for ticket_id, new_title in ((current, "두 번 청구"), (related, "중복 승인"), (foreign, "중복 결제")):
+            self.cur.execute("SELECT title FROM ticket WHERE ticket_id=%s", (ticket_id,))
+            self.addCleanup(self.cur.execute, "UPDATE ticket SET title=%s WHERE ticket_id=%s",
+                            (self.cur.fetchone()[0], ticket_id))
+            self.cur.execute("UPDATE ticket SET title=%s WHERE ticket_id=%s", (new_title, ticket_id))
+
+        # Staff text and later customer follow-ups must never become the original inference input.
+        self.cur.execute("SELECT body FROM public.ticket_message WHERE ticket_id=%s AND sender_type='customer' "
+                         "AND message_type='inquiry' ORDER BY created_at,ticket_message_id LIMIT 1", (current,))
+        first_inquiry = self.cur.fetchone()[0]
+        self.cur.execute("""INSERT INTO public.ticket_message(ticket_id,body,sender_type,message_type,created_at)
+                           VALUES (%s,'메모 전용','staff','memo','2000-01-01'),
+                                  (%s,'후속 질문 전용','customer','inquiry','2099-01-01')
+                           RETURNING ticket_message_id""", (current, current))
+        additions = [row[0] for row in self.cur]
+        self.addCleanup(self.cur.execute, "DELETE FROM public.ticket_message WHERE ticket_message_id=ANY(%s::uuid[])", (additions,))
+        self.assertEqual(worker.source_text(current, None)[1:], ("두 번 청구", first_inquiry))
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "테스트 규정"})
+        upload = self.client.post(reverse("policy:documents"), {
+            "title": "합성 규정", "category": "테스트 규정", "effective_from": "2020-01-01",
+            "document": SimpleUploadedFile("규정.docx", policy_file("중복 승인 시 결제 내역을 확인한다.")),
+        })
+        self.assertEqual(upload.status_code, 302, upload.text)
+        preview = self.client.get(upload.url)
+        document = preview.context["item"]["document_id"]
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", (document,))
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", (document,))
+        # Seed existing data as well as subsequent inserts/changes.
+        self.cur.execute((SRC / "collector/embedding_schema.sql").read_text())
+
+        def drain():
+            while worker.encode_next():
+                pass
+            while worker.index_next():
+                pass
+
+        # Encoder and index failures stay in separate durable queues.
+        with patch.object(index, "encode", side_effect=index.Unavailable("http_503")):
+            self.assertTrue(worker.encode_next())
+        self.cur.execute("SELECT count(*) FROM voc.embedding_item WHERE attempts=1 AND last_error='http_503' "
+                         "AND lease_id IS NULL AND available_at>now()")
+        self.assertEqual(self.cur.fetchone()[0], 1)
+        self.cur.execute("UPDATE voc.embedding_item SET available_at=now() WHERE attempts=1")
+        # A policy HTTP request can stay in flight while a separate DB session claims and commits a ticket.
+        def encode_policy():
+            with use_database(self.dsn):
+                return worker.encode_next("policy")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            policy = pool.submit(encode_policy)
+            try:
+                self.assertTrue(policy_started.wait(5))
+                self.assertTrue(worker.encode_next("ticket"))
+                self.assertFalse(policy.done())
+                self.cur.execute("""SELECT count(ticket_id),count(section_id)
+                                    FROM voc.embedding_item WHERE state='ready'""")
+                self.assertEqual(self.cur.fetchone(), (1, 0))
+                self.assertEqual({call["document_type"] for call in calls}, {"ticket", "policy"})
+            finally:
+                resume_policy.set()
+            self.assertTrue(policy.result(timeout=5))
+        while worker.encode_next():
+            pass
+        with patch.object(index, "index_request", side_effect=index.Unavailable("http_503")):
+            self.assertTrue(worker.index_next())
+        self.cur.execute("SELECT count(*) FROM voc.embedding_index_outbox WHERE attempts=1 AND available_at>now()")
+        self.assertEqual(self.cur.fetchone()[0], 1)
+        self.cur.execute("UPDATE voc.embedding_index_outbox SET available_at=now() WHERE attempts=1")
+        drain()
+        self.assertTrue(any(req["mode"] == "document" for req in calls))
+        result = self.client.get(reverse("tickets:similar", args=[current]))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertLess(result.text.index("similar-preview-" + related), result.text.index("similar-preview-" + unrelated))
+        self.assertNotIn("similar-preview-" + foreign, result.text)
+        self.assertNotIn("similar-preview-" + current, result.text)
+        self.assertEqual(calls[-1]["mode"], "query")
+        self.assertNotIn("document_type", calls[-1])
+        endpoint = reverse("tickets:similar-api", args=[current])
+        self.cur.execute("""INSERT INTO ticket_message(ticket_id,staff_user_id,sender_type,message_type,body,
+                                                       delivery_status,created_at)
+                            VALUES (%s,%s,'staff','reply','승인 내역을 확인했습니다.','sent',now())
+                            RETURNING ticket_message_id""", (related, self.employees[0]))
+        self.addCleanup(self.cur.execute, "DELETE FROM ticket_message WHERE ticket_message_id=%s", self.cur.fetchone())
+        ready = self.client.get(endpoint).json()
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["tickets"][0]["ticket_id"], related)
+        self.assertAlmostEqual(ready["tickets"][0]["score"], 1)
+        self.assertEqual(ready["tickets"][0]["reply"], "승인 내역을 확인했습니다.")
+
+        # A future ticket can fill the entire Qdrant shortlist. The API must still find older eligible chunks.
+        self.cur.execute("SELECT created_at FROM ticket WHERE ticket_id=%s", (unrelated,))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET created_at=%s WHERE ticket_id=%s",
+                        (self.cur.fetchone()[0], unrelated))
+        self.cur.execute("UPDATE ticket SET created_at=now()+interval '1 day' WHERE ticket_id=%s", (unrelated,))
+        self.cur.execute("""SELECT c.chunk_id FROM voc.embedding_chunk c JOIN voc.embedding_item i USING(item_id)
+                            WHERE i.ticket_id=%s LIMIT 1""", (unrelated,))
+        future_hit = str(self.cur.fetchone()[0])
+        with patch.object(index, "SEARCH_GROUP_LIMIT", 1), patch.object(index, "search_index", return_value=[future_hit]):
+            self.assertEqual([row["ticket_id"] for row in self.client.get(endpoint).json()["tickets"]], [related])
+        api = reverse("policy:answer_question")
+        self.enterContext(patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "policy"}))
+        expected = dict.fromkeys(("두 번", "중복 승인"), ("", ["중복 승인", "결제 내역"]))
+        self.enterContext(patch("apps.skills.policy.agent.run_skill", select_policy_row(expected)))
+        def ask():
+            result = self.client.post(api, {"question": "두 번"})
+            self.assertEqual(result.status_code, 200, result.text)
+            return result.json()
+
+        self.assertNotIn("합성 규정", [row["title"] for row in ask()["items"]])
+        self.unlock_policy()
+        published = self.client.post(upload.url + "publish/")
+        self.assertEqual((published.status_code, published.url), (302, reverse("policy:documents") + "?published=1"))
+        result = ask()
+        self.assertEqual(result["method"], "semantic")
+        self.assertEqual(result["quotes"][0]["title"], "합성 규정")
+        combined = self.client.post(api, {"question": "중복 승인"}).json()
+        self.assertEqual((combined["method"], combined["candidate_method"]), ("semantic", "hybrid"))
+        self.assertIn(combined["quotes"][0]["section_id"], [row["section_id"] for row in combined["items"]])
+
+        # Both the original content hash and the intermediate table-only layout are
+        # upgraded. Tickets, single-line clauses and already upgraded items stay ready.
+        self.cur.execute("""UPDATE voc.embedding_item i SET input_hash=
+                            (CASE WHEN strpos(s.body_text, ' | ')>0 THEN 'table-rows-v1:' ELSE '' END)
+                            || substr(i.input_hash,length(%s)+1)
+                            FROM knowledge.section s WHERE s.section_id=i.section_id
+                            AND starts_with(i.input_hash,%s) RETURNING i.item_id""", (worker.POLICY_LAYOUT, worker.POLICY_LAYOUT))
+        legacy = {row[0] for row in self.cur}
+        self.assertTrue(legacy)
+        worker.queue_revision("policy")
+        self.cur.execute("SELECT item_id FROM voc.embedding_item WHERE state='pending'")
+        self.assertEqual({row[0] for row in self.cur}, legacy)
+        drain()
+        worker.queue_revision("policy")
+        self.assertFalse(worker.encode_next("policy"))
+
+        # Simulate complete loss of the disposable index. Recover from PostgreSQL without inference.
+        index.index_request("DELETE")
+        self.assertTrue(index.prepare_index(before_create=worker.queue_rebuild))
+        self.cur.execute("SELECT count(*) FROM voc.embedding_index_outbox WHERE operation='upsert'")
+        self.assertGreater(self.cur.fetchone()[0], 0)
+        with patch.object(index, "encode", side_effect=AssertionError("unexpected model call")):
+            while worker.index_next():
+                pass
+        self.assertIn("similar-preview-" + related, self.client.get(reverse("tickets:similar", args=[current])).text)
+        # Continue querying the previous encoder throughout a rolling re-encode.
+        with override_settings(EMBEDDING_REVISION="next", EMBEDDING_QUERY_REVISION="fixture"):
+            worker.queue_revision("ticket")
+            self.cur.execute("SELECT DISTINCT state FROM voc.embedding_item WHERE section_id IS NOT NULL")
+            self.assertEqual(self.cur.fetchall(), [("ready",)])
+            worker.queue_revision("policy")
+            self.assertEqual(ask()["method"], "semantic")
+            drain()
+            self.cur.execute("SELECT DISTINCT model_revision FROM voc.embedding_chunk")
+            self.assertEqual({row[0] for row in self.cur}, {"fixture", "next"})
+            self.assertEqual(ask()["method"], "semantic")
+            self.assertEqual(calls[-1]["revision"], "fixture")
+            with override_settings(EMBEDDING_QUERY_REVISION="next"):
+                self.assertEqual(ask()["method"], "semantic")
+                self.assertEqual(calls[-1]["revision"], "next")
+
+        self.cur.execute("UPDATE ticket SET title='이전 요청' WHERE ticket_id=%s", (related,))
+        original_encode = index.encode
+        def edit_during_inference(mode, texts, *, kind):
+            self.cur.execute("UPDATE ticket SET title='보통 문의' WHERE ticket_id=%s", (related,))
+            return original_encode(mode, texts, kind=kind)
+
+        with patch.object(index, "encode", side_effect=edit_during_inference):
+            self.assertTrue(worker.encode_next())
+        self.cur.execute("SELECT state,encoded_generation<generation FROM voc.embedding_item WHERE ticket_id=%s", (related,))
+        self.assertEqual(self.cur.fetchone(), ("pending", True))
+        drain()
+        self.cur.execute("SELECT DISTINCT c.model_revision FROM voc.embedding_chunk c "
+                         "JOIN voc.embedding_item i USING(item_id) WHERE i.ticket_id=%s", (related,))
+        self.assertEqual(self.cur.fetchall(), [("fixture",)])
+        self.assertTrue(any("보통 문의" in entry["text"] for req in calls for entry in req["items"]))
+        self.cur.execute("SELECT c.chunk_id::text FROM voc.embedding_chunk c JOIN voc.embedding_item i USING(item_id) "
+                         "JOIN knowledge.section s USING(section_id) JOIN knowledge.document_version v USING(version_id) "
+                         "WHERE v.document_id=%s", (document,))
+        removed = [row[0] for row in self.cur]
+        self.assertTrue(removed)
+        self.cur.execute("DELETE FROM knowledge.document_version WHERE document_id=%s", (document,))
+        while worker.index_next():
+            pass
+        self.assertNotIn("합성 규정", [row["title"] for row in ask()["items"]])
+        self.assertEqual(index.index_request("POST", "/points", {"ids": removed})["result"], [])
+
+    def test_similar_tickets_return_same_company_matches_in_preview(self):
+        self.login()
+        match, current, unrelated = self.tickets[:3]
+        foreign = self.tickets[-1]
+        identifiers = (current, match, unrelated, foreign)
+        self.cur.execute("SELECT title,ticket_id FROM ticket WHERE ticket_id IN (%s,%s,%s,%s)", identifiers)
+        for title, ticket in self.cur.fetchall():
+            self.addCleanup(self.cur.execute, "UPDATE ticket SET title=%s WHERE ticket_id=%s", (title, ticket))
+        self.cur.execute("SELECT body,ticket_message_id FROM ticket_message WHERE ticket_id=%s", (current,))
+        for body, message in self.cur.fetchall():
+            self.addCleanup(self.cur.execute, "UPDATE ticket_message SET body=%s WHERE ticket_message_id=%s", (body, message))
+        self.cur.execute("UPDATE ticket_message SET body='구독 환불 지연' WHERE ticket_id=%s AND sender_type='customer'", (current,))
+        for ticket, title in zip(identifiers, ("구독 환불 지연", "구독 환불 처리", "오배송", "구독 환불 지연 외부 고객사")):
+            self.cur.execute("UPDATE ticket SET title=%s WHERE ticket_id=%s", (title, ticket))
+        pending = self.client.get(reverse("tickets:similar", args=[current]))
+        self.assertContainsHTML(pending, 'data-result-status="preparing"')
+        self.assertContainsHTML(pending, f'id="similar-preview-{match}"')
+        self.assertNotIn("유사도 ", pending.text)
+        self.assertEqual(self.client.get(reverse("tickets:similar-api", args=[current])).json(),
+                         {"status": "preparing", "tickets": []})
+        for ticket in (current, match, foreign):
+            self.cur.execute("UPDATE ticket SET embedding=%s::vector,embedding_model='kure-v1:preview' WHERE ticket_id=%s",
+                             (json.dumps([1] + [0]*1023), ticket))
+        results = reverse("tickets:similar", args=[current])
+        response = self.client.get(results)
+        self.assertContainsHTML(response, 'data-result-count="1"')
+        self.assertContainsHTML(response, f'id="similar-preview-{match}"')
+        self.cur.execute("SELECT ticket_number FROM ticket WHERE ticket_id=%s", (match,))
+        number = self.cur.fetchone()[0]
+        row = re.search(rf'data-detail-dialog="similar-preview-{match}">(.*?)</button>', response.text, re.S)[1]
+        self.assertNotIn(f"#{number}", row)
+        self.assertLess(row.index("detail-history-badge"), row.index("detail-history-title"))
+        self.assertIn("유사도 1.000", row)
+        self.assertContainsHTML(response, f'class="detail-caption detail-ticket-number">#{number}</p>')
+        self.assertContainsHTML(response, "<h3>구독 환불 처리</h3>")
+        self.assertContainsHTML(response, "티켓으로 이동")
+        self.assertNotIn("티켓 연결", response.text)
+        self.assertNotIn(f'similar-preview-{foreign}', response.text)
+        self.assertEqual(self.client.get(reverse("tickets:similar", args=[foreign])).status_code, 404)
+        self.cur.execute("UPDATE ticket SET title='새어휘없음' WHERE ticket_id=%s", (current,))
+        self.cur.execute("UPDATE ticket_message SET body='새어휘없음' WHERE ticket_id=%s", (current,))
+        refreshed = self.client.get(results)
+        self.assertContainsHTML(refreshed, 'data-result-count="0"')
+        self.assertContainsHTML(refreshed, 'data-result-status="preparing"')
+
+    def test_original_gmail_attachment_is_listed_and_ticket_scoped(self):
+        self.login()
+        ticket, unrelated = self.tickets[:2]
+        self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        source = self.cur.fetchone()[0]
+        self.cur.execute("SELECT raw_payload_json::text FROM voc.bronze_message WHERE event_id=%s", (source,))
+        original = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s",
+                        (original, source))
+        attachment = '{"payload":{"parts":[{"filename":"receipt.pdf","mimeType":"application/pdf","body":{"data":"JVBERi0x","size":6}}]}}'
+        self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s", (attachment, source))
+        self.assertContainsHTML(self.client.get(reverse("tickets:detail", args=[ticket])), "receipt.pdf")
+        endpoint = reverse("tickets:original-attachment", args=[ticket, source, 0])
+        preview = self.client.get(endpoint, {"preview": "1"})
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.content, b"%PDF-1")
+        self.assertTrue(preview.headers["Content-Disposition"].startswith("inline"))
+        self.assertTrue(self.client.get(endpoint).headers["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(self.client.get(reverse("tickets:original-attachment", args=[unrelated, source, 0])).status_code, 404)
+        self.login(company=2)
+        self.assertEqual(self.client.get(endpoint).status_code, 404)
+
+    def assign_unassigned_ticket(self, ticket):
+        self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ticket,))
+
+    @patch("apps.tickets.summary.OLLAMA.open", side_effect=TimeoutError)
+    def test_handler_can_request_summary_before_assignment(self, inference):
+        self.login()
+        ticket = self.tickets[0]
+        detail_url = reverse("tickets:detail", args=[ticket])
+        endpoint = reverse("tickets:summary", args=[ticket])
+        self.assertNotIn('id="ticket-summary-toggle"', self.client.get(detail_url).text)
+        self.assertEqual(self.client.post(endpoint).status_code, 403)
+        self.grant_conduct()
+        self.assertContainsHTML(self.client.get(detail_url), 'id="ticket-summary-toggle"')
+        inference.assert_not_called()
+        # An unassigned case reaches inference. Model outages must not claim the ticket.
+        response = self.client.post(endpoint)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "SUMMARY_UNAVAILABLE")
+        inference.assert_called_once()
+        self.cur.execute("SELECT assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertIsNone(self.cur.fetchone()[0])
+
+    def gmail_connection(self, company, mailbox):
+        from apps.tickets import gmail_oauth, gmail_reply
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(gmail_reply, "SECRET_DIR", root))
+        grant = dict(company_id=str(company), mailbox=mailbox, purpose="send", scopes=[gmail_reply.SCOPES["send"]],
+                     client_id="fixture", client_secret="fixture", refresh_token="send-fixture")
+        gmail_oauth.save(root, grant)
+        self.cur.execute("""
+            INSERT INTO voc.ticket_source_connection(source_company_id,source_channel_type,source_connection_id,
+                source_channel_id,company_id,channel_id)
+            SELECT 'tenant-1','gmail',%s,'',company_id,channel_id FROM channel WHERE company_id=%s AND type='gmail'
+        """, (mailbox, company))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.ticket_source_connection WHERE company_id=%s AND source_connection_id=%s",
+                        (company, mailbox))
+        return root, grant
+
+    def grant_conduct(self):
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.handle' "
+                         "ON CONFLICT DO NOTHING", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "DELETE FROM staff_permission WHERE staff_user_id=%s AND permission_id "
+                        "IN (SELECT permission_id FROM permission WHERE code='ticket.handle')", (self.employees[0],))
+
+    def assertContainsHTML(self, response, content):
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn(content, response.text)

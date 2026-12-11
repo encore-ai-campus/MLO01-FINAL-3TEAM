@@ -1,0 +1,95 @@
+<section class="mapping-explorer" id="{% if inline_asset %}lineage-map-downstream{% else %}lineage-map{% endif %}" aria-labelledby="{% if inline_asset %}mapping-heading-downstream{% else %}mapping-heading{% endif %}">
+  {% if model %}
+  <nav class="settings-toolbar mapping-dataset-actions" aria-label="학습·평가 데이터셋 역추적">
+    <a class="desk-button" data-model-update data-map-purpose="train" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=train&amp;inspect=dataset">학습 구성 행 · {{ model.train_version }}</a>
+    <a class="desk-button" data-model-update data-map-purpose="eval" href="{{ result_query }}&amp;run={{ run|urlencode }}&amp;purpose=eval&amp;inspect=dataset">평가 구성 행 · {{ model.eval_version }}</a>
+    <button type="button" class="desk-button" data-map-show-run aria-controls="mapping-details">학습 실행 상세</button>
+  </nav>
+  {% endif %}
+  <div class="mapping-toolbar">
+    {% if target != "assets" %}
+    <div class="mapping-tabs" role="group" aria-label="컬럼 매핑 범위">
+      <button type="button" data-map-view="ingest">수집 · 티켓 적재</button>
+      <button type="button" data-map-view="model">피처 · 모델 버전</button>
+      {% if ticket_view and event.ticket_id and ai_can_softening %}<a class="mapping-tab-link" data-map-softening-tab href="{{ result_query }}&amp;q={{ q|urlencode }}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;panel=softening"{% if show_softening %} aria-current="true"{% endif %}>원문 순화</a>{% endif %}
+      {% if ticket_view and event.ticket_id %}
+        {% if result or not classification_results %}
+          <button type="button" id="ticket-classification-tab" data-map-view="classification">티켓 분류 결과</button>
+        {% else %}
+          <a class="mapping-tab-link" id="ticket-classification-tab" data-map-classification-link href="{{ result_query }}&amp;q={{ q|urlencode }}&amp;classification={{ classification_results.0.request_id }}">티켓 분류 결과</a>
+        {% endif %}
+      {% endif %}
+      {% if summary_link %}<a class="mapping-tab-link" data-map-summary-tab data-map-summary-link href="{{ summary_link }}"{% if show_summary %} aria-current="true"{% endif %}>AI 요약 이력</a>{% endif %}
+      {% if ticket_view and event.ticket_id and ai_can_softening %}<a class="mapping-tab-link" id="ticket-change-history-tab" data-map-history-tab href="{{ result_query }}&amp;q={{ q|urlencode }}{% if classification %}&amp;classification={{ classification }}{% endif %}&amp;panel=history"{% if show_history %} aria-current="true"{% endif %}>변경 이력</a>{% endif %}
+    </div>
+    {% endif %}
+    <div class="mapping-toolbar-actions">
+    {% if not event and source.bronze_id %}
+    <a class="desk-button mapping-reset" href="?view=flow&amp;target=ticket&amp;q={{ source.bronze_id|urlencode }}#lineage-processing">처리 기록 보기</a>
+    {% endif %}
+    {% if ticket_view and event %}<button type="button" class="mapping-reset" data-map-event-records aria-controls="mapping-event-records" aria-pressed="false">원문 변환·적재</button>{% endif %}
+    <button type="button" class="mapping-reset" data-map-reset>선택 해제</button>
+    </div>
+  </div>
+  {% if ticket_view and event.ticket_id %}
+    {% include "preferences/lineage_ticket_models.html" %}
+  {% endif %}
+  {% if show_softening %}<div data-map-softening-history>
+  {% if softening_history|length > 1 %}
+    <form method="get" action="#lineage-map" class="settings-form lineage-search">
+      <input type="hidden" name="view" value="flow">
+      <input type="hidden" name="target" value="ticket">
+      <input type="hidden" name="q" value="{{ q }}">
+      <input type="hidden" name="panel" value="softening">
+      {% if classification %}<input type="hidden" name="classification" value="{{ classification }}">{% endif %}
+      <p><label for="softening-run">순화 기록</label>
+        <select id="softening-run" name="softening_run">
+          {% for row in softening_history %}
+            <option value="{{ row.key }}"{% if row.key == softening_run.key %} selected{% endif %}>메시지 {{ row.ticket_message_id }} · 본문 v{{ row.body_version }} · 전처리 v{{ row.preprocess_version }} · {{ row.state_label }}</option>
+          {% endfor %}
+        </select>
+      </p>
+      <button class="desk-button" type="submit">보기</button>
+    </form>
+  {% endif %}
+  </div>{% endif %}
+  {% if show_summary %}{% include "preferences/lineage_ticket_summary.html" %}{% endif %}
+  {% if show_history %}{% include "preferences/lineage_change_history.html" %}{% endif %}
+  <div class="mapping-panel{% if model %} mapping-panel-with-details{% endif %}"{% if show_summary or show_history %} hidden{% endif %}>
+    <header class="mapping-panel-head">
+      <h2 id="{% if inline_asset %}mapping-heading-downstream{% else %}mapping-heading{% endif %}" data-map-heading>데이터 흐름</h2>
+      <div class="mapping-toolbar-actions">
+        <div class="mapping-legend">
+          <span>데이터 흐름</span><span class="mapping-reference">참조 관계</span>
+        </div>
+        <button type="button" class="mapping-reset" data-map-zoom aria-pressed="false" hidden>원본 크기</button>
+      </div>
+    </header>
+    <div class="mapping-viewport" data-map-viewport tabindex="0" role="region" aria-label="컬럼 매핑 그래프">
+      <div class="mapping-graph" data-map-graph></div>
+    </div>
+    <div class="mapping-inspector">
+      <div class="mapping-details"{% if model %} id="mapping-details"{% endif %} data-map-details aria-live="polite" tabindex="-1">
+        <h3>연결 상세</h3>
+        <p>테이블, 컬럼 또는 화살표를 선택하세요.</p>
+      </div>
+      {% if model %}
+      {% include "preferences/lineage_dataset_rows.html" %}
+      {% endif %}
+    </div>
+  </div>
+  {% if ticket_view and event %}
+  <div id="mapping-event-records" data-map-event-panel hidden>
+    {% include "preferences/lineage_flow.html" %}
+  </div>
+  <section class="mapping-inline" data-map-inline hidden aria-label="선택 컬럼의 하류 연결">
+    <p role="status" data-map-inline-status></p>
+    <div data-map-inline-body></div>
+  </section>
+  {% endif %}
+  {% if inline_asset %}
+    {{ mapping|json_script:"lineage-map-downstream-data" }}
+  {% else %}
+    {{ mapping|json_script:"lineage-map-data" }}
+  {% endif %}
+</section>
