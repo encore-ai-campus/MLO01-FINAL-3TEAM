@@ -151,7 +151,7 @@ class LineageDatabaseTests(TestCase):
                     source_message_id text, origin text, received_at timestamptz DEFAULT now(), raw_payload_json jsonb DEFAULT '{}');
                 CREATE TABLE voc.silver_message(event_id uuid, schema_version integer, body_version integer,
                     source_channel_id text, standardized_at timestamptz, title text, body_text text,
-                    occurred_at timestamptz, received_at timestamptz);
+                    occurred_at timestamptz, received_at timestamptz, source_connection_id text);
                 CREATE SCHEMA voc_monitor;
                 CREATE VIEW voc_monitor.data_quality AS SELECT event_id FROM voc.silver_message;
                 CREATE VIEW voc_monitor.quality_rollup AS SELECT event_id FROM voc_monitor.data_quality;
@@ -183,7 +183,7 @@ class LineageDatabaseTests(TestCase):
                 c.execute("INSERT INTO public.ticket(ticket_id,company_id,ticket_number,title,source_event_id) VALUES (%s,%s,'00000012',%s,%s)",
                           (ticket, company, title, event))
                 c.execute("INSERT INTO voc.bronze_message(event_id,source_message_id,source_channel_type) VALUES (%s,%s,'gmail')", (event, title))
-                c.execute("INSERT INTO voc.silver_message VALUES (%s,4,2,NULL,now(),%s,'표준화 본문',now(),now())", (event, title))
+                c.execute("INSERT INTO voc.silver_message VALUES (%s,4,2,NULL,now(),%s,'표준화 본문',now(),now(),NULL)", (event, title))
                 c.execute("INSERT INTO voc.standardize_outbox VALUES (%s,4,2,now(),now())", (event,))
                 c.execute("INSERT INTO public.ticket_message VALUES (%s,%s,'표준화 본문',2)", (ticket, event))
                 c.execute("INSERT INTO public.ticket_event VALUES (%s,1,now()), (%s,2,now())", (ticket, ticket))
@@ -527,6 +527,26 @@ class LineageDatabaseTests(TestCase):
             self.assertIn(label, html)
         self.assertNotIn("표준화 본문", html)
         self.assertNotIn("시연", html)
+
+    def test_classification_shows_versioned_body_only_for_visible_ticket_readers(self):
+        actor = {"role": "engineer", "company_id": self.company, "can_read": True}
+        selection = {"view": "event", "q": "12", "classification": self.classification}
+        with patch("apps.preferences.presentation.lineage.current_actor", return_value=actor):
+            readable = Client().get("/lineage/", selection)
+            actor["restricted_menu_codes"] = ["tickets"]
+            restricted = Client().get("/lineage/", selection)
+            actor["restricted_menu_codes"] = []
+            actor["can_read"] = False
+            no_read = Client().get("/lineage/", selection)
+
+        self.assertEqual(readable.status_code, 200)
+        self.assertIn("historic masked input", readable.text)
+        self.assertIn("no-store", readable.headers["Cache-Control"])
+        self.assertNotIn("secret current payload", readable.text)
+        for response in (restricted, no_read):
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("historic masked input", response.text)
+            self.assertIn("입력 미리보기 · 마스킹", response.text)
 
     def test_replay_tabs_show_only_the_requested_kafka_stages(self):
         actor = {"role": "engineer", "can_view_engineering": True, "company_id": self.company, "visible_sidebar": [], "name": "관리자"}

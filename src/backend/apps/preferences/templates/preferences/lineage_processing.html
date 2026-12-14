@@ -31,14 +31,36 @@
     </table></div>
   </details>
   {% endif %}
-  <details id="lineage-comparison" class="lineage-disclosure" open{% if event.source_channel_type == "discord" and silver_json %} data-lineage-fields{% endif %}>
+  <details id="lineage-comparison" class="lineage-disclosure" open{% if event.source_channel_type == "discord" and silver_json %} data-lineage-fields{% endif %}{% if event.body_visible %} data-body-visible{% endif %}>
     <summary>원본과 변환 결과 비교</summary>
-    <p class="desk-sub">비교에 필요한 필드만 표시합니다. 본문은 처음 120자까지 문자만 가려 공백을 비교할 수 있습니다.</p>
-    {% if event.source_channel_type == "discord" and silver_json %}
-    <div class="lineage-field-bridge" data-field-bridge aria-live="polite" hidden>
-      <code></code><strong></strong><code></code><p></p>
-    </div>
-    {% endif %}
+    {% if not event.body_visible %}<p class="desk-sub">본문은 처음 120자까지 문자만 가려 표시합니다.</p>{% endif %}
+    <div class="settings-table-wrap"><table class="lineage-column-mapping" aria-label="원본과 Silver 필드 대응">
+      <colgroup><col><col class="lineage-connector-column"><col></colgroup>
+      <thead><tr><th scope="col">Bronze 원본 필드</th><td aria-hidden="true"></td><th scope="col">Silver v4 필드</th></tr></thead>
+      <tbody>
+        {% if event.source_channel_type == "discord" and silver_json %}
+        <tr><td><code>event_id</code></td><th scope="row"><button type="button" data-field-select="event_id" data-silver-field="event_id" disabled>이벤트 ID</button></th><td><code>event_id</code></td></tr>
+        <tr><td><code>source_message_id</code> · <code>{% if event.origin == "discord_gateway" %}d.{% endif %}id</code></td><th scope="row"><button type="button" data-field-select="source_message_id {% if event.origin == 'discord_gateway' %}d.{% endif %}id" data-silver-field="source_message_id" disabled>원본 ID</button></th><td><code>source_message_id</code></td></tr>
+        <tr><td><code>source_channel_type</code></td><th scope="row"><button type="button" data-field-select="source_channel_type" data-silver-field="source_channel_type" disabled>수집 채널 유형</button></th><td><code>source_channel_type</code></td></tr>
+        <tr><td><code>source_connection_id</code>{% if event.raw_guild_id %} · <code>{% if event.origin == "discord_gateway" %}d.{% endif %}guild_id</code>{% endif %}</td><th scope="row"><button type="button" data-field-select="source_connection_id{% if event.raw_guild_id %} {% if event.origin == 'discord_gateway' %}d.{% endif %}guild_id{% endif %}" data-silver-field="source_connection_id" disabled>서버 ID</button></th><td><code>source_connection_id</code></td></tr>
+        <tr><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}channel_id</code></td><th scope="row"><button type="button" data-field-select="{% if event.origin == 'discord_gateway' %}d.{% endif %}channel_id" data-silver-field="source_channel_id" disabled>채널 ID</button></th><td><code>source_channel_id</code></td></tr>
+        <tr><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}timestamp</code></td><th scope="row"><button type="button" data-field-select="{% if event.origin == 'discord_gateway' %}d.{% endif %}timestamp" data-silver-field="occurred_at" disabled>발생 시각</button></th><td><code>occurred_at</code></td></tr>
+        <tr><td><code>received_at</code></td><th scope="row"><button type="button" data-field-select="received_at" data-silver-field="received_at" disabled>시스템 수신 시각</button></th><td><code>received_at</code></td></tr>
+        <tr><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}content</code></td><th scope="row"><button type="button" data-field-select="{% if event.origin == 'discord_gateway' %}d.{% endif %}content" data-silver-field="body_text" disabled>본문</button></th><td><code>body_text</code> <span data-body-status aria-live="polite"></span></td></tr>
+        {% else %}
+        {% if not silver_json %}
+        <tr><td><code>source_message_id</code></td><th scope="row"><span>원천 ID</span></th><td><code>source_message_id</code></td></tr>
+        <tr><td><code>source_channel_type</code></td><th scope="row"><span>채널 유형</span></th><td><code>source_channel_type</code></td></tr>
+        {% endif %}
+        <tr><td><code>{% if event.source_channel_type == "discord" %}timestamp{% else %}internalDate{% endif %}</code> · <code>received_at</code></td><th scope="row"><span>시각</span></th><td><code>occurred_at</code> · <code>received_at</code></td></tr>
+        <tr><td>{% if event.source_channel_type == "discord" %}<code>content</code>{% else %}Gmail MIME 본문{% endif %}</td><th scope="row"><span>본문</span></th><td><code>body_text</code>{% if event.silver_body_length %} · {{ event.silver_body_length }}자{% endif %}</td></tr>
+        {% endif %}
+        {% if silver_json %}
+        <tr><td class="lineage-unmapped-field">직접 대응 필드 없음</td><th scope="row">스키마 버전</th><td><code>schema_version</code></td></tr>
+        <tr><td class="lineage-unmapped-field">직접 대응 필드 없음</td><th scope="row">본문 버전</th><td><code>body_version</code></td></tr>
+        {% endif %}
+      </tbody>
+    </table></div>
     <div class="lineage-comparison">
       <section><h3>Bronze 원본</h3><pre><code>{{ bronze_json }}</code></pre></section>
       <section><h3>Silver v4 저장값</h3>{% if silver_json %}<pre><code>{{ silver_json }}</code></pre>{% else %}<p class="desk-sub">저장된 Silver 기록이 없습니다.</p>{% endif %}</section>
@@ -49,21 +71,5 @@
       <button class="desk-button" type="button" data-field-next>다음 필드</button>
     </div>
     {% endif %}
-    <div class="settings-table-wrap"><table class="desk-table" aria-label="원본과 Silver 필드 대응">
-      <thead><tr><th scope="col">확인 항목</th><th scope="col">Bronze 원본 필드</th><th scope="col">Silver v4 필드</th></tr></thead>
-      <tbody>
-        {% if event.source_channel_type == "discord" and silver_json %}
-        <tr><th scope="row"><button type="button" data-field-select disabled>원본 ID</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}id</code></td><td><code>source_message_id</code></td></tr>
-        <tr><th scope="row"><button type="button" data-field-select disabled>채널</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}channel_id</code></td><td><code>source_channel_id</code></td></tr>
-        <tr><th scope="row"><button type="button" data-field-select disabled>시간</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}timestamp</code></td><td><code>occurred_at · received_at</code></td></tr>
-        <tr><th scope="row"><button type="button" data-field-select disabled>본문</button></th><td><code>{% if event.origin == "discord_gateway" %}d.{% endif %}content</code></td><td><code>body_text</code></td></tr>
-        {% else %}
-        <tr><th scope="row">원천 ID</th><td><code>source_message_id</code></td><td><code>source_message_id</code></td></tr>
-        <tr><th scope="row">채널</th><td><code>source_channel_type</code>{% if event.source_channel_type == "discord" %} · <code>channel_id</code>{% endif %}</td><td><code>source_channel_type</code>{% if event.source_channel_type == "discord" %} · <code>source_channel_id</code>{% endif %}</td></tr>
-        <tr><th scope="row">시각</th><td><code>{% if event.source_channel_type == "discord" %}timestamp{% else %}internalDate{% endif %}</code> · <code>received_at</code></td><td><code>occurred_at</code> · <code>received_at</code></td></tr>
-        <tr><th scope="row">본문</th><td>{% if event.source_channel_type == "discord" %}<code>content</code>{% else %}Gmail MIME 본문{% endif %}</td><td><code>body_text</code>{% if event.silver_body_length %} · {{ event.silver_body_length }}자{% endif %}</td></tr>
-        {% endif %}
-      </tbody>
-    </table></div>
   </details>
 </section>

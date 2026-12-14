@@ -41,6 +41,7 @@ jobs:
           close_linked_issue 226 feature/226
           close_linked_issue 229 feature/229
           close_linked_issue 238 feature/grafana-operations-redesign
+          close_linked_issue 256 feature/256
   classification:
     uses: ./.github/workflows/classification-worker.yml
   serving:

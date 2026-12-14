@@ -66,75 +66,63 @@ for (const comparison of document.querySelectorAll('[data-lineage-fields]')) {
   const gateway = bronze.raw_payload_json?.d != null;
   const raw = gateway ? bronze.raw_payload_json.d : bronze.raw_payload_json;
   if (!raw) continue;
-  const prefix = gateway ? 'd.' : '';
-  const fields = [
-    [prefix + 'id', 'source_message_id', '메시지 ID 유지', 'Discord 메시지 ID를 공통 모델의 원본 ID로 저장합니다.'],
-    [prefix + 'channel_id', 'source_channel_id', '채널 ID 유지', 'Discord 채널 ID를 공통 채널 필드에 저장합니다.'],
-    [prefix + 'timestamp', 'occurred_at', '발생 시각 표준화', 'Discord의 발생 시각과 시스템 수신 시각을 별도로 보존합니다.'],
-    [prefix + 'content', 'body_text', '본문 표준화', '본문 앞뒤 공백을 정리한 저장값을 같은 마스킹 기준으로 보여줍니다.'],
-  ];
-
-  const labels = [new Map(), new Map([
-    ['occurred_at', { index: 2, text: ['발생 시각'] }],
-    ['received_at', { index: 2, text: ['시스템 수신 시각'] }],
-    ['body_text', { index: 3, text: [
-      ...(typeof raw.content === 'string' && raw.content !== silver.body_text && raw.content.trim() === silver.body_text
-        ? ['앞뒤 공백 제거됨'] : []),
-      '마스킹 유지',
-    ] }],
-  ])];
+  const bodyVisible = comparison.hasAttribute('data-body-visible');
+  let bodyStatus = '마스킹 유지';
+  if (bodyVisible) {
+    if (typeof raw.content !== 'string' || typeof silver.body_text !== 'string') {
+      bodyStatus = '비교할 본문 기록 없음';
+    } else if (raw.content === silver.body_text) {
+      bodyStatus = '변경 없음';
+    } else if (raw.content.trim() === silver.body_text) {
+      bodyStatus = '앞뒤 공백만 변경';
+    } else {
+      bodyStatus = '본문 변경';
+    }
+  }
+  comparison.querySelector('[data-body-status]').textContent = bodyStatus;
   const lines = panels.map((panel, side) => {
     const values = panel.textContent.split('\n');
     panel.replaceChildren();
     return values.map((value, lineIndex) => {
       const row = document.createElement('span');
       row.className = 'lineage-json-line';
-      const pattern = side === 1 ? /^ {2}"([^"]+)":/ : gateway ? /^ {6}"([^"]+)":/ : /^ {4}"([^"]+)":/;
-      const field = pattern.exec(value)?.[1];
-      const key = field && side === 0 ? prefix + field : field;
-      const text = document.createElement('span');
-      text.className = 'lineage-json-text';
-      text.textContent = value;
-      row.append(text);
-      const annotation = labels[side].get(key);
-      const badges = annotation?.text.map(label => {
-        const badge = document.createElement('span');
-        badge.className = 'lineage-field-badge';
-        badge.textContent = label;
-        badge.hidden = true;
-        row.append(badge);
-        return badge;
-      }) ?? [];
-      if (key) row.dataset.jsonField = key;
+      const topLevel = /^ {2}"([^"]+)":/.exec(value)?.[1];
+      const nested = side === 0 && (gateway ? /^ {6}"([^"]+)":/ : /^ {4}"([^"]+)":/).exec(value)?.[1];
+      const key = topLevel || (nested ? (gateway ? 'd.' : '') + nested : undefined);
+      row.textContent = value;
       if (lineIndex) panel.append('\n');
       panel.append(row);
-      return { row, key, badges, annotation };
+      return { row, key };
     });
   });
 
   const controls = comparison.querySelector('[data-field-controls]');
-  const bridge = comparison.querySelector('[data-field-bridge]');
   const previous = comparison.querySelector('[data-field-previous]');
   const next = comparison.querySelector('[data-field-next]');
-  const buttons = [...comparison.querySelectorAll('[data-field-select]')];
-  const [source, rule, target, description] = bridge.children;
+  const buttons = [...comparison.querySelectorAll('[data-field-select]')].filter(button => {
+    const target = button.dataset.silverField;
+    if (target === 'body_text' && !bodyVisible) return true;
+    const sources = button.dataset.fieldSelect.split(' ');
+    const equal = sources.length === 1 && sources[0] === target &&
+      Object.hasOwn(bronze, target) && Object.hasOwn(silver, target) && bronze[target] === silver[target];
+    if (equal) button.closest('tr').hidden = true;
+    return !equal;
+  });
   let selected = -1;
 
   function select(index) {
     selected = index;
-    comparison.classList.toggle('lineage-field-selected', index >= 0);
-    const mapping = fields[index] ?? ['Bronze 원본', 'Silver v4', '필드 대응', '아래 표에서 필드를 선택하면 두 JSON에서 대응하는 줄을 확인할 수 있습니다.'];
-    [source.textContent, target.textContent, rule.textContent, description.textContent] = mapping;
+    const button = buttons[index];
+    const keys = [button.dataset.fieldSelect.split(' '), [button.dataset.silverField]];
     buttons.forEach((button, position) => {
       button.setAttribute('aria-pressed', String(index === position));
       button.closest('tr').classList.toggle('lineage-field-current', index === position);
     });
     previous.disabled = index <= 0;
-    next.disabled = index === fields.length - 1;
+    next.disabled = index === buttons.length - 1;
     lines.forEach((panelLines, side) => {
-      panelLines.forEach(({ row, key, badges, annotation }) => {
-        row.classList.toggle('lineage-json-focus', index >= 0 && key === mapping[side]);
-        badges.forEach(badge => { badge.hidden = annotation.index !== index; });
+      panelLines.forEach(({ row, key }) => {
+        row.classList.toggle('lineage-json-focus', keys[side].includes(key));
       });
     });
   }
@@ -145,7 +133,8 @@ for (const comparison of document.querySelectorAll('[data-lineage-fields]')) {
   });
   previous.addEventListener('click', () => select(selected - 1));
   next.addEventListener('click', () => select(selected + 1));
-  controls.hidden = false;
-  bridge.hidden = false;
-  select(-1);
+  controls.hidden = buttons.length < 2;
+  if (buttons.length) {
+    select(Math.max(0, buttons.findIndex(button => button.dataset.silverField === 'body_text')));
+  }
 }

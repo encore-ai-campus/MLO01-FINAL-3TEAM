@@ -77,7 +77,8 @@ def classification_graph(trace, ticket_number):
                           (("피처 ID", result["feature_snapshot_id"]),),
                           edge=edge("feature-use", "피처 사용", result["feature_snapshot_id"], "분류 실행",
                                     "분류 요청에 기록된 피처 스냅샷을 조회합니다.")))
-    steps.extend(source_nodes(trace["source"], "피처 스냅샷" if result["feature_snapshot_id"] else "분류 실행"))
+    if trace["source"]:
+        steps.extend(source_nodes(trace["source"], "피처 스냅샷" if result["feature_snapshot_id"] else "분류 실행"))
     return {"graph": {"root": steps, "details": steps}}
 
 
@@ -101,12 +102,15 @@ def source_nodes(source, downstream):
     observed = source["masked_silver"] is not None
     stages = [
         node("input", "전처리 입력", revision, (("이벤트 ID", source["event_id"]),
+             ("저장된 모델 입력", source["input_body"]) if source["input_body"] is not None else
              ("입력 미리보기 · 마스킹", source["masked_input"])),
              edge=edge("input-use", "입력 버전 연결", revision, downstream,
                        "이벤트 ID, 본문 버전, 전처리 버전이 같은 모델 입력 이력을 조회합니다.")),
         node("silver", "Silver 표준화", f"스키마 v{schema} · 본문 v{body}", (
             ("당시 본문", "조회 가능" if observed else "당시 Silver 본문 기록을 조회할 수 없습니다."),
-            ("Silver 최초 기록 시각", source["standardized_at"]), ("본문 미리보기 · 마스킹", source["masked_silver"]),
+            ("Silver 최초 기록 시각", source["standardized_at"]),
+            ("저장 본문", source["silver_body"]) if source["silver_body"] is not None else
+            ("본문 미리보기 · 마스킹", source["masked_silver"]),
         ), edge=edge("preprocessing", "전처리", f"Silver v{schema} · 본문 v{body}", revision,
                      "Silver 표준화 본문을 모델 입력 이력에 그대로 저장합니다." if preprocess == 1 else
                      "버전이 일치하는 입력 이력을 조회합니다. 이 버전의 처리 규칙은 기록에 없습니다.")),
