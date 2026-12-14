@@ -1,0 +1,99 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: voc-feature-store-dev
+  labels:
+    vip.environment: development
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scylla
+  namespace: voc-feature-store-dev
+spec:
+  clusterIP: None
+  selector:
+    app: scylla-dev
+  ports:
+  - name: cql
+    port: 9042
+    targetPort: cql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: scylla
+  namespace: voc-feature-store-dev
+spec:
+  serviceName: scylla
+  replicas: 1
+  selector:
+    matchLabels:
+      app: scylla-dev
+  template:
+    metadata:
+      labels:
+        app: scylla-dev
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: scylla
+        image: scylladb/scylla:6.2.3
+        args: ["--smp", "1", "--memory", "1G", "--overprovisioned", "1", "--developer-mode", "1"]
+        ports:
+        - name: cql
+          containerPort: 9042
+        resources:
+          requests:
+            cpu: "1"
+            memory: 2Gi
+          limits:
+            cpu: "2"
+            memory: 3Gi
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        startupProbe:
+          tcpSocket:
+            port: cql
+          periodSeconds: 5
+          failureThreshold: 60
+        readinessProbe:
+          exec:
+            command: ["sh", "-ec", "cqlsh \"$POD_IP\" -e 'SELECT release_version FROM system.local;' >/dev/null"]
+          periodSeconds: 15
+          timeoutSeconds: 8
+          failureThreshold: 3
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/scylla
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: local-path
+      resources:
+        requests:
+          storage: 10Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-scylla
+  namespace: voc-feature-store-dev
+spec:
+  podSelector:
+    matchLabels:
+      app: scylla-dev
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: feature-store-dev
+    ports:
+    - protocol: TCP
+      port: 9042

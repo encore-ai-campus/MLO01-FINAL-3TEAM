@@ -8,3 +8,6 @@ canary:
 modelInit:
   image: ""
   artifactSecret: ""
+
+# Opt-in only after all sentiment lanes and fallback have passed the body-v1 gate.
+featureStoreSecret: ""

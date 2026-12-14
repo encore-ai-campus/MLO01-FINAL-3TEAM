@@ -83,6 +83,8 @@ spec:
         value: "8"
       - name: max-steps
         value: "0"
+      - name: feature-store-mode
+        value: legacy
   volumes:
     - name: domain-config
       configMap:
@@ -102,10 +104,15 @@ spec:
         image: "{{workflow.parameters.image}}"
         imagePullPolicy: IfNotPresent
         command: [sh]
-        envFrom: &credentials
+        envFrom:
           - secretRef:
               name: voc-training-env
+          - prefix: STRICT_
+            secretRef:
+              name: voc-training-feature-store
+              optional: true
         env:
+          - {name: FEATURE_STORE_MODE, value: "{{workflow.parameters.feature-store-mode}}"}
           - {name: WORKFLOW_REF, value: "{{workflow.uid}}"}
           - {name: COMPANY, value: "{{workflow.parameters.company}}"}
           - {name: BASE_MODEL, value: "{{workflow.parameters.base-model-uri}}"}
@@ -115,6 +122,19 @@ spec:
           - {name: LABEL_CUTOFF, value: "{{workflow.parameters.label-cutoff}}"}
         source: |
           set -eu
+          case "$FEATURE_STORE_MODE" in
+            legacy) ;;
+            body-v1)
+              : "${STRICT_FEATURE_STORE_URL:?Missing strict Feature Store URL}"
+              : "${STRICT_FEATURE_STORE_TOKEN:?Missing strict Feature Store credential}"
+              [ "${STRICT_FEATURE_STORE_RELEASE_ID:-}" = body-v1 ] || { echo "Expected body-v1 release"; exit 2; }
+              export FEATURE_STORE_URL="$STRICT_FEATURE_STORE_URL"
+              export FEATURE_STORE_TOKEN="$STRICT_FEATURE_STORE_TOKEN"
+              export FEATURE_STORE_RELEASE_ID=body-v1
+              export FEATURE_STORE_STRICT_BODY_V1=1
+              ;;
+            *) echo "Invalid Feature Store mode"; exit 2 ;;
+          esac
           if [ -n "$TRAIN_DATASET" ]; then
             [ -z "$LABEL_CUTOFF" ] || { echo "Provide a dataset version or a cutoff"; exit 2; }
             set -- --train-dataset "$TRAIN_DATASET"
@@ -134,7 +154,9 @@ spec:
         args: [train, --workflow-ref, "{{workflow.uid}}", --domain-config, /config/domains.json,
                --epochs, "{{workflow.parameters.epochs}}", --batch-size, "{{workflow.parameters.batch-size}}",
                --max-steps, "{{workflow.parameters.max-steps}}"]
-        envFrom: *credentials
+        envFrom:
+          - secretRef:
+              name: voc-training-env
         env:
           - {name: OMP_NUM_THREADS, value: "2"}
           - {name: TOKENIZERS_PARALLELISM, value: "false"}
@@ -151,7 +173,9 @@ spec:
         image: "{{workflow.parameters.image}}"
         imagePullPolicy: IfNotPresent
         args: [register, --workflow-ref, "{{workflow.uid}}"]
-        envFrom: *credentials
+        envFrom:
+          - secretRef:
+              name: voc-training-env
     - name: finish-run
       steps:
         - - name: close-interrupted-run
@@ -164,4 +188,6 @@ spec:
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "ml.training.stopped_run"]
         args: ["{{workflow.uid}}"]
-        envFrom: *credentials
+        envFrom:
+          - secretRef:
+              name: voc-training-env

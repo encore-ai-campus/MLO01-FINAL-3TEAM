@@ -246,6 +246,24 @@ SELECT NULL::uuid AS company_uuid,NULL::text AS workflow_ref,NULL::text AS model
        NULL::double precision AS sentiment_macro_f1,NULL::double precision AS category_macro_f1 WHERE false;
 \endif
 
+-- Aggregates only; no customer text, request IDs, or feature keys are exposed.
+-- to_jsonb permits monitoring to be installed before optional body-v1 columns.
+\if :has_classification_job
+CREATE OR REPLACE VIEW voc_monitor.feature_store_jobs AS
+SELECT coalesce(to_jsonb(j)->>'feature_release','unconfigured') AS release,
+       coalesce(to_jsonb(j)->>'feature_state','unconfigured') AS feature_state,
+       j.state AS job_state, count(*) AS jobs,
+       count(*) FILTER (WHERE to_jsonb(j)->>'feature_key' IS NOT NULL) AS keyed,
+       count(*) FILTER (WHERE to_jsonb(j)->>'feature_copied_at' IS NOT NULL) AS copied,
+       count(*) FILTER (WHERE j.state='succeeded' AND to_jsonb(j)->>'feature_key' IS NOT NULL
+                         AND to_jsonb(j)->>'feature_copied_at' IS NULL) AS copy_pending
+FROM voc.classification_job j WHERE j.analysis_kind='sentiment' GROUP BY 1,2,3;
+\else
+CREATE OR REPLACE VIEW voc_monitor.feature_store_jobs AS
+SELECT NULL::text AS release,NULL::text AS feature_state,NULL::text AS job_state,
+       NULL::bigint AS jobs,NULL::bigint AS keyed,NULL::bigint AS copied,NULL::bigint AS copy_pending WHERE false;
+\endif
+
 GRANT USAGE ON SCHEMA voc_monitor TO voc_monitor_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA voc_monitor TO voc_monitor_reader;
 COMMIT;

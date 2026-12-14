@@ -15,6 +15,7 @@ from psycopg.rows import dict_row
 
 from workers.classification.online_features import FEATURES, FEATURE_REFS, store
 
+from .offline_features import read_rows, strict_body_v1
 from .progress import NO_PROGRESS
 
 _types = {str(t): t for t in (pa.string(), pa.timestamp("us", tz="UTC"), pa.int64(), pa.float64())}
@@ -169,15 +170,16 @@ def exclude_evaluation(rows, evaluation):
 
 
 def retrieve_features(rows):
-    if os.getenv("FEATURE_STORE_URL"):
-        from .offline_features import read_rows
-
-        matched = read_rows(rows)
+    strict = strict_body_v1()
+    if strict or os.getenv("FEATURE_STORE_URL"):
+        matched = read_rows(rows, strict=strict)
         legacy = []
         for row in rows:
             row.pop("offline_feature_key", None)
             value = matched.get(row["feature_uuid"])
             if value is None:
+                if strict:
+                    raise ValueError("Offline Store did not return the recorded feature")
                 legacy.append(row)
                 continue
             body = value["features"]["body"]
