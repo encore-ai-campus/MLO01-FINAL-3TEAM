@@ -375,7 +375,8 @@ function mountLineageMapping(explorer, updateModel) {
       for (const [key, value] of fields) {
         const sql = currentView === 'assets' && /SQL|PromQL/.test(key);
         const item = element('dd', sql ? null : describe(value),
-          currentView === 'softening' && /본문|model_text|softened_body/.test(key) ? 'ai-trace-text' : undefined);
+          (currentView === 'softening' && /본문|model_text|softened_body/.test(key)) ||
+          key === 'model_text' || key === 'body_text' ? 'ai-trace-text' : undefined);
         if (sql) item.append(element('pre', describe(value), 'mapping-query'));
         list.append(element('dt', key), item);
       }

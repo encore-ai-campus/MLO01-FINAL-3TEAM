@@ -129,7 +129,7 @@ def classification_trace(company, event, selection):
                    j.feature_snapshot_id,coalesce(a.served_version,j.model_version) AS served_version,
                    coalesce(a.served_route,j.route) AS served_route,a.attempt_no,h.silver_schema_version
             FROM voc.classification_job j
-            JOIN voc.model_text_history h USING(company_id,event_id,preprocess_version,body_version)
+            LEFT JOIN voc.model_text_history h USING(company_id,event_id,preprocess_version,body_version)
         """ + attempt + scope + " AND j.request_id=%s", (*values, str(selection)))
         result = first_row(cursor)
         if not result:
@@ -146,15 +146,20 @@ def classification_trace(company, event, selection):
             """, (result["feature_snapshot_id"], *values, result["silver_schema_version"],
                   result["body_version"], result["preprocess_version"]))
             feature = first_row(cursor)
-        source = source_input(cursor, company, event["event_id"], result["silver_schema_version"],
-                              result["body_version"], result["preprocess_version"], event["event_id"])
+        source = None
+        if result["silver_schema_version"] is not None:
+            source = source_input(cursor, company, event["event_id"], result["silver_schema_version"],
+                                  result["body_version"], result["preprocess_version"], event["event_id"],
+                                  show_body=event["body_visible"])
         return {**overview, "result": result, "source": source, "inference_feature": feature}
 
 
-def source_input(cursor, company, event_id, schema, body, preprocess, bronze_id):
+def source_input(cursor, company, event_id, schema, body, preprocess, bronze_id, *, show_body=False):
     cursor.execute("""
         SELECT h.event_id,h.silver_schema_version,h.body_version,h.preprocess_version,
                regexp_replace(left(h.model_text,120),'[^[:space:]]','•','g') AS masked_input,
+               CASE WHEN %s THEN h.model_text END AS input_body,
+               CASE WHEN %s THEN s.body_text END AS silver_body,
                s.standardized_at,
                regexp_replace(left(s.body_text,120),'[^[:space:]]','•','g') AS masked_silver,
                b.event_id AS bronze_id,b.source_message_id,b.source_channel_type,b.origin,b.received_at,
@@ -169,5 +174,5 @@ def source_input(cursor, company, event_id, schema, body, preprocess, bronze_id)
         LEFT JOIN voc.bronze_message b ON b.event_id=h.event_id AND b.event_id=%s
         WHERE h.company_id=%s AND h.event_id=%s AND h.silver_schema_version=%s
           AND h.body_version=%s AND h.preprocess_version=%s
-    """, (bronze_id, company, event_id, schema, body, preprocess))
+    """, (show_body, show_body, bronze_id, company, event_id, schema, body, preprocess))
     return first_row(cursor)

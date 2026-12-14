@@ -41,7 +41,7 @@ def map_data(context):
         records["input"] = {
             "event_id": source["event_id"], "silver_schema_version": source["silver_schema_version"],
             "body_version": source["body_version"], "preprocess_version": source["preprocess_version"],
-            "model_text": source["masked_input"],
+            "model_text": source["input_body"] if source["input_body"] is not None else source["masked_input"],
         }
         if source["bronze_id"]:
             records["bronze"] = {
@@ -52,7 +52,8 @@ def map_data(context):
         if source["masked_silver"] is not None:
             records["silver"] = {
                 "event_id": source["event_id"], "schema_version": source["silver_schema_version"],
-                "body_version": source["body_version"], "body_text": source["masked_silver"],
+                "body_version": source["body_version"],
+                "body_text": source["silver_body"] if source["silver_body"] is not None else source["masked_silver"],
             }
 
     snapshot = member or context.get("inference_feature") or context.get("ticket_snapshot")

@@ -313,7 +313,9 @@ def page(request):
                     context.update(lineage.event_trace(company, "", 1, include_titles=False, recent_limit=5))
                     context["previous_page"] = 0
                 else:
-                    context.update(lineage.event_trace(company, selection["q"], selection["page"], include_titles=False))
+                    body_access = {"allow_body": True} if ticket_view and context["ai_can_softening"] else {}
+                    context.update(lineage.event_trace(company, selection["q"], selection["page"],
+                                                       include_titles=False, **body_access))
                 event = context.get("event")
                 if ticket_view and event and event["ticket_id"]:
                     trace = result_lineage.classification_trace(company, event, selection["classification"])
@@ -426,4 +428,7 @@ def page(request):
         for key, (title, layer, table, mappings) in lineage.FLOW.items()
     ]
     context["stage"] = next(stage for stage in context["steps"] if stage["key"] == step)
-    return render(request, "preferences/lineage.html", context, status=status)
+    response = render(request, "preferences/lineage.html", context, status=status)
+    if event and event["body_visible"]:
+        response["Cache-Control"] = "private, no-store"
+    return response

@@ -64,13 +64,16 @@ def transformation_preview(event):
     bronze = {**common, "received_at": event["received_at"]}
     raw_occurred = event["raw_occurred"] or ""
     if event["source_channel_type"] == "discord":
+        bronze["source_connection_id"] = event["bronze_connection_id"]
         channel_id = event["raw_channel_id"] or ""
         message = {
             "id": event["source_message_id"],
             "channel_id": channel_id if re.fullmatch(r"[0-9]{1,25}", channel_id) else None,
             "timestamp": raw_occurred if re.fullmatch(r"[0-9TZ+:.\-]{10,40}", raw_occurred) else None,
-            "content": event["raw_content_masked"],
+            "content": event["raw_body"] if event["body_visible"] else event["raw_content_masked"],
         }
+        if event["raw_guild_id"]:
+            message["guild_id"] = event["raw_guild_id"]
         bronze["raw_payload_json"] = {"d": message} if event["origin"] == "discord_gateway" else message
     else:
         mime_type = event["raw_mime_type"]
@@ -84,8 +87,11 @@ def transformation_preview(event):
     silver = {
         **common, "schema_version": event["schema_version"], "body_version": event["body_version"],
         "source_channel_id": event["silver_channel_id"], "occurred_at": event["silver_occurred_at"],
-        "received_at": event["silver_received_at"], "body_text": event["silver_content_masked"],
+        "received_at": event["silver_received_at"],
+        "body_text": event["silver_body"] if event["body_visible"] else event["silver_content_masked"],
     }
+    if event["source_channel_type"] == "discord":
+        silver["source_connection_id"] = event["silver_connection_id"]
     return (json.dumps(bronze, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2),
             json.dumps(silver, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2) if event["schema_version"] else "")
 
@@ -119,7 +125,7 @@ def processing_errors(cursor, company, *, event_id=None, ticket_id=None):
     return fetch_rows(cursor)
 
 
-def event_trace(company, query, page, *, include_titles=True, recent_limit=None):
+def event_trace(company, query, page, *, include_titles=True, recent_limit=None, allow_body=False):
     with read_snapshot() as cursor:
         if not query:
             cursor.execute("""
@@ -135,14 +141,21 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None)
         # Scope the source through its ticket or registered source connection before reading it.
         cursor.execute("""
             SELECT b.event_id, b.source_channel_type, b.source_message_id, b.received_at, b.origin,
+                   b.source_connection_id AS bronze_connection_id,
+                   s.source_connection_id AS silver_connection_id,
                    o.queued_at, o.published_at, o.body_version AS requested_body_version,
                    s.standardized_at, s.schema_version, s.body_version, CASE WHEN %s THEN s.title END AS silver_title,
                    length(s.body_text) AS silver_body_length,
                    raw.message->>'channel_id' AS raw_channel_id,
+                   CASE WHEN raw.message->>'guild_id' ~ '^[0-9]{1,25}$'
+                        THEN raw.message->>'guild_id' END AS raw_guild_id,
                    coalesce(raw.message->>'timestamp',raw.message->>'internalDate') AS raw_occurred,
                    raw.message#>>'{payload,mimeType}' AS raw_mime_type,
                    regexp_replace(left(raw.message->>'content',120),'[^[:space:]]','•','g') AS raw_content_masked,
                    regexp_replace(left(s.body_text,120),'[^[:space:]]','•','g') AS silver_content_masked,
+                   permitted.body_visible,
+                   CASE WHEN permitted.body_visible THEN raw.message->>'content' END AS raw_body,
+                   CASE WHEN permitted.body_visible THEN s.body_text END AS silver_body,
                    s.source_channel_id AS silver_channel_id, s.occurred_at AS silver_occurred_at,
                    s.received_at AS silver_received_at,
                    t.ticket_id, t.ticket_number, t.created_at AS ticket_created_at,
@@ -156,11 +169,17 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None)
             LEFT JOIN voc.standardize_outbox o ON o.event_id=b.event_id AND o.target_schema_version=4
             LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
             LEFT JOIN public.ticket t ON t.source_event_id=b.event_id AND t.company_id=%s
+            CROSS JOIN LATERAL (
+                SELECT %s AND EXISTS (
+                    SELECT 1 FROM public.visible_ticket visible
+                    WHERE visible.ticket_id=t.ticket_id AND visible.company_id=t.company_id
+                ) AS body_visible
+            ) permitted
             LEFT JOIN public.ticket_message m ON m.ticket_id=t.ticket_id AND m.source_event_id=b.event_id
             WHERE (b.event_id::text=%s OR t.ticket_number=%s OR t.ticket_id::text=%s)
               AND """ + EVENT_COMPANY_SCOPE + """
             ORDER BY b.received_at DESC LIMIT 1
-        """, (include_titles, include_titles, company, query, query.removeprefix("#").zfill(8), query, company))
+        """, (include_titles, include_titles, company, allow_body, query, query.removeprefix("#").zfill(8), query, company))
         event = next(iter(fetch_rows(cursor)), None)
         if not event:
             return {"notice": "소속 회사에서 해당 수집 이벤트를 찾을 수 없습니다. 수집 이벤트가 없는 티켓은 추적할 수 없습니다."}
