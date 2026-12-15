@@ -137,3 +137,8 @@ jobs:
             psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "src/$file" >/dev/null
           done < src/collector/schema-order.txt
           python -m unittest ml.training.test_history ml.training.test_dataset_safety ml.training.test_progress ml.training.test_feature_store_workflow
+      - name: Verify non-root training image with restrictive checkout permissions
+        run: |
+          chmod 0600 src/ml/training/{workflow,datasets,offline_features}.py
+          docker build -f src/ml/training/Dockerfile -t voc-training:ci .
+          docker run --rm --network none --entrypoint python voc-training:ci -c 'import os; from pathlib import Path; from ml.training import workflow, datasets, offline_features; assert os.getuid() == 10001; assert all(os.access(p, os.R_OK) for p in Path("/app/src").rglob("*.py"))'
