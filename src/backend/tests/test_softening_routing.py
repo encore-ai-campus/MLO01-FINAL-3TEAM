@@ -9,7 +9,8 @@ from apps.tickets import softening
 
 
 @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="testing",
-                   VOC_RUNPOD_MODEL="google/gemma-4-e4b-it", VOC_OLLAMA_URL="http://local.test")
+                   VOC_RUNPOD_MODEL="google/gemma-4-e4b-it", VOC_OLLAMA_URL="http://local.test",
+                   VOC_RUNPOD_TRANSPORT="queue")
 class SofteningRoutingTests(SimpleTestCase):
     original = {"title": "QA-42 중복 결제", "body": "주문 QA-42 결제가 5,000원씩 두 번 됐습니다. 한 건만 내일까지 취소하세요."}
     polite = {"title": "QA-42 중복 결제", "body": "주문 QA-42 결제가 5,000원씩 두 번 됐습니다. 한 건만 내일까지 취소해 주세요."}
@@ -17,9 +18,14 @@ class SofteningRoutingTests(SimpleTestCase):
     def setUp(self):
         state = runpod.Readiness()
         self.enterContext(patch.object(runpod, "readiness", state))
-        self.ready = self.enterContext(patch.object(state, "available", return_value=True))
+        self.minimum = self.enterContext(patch.object(runpod, "active_worker_count", return_value=1))
+        state.refresh()
         self.api = self.enterContext(patch.object(runpod, "request"))
         self.local = self.enterContext(patch.object(ollama.CLIENT, "open"))
+
+    def disable(self):
+        self.minimum.return_value = 0
+        runpod.readiness.refresh()
 
     def local_reply(self, data, finish="stop", model=None):
         content = {"done_reason": finish, "message": {"content": json.dumps(data, ensure_ascii=False)}, "model": model}
@@ -34,6 +40,8 @@ class SofteningRoutingTests(SimpleTestCase):
 
         def advance(interval):
             self.now += interval
+            if self.now % runpod.CONFIG_INTERVAL == 0:
+                runpod.readiness.refresh()
 
         self.enterContext(patch.object(runpod, "monotonic", side_effect=lambda: self.now))
         self.enterContext(patch.object(runpod, "sleep", side_effect=advance))
@@ -42,13 +50,13 @@ class SofteningRoutingTests(SimpleTestCase):
     def test_direct_runpod_chat_preserves_schema_and_skips_the_async_job_api(self):
         answer = self.completed(self.polite)["output"][0]
         answer["model"] = "google/gemma-4-e4b-it"
-        self.api.side_effect = [{"workers": {"running": 1}}, answer]
+        self.api.return_value = answer
         trace = {}
         self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
         self.assertEqual((trace["route"], trace["model"], trace["requested_model"]),
                          ("gemma", answer["model"], answer["model"]))
         self.local.assert_not_called()
-        self.assertEqual([call.args[0] for call in self.api.call_args_list], ["health", "openai/v1/chat/completions"])
+        self.assertEqual([call.args[0] for call in self.api.call_args_list], ["openai/v1/chat/completions"])
         payload = self.api.call_args.kwargs["body"]
         self.assertEqual(json.loads(payload["messages"][1]["content"]), self.original)
         self.assertEqual(payload["response_format"]["type"], "json_schema")
@@ -59,20 +67,38 @@ class SofteningRoutingTests(SimpleTestCase):
             with self.subTest(result=result):
                 self.api.reset_mock()
                 self.local.reset_mock()
-                self.api.side_effect = [{"workers": {"running": 1}}, result]
+                self.api.side_effect = [result]
                 self.local_reply(self.polite)
                 self.assertEqual(softening.request_softening(**self.original), self.polite)
                 self.local.assert_called_once()
-                self.assertEqual([call.args[0] for call in self.api.call_args_list], ["health", "openai/v1/chat/completions"])
+                self.assertEqual([call.args[0] for call in self.api.call_args_list], ["openai/v1/chat/completions"])
                 self.assertEqual(self.api.call_args.kwargs["timeout"], 12)
 
-    @override_settings(VOC_RUNPOD_TRANSPORT="openai")
-    def test_direct_route_rechecks_worker_before_sending_customer_data(self):
-        self.api.return_value = {"workers": {"running": 0, "ready": 1}}
+    @override_settings(VOC_RUNPOD_TRANSPORT="openai", VOC_SOFTENING_CANARY_URL="https://canary.test/v1/chat/completions",
+                       VOC_SOFTENING_CANARY_MODEL="rewrite-v1")
+    def test_direct_route_rechecks_minimum_and_goes_local_on_zero(self):
+        self.minimum.return_value = 0
         self.local_reply(self.polite)
-        self.assertEqual(softening.request_softening(**self.original), self.polite)
-        self.api.assert_called_once_with("health", timeout=1)
+        trace = {}
+        with patch.object(runpod.CLIENT, "open") as canary:
+            self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
+            canary.assert_not_called()
+        self.assertEqual(trace["fallbacks"][0]["reason"], "active_workers_zero")
+        self.assertEqual(trace["route"], "qwen")
+        self.api.assert_not_called()
         self.local.assert_called_once()
+
+    @override_settings(VOC_SOFTENING_CANARY_URL="https://canary.test/v1/chat/completions",
+                       VOC_SOFTENING_CANARY_MODEL="rewrite-v1")
+    def test_failed_recheck_cannot_route_via_canary_while_lease_is_cached(self):
+        self.minimum.side_effect = TimeoutError()
+        self.local_reply(self.polite)
+        trace = {}
+        with patch.object(runpod.CLIENT, "open") as canary:
+            softening.request_softening(**self.original, trace=trace)
+            canary.assert_not_called()
+        self.assertEqual(trace["route"], "qwen")
+        self.api.assert_not_called()
 
     def test_warm_worker_finishes_delayed_softening_in_one_job(self):
         self.use_virtual_clock()
@@ -105,7 +131,7 @@ class SofteningRoutingTests(SimpleTestCase):
         self.assertEqual(json.loads(payload["messages"][1]["content"]), self.original)
 
     def test_cold_worker_sends_followup_without_title_directly_to_qwen(self):
-        self.ready.return_value = False
+        self.disable()
         message = {"body": "Please refund my order by tomorrow."}
         self.local_reply(message)
         self.assertEqual(softening.request_softening(None, message["body"]), message)
@@ -178,7 +204,7 @@ class SofteningRoutingTests(SimpleTestCase):
         self.assertEqual(trace["fallbacks"][-1], {"route": "canary", "reason": "model_mismatch", "field": "-"})
 
     def test_qwen_response_without_model_keeps_requested_model_separate(self):
-        self.ready.return_value = False
+        self.disable()
         self.local_reply(self.polite)
         trace = {}
         self.assertEqual(softening.request_softening(**self.original, trace=trace), self.polite)
@@ -187,7 +213,7 @@ class SofteningRoutingTests(SimpleTestCase):
     def test_worker_lost_while_queued_cancels_and_switches_to_qwen(self):
         def gateway(path, **kwargs):
             if path == "run":
-                self.ready.return_value = False
+                self.disable()
             if path == "cancel/sample":
                 return {"id": "sample", "status": "CANCELLED"}
             return {"id": "sample", "status": "IN_QUEUE"}

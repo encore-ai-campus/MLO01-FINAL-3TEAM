@@ -63,12 +63,16 @@ class SemanticReleaseTests(TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             config = {"path": str(root / "runpod-skills.env"), "required": False}
-            runpod_env = {"RUNPOD_API_KEY": "fixture", "VOC_RUNPOD_ENDPOINT_ID": "example",
+            runpod_env = {"RUNPOD_API_KEY": "fixture", "RUNPOD_READ_API_KEY": "read-fixture",
+                          "VOC_RUNPOD_ENDPOINT_ID": "example",
                           "VOC_RUNPOD_MODEL": "test", "VOC_RUNPOD_TRANSPORT": "openai"}
             key_secret = {"source": "llm_key", "target": "/run/secrets/runpod_api_key"}
+            read_secret = {"source": "read_key", "target": "/run/secrets/runpod_read_api_key"}
+            mounts = ["/fixture:/run/secrets/runpod_api_key:ro", "/read:/run/secrets/runpod_read_api_key:ro"]
             web = {"environment": {"VOC_TRAINING_DOMAINS_FILE": "/existing", "CANARY_KUBE_TOKEN": "private", **runpod_env},
-                   "env_file": ["./runpod-skills.env"], "secrets": [key_secret, "discord_token", "canary_kube_token"],
-                   "volumes": ["/fixture:/run/secrets/runpod_api_key:ro", "/private:/run/secrets/canary_kube_token:ro"]}
+                   "env_file": ["./runpod-skills.env"],
+                   "secrets": [key_secret, read_secret, "discord_token", "canary_kube_token"],
+                   "volumes": [*mounts, "/private:/run/secrets/canary_kube_token:ro"]}
             profile = {"services": {"web": web, "assign": {}}}
             with patch.object(release, "LIVE", root):
                 for tag in ("first", "second"):
@@ -84,15 +88,17 @@ class SemanticReleaseTests(TestCase):
                         self.assertEqual({k: v for k, v in service.get("environment", {}).items() if k in runpod_env},
                                          runpod_env if consumer else {}, name)
                         self.assertEqual(key_secret in service.get("secrets", []), consumer, name)
-                        mounts = [release.volume_target(v) for v in service.get("volumes", [])]
-                        self.assertEqual("/run/secrets/runpod_api_key" in mounts, consumer, name)
+                        self.assertEqual(read_secret in service.get("secrets", []), consumer, name)
+                        targets = [release.volume_target(v) for v in service.get("volumes", [])]
+                        self.assertEqual("/run/secrets/runpod_api_key" in targets, consumer, name)
+                        self.assertEqual("/run/secrets/runpod_read_api_key" in targets, consumer, name)
                     softening = profile["services"]["discord-softening"]
                     canary = {"path": str(root / "softening-canary.env"), "required": False}
                     self.assertEqual(softening["env_file"], [canary, config])
                     for name, service in profile["services"].items():
                         self.assertEqual(canary in service.get("env_file", []), name == "discord-softening")
-                    self.assertEqual(softening["secrets"], [key_secret])
-                    self.assertEqual(softening["volumes"], ["/fixture:/run/secrets/runpod_api_key:ro"])
+                    self.assertEqual(softening["secrets"], [key_secret, read_secret])
+                    self.assertEqual(softening["volumes"], mounts)
                     self.assertNotIn("CANARY_KUBE_TOKEN", softening["environment"])
 
     def test_softening_preserves_legacy_credential_file_references_across_deployments(self):

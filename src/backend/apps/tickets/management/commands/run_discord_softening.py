@@ -20,18 +20,15 @@ def monitor_runpod(*, once):
 
     stop = Event()
 
-    def refresh():
-        runpod.readiness.refresh(probe_timeout=softening.RUNPOD_ADMISSION_TIMEOUT)
-
     def monitor():
         if not once:
-            refresh()
-        while not stop.wait(runpod.HEALTH_INTERVAL):
-            refresh()
+            runpod.readiness.refresh()
+        while not stop.wait(runpod.CONFIG_INTERVAL):
+            runpod.readiness.refresh()
 
     # A one-shot process has no previous readiness sample. Check before taking a job lease.
     if once:
-        refresh()
+        runpod.readiness.refresh()
     thread = Thread(target=monitor, name="softening-runpod-monitor", daemon=True)
     thread.start()
     try:

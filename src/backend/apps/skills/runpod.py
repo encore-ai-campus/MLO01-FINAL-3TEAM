@@ -1,9 +1,11 @@
-"""Queue-based Runpod inference, using only already-running GPU capacity."""
+"""Route inference according to the endpoint's configured Active Workers."""
 import json
+import logging
 import re
 from http.client import HTTPException
 from threading import Lock
 from time import monotonic, sleep
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from django.conf import settings
@@ -11,11 +13,11 @@ from jsonschema import Draft202012Validator
 
 POLL_INTERVAL = 0.12
 ADMISSION_TIMEOUT = 1.5
-MODEL_PROBE_TIMEOUT = 30
+CONFIG_TIMEOUT = 2
 INFERENCE_TIMEOUT = 12
-HEALTH_INTERVAL = 4
+CONFIG_INTERVAL = 4
 LEASE_SECONDS = 12
-RETRY_SECONDS = 10
+logger = logging.getLogger(__name__)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -28,6 +30,10 @@ CLIENT = build_opener(ProxyHandler({}), NoRedirect())
 
 class InvalidResponse(ValueError):
     """A fixed diagnostic code, safe to log without model or customer content."""
+
+
+class ActiveWorkersUnavailable(InvalidResponse):
+    """No authorization to submit a new inference job."""
 
 
 def configured():
@@ -48,15 +54,28 @@ def request(path, *, timeout, body=None):
 FAILURES = (OSError, HTTPException, ValueError)
 
 
-def has_running_worker():
-    workers = request("health", timeout=1).get("workers")
-    return isinstance(workers, dict) and type(workers.get("running")) is int and workers["running"] > 0
+def active_worker_count():
+    """Read only the configured minimum. A live Flex worker is not an opt-in."""
+    if not configured():
+        raise InvalidResponse("not_configured")
+    endpoint = settings.VOC_RUNPOD_ENDPOINT_ID
+    key = settings.VOC_RUNPOD_READ_API_KEY or settings.VOC_RUNPOD_API_KEY
+    req = Request(f"https://api.runpod.io/v2/serverless/{endpoint}",
+                  headers={"Authorization": f"Bearer {key}", "Cache-Control": "no-cache"})
+    with CLIENT.open(req, timeout=CONFIG_TIMEOUT) as response:
+        data = json.load(response)
+    if not isinstance(data, dict) or data.get("id") != endpoint:
+        raise InvalidResponse("endpoint_mismatch")
+    workers = data.get("workers")
+    minimum = workers.get("min") if isinstance(workers, dict) else None
+    if type(minimum) is not int or minimum < 0:
+        raise InvalidResponse("invalid_worker_minimum")
+    return minimum
 
 
 def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_timeout=INFERENCE_TIMEOUT,
         poll_interval=POLL_INTERVAL, require_ready=False):
-    # lowPriority is important even after a positive probe: a worker may have
-    # scaled down since the last health sample. Neither probes nor skills wake it.
+    # Queued inference must not trigger additional worker scaling.
     inputs = {"openai_route": route}
     if payload is not None:
         inputs["openai_input"] = payload
@@ -102,47 +121,64 @@ def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_t
 
 
 class Readiness:
-    """Each process's background monitor refreshes this expiring readiness snapshot."""
+    """Keep inactive requests local and recheck permission before each submission."""
 
     def __init__(self):
         self.lock = Lock()
-        self.expires = self.retry_at = 0.0
+        self.expires = 0.0
         self.generation = 0
+        self.status = "unknown"
 
     def available(self):
         with self.lock:
             return monotonic() < self.expires
 
-    def invalidate(self):
+    def local_reason(self):
         with self.lock:
-            self.generation += 1
-            self.expires = 0.0
-            self.retry_at = monotonic() + RETRY_SECONDS
+            if self.status == "inactive":
+                return "active_workers_zero"
+            if self.status == "active":
+                return "active_workers_unconfirmed"
+            return f"config_{self.status}"
 
-    def refresh(self, *, probe_timeout=None):
+    def refresh(self):
+        """A transient failure may keep the old lease, but never extends it."""
         with self.lock:
-            if monotonic() < self.retry_at:
-                return
             generation = self.generation
-            confirmed = monotonic() < self.expires
         try:
-            running = has_running_worker()
-            if running and not confirmed:
-                # /health's ready count includes cached workers, and running
-                # also includes booting ones. Verify the handler and served model.
-                if probe_timeout is None:
-                    probe_timeout = 60 if settings.VOC_RUNPOD_TRANSPORT == "openai" else MODEL_PROBE_TIMEOUT
-                models = job("/v1/models", admission_timeout=probe_timeout, poll_interval=1).get("data")
-                if not isinstance(models, list) or not any(
-                    isinstance(model, dict) and model.get("id") == settings.VOC_RUNPOD_MODEL for model in models
-                ):
-                    raise ValueError("Runpod model unavailable")
-        except FAILURES:
-            self.invalidate()
-            return
+            status = "active" if active_worker_count() > 0 else "inactive"
+            transient = False
+        except HTTPError as error:
+            status = f"http_{error.code}"
+            transient = error.code in (408, 429) or error.code >= 500
+        except (OSError, HTTPException) as error:
+            status, transient = type(error).__name__, True
+        except ValueError:
+            status, transient = "invalid_config", False
         with self.lock:
-            if self.generation == generation:  # A concurrent inference failure wins.
-                self.expires = monotonic() + LEASE_SECONDS if running else 0.0
+            # An older positive response must not undo a concurrent switch to zero.
+            if status == "active":
+                if generation != self.generation:
+                    return False
+                self.expires = monotonic() + LEASE_SECONDS
+            elif not transient:
+                self.generation += 1
+                self.expires = 0.0
+            if self.status != status:
+                self.status = status
+                level = logging.INFO if status in ("active", "inactive") else logging.WARNING
+                logger.log(level, "Runpod Active Workers config=%s", status)
+            return status == "active"
+
+    def confirm(self):
+        # A cached positive alone must never start a Flex worker. Retry only
+        # the read, once, while the previous positive lease is still valid.
+        for _ in range(2):
+            if not self.available():
+                return False
+            if self.refresh():
+                return self.available()
+        return False
 
 
 readiness = Readiness()
@@ -157,10 +193,9 @@ def generate(messages, schema, *, max_tokens=320, with_model=False, **job_option
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     direct = settings.VOC_RUNPOD_TRANSPORT == "openai"
+    if not readiness.confirm():
+        raise ActiveWorkersUnavailable(readiness.local_reason())
     if direct:
-        # This API has no lowPriority flag. Recheck capacity before sending a normal job.
-        if not readiness.available() or not has_running_worker():
-            raise ConnectionError("Runpod worker unavailable")
         result = request("openai/v1/chat/completions", timeout=job_options.get("inference_timeout", INFERENCE_TIMEOUT),
                          body=payload)
     else:

@@ -108,6 +108,8 @@ def request_softening(title, body, *, event_id=None, trace=None):
                 {"role": "user", "content": json.dumps(original, ensure_ascii=False)}]
     attempts = trace if trace is not None else {}
     attempts.update(input_title=title, fallbacks=[])
+    # A configured endpoint with Active Workers off must go straight to Qwen.
+    allow_canary = not runpod.configured()
     if runpod.readiness.available():
         try:
             # Let vLLM budget generation against its remaining context after tokenizing this inquiry.
@@ -117,8 +119,7 @@ def request_softening(title, body, *, event_id=None, trace=None):
             )
             rewritten = validate_rewrite(candidate, original, blame)
         except runpod.FAILURES as error:
-            if isinstance(error, (OSError, HTTPException)):
-                runpod.readiness.invalidate()
+            allow_canary = not isinstance(error, runpod.ActiveWorkersUnavailable) and runpod.readiness.available()
             reason, field = failure_reason(error)
             attempts["fallbacks"].append({"route": "gemma", "reason": reason, "field": field})
             LOGGER.warning("Discord softening fallback provider=runpod reason=%s field=%s event=%s",
@@ -127,10 +128,11 @@ def request_softening(title, body, *, event_id=None, trace=None):
             attempts.update(route="gemma", model=served_model, requested_model=settings.VOC_RUNPOD_MODEL)
             return rewritten
     else:
-        attempts["fallbacks"].append({"route": "gemma", "reason": "worker_not_ready", "field": "-"})
-        LOGGER.info("Discord softening fallback provider=runpod reason=worker_not_ready event=%s", event_id)
+        reason = runpod.readiness.local_reason() if runpod.configured() else "not_configured"
+        attempts["fallbacks"].append({"route": "gemma", "reason": reason, "field": "-"})
+        LOGGER.info("Discord softening fallback provider=runpod reason=%s event=%s", reason, event_id)
 
-    if canary_configured():
+    if allow_canary and canary_configured():
         try:
             candidate, served_model = canary_rewrite(messages, schema)
             rewritten = validate_rewrite(candidate, original, blame)

@@ -24,25 +24,34 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 상담 스킬의 Runpod 연결
 
-Discord 순화용 Canary는 감성 분류 서비스와 별도의 OpenAI 호환 생성 API를 사용한다. 운영 프로필의 `web.json` 옆 `softening-canary.env` 또는 기본 Compose의 `.local/softening-canary.env`를 순화 워커에만 연결한다. `VOC_SOFTENING_CANARY_URL`에 승인된 HTTPS 채팅 완료 URL, `VOC_SOFTENING_CANARY_MODEL`에 응답의 정확한 모델 ID, 인증이 필요하면 `VOC_SOFTENING_CANARY_API_KEY`를 설정한다. 설정되면 순화는 Gemma, Canary, 로컬 Qwen 순서로 검증된 응답을 사용한다.
+웹의 인수인계 요약, 규정 질의와 Discord 문의 순화는 RunPod 콘솔의 **Active Workers** 설정을 따른다. 웹과 순화 프로세스는 각각 [엔드포인트 설정 API](https://docs.runpod.io/api-reference-v2/serverless/get-a-serverless-endpoint)에서 `workers.min`을 읽는다. 조회가 끝나면 4초 후에 다시 확인한다. 설정 변경에 서버 재시작은 필요 없다.
 
 로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 배포부터 웹과 Discord 감정순화 워커에 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일에는 아래 Runpod 설정만 넣는다.
 
 ```dotenv
 VOC_RUNPOD_ENDPOINT_ID=<endpoint-id>
 RUNPOD_API_KEY=<endpoint-scoped-key>
+# 추론 키에 serverless:read 권한이 없으면 별도의 읽기 전용 키를 지정한다.
+# RUNPOD_READ_API_KEY=<read-only-key>
 VOC_RUNPOD_MODEL=google/gemma-4-e4b-it
-# 상시 워커에 일반 Runpod 채팅 요청을 보내려면 다음 줄을 활성화한다.
-# VOC_RUNPOD_TRANSPORT=openai
+VOC_RUNPOD_TRANSPORT=openai
 ```
 
-키에는 해당 엔드포인트의 상태 조회 및 요청 실행 권한이 필요하다. 웹과 감정순화 워커는 실행 중인 워커가 보이면 백그라운드에서 모델 목록을 확인한다. 자격 증명이나 유효한 준비 정보가 없으면 즉시 로컬 Qwen을 사용한다. 준비된 워커가 사라지거나 시간 제한, 원격 오류, 출력 형식 오류가 발생하면 해당 요청은 Qwen으로 전환한다.
+**배포 전 권한 확인** — 추론 키에 해당 엔드포인트 실행 권한이 필요하다. 설정 조회에는 `serverless:read`가 필요하다. 별도 읽기 키를 지정하면 설정 조회에만 사용한다. Docker secret 경로는 각각 `/run/secrets/runpod_api_key`, `/run/secrets/runpod_read_api_key`다. 환경 파일에 새 키를 추가하면 웹과 순화 컨테이너를 재생성해야 한다. 이미 적용된 키의 권한 변경은 다음 조회 때 반영된다.
 
-기본 `queue` 방식은 준비 확인과 추론을 모두 `lowPriority` 작업으로 제출하므로 워커 증설을 유발하지 않는다. 웹의 모델 목록 확인은 배정을 최대 30초 기다린다. 준비를 확인한 뒤 상담 요청은 배정을 최대 1.5초, 감정순화 요청은 최대 60초 기다린다. 두 기능 모두 배정 후 응답 대기 한도는 12초다.
+아래 명령은 배포한 웹 컨테이너에서 설정값만 조회한다. `http_403`이면 키의 설정 읽기 권한을 확인한다. 응답 전체에는 민감한 설정이 포함될 수 있으므로 기록하지 않는다.
 
-`openai` 방식은 동일한 Runpod 주소·키·Gemma 모델을 사용한다. 백그라운드의 저우선순위 모델 목록 확인은 배정을 최대 60초 기다린다. 준비 확인 후 각 추론 요청 직전에 실행 워커를 다시 조회하고, Runpod의 `/openai/v1/chat/completions`에 일반 요청을 보낸다. 상담 스킬과 감정순화의 응답 대기 한도는 모두 12초다. 확인 직후 워커가 내려가면 일반 요청이 워커를 다시 기동할 수 있다.
+```sh
+docker exec voc-live-ticket-web python manage.py shell -v 0 -c 'from apps.skills import runpod; runpod.readiness.refresh(); print(runpod.readiness.status)'
+```
 
-감정순화는 원격 오류나 금액·기한 등 원문 검증 실패 시 원래 제목과 본문으로 로컬 Qwen을 호출한다. 웹 로그의 `provider=runpod` 또는 `provider=ollama`에서 스킬 단계별 응답 모델을, 순화 워커 로그의 `Discord softening completed with`에서 최종 모델을 확인할 수 있다.
+- **0**이면 Max Workers가 1이거나 직전 작업의 워커가 남아 있어도 Qwen을 사용한다. 설정 확인은 추론이나 모델 목록 작업을 제출하지 않는다.
+- **1 이상**이면 매 추론 직전에 최소 워커 수를 재확인하고 Gemma를 호출한다. `openai`는 채팅 완료 API를 직접 호출한다. 기본값 `queue`는 추론만 `lowPriority`로 제출한다. 두 방식 모두 추론 제한은 12초다. 설정 조회와 요청 제출은 별개이므로 전환 직전에 이미 승인된 요청은 처리될 수 있다.
+- **조회 실패** 시 권한 거부나 잘못된 응답은 즉시 로컬로 전환한다. 일시적인 연결 장애가 생기면 마지막 활성 상태를 최대 12초 유지한다. 이때 요청 직전 조회는 최대 2초씩 두 번 시도한다. 활성 상태를 재확인하지 못하면 Qwen으로 처리한다. 추론 자체는 중복 제출하지 않는다.
+
+웹 로그의 `Runpod Active Workers config=`에서 설정 상태를, `provider=runpod` 또는 `provider=ollama`에서 실제 호출 경로를 확인한다. 한 요청에서 Gemma가 실패해도 다음 요청은 다시 Gemma를 시도할 수 있다. 순화 워커는 `Discord softening saved`의 `route`와 `model`을 확인한다.
+
+Discord 순화용 Canary는 별도의 OpenAI 호환 생성 API다. 운영 프로필 옆 `softening-canary.env` 또는 기본 Compose의 `.local/softening-canary.env`에 `VOC_SOFTENING_CANARY_URL`(승인된 HTTPS 채팅 완료 URL), `VOC_SOFTENING_CANARY_MODEL`(응답 모델 ID), 필요한 경우 `VOC_SOFTENING_CANARY_API_KEY`를 설정한다. RunPod 미구성 시 또는 활성 상태에서 Gemma 추론·원문 검증이 실패할 때 Canary를 거쳐 Qwen으로 대체한다. RunPod를 구성하고 Active Workers가 0이거나 설정을 확인하지 못하면 곧바로 Qwen으로 처리한다.
 
 ## Discord 결과 알림
 

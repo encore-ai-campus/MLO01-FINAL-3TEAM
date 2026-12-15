@@ -36,7 +36,10 @@ GMAIL_REPLY_MOUNT = "/run/secrets/gmail-replies"
 EMBEDDING_WORKERS = {"embedding-worker": "ticket", "embedding-policy-worker": "policy"}
 SOFTENING_WORKER = "discord-softening"
 DISCORD_CLOSURE_WORKER = "discord-thread-closure"
-RUNPOD_ENV = ("RUNPOD_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL", "VOC_RUNPOD_TRANSPORT")
+RUNPOD_ENV = ("RUNPOD_API_KEY", "RUNPOD_READ_API_KEY", "VOC_RUNPOD_ENDPOINT_ID", "VOC_RUNPOD_MODEL",
+              "VOC_RUNPOD_TRANSPORT")
+RUNPOD_SECRETS = {"runpod_api_key", "runpod_read_api_key"}
+RUNPOD_MOUNTS = {"/run/secrets/" + key for key in RUNPOD_SECRETS}
 CHART = "src/infra/helm/voc-classification"
 CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
                          "src/infra/argocd/voc-sentiment-controllers.yaml", "src/infra/canary-demo/klue")
@@ -728,15 +731,14 @@ def configure_training_services(profile, tag, directory):
             scheduler[key] = copy.deepcopy(web[key])
     # The scheduler only needs training inputs.
     token_mount = "/run/secrets/canary_kube_token"
-    runpod_mount = "/run/secrets/runpod_api_key"
-    web_secrets = {"discord_token", "canary_kube_token", token_mount, "runpod_api_key", runpod_mount}
+    web_secrets = {"discord_token", "canary_kube_token", token_mount, *RUNPOD_SECRETS, *RUNPOD_MOUNTS}
     if "secrets" in scheduler:
         scheduler["secrets"] = [entry for entry in scheduler["secrets"]
                                 if web_secrets.isdisjoint({entry} if isinstance(entry, str)
                                                           else {entry["source"], entry.get("target")})]
     if "volumes" in scheduler:
         scheduler["volumes"] = [entry for entry in scheduler["volumes"]
-                                if volume_target(entry) not in (token_mount, GMAIL_REPLY_MOUNT, runpod_mount)]
+                                if volume_target(entry) not in (token_mount, GMAIL_REPLY_MOUNT, *RUNPOD_MOUNTS)]
     for name in ("VOC_DISCORD_REPLY_SOURCE_COMPANY", "VOC_DISCORD_REPLY_PARENT_ID", "TASK3_REPLY_CONNECTIONS",
                  "CANARY_KUBE_TOKEN", *RUNPOD_ENV):
         scheduler["environment"].pop(name, None)
@@ -869,10 +871,10 @@ def configure_softening_worker(profile, tag):
         "environment": {key: env[key] for key in (*shared_settings, *RUNPOD_ENV) if key in env},
         "secrets": [entry for entry in web.get("secrets", [])
                     if (entry if isinstance(entry, str) else entry.get("target", entry["source"]))
-                    in ("postgres_password", "django_secret_key", "runpod_api_key", "/run/secrets/runpod_api_key")],
+                    in ("postgres_password", "django_secret_key", *RUNPOD_SECRETS, *RUNPOD_MOUNTS)],
         "volumes": [entry for entry in web.get("volumes", [])
                     if volume_target(entry) in ("/run/secrets/postgres_password", "/run/secrets/django_secret_key",
-                                                "/run/secrets/runpod_api_key")],
+                                                *RUNPOD_MOUNTS)],
         "healthcheck": {"test": ["CMD", "test", "-f", "/tmp/discord-softening-ready"],
                         "interval": "5s", "timeout": "2s", "retries": 12},
     }

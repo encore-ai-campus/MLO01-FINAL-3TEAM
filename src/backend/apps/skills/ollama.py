@@ -58,7 +58,6 @@ def run_skill(path, data, schema):
         try:
             result = runpod.generate(messages, schema)
         except runpod.FAILURES as error:
-            runpod.readiness.invalidate()
             logger.warning("Runpod skill unavailable, using Ollama (%s)", type(error).__name__)
         else:
             route.model_used = ("Runpod", settings.VOC_RUNPOD_MODEL)

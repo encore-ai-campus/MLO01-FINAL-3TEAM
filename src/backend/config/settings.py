@@ -26,7 +26,7 @@ LOGGING = {
     "handlers": {"model_console": {"class": "logging.StreamHandler"}},
     "loggers": {
         name: {"handlers": ["model_console"], "level": "INFO", "propagate": False}
-        for name in ("apps.tickets.softening", "apps.skills.ollama")
+        for name in ("apps.tickets.softening", "apps.skills.ollama", "apps.skills.runpod")
     },
 }
 VOC_TICKET_EMBEDDING_URL = os.getenv("VOC_TICKET_EMBEDDING_URL", "http://ticket-embeddings:8080")
@@ -50,6 +50,7 @@ VOC_GRAFANA_URL = os.getenv("VOC_GRAFANA_URL", "")
 VOC_OLLAMA_URL = os.getenv("VOC_OLLAMA_URL", "http://127.0.0.1:11434")
 VOC_RUNPOD_ENDPOINT_ID = os.getenv("VOC_RUNPOD_ENDPOINT_ID", "").strip()
 VOC_RUNPOD_API_KEY = secret("RUNPOD_API_KEY", "runpod_api_key")
+VOC_RUNPOD_READ_API_KEY = secret("RUNPOD_READ_API_KEY", "runpod_read_api_key")
 VOC_RUNPOD_MODEL = os.getenv("VOC_RUNPOD_MODEL", "google/gemma-4-e4b-it")
 VOC_RUNPOD_TRANSPORT = os.getenv("VOC_RUNPOD_TRANSPORT", "queue").strip().lower()
 VOC_SOFTENING_CANARY_URL = os.getenv("VOC_SOFTENING_CANARY_URL", "").strip()
