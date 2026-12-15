@@ -30,7 +30,7 @@ async def record_canary_promotions():
 async def monitor_skill_worker():
     while True:
         await asyncio.to_thread(runpod.readiness.refresh)
-        await asyncio.sleep(runpod.HEALTH_INTERVAL)
+        await asyncio.sleep(runpod.CONFIG_INTERVAL)
 
 
 async def application(scope, receive, send):

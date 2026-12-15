@@ -22,10 +22,28 @@ def chat(content, finish="stop"):
 
 
 class RunpodWireTests(SimpleTestCase):
+    @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="test-key", VOC_RUNPOD_READ_API_KEY="")
+    def test_only_use_the_minimum_of_the_requested_endpoint(self):
+        def read(body):
+            with patch.object(runpod.CLIENT, "open", return_value=BytesIO(json.dumps(body).encode())) as http:
+                value = runpod.active_worker_count()
+                self.assertEqual(http.call_args.args[0].get_header("Authorization"), "Bearer test-key")
+                return value
+
+        for count in (0, 1, 3):
+            self.assertEqual(read({"id": "fixture", "workers": {"min": count, "max": 5, "running": 1}}), count)
+        for data in (None, {}, {"id": "wrong", "workers": {"min": 1}},
+                     {"id": "fixture", "workers": {"running": 1, "max": 1}},
+                     *({"id": "fixture", "workers": {"min": x}} for x in [True, None, -1, "1", 0.5])):
+            with self.subTest(data=data), self.assertRaises(runpod.InvalidResponse):
+                read(data)
+
     @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="fixture-key",
+                       VOC_RUNPOD_READ_API_KEY="read-only", VOC_RUNPOD_TRANSPORT="queue",
                        VOC_RUNPOD_MODEL="google/gemma-4-e4b-it")
     def test_full_http_roundtrip_with_an_isolated_queue_and_vllm_worker(self):
         received = []
+        reads = []
         results = {}
 
         class Gateway(BaseHTTPRequestHandler):
@@ -38,8 +56,9 @@ class RunpodWireTests(SimpleTestCase):
                 self.wfile.write(json.dumps(data).encode())
 
             def do_GET(self):
-                if self.path.endswith("/health"):
-                    self.reply({"workers": {"running": 1}})
+                if self.path == "/v2/serverless/fixture":
+                    reads.append(self.headers["Authorization"])
+                    self.reply({"id": "fixture", "workers": {"min": 1, "max": 1}})
                 else:
                     job_id = self.path.rsplit("/", 1)[1]
                     self.reply({"id": job_id, "status": "COMPLETED", "output": [results[job_id]]})
@@ -48,10 +67,7 @@ class RunpodWireTests(SimpleTestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 received.append((self.path, self.headers["Authorization"], body))
                 job_id = f"test-{len(received)}"
-                if body["input"]["openai_route"] == "/v1/models":
-                    results[job_id] = {"data": [{"id": "google/gemma-4-e4b-it"}]}
-                else:
-                    results[job_id] = chat('{"evidence":[1]}')
+                results[job_id] = chat('{"evidence":[1]}')
                 self.reply({"id": job_id, "status": "IN_QUEUE"})
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
@@ -60,7 +76,11 @@ class RunpodWireTests(SimpleTestCase):
             local_http = build_opener(ProxyHandler({}))
 
             def loopback(req, *, timeout):
-                self.assertTrue(req.full_url.startswith("https://api.runpod.ai/v2/fixture/"))
+                if req.full_url == "https://api.runpod.io/v2/serverless/fixture":
+                    self.assertEqual(req.get_method(), "GET")
+                else:
+                    self.assertTrue(req.full_url.startswith("https://api.runpod.ai/v2/fixture/"))
+                    self.assertEqual(req.get_header("Authorization"), "Bearer fixture-key")
                 target = f"http://127.0.0.1:{server.server_port}{req.selector}"
                 return local_http.open(Request(target, data=req.data, headers=dict(req.header_items())),
                                        timeout=timeout)
@@ -76,7 +96,8 @@ class RunpodWireTests(SimpleTestCase):
             finally:
                 server.shutdown()
                 worker.join()
-        self.assertEqual(len(received), 2)
+        self.assertEqual(reads, ["Bearer read-only"] * 2)
+        self.assertEqual(len(received), 1)
         for path, auth, body in received:
             self.assertEqual((path, auth), ("/v2/fixture/run", "Bearer fixture-key"))
             self.assertIs(body["policy"]["lowPriority"], True)
@@ -84,26 +105,19 @@ class RunpodWireTests(SimpleTestCase):
 
 
 @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="test-key",
-                   VOC_RUNPOD_MODEL="google/gemma-4-e4b-it")
+                   VOC_RUNPOD_MODEL="google/gemma-4-e4b-it", VOC_RUNPOD_TRANSPORT="queue")
 class SkillRoutingTests(SimpleTestCase):
     def setUp(self):
         self.state = runpod.Readiness()
         self.enterContext(patch.object(runpod, "readiness", self.state))
         self.api = self.enterContext(patch.object(runpod, "request"))
         self.local = self.enterContext(patch.object(ollama.CLIENT, "open"))
-        self.models = {"data": [{"id": "google/gemma-4-e4b-it"}]}
+        self.minimum = self.enterContext(patch.object(runpod, "active_worker_count", return_value=1))
         self.schema = {"type": "object", "required": ["evidence"], "properties": {
             "evidence": {"type": "array", "items": {"type": "integer"}}}}
 
     def warm(self):
-        self.api.side_effect = [
-            {"workers": {"running": 1, "ready": 0}},
-            {"id": "probe", "status": "COMPLETED", "output": [self.models]},
-        ]
         self.state.refresh()
-        probe = self.api.call_args.kwargs["body"]
-        self.assertTrue(probe["policy"]["lowPriority"])
-        self.assertEqual(probe["input"], {"openai_route": "/v1/models"})
         self.assertTrue(self.state.available())
         self.api.reset_mock(side_effect=True)
 
@@ -115,25 +129,24 @@ class SkillRoutingTests(SimpleTestCase):
     def invoke(self):
         return ollama.run_skill(policy.SKILL, {"질문": "배송비는?"}, self.schema)
 
-    def test_scaled_down_worker_with_flashboot_cache_goes_local_without_network_wait(self):
-        self.api.return_value = {"workers": {"ready": 1, "running": 0}}
+    def test_zero_minimum_goes_local_even_with_a_running_flex_worker(self):
+        self.minimum.return_value = 0
+        self.api.return_value = {"workers": {"ready": 1, "running": 1}}
         self.state.refresh()
-        self.assertEqual(self.api.call_count, 1)
-        self.api.reset_mock()
         self.local_answer({"evidence": [1]})
         self.assertEqual(self.invoke(), {"evidence": [1]})
         self.api.assert_not_called()
         self.assertEqual(json.loads(self.local.call_args.args[0].data)["model"], ollama.MODEL)
 
-    def test_inflight_health_lookup_cannot_block_a_counselor(self):
+    def test_inflight_config_lookup_cannot_block_a_counselor_when_inactive(self):
         entered, resume = Event(), Event()
 
-        def health(*args, **kwargs):
+        def read():
             entered.set()
             resume.wait(4)
-            return {"workers": {"running": 0}}
+            return 0
 
-        self.api.side_effect = health
+        self.minimum.side_effect = read
         monitor = Thread(target=self.state.refresh)
         monitor.start()
         try:
@@ -170,60 +183,74 @@ class SkillRoutingTests(SimpleTestCase):
             self.assertEqual(payload["response_format"]["type"], "json_schema")
         self.local.assert_not_called()
 
-    def test_min_changes_need_no_web_restart_or_keepalive_model_jobs(self):
+    @override_settings(VOC_RUNPOD_TRANSPORT="openai")
+    def test_live_zero_one_zero_switch_with_a_final_check_before_submission(self):
+        self.local_answer({"evidence": []})
+        self.minimum.return_value = 0
+        self.state.refresh()
+        self.assertEqual(self.invoke(), {"evidence": []})
+        self.minimum.return_value = 1
+        self.state.refresh()
+        self.api.return_value = chat('{"evidence":[1]}') | {"model": "google/gemma-4-e4b-it"}
+        self.assertEqual(self.invoke(), {"evidence": [1]})
+        self.minimum.return_value = 0  # The monitor still has a positive lease.
+        self.assertEqual(self.invoke(), {"evidence": []})
+        self.assertFalse(self.state.available())
+        self.assertEqual(self.local.call_count, 2)
+        self.api.assert_called_once()
+        self.assertEqual(self.api.call_args.args, ("openai/v1/chat/completions",))
+
+    @override_settings(VOC_RUNPOD_TRANSPORT="openai")
+    def test_transient_failure_retries_only_the_config_read_and_never_renews_stale_permission(self):
         self.warm()
-        self.api.side_effect = [{"workers": {"running": 1}}, {"workers": {"running": 0, "ready": 1}}]
+        expires = self.state.expires
+        self.minimum.side_effect = [TimeoutError(), HTTPError("", 503, "", {}, None), 1]
         self.state.refresh()
         self.assertTrue(self.state.available())
-        self.state.refresh()
-        self.assertFalse(self.state.available())
-        self.assertEqual([c.args for c in self.api.call_args_list], [("health",), ("health",)])
-        self.warm()
-
-    def test_cold_start_or_wrong_model_cannot_pass_the_model_probe(self):
-        for answer in ({"id": "j", "status": "FAILED"}, {"id": "j", "status": "COMPLETED",
-                                                         "output": [{"data": [{"id": "another-model"}]}]}):
-            with self.subTest(answer=answer):
-                state = runpod.Readiness()
-                self.api.side_effect = [{"workers": {"running": 1, "ready": 1}}, answer]
-                state.refresh()
-                self.assertFalse(state.available())
-
-    def test_background_probe_survives_delayed_worker_admission(self):
-        clock = [100.0]
-
-        def gateway(path, **kwargs):
-            if path == "health":
-                return {"workers": {"running": 1}}
-            if path == "run":
-                policy = kwargs["body"]["policy"]
-                self.assertTrue(policy["lowPriority"])
-                self.assertGreaterEqual(policy["ttl"], (runpod.MODEL_PROBE_TIMEOUT + runpod.INFERENCE_TIMEOUT) * 1000)
-            else:
-                self.assertEqual(path, "status/probe")
-            if clock[0] < 124:
-                self.assertFalse(self.state.available())
-                return {"status": "IN_QUEUE", "id": "probe"}
-            return {"status": "COMPLETED", "id": "probe", "output": [self.models]}
-
-        self.api.side_effect = gateway
-        with patch.object(runpod, "monotonic", side_effect=lambda: clock[0]), patch.object(
-            runpod, "sleep", side_effect=lambda interval: clock.__setitem__(0, clock[0] + interval)
-        ):
-            self.state.refresh()
-            self.assertTrue(self.state.available())
-
-    def test_missing_probe_updates_expire_and_concurrent_failure_wins(self):
-        self.warm()
+        self.assertEqual(self.state.expires, expires)
+        self.api.return_value = chat('{"evidence":[1]}') | {"model": "google/gemma-4-e4b-it"}
+        self.assertEqual(self.invoke(), {"evidence": [1]})
+        self.api.assert_called_once()
+        self.local_answer({"evidence": []})
+        self.minimum.side_effect = [TimeoutError(), TimeoutError()]
+        self.assertEqual(self.invoke(), {"evidence": []})
+        self.api.assert_called_once()
         with patch.object(runpod, "monotonic", return_value=self.state.expires + 1):
             self.assertFalse(self.state.available())
 
-        def active(*args, **kwargs):
-            self.state.invalidate()
-            return {"workers": {"running": 1}}
+    def test_permission_denied_or_invalid_config_immediately_closes_both_transports(self):
+        self.local_answer({"evidence": []})
+        for transport in ("queue", "openai"):
+            for error in (HTTPError("", 403, "secret", {}, None), ValueError("secret")):
+                with self.subTest(transport=transport, error=type(error)), self.settings(VOC_RUNPOD_TRANSPORT=transport):
+                    self.minimum.side_effect = [1, error]
+                    self.warm()
+                    with self.assertLogs(runpod.logger, "WARNING") as captured:
+                        self.assertEqual(self.invoke(), {"evidence": []})
+                    self.assertNotIn("secret", str(captured.output))
+                    self.api.assert_not_called()
+                    self.assertFalse(self.state.available())
 
-        self.api.side_effect = active
-        self.state.refresh()
+    def test_inflight_positive_cannot_undo_explicit_zero(self):
+        self.warm()
+        entered, resume = Event(), Event()
+
+        def delayed_read():
+            entered.set()
+            resume.wait(3)
+            return 1
+
+        self.minimum.side_effect = delayed_read
+        monitor = Thread(target=self.state.refresh)
+        monitor.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.minimum.side_effect = None
+            self.minimum.return_value = 0
+            self.state.refresh()
+        finally:
+            resume.set()
+            monitor.join()
         self.assertFalse(self.state.available())
 
     def test_transport_and_invalid_structured_responses_fall_back_for_same_input(self):
@@ -235,7 +262,6 @@ class SkillRoutingTests(SimpleTestCase):
         self.local_answer({"evidence": [1]})
         for failure in bad:
             with self.subTest(failure=failure):
-                self.state.retry_at = 0
                 self.warm()
                 self.api.side_effect = [failure]
                 with ollama.skill_request():
@@ -246,7 +272,7 @@ class SkillRoutingTests(SimpleTestCase):
                     calls = self.api.call_count
                     self.invoke()
                     self.assertEqual(self.api.call_count, calls)
-                self.assertFalse(self.state.available())
+                self.assertTrue(self.state.available())  # Other tickets still get Gemma.
 
     def test_queued_job_is_cancelled_on_short_admission_deadline(self):
         clock = [0.0]
@@ -270,6 +296,7 @@ class SkillRoutingTests(SimpleTestCase):
         self.assertEqual(calls.count("run"), 1)
 
     def test_remote_job_polling_accepts_in_progress_then_completed(self):
+        self.warm()
         self.api.side_effect = [{"status": "IN_QUEUE", "id": "j"}, {"status": "IN_PROGRESS", "id": "j"},
                                 {"status": "COMPLETED", "id": "j", "output": [chat('{"evidence":[]}')]}]
         with patch.object(runpod, "sleep"):
@@ -334,7 +361,6 @@ class SkillRoutingTests(SimpleTestCase):
         events = views.answer_events(None, "a", "질문")
         self.assertEqual(next(events)["stage"], "plan")
         self.assertEqual(copy_context().run(next, events)["stage"], "search")
-        self.state.retry_at = 0
         self.warm()  # Another question can use Gemma again.
         self.assertEqual(copy_context().run(next, events)["stage"], "compose")
         copy_context().run(next, events)

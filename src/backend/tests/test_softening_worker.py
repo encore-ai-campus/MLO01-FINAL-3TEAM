@@ -9,12 +9,11 @@ from apps.tickets.management.commands import run_discord_softening as worker
 
 
 class SofteningWorkerTests(SimpleTestCase):
-    def test_daemon_processes_jobs_during_a_slow_model_probe(self):
+    def test_daemon_processes_jobs_during_a_slow_config_read(self):
         probing, release, finished = Event(), Event(), Event()
 
-        def slow_probe(*, probe_timeout):
+        def slow_probe():
             try:
-                self.assertEqual(probe_timeout, worker.softening.RUNPOD_ADMISSION_TIMEOUT)
                 probing.set()
                 release.wait(3)
             finally:
