@@ -29,6 +29,60 @@ def sample_page(index, rotation=0):
 
 
 class PolicyPdfTests(TestCase):
+    def test_native_masks_use_the_local_background_and_ignore_outlier_pixels(self):
+        canvas = Image.new("L", (100, 60), 9)
+        canvas.paste(255, (0, 30, 100, 60))
+        dark, light = (4, 6, 75, 20), (4, 38, 75, 52)
+        canvas.paste(255, dark)
+        canvas.paste(0, light)
+        canvas.putpixel((4, 2), 240)
+        mask, is_dark = pdf_worker.mask_native_text(canvas, [dark, light, (0, 0, 0, 5)], 4)
+        self.assertTrue(is_dark)
+        self.assertEqual(canvas.crop(dark).getextrema(), (9, 9))
+        self.assertEqual(canvas.crop(light).getextrema(), (255, 255))
+        self.assertFalse(mask.getpixel((75, 8)))
+        self.assertEqual(pdf_worker.mask_native_text(canvas, [], 4), (None, False))
+
+    def test_dark_artwork_noise_is_distinct_from_labels_and_amounts(self):
+        def ocr(text, confidence):
+            return pdf_worker.Span(text, 0, 0, 50, 10, confidence)
+
+        noise = [ocr("|", 90), ocr("이  9  .", 8), ocr("ㄷㅋ-준드결", 0), ocr("5.", 34)]
+        self.assertFalse(pdf_worker.has_image_text(noise))
+        self.assertTrue(pdf_worker.has_image_text([ocr("품절", 25)]))
+        for label in (ocr("입금", 80), ocr("환불신청", 5), ocr("25,000원", 0), ocr("12", 0)):
+            self.assertTrue(pdf_worker.has_image_text([*noise, label]))
+
+    def test_cover_ignores_noise_but_preserves_original_and_scanned_clauses(self):
+        raster = Image.new("RGB", (400, 400), "#101010")
+        region = {"x0": 0, "top": 0, "x1": 100, "bottom": 100}
+        native = pdf_worker.Span("반도체", 10, 10, 40, 20)
+        page = SimpleNamespace(cropbox=(0, 0, 100, 100), width=100, height=100,
+                               images=[region], to_image=lambda **kwargs: SimpleNamespace(original=raster))
+        duplicate = pdf_worker.Span("며ㄴㄴ", 52, 52, 172, 92, 0)
+        noise = pdf_worker.Span("~ | ㄴ", 52, 160, 90, 190, 0)
+        clause = pdf_worker.Span("이용기간", 52, 200, 140, 230, 86)
+        with patch.object(pdf_worker, "bars", return_value=[]), \
+                patch.object(pdf_worker, "read_ocr", side_effect=[[duplicate, noise], [duplicate, clause]]):
+            self.assertEqual(pdf_worker.image_words(page, [native], [region]), [])
+            self.assertEqual(pdf_worker.image_words(page, [native], [region]), [clause])
+
+    def test_mixed_page_drops_only_overlapping_ocr_after_crop_and_padding(self):
+        raster = Image.new("RGB", (400, 400), "white")
+        raster.paste("black", (80, 80, 320, 240))
+        page = SimpleNamespace(cropbox=(0, 0, 100, 100), images=[],
+                               to_image=lambda **kwargs: SimpleNamespace(original=raster))
+        native = [pdf_worker.Span("반도체", 24, 30, 40, 40),
+                  pdf_worker.Span("가전", 42, 30, 56, 40)]
+        # Ink starts at (80,80) and the OCR raster has 12 pixels of padding.
+        duplicate = pdf_worker.Span("오스ㄴ켜", 28, 52, 156, 92, 0)
+        adjacent = pdf_worker.Span("원문 확인", 155, 52, 220, 92, 25)
+        with patch.object(pdf_worker, "bars", return_value=[]), \
+                patch.object(pdf_worker, "read_ocr", return_value=[duplicate, adjacent]):
+            result = pdf_worker.image_words(page, native, None)
+        self.assertEqual(result, [adjacent])
+        self.assertEqual(adjacent.top, 30)
+
     def test_amount_without_currency_requires_the_printed_won_unit(self):
         from apps.skills.policy.scripts.pdf_fees import collect_fees
 

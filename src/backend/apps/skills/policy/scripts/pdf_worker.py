@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+from statistics import median_high
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -92,6 +93,53 @@ def deskew_angle(image):
     return best if scores[best] > 1.35 * scores[0] else 0
 
 
+def mask_native_text(canvas, boxes, scale):
+    """Erase selectable text without painting white bars on dark artwork."""
+    pixels = canvas.load()
+    gap = max(1, round(scale))
+    fills = []
+    for left, top, right, bottom in boxes:
+        if right <= left or bottom <= top:
+            continue
+        # Sample before painting so neighbouring masks cannot affect each other.
+        xs = range(left, right, max(1, (right - left) // 16))
+        samples = [pixels[x, y] for y in (top - gap, bottom + gap)
+                   if 0 <= y < canvas.height for x in xs]
+        fills.append(((left, top, right, bottom), median_high(samples) if samples else 255))
+    if not fills:
+        return None, False
+    covered = Image.new("1", canvas.size)
+    dark = False
+    for box, shade in fills:
+        canvas.paste(shade, box)
+        covered.paste(255, box)
+        dark = dark or shade < 128
+    return covered, dark
+
+
+def overlaps_native(span, covered, dx, dy):
+    # OCR coordinates are relative to the cropped, padded raster. Measure the
+    # union of native boxes even when OCR joins several words into one span.
+    box = (span.left + dx, span.top + dy, span.right + dx, span.bottom + dy)
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    return area > 0 and covered.crop(box).histogram()[0] <= area * 0.20
+
+
+def has_image_text(spans):
+    # Reversed type over artwork can leave scattered punctuation and single
+    # syllables. A credible label, a phrase or a quantity preserves the block,
+    # including adjacent low-confidence words.
+    for word in spans:
+        text = word.text.strip()
+        if len(spans) == 1 and text.isalnum():
+            return True
+        if re.search(r"[^\W\d_]{4}|\d[\d,.]*\s*(?:원|일|개월|년|시간|%|건)", text):
+            return True
+        if re.fullmatch(r"\d(?:[.,]?\d)+", text) or (word.confidence >= 60 and re.search(r"[^\W_]{2}", text)):
+            return True
+    return False
+
+
 def image_words(page, native, regions):
     left, top, right, bottom = page.cropbox
     width, height = right - left, bottom - top
@@ -135,11 +183,8 @@ def image_words(page, native, regions):
             box = pixels(region["x0"], region["top"], region["x1"], region["bottom"])
             if box[0] < box[2] and box[1] < box[3]:
                 canvas.paste(gray.crop(box), box)
-    draw = ImageDraw.Draw(canvas)
-    for word in native:
-        box = pixels(word.left - 0.5, word.top - 0.5, word.right + 0.5, word.bottom + 0.5)
-        if box[0] < box[2] and box[1] < box[3]:
-            draw.rectangle(box, fill=255)
+    boxes = (pixels(w.left - 0.5, w.top - 0.5, w.right + 0.5, w.bottom + 0.5) for w in native)
+    covered, dark = mask_native_text(canvas, boxes, sx)
     remove_grid(canvas, sx)
     ink = canvas.point(lambda pixel: 255 if pixel < 220 else 0).getbbox()
     if not ink:
@@ -147,6 +192,11 @@ def image_words(page, native, regions):
     margin = 12
     image = ImageOps.expand(canvas.crop(ink), border=margin, fill=255)
     spans = read_ocr(image, round(sx * 72))
+    if covered is not None:
+        spans = [w for w in spans if not overlaps_native(w, covered, ink[0] - margin, ink[1] - margin)]
+        # Never discard a scan or a page with missing PDF glyphs this way.
+        if dark and regions is not None and not has_image_text(spans):
+            return []
     if not native and quality(spans) < 72 and (page.rotation or not has_readable_lines(spans)):
         # Scans can have sideways pixels or an incorrect PDF Rotate attribute.
         # Whole-image pages have no native text to align with, so the corrected
