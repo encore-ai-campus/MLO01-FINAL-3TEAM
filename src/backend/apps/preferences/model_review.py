@@ -64,11 +64,14 @@ def catalog(cur, company, scope, domain_code=None):
         key = f"category/{domain}"
         names = dict(STANDARD_LABELS.get(code, {}))
         if map_ready:
-            cur.execute("""SELECT coalesce(m.label,c.category_id::text),c.name FROM public.category c
+            cur.execute("""SELECT coalesce(m.label,c.category_id::text),coalesce(n.name,c.name) FROM public.category c
                 LEFT JOIN voc.classification_category_map m USING(domain_id,category_id)
-                WHERE c.domain_id=%s ORDER BY c.name,c.category_id,m.label""",(domain,))
+                LEFT JOIN public.company_category_name n ON n.company_id=%s AND n.category_id=c.category_id
+                WHERE c.domain_id=%s ORDER BY 2,c.category_id,m.label""",(company,domain))
         else:
-            cur.execute("SELECT category_id::text,name FROM public.category WHERE domain_id=%s ORDER BY name,category_id",(domain,))
+            cur.execute("""SELECT c.category_id::text,coalesce(n.name,c.name) FROM public.category c
+                LEFT JOIN public.company_category_name n ON n.company_id=%s AND n.category_id=c.category_id
+                WHERE c.domain_id=%s ORDER BY 2,c.category_id""",(company,domain))
         names.update(cur.fetchall())
     versions = registered_versions(cur, company, scope, domain)
     return dict(scope=scope,domain=domain,code=code,scope_name=scope_name,jobs_ready=jobs_ready,

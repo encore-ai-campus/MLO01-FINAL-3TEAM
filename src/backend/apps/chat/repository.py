@@ -6,10 +6,15 @@ from apps.skills.policy.keywords import keywords
 from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
 from config.database import fetch_rows
 
-VERSION = """
+# Keep the display label searchable without using it as an upload destination.
+DOCUMENTS = """(
+    SELECT company_id, document_id, title, category AS assigned_category, coalesce(category, '미분류') AS category
+    FROM knowledge.document
+)"""
+VERSION = f"""
     SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
            v.effective_from, v.effective_to, v.published_at
-    FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
+    FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
 """
 ACTIVE = """
     AND v.published_at IS NOT NULL AND v.effective_from <= %s
@@ -25,25 +30,70 @@ def categories(cursor, company):
 def add_category(cursor, company, name):
     cursor.execute("""
         INSERT INTO knowledge.category(company_id,name) VALUES (%s,%s)
-        ON CONFLICT (company_id,name) DO UPDATE SET active=true
+        ON CONFLICT (company_id,name) DO UPDATE SET active=true WHERE NOT knowledge.category.active
     """, (company, name))
+    return cursor.rowcount > 0
+
+
+def rename_category(cursor, company, previous, name):
+    # PDF completion shares this lock only while saving its draft, never during OCR.
+    cursor.execute("SELECT company_id FROM public.company WHERE company_id=%s FOR NO KEY UPDATE", (company,))
+    # Lock both names in a stable order, including any previously deleted destination.
+    cursor.execute("""
+        SELECT name,active FROM knowledge.category
+        WHERE company_id=%s AND name IN (%s,%s) ORDER BY name FOR UPDATE
+    """, (company, previous, name))
+    if not dict(cursor.fetchall()).get(previous):
+        return "기존 카테고리가 변경되었거나 삭제되었습니다. 목록을 다시 확인해 주세요."
+    if previous == name:
+        return "기존과 다른 이름을 입력해 주세요."
+    if not add_category(cursor, company, name):
+        return "이미 등록된 카테고리입니다."
+    cursor.execute("UPDATE knowledge.category SET active=false WHERE company_id=%s AND name=%s",
+                   (company, previous))
+    cursor.execute("UPDATE knowledge.document SET category=%s WHERE company_id=%s AND category=%s",
+                   (name, company, previous))
+    cursor.execute("""
+        UPDATE knowledge.pdf_import_job SET category=%s
+        WHERE company_id=%s AND category=%s AND state IN ('queued','processing')
+    """, (name, company, previous))
+    return None
 
 
 def remove_category(cursor, company, name):
     cursor.execute("UPDATE knowledge.category SET active=false WHERE company_id=%s AND name=%s AND active",
                    (company, name))
-    return cursor.rowcount > 0
+    if not cursor.rowcount:
+        return False
+    # The category lock serializes this change with upload_target's FOR SHARE.
+    cursor.execute("UPDATE knowledge.document SET category=NULL WHERE company_id=%s AND category=%s",
+                   (company, name))
+    return True
 
 
 def document_info(cursor, company, document):
-    cursor.execute("""
-        SELECT d.document_id,d.title,d.category,v.version_no AS latest,
+    cursor.execute(f"""
+        SELECT d.document_id,d.title,d.category,d.assigned_category,v.version_no AS latest,
                (SELECT left(s.body_text,140) FROM knowledge.section s
                 WHERE s.version_id=v.version_id ORDER BY s.section_order LIMIT 1) AS excerpt
-        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        FROM {DOCUMENTS} d JOIN knowledge.document_version v USING(company_id,document_id)
         WHERE d.company_id=%s AND d.document_id=%s ORDER BY v.version_no DESC LIMIT 1
     """, (company, document))
     return next(iter(fetch_rows(cursor)), None)
+
+
+def change_document_category(cursor, company, document, previous, category):
+    # Lock the destination against deletion and reject a stale source in the same statement.
+    cursor.execute("""
+        WITH destination AS (
+            SELECT name FROM knowledge.category
+            WHERE company_id=%s AND name=%s AND active FOR SHARE
+        )
+        UPDATE knowledge.document d SET category=destination.name
+        FROM destination
+        WHERE d.company_id=%s AND d.document_id=%s AND d.category IS NOT DISTINCT FROM %s
+    """, (company, category, company, document, previous))
+    return cursor.rowcount > 0
 
 
 def delete_document(cursor, company, document, expected):
@@ -67,16 +117,20 @@ def delete_document(cursor, company, document, expected):
     return True
 
 
-def upload_target(cursor, company, title, category):
+def lock_category(cursor, company, category):
     cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND name=%s AND active FOR SHARE",
                    (company, category))
-    if not cursor.fetchone():
+    return cursor.fetchone() is not None
+
+
+def upload_target(cursor, company, title, category):
+    if not lock_category(cursor, company, category):
         return None
     cursor.execute("""
         INSERT INTO knowledge.document(company_id, title, category) VALUES (%s,%s,%s)
         ON CONFLICT (company_id, category, title) DO NOTHING
     """, (company, title, category))
-    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s",
+    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s FOR UPDATE",
                    (company, title, category))
     row = cursor.fetchone()
     return row[0] if row else None
@@ -130,9 +184,9 @@ def document_list(cursor, company, query, limit, offset):
                  AND (strpos(lower(s.heading_path), lower(%(q)s)) > 0
                       OR strpos(lower(s.body_text), lower(%(q)s)) > 0)))
     """ if query else ""
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT d.document_id, d.category, d.title, selected.*
-        FROM knowledge.document d
+        FROM {DOCUMENTS} d
         CROSS JOIN LATERAL (
             SELECT v.version_id, v.version_no, v.effective_from, v.published_at
             FROM knowledge.document_version v WHERE v.document_id=d.document_id AND v.company_id=d.company_id
@@ -146,10 +200,10 @@ def document_list(cursor, company, query, limit, offset):
 
 
 def version_history(cursor, company, document, limit, offset):
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader,
                v.effective_from, v.effective_to, v.published_at
-        FROM knowledge.document d JOIN knowledge.document_version v USING (company_id, document_id)
+        FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
         JOIN public.staff_user u ON u.company_id=v.company_id AND u.staff_user_id=v.uploaded_by
         WHERE d.company_id=%s AND d.document_id=%s
         ORDER BY v.version_no DESC LIMIT %s OFFSET %s
@@ -165,7 +219,7 @@ def preview(cursor, company, version):
                        "WHERE version_id=%s ORDER BY section_order", (version,))
         item["sections"] = fetch_rows(cursor)
         for section in item["sections"]:
-            section["lines"] = list(zip(section["source_positions"], section["body_text"].splitlines(), strict=True))
+            section["lines"] = list(zip(section["source_positions"], section["body_text"].split("\n"), strict=True))
     return item
 
 
@@ -196,10 +250,10 @@ def search(cursor, company, question, today):
     terms = keywords(question)
     if not terms:
         return []
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from, s.heading_path, s.source_locator,
                left(s.body_text, 140) AS excerpt
-        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        FROM {DOCUMENTS} d JOIN knowledge.document_version v USING(company_id,document_id)
         JOIN knowledge.section s USING(version_id)
         CROSS JOIN LATERAL (
           SELECT sum((strpos(lower(d.title), term)>0)::int * 3 + (strpos(lower(d.category), term)>0)::int * 2
@@ -213,13 +267,13 @@ def search(cursor, company, question, today):
 
 
 def active_sections(cursor, company, sections, today):
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from,
                v.version_id, v.original_name, v.source_format, s.heading_path, s.source_locator, s.body_text, s.source_positions
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id, rank)
         JOIN knowledge.section s ON s.section_id=hit.id
         JOIN knowledge.document_version v USING(version_id)
-        JOIN knowledge.document d USING(company_id,document_id) WHERE d.company_id=%s
+        JOIN {DOCUMENTS} d USING(company_id,document_id) WHERE d.company_id=%s
     """ + ACTIVE + " ORDER BY hit.rank", (sections, company, today, today))
     return fetch_rows(cursor)
 
@@ -244,11 +298,11 @@ def active_versions(cursor, company, today):
     return [row[0] for row in cursor]
 
 
-ACTIVE_CHUNKS = """
+ACTIVE_CHUNKS = f"""
     JOIN voc.embedding_item i USING(item_id)
     JOIN knowledge.section s USING(section_id)
     JOIN knowledge.document_version v USING(version_id)
-    JOIN knowledge.document d USING(company_id,document_id)
+    JOIN {DOCUMENTS} d USING(company_id,document_id)
     WHERE d.company_id=%s AND i.encoded_generation=i.generation AND c.model_name=%s AND c.model_revision=%s
 """ + ACTIVE
 

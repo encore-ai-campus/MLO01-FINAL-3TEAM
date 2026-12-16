@@ -12,8 +12,9 @@ def save_display(cursor, actor, preferences):
 
 def categories(cursor, company_id):
     cursor.execute("""
-        SELECT k.category_id, k.name FROM company c JOIN category k USING(domain_id)
-        WHERE c.company_id=%s ORDER BY k.name,k.category_id
+        SELECT k.category_id, coalesce(n.name,k.name) AS name FROM company c JOIN category k USING(domain_id)
+        LEFT JOIN company_category_name n ON n.company_id=c.company_id AND n.category_id=k.category_id
+        WHERE c.company_id=%s ORDER BY name,k.category_id
     """, (company_id,))
     return cursor.fetchall()
 
@@ -22,9 +23,10 @@ def visible_replies(cursor, actor, *, reply_id=None, scope=None, query="", categ
                     favorites_only=False, lock=False):
     cursor.execute("""
         SELECT r.reply_id, r.category_id::text AS category_id, r.name, r.body, r.updated_at,
-               k.name AS category_name, t.name AS team_name, f.reply_id IS NOT NULL AS is_favorite,
+               coalesce(n.name,k.name) AS category_name, t.name AS team_name, f.reply_id IS NOT NULL AS is_favorite,
                CASE WHEN r.team_id IS NULL THEN 'personal' ELSE 'team' END AS scope
         FROM quick_reply r JOIN category k USING(domain_id,category_id)
+        LEFT JOIN company_category_name n ON n.company_id=r.company_id AND n.category_id=r.category_id
         LEFT JOIN team t ON t.company_id=r.company_id AND t.team_id=r.team_id
         LEFT JOIN quick_reply_favorite f ON f.reply_id=r.reply_id AND f.staff_user_id=%s
         WHERE r.company_id=%s

@@ -19,7 +19,7 @@ from config.http import DeskError, record_input, record_output, validate_form
 
 from .. import repository as repo
 from ..services import apply_category_result, change_analysis, get_policy, save_policy
-from .forms import AnalysisChangeForm, AssignmentPolicyForm, CategoryChangeForm, CategoryResultForm, CategoryRouteForm
+from .forms import AnalysisChangeForm, AssignmentPolicyForm, CategoryChangeForm, CategoryNameForm, CategoryResultForm, CategoryRouteForm
 
 
 @require_GET
@@ -55,11 +55,38 @@ def policy(request, staff_uuid):
 
 @require_http_methods(["GET", "POST"])
 def category_routes(request):
+    rename = request.GET.get("rename")
+    saving_name = rename is not None and request.method == "POST"
     with transaction.atomic(), connection.cursor() as cursor:
-        actor = current_actor(session_token(request), cursor)
+        actor = current_actor(session_token(request), cursor, lock=saving_name)
         require_settings_admin(actor)
         company_id = actor["company_id"]
+        if saving_name:
+            # Check uniqueness across both default and customized names under one company lock.
+            cursor.execute("SELECT company_id FROM company WHERE company_id=%s FOR NO KEY UPDATE", (company_id,))
         categories, teams = repo.routing_options(cursor, company_id)
+        if rename is not None:
+            category = next((row for row in categories if str(row["category_id"]) == rename), None)
+            if not category:
+                raise DeskError(404, "INVALID_CATEGORY", "회사 도메인의 카테고리를 선택해 주세요.")
+            form = CategoryNameForm(request.POST if saving_name else None,
+                                    initial={"name": category["name"], "previous": category["name"]})
+            if saving_name and form.is_valid():
+                name = form.cleaned_data["name"]
+                if form.cleaned_data["previous"] != category["name"]:
+                    form.add_error("name", "이름이 이미 변경되었습니다. 목록을 새로고침해 주세요.")
+                elif name == category["name"]:
+                    form.add_error("name", "기존과 다른 이름을 입력해 주세요.")
+                elif any(row["name"] == name for row in categories):
+                    form.add_error("name", "이미 등록된 카테고리입니다.")
+                else:
+                    repo.save_category_name(cursor, company_id, category, name)
+                    return redirect(reverse("assignment:category-routes") + "?updated=1")
+            return render(request, "preferences/form.html", {
+                "actor": actor, "active": "settings", "title": "카테고리 이름 변경", "subject": category["name"],
+                "form": form, "back_url": "assignment:category-routes",
+                "management_section": "work", "management_tab": "assignment",
+            }, status=422 if saving_name else 200)
         if request.method == "POST":
             data = validate_form(CategoryRouteForm, request)
             if data["category_id"] not in {row["category_id"] for row in categories}:
@@ -100,7 +127,7 @@ def category(request, ticket_id, as_json=False):
         if ticket is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
         require_assignee(actor, ticket)
-        categories = repo.category_choices(cursor, ticket["domain_id"])
+        categories = repo.category_choices(cursor, ticket["domain_id"], actor["company_id"])
         cursor.execute("SELECT voc.ticket_feature_uuid(%s)", (ticket_id,))
         ticket["feature_snapshot_id"] = cursor.fetchone()[0]
         if as_json:

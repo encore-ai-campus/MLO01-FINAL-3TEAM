@@ -1,0 +1,33 @@
+{% extends "chat/management_base.html" %}
+{% block title %}문서 카테고리 변경{% endblock %}
+{% block policy_heading %}카테고리 변경{% endblock %}
+{% block policy_content %}
+  <div data-settings-modal-content data-settings-size="compact">
+    <form method="post" class="desk-card settings-account-card settings-form" data-policy-move="{{ item.document_id }}">
+      {% csrf_token %}
+      <input type="hidden" name="back" value="{{ back_url }}">
+      <input type="hidden" name="previous" value="{{ item.assigned_category|default_if_none:'' }}">
+      <div class="policy-document-info">
+        <strong>{{ item.title }}</strong>
+        <small>현재 카테고리 · {{ item.category }}</small>
+      </div>
+      {{ form.non_field_errors }}
+      {% if has_choices %}
+        <p><label for="{{ form.category.id_for_label }}">{{ form.category.label }}</label>{{ form.category }}</p>
+        {{ form.category.errors }}
+        <p>모든 버전의 카테고리가 함께 변경됩니다. 원본과 게시 상태는 유지됩니다.</p>
+      {% else %}
+        <p>이동할 카테고리가 없습니다. 카테고리 편집에서 먼저 추가해 주세요.</p>
+      {% endif %}
+      <div class="settings-actions">
+        <a class="desk-button settings-dialog-cancel" data-settings-standalone href="{{ back_url }}#policy-library">취소</a>
+        <button class="desk-button settings-dialog-cancel" data-settings-close type="button">취소</button>
+        {% if has_choices %}
+          <button class="desk-button desk-button-solid" type="submit">변경하기</button>
+        {% else %}
+          <a class="desk-button desk-button-solid" data-settings-modal href="{% url 'policy:categories' %}?back={{ back_url|urlencode:'' }}">카테고리 편집</a>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+{% endblock %}

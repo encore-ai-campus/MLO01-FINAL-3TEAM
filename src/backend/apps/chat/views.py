@@ -9,7 +9,7 @@ from asgiref.sync import sync_to_async
 from django import forms
 from django.core.handlers.asgi import ASGIRequest
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import DatabaseError, connection, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.http import FileResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -50,7 +50,9 @@ class FileForm(forms.Form):
 
 class UploadForm(FileForm):
     title = forms.CharField(max_length=160, label="문서명")
-    category = forms.ChoiceField(label="카테고리")
+    category = forms.ChoiceField(label="카테고리", error_messages={
+        "invalid_choice": "사용할 수 없는 카테고리입니다. 다시 선택해 주세요.",
+    })
 
 
 class RevisionForm(FileForm):
@@ -59,6 +61,13 @@ class RevisionForm(FileForm):
 
 class CategoryForm(forms.Form):
     name = forms.CharField(max_length=80, label="카테고리명")
+
+
+class DocumentCategoryForm(forms.Form):
+    category = forms.ChoiceField(label="새 카테고리", error_messages={
+        "required": "새 카테고리를 선택해 주세요.",
+        "invalid_choice": "현재 선택할 수 없는 카테고리입니다. 다시 선택해 주세요.",
+    })
 
 
 class QuestionForm(forms.Form):
@@ -132,6 +141,8 @@ def documents(request, actor, document=None):
                 validate_pdf(content)
                 with transaction.atomic(), connection.cursor() as cursor:
                     actor, _, _ = access.verified_identity(request, cursor, lock=True)
+                    if not target and not repository.lock_category(cursor, actor["company_id"], fields["category"]):
+                        raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
                     job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content)
                 return redirect("policy:pdf_import", job_id=job)
             sections = parse_policy(upload.name, content)
@@ -204,26 +215,74 @@ def history(request, actor, document):
 @access.management
 def categories(request, actor):
     back = navigation.previous(request)
-    form = CategoryForm(request.POST if request.method == "POST" else None)
+    action = request.POST.get("action")
+    editing = request.GET.get("edit") if request.method == "GET" else (
+        request.POST.get("previous") if action == "rename" else None)
+    form = CategoryForm(request.POST if request.method == "POST" else None, initial={"name": editing})
     with transaction.atomic(), connection.cursor() as cursor:
         if request.method == "POST":
             actor, _, _ = access.verified_identity(request, cursor, lock=True)
         company = actor["company_id"]
         if request.method == "POST" and form.is_valid():
             name = form.cleaned_data["name"]
-            if request.POST.get("action") == "add":
-                repository.add_category(cursor, company, name)
-            elif request.POST.get("action") == "delete":
+            if action == "add":
+                if not repository.add_category(cursor, company, name):
+                    form.add_error("name", "이미 등록된 카테고리입니다.")
+            elif action == "rename" and editing:
+                error = repository.rename_category(cursor, company, editing, name)
+                if error:
+                    form.add_error("name", error)
+            elif action == "delete":
                 if not repository.remove_category(cursor, company, name):
                     raise missing()
             else:
                 raise DeskError(400, "INVALID_ACTION", "카테고리 작업을 선택해 주세요.")
-            result = "deleted" if request.POST["action"] == "delete" else "saved"
-            url = back if request.headers.get("X-Settings-Dialog") == "1" else navigation.with_parent(reverse("policy:categories"), back)
-            return redirect(url + ("&" if "?" in url else "?") + f"{result}=1")
+            if not form.errors:
+                result = {"delete": "deleted", "rename": "updated", "add": "saved"}[action]
+                url = back if request.headers.get("X-Settings-Dialog") == "1" else navigation.with_parent(reverse("policy:categories"), back)
+                return redirect(url + ("&" if "?" in url else "?") + f"{result}=1")
         names = repository.categories(cursor, company)
-    return render(request, "chat/categories.html", {"back_url": back, "form": form, "names": names, "actor": actor, "active": "settings", "management_section": "policy"},
+        if request.method == "GET" and editing and editing not in names:
+            raise missing()
+    return render(request, "chat/categories.html", {"back_url": back, "form": form, "names": names, "editing": editing,
+                  "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
+
+
+@require_http_methods(["GET", "POST"])
+@access.management
+def document_category(request, actor, document):
+    back = navigation.previous(request)
+    posting = request.method == "POST"
+    form = DocumentCategoryForm(request.POST if posting else None, auto_id="id_move_%s")
+    with transaction.atomic(), connection.cursor() as cursor:
+        if posting:
+            actor, _, _ = access.verified_identity(request, cursor, lock=True)
+        company = actor["company_id"]
+        item = repository.document_info(cursor, company, document)
+        if not item:
+            raise missing()
+        previous = item["assigned_category"]
+        names = [name for name in repository.categories(cursor, company) if name != previous]
+        form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in names)]
+        if posting and form.is_valid():
+            try:
+                with transaction.atomic():
+                    moved = request.POST.get("previous") == (previous or "") and repository.change_document_category(
+                        cursor, company, document, previous, form.cleaned_data["category"])
+            except IntegrityError as error:
+                cause = error.__cause__
+                if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) != "23505":
+                    raise
+                form.add_error("category", "선택한 카테고리에 같은 제목의 문서가 있습니다. 다른 카테고리를 선택해 주세요.")
+            else:
+                if moved:
+                    return redirect(back + ("&" if "?" in back else "?") + "updated=1#policy-library")
+                form.add_error(None, "문서나 카테고리 정보가 변경되었습니다. 현재 분류를 다시 확인해 주세요.")
+    return render(request, "chat/document_category.html", {
+        "item": item, "form": form, "has_choices": bool(names), "back_url": back,
+        "actor": actor, "active": "settings", "management_section": "policy",
+    }, status=422 if posting else 200)
 
 
 @require_http_methods(["GET", "POST"])

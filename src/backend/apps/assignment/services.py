@@ -151,7 +151,7 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
             or ticket["category_review_reason"] is not None
         )
         if category_changed:
-            categories = repo.category_choices(cursor, ticket["domain_id"])
+            categories = repo.category_choices(cursor, ticket["domain_id"], company_id)
             if category_id not in {category["category_id"] for category in categories}:
                 raise DeskError(422, "CATEGORY_OUTSIDE_TICKET_DOMAIN", "티켓 도메인에 속한 카테고리를 선택해 주세요.")
             repo.save_manual_category(cursor, ticket_id, category_id)

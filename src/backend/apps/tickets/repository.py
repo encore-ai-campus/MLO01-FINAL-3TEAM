@@ -12,7 +12,7 @@ SORTS = {
 TICKET_COLUMNS = f"""
     t.ticket_id, t.ticket_number, c.external_customer_id AS customer_id, display.title,
     tm.name AS team_name, COALESCE(st.name, st.email) AS assignee_name, {PROCESSING_STATUS_SQL} AS status,
-    cat.name AS category, t.category_status, t.category_review_reason, display.sentiment, display.sentiment_status,
+    coalesce(cn.name,cat.name) AS category, t.category_status, t.category_review_reason, display.sentiment, display.sentiment_status,
     t.created_at, t.updated_at, ch.type AS channel,t.inquiry_state
 """
 TICKET_FROM = """
@@ -23,6 +23,7 @@ TICKET_FROM = """
     LEFT JOIN team AS tm ON tm.team_id=t.assigned_team_id AND tm.company_id=t.company_id
     LEFT JOIN staff_user AS st ON st.staff_user_id=t.assignee_id AND st.company_id=t.company_id
     LEFT JOIN category AS cat ON cat.category_id=t.category_id AND cat.domain_id=t.domain_id
+    LEFT JOIN company_category_name cn ON cn.category_id=cat.category_id AND cn.company_id=t.company_id
 """
 
 
@@ -33,9 +34,10 @@ def filter_options(cursor, company_id):
     cursor.execute("""SELECT staff_user_id AS id,coalesce(name,email) AS name
                       FROM staff_user WHERE company_id=%s ORDER BY name,id""", company)
     assignees = fetch_rows(cursor)
-    cursor.execute("""SELECT category_id AS id,cat.name FROM category cat
+    cursor.execute("""SELECT cat.category_id AS id,coalesce(cn.name,cat.name) AS name FROM category cat
                       JOIN company c ON c.domain_id=cat.domain_id
-                      WHERE c.company_id=%s ORDER BY cat.name,id""", company)
+                      LEFT JOIN company_category_name cn ON cn.category_id=cat.category_id AND cn.company_id=c.company_id
+                      WHERE c.company_id=%s ORDER BY name,id""", company)
     return {"teams": teams, "assignees": assignees, "categories": fetch_rows(cursor)}
 
 
@@ -221,13 +223,14 @@ def _similar_rows(cursor, nearest, params, *, cosine=True):
     cursor.execute(f"""
         WITH nearest AS MATERIALIZED ({nearest})
         SELECT n.ticket_id,t.ticket_number,display.title,{score} AS score,answer.body AS reply,
-               cat.name AS category,t.category_status,t.category_review_reason,ch.type AS channel,
+               coalesce(cn.name,cat.name) AS category,t.category_status,t.category_review_reason,ch.type AS channel,
                {PROCESSING_STATUS_SQL} AS status,coalesce(s.occurred_at,s.received_at,t.created_at) AS source_received_at,
                original.body AS original_body
         FROM nearest n JOIN ticket t ON t.ticket_id=n.ticket_id
         JOIN voc.ticket_display display ON display.ticket_id=t.ticket_id
         JOIN channel ch ON ch.company_id=t.company_id AND ch.channel_id=t.channel_id
         LEFT JOIN category cat ON cat.domain_id=t.domain_id AND cat.category_id=t.category_id
+        LEFT JOIN company_category_name cn ON cn.category_id=cat.category_id AND cn.company_id=t.company_id
         LEFT JOIN voc.silver_message s ON s.event_id=t.source_event_id AND s.schema_version=4
         LEFT JOIN LATERAL (
             SELECT left(d.body,1200) AS body FROM ticket_message m JOIN voc.ticket_message_display d USING(ticket_message_id)

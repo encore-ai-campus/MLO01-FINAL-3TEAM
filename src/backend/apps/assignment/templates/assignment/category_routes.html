@@ -14,7 +14,8 @@
           <th scope="row">{{ category.name }}</th>
           <td>{{ category.team_name|default:"미배정" }}</td>
           <td class="settings-directory-action-cell"><div class="settings-directory-actions">
-            <a class="desk-button" href="?category={{ category.category_id }}" data-settings-modal aria-haspopup="dialog" aria-label="{{ category.name }} 담당 부서 수정">수정</a>
+            <a class="desk-button" href="?rename={{ category.category_id }}" data-settings-modal aria-haspopup="dialog" aria-label="{{ category.name }} 카테고리 이름 변경">이름 변경</a>
+            <a class="desk-button" href="?category={{ category.category_id }}" data-settings-modal aria-haspopup="dialog" aria-label="{{ category.name }} 담당 부서 수정">부서 수정</a>
           </div></td>
         </tr>
       {% empty %}<tr><td colspan="3">회사 도메인에 등록된 카테고리가 없습니다.</td></tr>{% endfor %}

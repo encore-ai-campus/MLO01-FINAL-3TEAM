@@ -8,7 +8,7 @@
     {% csrf_token %}
     {% if target %}
       <h2 id="revision-title">{{ target.title }} · v{{ target.latest|add:1 }} 개정판 등록</h2>
-      <p>{{ target.category }} · 현재 v{{ target.latest }}. 아래에서 시행일을 확인하고 개정 파일을 첨부하세요. 같은 파일과 시행일로도 등록할 수 있습니다.</p>
+      <p><span data-settings-refresh="policy-revision-category">{{ target.category }}</span> · 현재 v{{ target.latest }}. 아래에서 시행일을 확인하고 개정 파일을 첨부하세요. 같은 파일과 시행일로도 등록할 수 있습니다.</p>
       {{ form.expected }}{{ form.expected.errors }}<input type="hidden" name="return_to_form" value="1">
     {% else %}
       <h2>규정 등록</h2>
@@ -21,7 +21,7 @@
       <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}{{ form.title.errors }}</div>
       {% endif %}
       <div><label for="{{ form.effective_from.id_for_label }}">{{ form.effective_from.label }}</label>{{ form.effective_from }}{{ form.effective_from.errors }}</div>
-      <a class="desk-button policy-edit" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:categories' %}?back={{ request.path|urlencode:'' }}">카테고리 편집</a>
+      <a class="desk-button policy-edit" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:categories' %}?back={{ list_url|urlencode:'' }}">카테고리 편집</a>
     </div>
     <div class="policy-drop" data-policy-drop>
       <label class="policy-drop-label" for="{{ form.document.id_for_label }}">
@@ -56,7 +56,7 @@
       </ul>
     </details>
   {% endif %}
-  <section id="policy-library" class="policy-library" aria-labelledby="policy-library-title">
+  <section id="policy-library" class="policy-library" data-settings-refresh="policy-library" aria-labelledby="policy-library-title">
     <header class="policy-library-tools">
       <h2 id="policy-library-title">등록한 문서</h2>
       <form role="search" method="get" action="{{ request.path }}#policy-library" class="policy-search">
@@ -78,6 +78,7 @@
               </div>
               <div class="policy-document-actions">
                 <a class="desk-button" href="{% url 'policy:history' item.document_id %}?back={{ list_url|urlencode:'' }}">버전 정보</a>
+                <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:document_category' item.document_id %}?back={{ list_url|urlencode:'' }}">카테고리 변경</a>
                 <a class="desk-button" href="{% url 'policy:revise' item.document_id %}{% if not target or item.document_id != target.document_id %}?back={{ list_url|urlencode:'' }}{% endif %}#policy-revision">개정판 등록</a>
                 <a class="desk-button" href="{% url 'policy:delete' item.document_id %}?back={{ list_url|urlencode:'' }}">문서 삭제</a>
               </div>
@@ -86,7 +87,7 @@
         </ul>
       </details>
     {% empty %}
-      <p>{% if query %}“{{ query }}”에 해당하는 문서가 없습니다.{% elif page > 1 %}이 페이지에 표시할 문서가 없습니다.{% else %}등록한 문서가 없습니다.{% endif %}</p>
+      <p>{% if page > 1 %}이 페이지에 표시할 문서가 없습니다. 이전 페이지를 확인해 주세요.{% elif query %}“{{ query }}”에 해당하는 문서가 없습니다.{% else %}등록한 문서가 없습니다.{% endif %}</p>
     {% endfor %}
     {% include "chat/pagination.html" with anchor="#policy-library" %}
   </section>

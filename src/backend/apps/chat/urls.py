@@ -9,6 +9,7 @@ urlpatterns = [
     path("settings/policies/imports/<uuid:job_id>/", views.pdf_import, name="pdf_import"),
     path("settings/policies/categories/", views.categories, name="categories"),
     path("settings/policies/documents/<uuid:document>/versions/", views.history, name="history"),
+    path("settings/policies/documents/<uuid:document>/category/", views.document_category, name="document_category"),
     path("settings/policies/documents/<uuid:document>/revise/", views.documents, name="revise"),
     path("settings/policies/documents/<uuid:document>/delete/", views.delete_document, name="delete"),
     path("settings/policies/<uuid:version>/", views.preview, name="preview"),
