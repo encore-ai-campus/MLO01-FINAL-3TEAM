@@ -20,7 +20,7 @@ DELETE_AGE = 5 * 60
 ACCESS_SALT = "chat.policy.management"
 DELETE_SALT = "chat.policy.delete"
 RETURN_VIEWS = {"policy:documents", "policy:revise", "policy:preview", "policy:categories", "policy:delete",
-                "policy:history", "policy:pdf_import"}
+                "policy:history", "policy:pdf_import", "policy:document_category"}
 
 
 class ConfirmationRequired(Exception):

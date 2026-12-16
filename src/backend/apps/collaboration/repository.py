@@ -25,7 +25,9 @@ LEGACY_FROM = """
 TICKET_COLUMNS = f"""
     t.ticket_id, t.ticket_number, display.title, {PROCESSING_STATUS_SQL} AS ticket_status, t.created_at AS ticket_received_at,
     display.sentiment, display.sentiment_status, t.category_status,
-    (SELECT name FROM category WHERE category_id=t.category_id AND domain_id=t.domain_id) AS category
+    (SELECT coalesce(n.name,c.name) FROM category c
+     LEFT JOIN company_category_name n ON n.category_id=c.category_id AND n.company_id=t.company_id
+     WHERE c.category_id=t.category_id AND c.domain_id=t.domain_id) AS category
 """
 
 

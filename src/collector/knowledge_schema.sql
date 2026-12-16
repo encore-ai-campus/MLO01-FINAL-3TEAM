@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS knowledge.document (
     document_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     company_id uuid NOT NULL REFERENCES public.company(company_id),
     title text NOT NULL CHECK (btrim(title) <> ''),
-    category text NOT NULL CHECK (btrim(category) <> ''),
+    category text CHECK (btrim(category) <> ''),
     UNIQUE (company_id, category, title),
     UNIQUE (company_id, document_id)
 );
@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS knowledge.category (
     active boolean NOT NULL DEFAULT true,
     PRIMARY KEY (company_id, name)
 );
+-- NULL keeps same-titled documents from different deleted folders independent.
+ALTER TABLE knowledge.document ALTER COLUMN category DROP NOT NULL;
 INSERT INTO knowledge.category(company_id, name)
-SELECT DISTINCT company_id, category FROM knowledge.document
+SELECT DISTINCT company_id, category FROM knowledge.document WHERE category IS NOT NULL
 ON CONFLICT DO NOTHING;
+
+-- Earlier releases only deactivated the category. Detach those documents once.
+UPDATE knowledge.document d SET category = NULL
+FROM knowledge.category c
+WHERE d.company_id = c.company_id AND d.category = c.name AND NOT c.active;

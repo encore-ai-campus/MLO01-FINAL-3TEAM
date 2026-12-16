@@ -16,6 +16,12 @@ class AssignmentPolicyForm(forms.Form):
     ))
 
 
+class CategoryNameForm(forms.Form):
+    name = forms.CharField(label="새 카테고리명", max_length=80, error_messages={"required": "새 이름을 입력해 주세요."},
+                           help_text="우리 회사의 기존 티켓과 신속답변에도 새 이름이 적용됩니다. 담당 부서는 유지됩니다.")
+    previous = forms.CharField(widget=forms.HiddenInput, strip=False)
+
+
 class CategoryRouteForm(forms.Form):
     category_id = forms.UUIDField()
     team_id = forms.UUIDField(required=False)

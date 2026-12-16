@@ -21,6 +21,7 @@ from psycopg2.extensions import make_dsn
 from psycopg2.extras import Json
 
 from apps.assignment.management.commands.assign_classified_tickets import assign_form_tickets, assign_next
+from apps.preferences import repository as preferences
 from apps.tickets import softening
 from tests.database import use_database
 
@@ -112,6 +113,38 @@ class AssignmentTests(unittest.TestCase):
                 "category_id": category, "team_id": team,
             })
             self.assertEqual(response.status_code, 302, response.content)
+
+    def test_category_names_are_company_scoped_and_keep_ticket_reply_and_route_ids(self):
+        category = self.categories[0]
+        path = reverse("assignment:category-routes")
+        rename = path + "?rename=" + category
+        other = self.insert("INSERT INTO company(email_domain,domain_id) VALUES (%s,%s) RETURNING company_id",
+                            f"other-{self.tenant}.test", self.domain)
+        event, ticket = self.ticket()
+        self.result(event, category)
+        actor = {"company_id": self.company, "staff_user_id": self.staff[0], "team_id": self.teams[0]}
+        reply = preferences.create_reply(self.cursor, actor, {
+            "category_id": category, "name": "배송 안내", "body": "발송일을 확인하겠습니다.",
+        }, None)
+        self.assertIn("배송 지연", self.client.get(rename).text)
+        self.assertEqual(self.client.get(path + "?rename=" + str(uuid4())).status_code, 404)
+        for invalid in ("   ", "배송 지연", "환불 지연"):
+            self.assertEqual(self.client.post(rename, {"previous": "배송 지연", "name": invalid}).status_code, 422)
+        success = self.client.post(rename, {"previous": "배송 지연", "name": " 발송 지연 "}, follow=True)
+        self.assertEqual(success.status_code, 200)
+        self.assertIn("발송 지연", success.text)
+        self.assertEqual(self.client.post(rename, {"previous": "배송 지연", "name": "잘못된 변경"}).status_code, 422)
+        self.assertIn("발송 지연", self.client.get("/tickets/", {"view": "all"}, follow=True).text)
+        self.assertIn("발송 지연", self.client.get(f"/tickets/{ticket}/", follow=True).text)
+        self.assertEqual(preferences.visible_replies(self.cursor, actor, reply_id=reply)[0]["category_name"], "발송 지연")
+        self.assertIn("배송 지연", dict(preferences.categories(self.cursor, other)).values())
+        self.assertEqual(self.insert("SELECT name FROM category WHERE category_id=%s", category), "배송 지연")
+        self.cursor.execute("SELECT category_id::text,assigned_team_id::text FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.assertEqual(self.cursor.fetchone(), (category, self.teams[0]))
+        self.assertEqual(self.insert("SELECT team_id FROM ticket_category_team_route WHERE company_id=%s AND category_id=%s",
+                                     self.company, category), self.teams[0])
+        self.assertEqual(self.client.post(rename, {"previous": "발송 지연", "name": "배송 지연"}).status_code, 302)
+        self.assertEqual(self.insert("SELECT count(*) FROM company_category_name WHERE company_id=%s", self.company), 0)
 
     def ticket(self, *, sender=None, thread="thread"):
         event_id = str(uuid4())

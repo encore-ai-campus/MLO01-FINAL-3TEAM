@@ -46,6 +46,14 @@ CREATE TABLE IF NOT EXISTS public.category (
     category_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), domain_id uuid NOT NULL REFERENCES public.domain,
     name text NOT NULL, UNIQUE (domain_id, category_id)
 );
+-- Domains and intake labels are shared. Only the company's display name is editable.
+CREATE TABLE IF NOT EXISTS public.company_category_name (
+    company_id uuid NOT NULL REFERENCES public.company(company_id) ON DELETE CASCADE,
+    category_id uuid NOT NULL REFERENCES public.category(category_id) ON DELETE CASCADE,
+    name text NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 80),
+    PRIMARY KEY (company_id, category_id),
+    UNIQUE (company_id, name)
+);
 CREATE TABLE IF NOT EXISTS public.customer (
     customer_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL REFERENCES public.company,
     source_type text NOT NULL, external_customer_id text NOT NULL, name text, email text,

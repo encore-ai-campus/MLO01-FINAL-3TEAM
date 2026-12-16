@@ -31,13 +31,14 @@ def visible_reference(cursor, company_id, ticket_id):
 
 def candidates(cursor, company_id, intake):
     cursor.execute(f"""
-        SELECT t.ticket_id,t.ticket_number,display.title,cat.name AS category,{PROCESSING_STATUS_SQL} AS status,
+        SELECT t.ticket_id,t.ticket_number,display.title,coalesce(cn.name,cat.name) AS category,{PROCESSING_STATUS_SQL} AS status,
                candidate.same_thread,original.body AS original_body,recent.body AS recent_body,
                recent.message_type AS recent_type
         FROM voc.inquiry_candidates(%s) candidate
         JOIN visible_ticket t USING(ticket_id)
         JOIN voc.ticket_display display USING(ticket_id)
         LEFT JOIN category cat ON cat.category_id=t.category_id AND cat.domain_id=t.domain_id
+        LEFT JOIN company_category_name cn ON cn.category_id=cat.category_id AND cn.company_id=t.company_id
         LEFT JOIN LATERAL (
             SELECT left(d.body,1200) AS body FROM ticket_message m JOIN voc.ticket_message_display d USING(ticket_message_id)
             WHERE m.ticket_id=t.ticket_id AND m.source_event_id=t.source_event_id AND m.sender_type='customer'

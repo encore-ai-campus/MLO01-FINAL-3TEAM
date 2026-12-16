@@ -46,6 +46,7 @@ class AnalyticsPageTests(TestCase):
             CREATE TABLE permission (permission_id uuid PRIMARY KEY, code text);
             CREATE TABLE staff_permission (staff_user_id uuid, permission_id uuid);
             CREATE TABLE category (category_id uuid PRIMARY KEY, domain_id uuid, name text);
+            CREATE TABLE company_category_name (company_id uuid, category_id uuid, name text, PRIMARY KEY(company_id,category_id));
             CREATE TABLE ticket (
                 ticket_id uuid PRIMARY KEY, company_id uuid, assigned_team_id uuid, assignee_id uuid,
                 category_id uuid, domain_id uuid, status text, sentiment text, created_at timestamptz, visible boolean,
@@ -155,6 +156,11 @@ class AnalyticsPageTests(TestCase):
             ("긍정", 0, 0.0), ("중립", 0, 0.0), ("부정", 2, 100.0)])
         self.assertEqual(response.context["categories"], [("배송 지연", 2, 66.7), ("미분류", 1, 33.3)])
         self.assertEqual(response.context["category_increases"], [("배송 지연", 1, 2, 1)])
+        self.cur.execute("INSERT INTO company_category_name VALUES (%s,%s,'발송 지연'),(%s,%s,'타사 이름')",
+                         (self.company, self.category, self.other, self.category))
+        renamed = self.client.get("/analytics/", {"scope": self.team})
+        self.assertEqual(renamed.context["categories"], [("발송 지연", 2, 66.7), ("미분류", 1, 33.3)])
+        self.assertEqual(renamed.context["category_increases"], [("발송 지연", 1, 2, 1)])
         hourly = response.context["hourly"]["table"]
         self.assertEqual(len(hourly), 24)
         self.assertEqual((hourly[8], hourly[23]), (("08시", 1, 0), ("23시", 0, 1)))

@@ -1,6 +1,6 @@
 {% extends "preferences/base.html" %}
 {% load static %}
-{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/management.css' %}">{% endblock %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/management.css' %}?v=2">{% endblock %}
 {% block settings_content %}
   <header class="policy-heading">
     <h1 class="settings-personal-title">{% block policy_heading %}사내 규정 관리{% endblock %}</h1>

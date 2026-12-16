@@ -25,20 +25,27 @@ function rememberInvoker(dialog, button) {
   dialog.addEventListener('close', () => button.focus({preventScroll: true}), {once: true});
 }
 
-function refreshSettings(next) {
+function refreshSettings(next, rename) {
+  const currentName = name => rename && name === rename.previous ? rename.name : name;
   for (const current of document.querySelectorAll('[data-settings-refresh]')) {
     const key = current.dataset.settingsRefresh;
     const replacement = next.querySelector(`[data-settings-refresh="${CSS.escape(key)}"]`);
     if (!replacement) continue;
     if (key === 'policy-categories') {
-      const select = current.querySelector('select');
+      const selected = currentName(current.querySelector('select').value);
       const updated = replacement.querySelector('select');
-      const selected = select.value;
-      select.replaceChildren(...updated.children);
-      if (Array.from(select.options).some(option => option.value === selected)) select.value = selected;
-    } else {
-      current.replaceWith(replacement);
+      // Never let the browser pick a different category after the selected one is removed.
+      updated.value = Array.from(updated.options).some(option => option.value === selected) ? selected : '';
+    } else if (key === 'policy-library') {
+      replacement.querySelector('[name="q"]').value = current.querySelector('[name="q"]').value;
+      const folders = new Map(Array.from(current.querySelectorAll('details'),
+        folder => [currentName(folder.querySelector('summary').textContent), folder.open]));
+      for (const folder of replacement.querySelectorAll('details')) {
+        const name = folder.querySelector('summary').textContent;
+        if (folders.has(name)) folder.open = folders.get(name);
+      }
     }
+    current.replaceWith(replacement);
   }
 }
 
@@ -132,10 +139,12 @@ document.addEventListener('submit', async event => {
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
     const saved = page.querySelector('[data-settings-notice]:not([hidden])');
     if (response.ok && response.redirected && saved) {
-      if (modal && remoteDialog.open) remoteDialog.close();
+      const rename = form.hasAttribute('data-policy-rename')
+        ? {previous: data.get('previous'), name: data.get('name').trim()} : null;
       const url = new URL(response.url);
       for (const key of noticeKeys) url.searchParams.delete(key);
       const current = new URL(location.href);
+      let refreshed = page;
       // A modal save should keep search filters when it returns to the same list.
       if (modal && current.pathname === url.pathname &&
           (!url.searchParams.has('scope') || (current.searchParams.get('scope') || 'personal') === url.searchParams.get('scope'))) {
@@ -143,25 +152,32 @@ document.addEventListener('submit', async event => {
           try {
             const filtered = await fetch(current);
             if (filtered.ok && !filtered.redirected) {
-              refreshSettings(new DOMParser().parseFromString(await filtered.text(), 'text/html'));
-            } else {
-              refreshSettings(page);
+              refreshed = new DOMParser().parseFromString(await filtered.text(), 'text/html');
             }
           } catch {
-            refreshSettings(page);
+            // The save already succeeded. Fall back to its response.
           }
-        } else {
-          refreshSettings(page);
         }
       } else {
-        refreshSettings(page);
         history.replaceState(history.state, '', url);
       }
+      refreshSettings(refreshed, rename);
       if (form.matches('[data-display-settings]')) {
         const sidebar = page.querySelector('nav.desk-nav');
         if (sidebar) document.querySelector('nav.desk-nav')?.replaceWith(sidebar);
       }
-      showNotice(saved.textContent);
+      if (modal && remoteDialog.open) remoteDialog.close();
+      if (form.dataset.policyMove) {
+        const row = document.getElementById(`policy-document-${form.dataset.policyMove}`);
+        if (row) {
+          row.closest('details').open = true;
+          row.querySelector('[data-settings-modal]').focus({preventScroll: true});
+          row.scrollIntoView({block: 'nearest'});
+        }
+        showNotice(`‘${data.get('category')}’ 카테고리로 이동했습니다.`);
+      } else {
+        showNotice(saved.textContent);
+      }
       return;
     }
 

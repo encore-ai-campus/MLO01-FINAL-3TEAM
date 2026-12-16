@@ -1384,7 +1384,7 @@ class TicketTests(unittest.TestCase):
             abandoned = pdf_imports._claim(cursor)
             self.assertIsNone(pdf_imports._claim(cursor))
         self.cur.execute("UPDATE knowledge.pdf_import_job SET updated_at=now()-interval '2 minutes' WHERE job_id=%s", (job_id,))
-        sections = [{"heading": "조항", "body": "내용", "locator": "1쪽", "positions": ["1쪽"]}]
+        sections = [{"heading": "조항", "body": "내용\u2028계속", "locator": "1쪽", "positions": ["1쪽"]}]
 
         def parse(content, progress):
             progress(1, 4)
@@ -1392,12 +1392,17 @@ class TicketTests(unittest.TestCase):
             self.assertIn("no-store", response["Cache-Control"])
             self.assertEqual(response.json()["percent"], 25)
             self.assertContainsHTML(self.client.get(url), "1 / 4쪽")
+            renamed = self.client.post(reverse("policy:categories"), {
+                "action": "rename", "previous": category, "name": "PDF 새 분류",
+            })
+            self.assertEqual(renamed.status_code, 302)
             progress(4, 4)
             self.assertEqual(self.client.get(url, HTTP_ACCEPT="application/json").json()["percent"], 99)
             return sections
 
         with patch.object(pdf_imports, "parse_pdf", side_effect=parse):
             self.assertTrue(pdf_imports.run_one())
+        category = "PDF 새 분류"
         self.cur.execute("SELECT document_id FROM knowledge.document WHERE category=%s", (category,))
         document = self.cur.fetchone()[0]
         self.addCleanup(self.delete_test_policy, document)
@@ -1407,9 +1412,16 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.cur.fetchone(), (2, "completed", None))
         revise = reverse("policy:revise", args=[document])
         with patch.object(pdf_imports, "parse_pdf", return_value=sections):
+            pending = submit(reverse("policy:documents"), title="대기", category=category)
+            self.client.post(reverse("policy:categories"), {"action": "delete", "name": category})
+            self.assertTrue(pdf_imports.run_one())
+            self.assertContainsHTML(self.client.get(pending), "사용할 수 없는 카테고리입니다.")
             revision = submit(revise, expected=2)
             self.assertTrue(pdf_imports.run_one())
             self.assertIn("?back=", self.client.get(revision).url)
+            item = self.client.get(revision, follow=True).context["item"]
+            self.assertEqual(item["category"], "미분류")
+            self.assertEqual(item["sections"][0]["lines"], [("1쪽", "내용\u2028계속")])
             conflict = submit(revise, expected=4)
             self.assertTrue(pdf_imports.run_one())
             self.assertContainsHTML(self.client.get(conflict), "다른 개정판")
@@ -1484,6 +1496,30 @@ class TicketTests(unittest.TestCase):
             with self.assertRaises(psycopg2.errors.CheckViolation):
                 add(5, "hwp")
 
+    def test_policy_category_upgrade_preserves_same_title_documents_and_other_companies(self):
+        schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
+        with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
+            cursor.execute("ALTER TABLE knowledge.document ALTER COLUMN category SET NOT NULL")
+            expected = {}
+            for employee, name, active in (
+                (self.employees[0], "이전 A", False),
+                (self.employees[0], "이전 B", False),
+                (self.employees[1], "이전 A", True),
+            ):
+                cursor.execute("INSERT INTO knowledge.category(company_id,name,active) "
+                               "SELECT company_id,%s,%s FROM staff_user WHERE staff_user_id=%s RETURNING company_id",
+                               (name, active, employee))
+                company = cursor.fetchone()[0]
+                cursor.execute("INSERT INTO knowledge.document(company_id,category,title) "
+                               "VALUES (%s,%s,'동일 제목') RETURNING document_id", (company, name))
+                expected[cursor.fetchone()[0]] = name if active else None
+            cursor.execute(schema)
+            cursor.execute(schema)
+            cursor.execute("SELECT document_id,category FROM knowledge.document WHERE title='동일 제목'")
+            self.assertEqual(dict(cursor.fetchall()), expected)
+            cursor.execute("SELECT count(*) FROM knowledge.category WHERE name='미분류'")
+            self.assertEqual(cursor.fetchone()[0], 0)
+
     def test_policy_library_finds_prior_revisions_and_scopes_history(self):
         self.login()
         library = reverse("policy:documents")
@@ -1544,11 +1580,98 @@ class TicketTests(unittest.TestCase):
             self.assertFalse(second.context["has_next"])
             self.assertEqual(second.context["items"][0]["version_id"], new["version_id"])
             self.assertEqual(self.client.get(history, {"page": 2}).context["items"][0]["version_id"], old["version_id"])
+        catalog = reverse("policy:categories")
+        removed = self.client.post(catalog, {"name": "서고 B", "action": "delete", "back": back},
+                                   HTTP_X_SETTINGS_DIALOG="1", follow=True)
+        self.assertEqual(removed.context["query"], "OLD.docx")
+        self.assertContainsHTML(removed, 'data-settings-refresh="policy-library"')
+        self.assertEqual([(r["category"], r["version_id"]) for r in removed.context["items"]],
+                         [("미분류", old["version_id"])])
+        with patch("apps.chat.views.PAGE_SIZE", 1):
+            empty = self.client.get(library, {"q": "서고", "page": 2, "deleted": 1})
+            self.assertContainsHTML(empty, "이전 페이지를 확인해 주세요.")
+            self.assertNotIn("deleted=1", empty.text)
+        self.assertEqual(self.client.post(catalog, {"name": "서고 B", "action": "add"}).status_code, 302)
+        self.assertEqual(self.client.get(library, {"q": "서고 B"}).context["items"], [])
+        self.assertEqual(self.client.get(preview_url).context["item"]["category"], "미분류")
+        self.assertEqual([v["version_id"] for v in self.client.get(history).context["items"]],
+                         [new["version_id"], old["version_id"]])
         self.login(company=2)
         self.assertEqual(self.client.get(history).status_code, 302)
         self.unlock_policy()
         self.assertEqual(self.client.get(history).status_code, 404)
         self.assertEqual(self.client.get(library, {"q": "50%_감면"}).context["items"], [])
+
+    def test_policy_document_category_changes_are_scoped_and_preserve_versions(self):
+        self.login()
+        library = reverse("policy:documents")
+        catalog = reverse("policy:categories")
+        for employee in self.employees:
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (employee,))
+            self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (employee,))
+        self.unlock_policy()
+        for name in ("이동 전", "이동 후", "다른 분류"):
+            self.assertEqual(self.client.post(catalog, {"name": name, "action": "add"}).status_code, 302)
+            self.addCleanup(self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s", (name,))
+
+        def submit(url, **fields):
+            response = self.client.post(url, {"document": SimpleUploadedFile("기준.docx", policy_file()),
+                                              "effective_from": "2025-01-01", **fields})
+            self.assertEqual(response.status_code, 302, response.text)
+            item = self.client.get(response.url).context["item"]
+            if "title" in fields:
+                key = (item["document_id"],)
+                self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", key)
+                self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document_version WHERE document_id=%s", key)
+            return item
+
+        first = submit(library, title="지점 운영", category="이동 전")
+        other = submit(library, title="지점 운영", category="다른 분류")
+        self.client.post(reverse("policy:publish", args=[first["version_id"]]))
+        document = first["document_id"]
+        revise = reverse("policy:revise", args=[document])
+        second = submit(revise, expected=2)
+        move = reverse("policy:document_category", args=[document])
+        self.assertContainsHTML(self.client.get(library), move)
+        rename = {"action": "rename", "previous": "이동 전", "back": library}
+        for invalid in ("  ", "이동 전", " 다른 분류 "):
+            self.assertEqual(self.client.post(catalog, {**rename, "name": invalid}).status_code, 422)
+        renamed = self.client.post(catalog, {**rename, "name": " 지점 & 상담 "},
+                                   HTTP_X_SETTINGS_DIALOG="1", follow=True)
+        self.assertContainsHTML(renamed, '<summary>지점 &amp; 상담</summary>')
+        self.assertEqual(self.client.get(library, {"q": "이동 전"}).context["items"], [])
+        for version in (first, second):
+            url = reverse("policy:preview", args=[version["version_id"]])
+            self.assertEqual(self.client.get(url).context["item"]["category"], "지점 & 상담")
+        self.assertEqual(self.client.post(catalog, {**rename, "name": "사라진 원본"}).status_code, 422)
+        self.assertEqual(self.client.post(catalog, {"action": "rename", "previous": "지점 & 상담", "name": "이동 전"}).status_code, 302)
+        self.client.post(catalog, {"name": "이동 전", "action": "delete"})
+        self.assertContainsHTML(self.client.get(move), "현재 카테고리 · 미분류")
+        for invalid in ("", "이동 전", "없는 분류"):
+            self.assertEqual(self.client.post(move, {"previous": "", "category": invalid}).status_code, 422)
+        conflict = self.client.post(move, {"previous": "", "category": "다른 분류"})
+        self.assertEqual(conflict.status_code, 422)
+        self.assertIn("같은 제목의 문서", conflict.text)
+        self.assertEqual(self.client.get(move).context["item"]["category"], "미분류")
+        self.assertEqual(self.client.get(reverse("policy:preview", args=[other["version_id"]])).context["item"]["category"], "다른 분류")
+
+        moved = self.client.post(move, {"previous": "", "category": "이동 후", "back": library + "?q=.docx"},
+                                 HTTP_X_SETTINGS_DIALOG="1", follow=True)
+        self.assertEqual(moved.context["query"], ".docx")
+        self.assertEqual(self.client.get(revise).context["target"]["category"], "이동 후")
+        self.client.post(catalog, {"name": "이동 전", "action": "add"})
+        self.assertEqual(self.client.post(move, {"previous": "", "category": "이동 전"}).status_code, 422)
+        self.assertEqual(self.client.get(move).context["item"]["category"], "이동 후")
+        changed = self.client.post(move, {"previous": "이동 후", "category": "이동 전", "back": "//outside.test"})
+        self.assertEqual(changed.url, library + "?updated=1#policy-library")
+        history = self.client.get(reverse("policy:history", args=[document])).context["items"]
+        self.assertEqual([(row["version_id"], row["category"], bool(row["published_at"])) for row in history],
+                         [(second["version_id"], "이동 전", False), (first["version_id"], "이동 전", True)])
+        self.login(company=2)
+        self.assertEqual(self.client.get(move).status_code, 302)
+        self.unlock_policy()
+        self.assertEqual(self.client.get(move).status_code, 404)
+        self.assertEqual(self.client.post(move, {"previous": "이동 전", "category": "이동 후"}).status_code, 404)
 
     def test_policy_category_revision_and_document_deletion(self):
         self.login()
@@ -1561,6 +1684,9 @@ class TicketTests(unittest.TestCase):
             self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (employee,))
         self.unlock_policy()
         self.assertEqual(self.client.post(catalog, category).status_code, 302)
+        duplicate = self.client.post(catalog, {**category, "name": " 상담 기준 "})
+        self.assertEqual(duplicate.status_code, 422)
+        self.assertIn("이미 등록된 카테고리입니다.", duplicate.text)
         self.assertContainsHTML(self.client.get(documents), '<option value="상담 기준">')
         data = policy_file()
         def submit(url, raw=data, **fields):
@@ -1578,11 +1704,20 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.get(catalog, {"back": "//elsewhere.example/"}).context["back_url"], documents)
         edited = self.client.post(catalog, {**category, "action": "delete", "back": revise}, follow=True)
         self.assertEqual(edited.context["back_url"], revise)
+        self.assertEqual(self.client.get(documents, {"q": "상담 기준"}).context["items"], [])
+        self.assertContainsHTML(self.client.get(documents), '<summary>미분류</summary>')
+        self.assertContainsHTML(self.client.get(revise), '<span data-settings-refresh="policy-revision-category">미분류</span>')
+        self.assertEqual(self.client.get(v1.url).context["item"]["category"], "미분류")
+        self.assertEqual(self.client.get(delete).context["item"]["category"], "미분류")
+        history = reverse("policy:history", args=[identifier])
+        self.assertEqual(self.client.get(history).context["document"]["category"], "미분류")
         self.assertEqual(self.client.get(delete, {"back": revise}).context["cancel_url"], revise)
         confirmed = self.client.post(delete, {"stage": "confirm", "version": 1, "back": revise})
         self.assertEqual(confirmed.context["cancel_url"], revise)
         self.assertNotIn('value="상담 기준"', self.client.get(documents).text)
-        self.assertEqual(submit(documents, title="차단", category="상담 기준").status_code, 422)
+        stale = submit(documents, title="차단", category="상담 기준")
+        self.assertEqual(stale.status_code, 422)
+        self.assertIn("사용할 수 없는 카테고리입니다.", stale.text)
         v2 = submit(revise, expected=2)
         self.assertEqual(v2.status_code, 302)
         self.assertNotEqual(v1.url, v2.url)

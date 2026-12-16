@@ -62,10 +62,12 @@ def latest_category_version(cursor, company_id, event_id):
     return cursor.fetchone()
 
 
-def category_choices(cursor, domain_id):
+def category_choices(cursor, domain_id, company_id):
     cursor.execute("""
-        SELECT category_id,name FROM category WHERE domain_id=%s ORDER BY name,category_id
-    """, (domain_id,))
+        SELECT c.category_id,coalesce(n.name,c.name) AS name FROM category c
+        LEFT JOIN company_category_name n ON n.category_id=c.category_id AND n.company_id=%s
+        WHERE c.domain_id=%s ORDER BY name,c.category_id
+    """, (company_id, domain_id))
     return fetch_rows(cursor)
 
 
@@ -203,12 +205,25 @@ def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
 
 def routing_options(cursor, company_id):
     cursor.execute("""
-        SELECT c.category_id,c.name,r.team_id,t.name AS team_name FROM company org JOIN category c USING(domain_id)
+        SELECT c.category_id,coalesce(n.name,c.name) AS name,c.name AS original_name,r.team_id,t.name AS team_name
+        FROM company org JOIN category c USING(domain_id)
+        LEFT JOIN company_category_name n ON (n.company_id,n.category_id)=(org.company_id,c.category_id)
         LEFT JOIN ticket_category_team_route r ON (r.company_id,r.category_id)=(org.company_id,c.category_id)
         LEFT JOIN team t ON (t.company_id,t.team_id)=(r.company_id,r.team_id)
-        WHERE org.company_id=%s ORDER BY c.name,c.category_id
+        WHERE org.company_id=%s ORDER BY name,c.category_id
     """, (company_id,))
     return fetch_rows(cursor), team_choices(cursor, company_id)
+
+
+def save_category_name(cursor, company_id, category, name):
+    if name == category["original_name"]:
+        cursor.execute("DELETE FROM company_category_name WHERE company_id=%s AND category_id=%s",
+                       (company_id, category["category_id"]))
+    else:
+        cursor.execute("""
+            INSERT INTO company_category_name(company_id,category_id,name) VALUES (%s,%s,%s)
+            ON CONFLICT (company_id,category_id) DO UPDATE SET name=excluded.name
+        """, (company_id, category["category_id"], name))
 
 
 def team_choices(cursor, company_id):

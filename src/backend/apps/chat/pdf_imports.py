@@ -88,14 +88,23 @@ def _finish(job, content, sections):
             SELECT 1 FROM public.staff_user s JOIN public.company c USING(company_id)
             WHERE s.company_id=%s AND s.staff_user_id=%s AND s.role IN (%s,%s)
               AND s.deactivated_at IS NULL AND lower(c.email_domain)=lower(split_part(s.email,'@',2))
-            FOR SHARE OF s
+            FOR SHARE OF s,c
         """, (job["company_id"], job["staff_user_id"], SUPER_ADMIN, VOC_ADMIN))
         if not cursor.fetchone():
             raise DocumentError("등록 권한을 확인해 주세요.")
-        document = job["document_id"] or repository.upload_target(
-            cursor, job["company_id"], job["title"], job["category"])
+        document = job["document_id"]
         if not document:
-            raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
+            # Re-read after acquiring the company lock in case a rename completed during OCR.
+            cursor.execute("""
+                SELECT category FROM knowledge.pdf_import_job
+                WHERE company_id=%s AND job_id=%s AND attempt=%s AND state='processing'
+            """, (job["company_id"], job["job_id"], job["attempt"]))
+            current = cursor.fetchone()
+            if not current:
+                raise LostLease
+            document = repository.upload_target(cursor, job["company_id"], job["title"], current[0])
+            if not document:
+                raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
         version = repository.save_draft(cursor, job, document, job["effective_from"], job["original_name"],
                                         content, sections, job["expected"])
         if not version:

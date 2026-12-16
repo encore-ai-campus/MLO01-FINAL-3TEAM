@@ -92,14 +92,15 @@ def sentiments(cursor, filters):
 
 def categories(cursor, filters):
     cursor.execute(SCOPED_TICKETS + """
-        SELECT category.name,
+        SELECT coalesce(n.name,category.name) AS name,
                count(*) FILTER (WHERE scoped.created_at >= %(start)s) AS selected,
                count(*) FILTER (WHERE scoped.created_at < %(start)s) AS previous
         FROM scoped LEFT JOIN category
           ON category.category_id = scoped.category_id AND category.domain_id = scoped.domain_id
+        LEFT JOIN company_category_name n ON n.company_id=scoped.company_id AND n.category_id=category.category_id
         WHERE scoped.created_at >= %(compare_start)s AND scoped.created_at < %(end)s
-        GROUP BY scoped.category_id, category.name
-        ORDER BY selected DESC, category.name NULLS LAST, scoped.category_id
+        GROUP BY scoped.category_id, n.name, category.name
+        ORDER BY selected DESC, name NULLS LAST, scoped.category_id
     """, filters)
     return fetch_rows(cursor)
 
