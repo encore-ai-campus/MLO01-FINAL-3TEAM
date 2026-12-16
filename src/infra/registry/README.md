@@ -25,3 +25,28 @@ on-premises model services and RunPod Gemma 4 are unchanged.
   baseline restoration verification, a release manifest, and rollback
   testing. Organization budget settings remain unverified; monitor the
   current free GHCR policy before enabling publication.
+
+## Resolve a verified web release candidate
+
+From a trusted checkout with authenticated GitHub CLI (repository/actions read),
+resolve a completed successful publication for an exact merged develop SHA:
+
+    python3 src/infra/registry/release_manifest.py resolve --sha FULL_SHA --manifest /local/state/web-candidate.json
+
+The resolver verifies the latest exact push CI and publication run, the exact
+run attempt and four successful jobs, private visibility, and tested child/index
+digests. It refuses stale attempts, malformed logs and foreign repositories.
+No Actions artifacts or caches are used. Missing/expired logs fail closed.
+Store the candidate locally; it does not claim production deployment.
+
+    python3 src/infra/registry/release_manifest.py validate --sha FULL_SHA --manifest /local/state/web-candidate.json
+
+After a separately configured read-only GHCR Docker login, re-resolve the successful CI evidence and compare the stored candidate, then check the remote
+index and both platform manifests/config labels without updating production:
+
+    python3 src/infra/registry/release_manifest.py verify-registry --sha FULL_SHA --manifest /local/state/web-candidate.json
+
+A valid candidate is not a full-system manifest. Registry Pull, isolated runtime
+smoke, exact local image identity and deployment/rollback gates are still
+required before switching the Mac CD. No token or operating environment
+values are stored in the manifest.
