@@ -1,0 +1,52 @@
+name: Publish verified web platform
+on:
+  workflow_call:
+    inputs:
+      arch:
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: Verified published platform manifest digest
+        value: ${{ jobs.publish.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.event.repository.private == false && vars.VIP_GHCR_PUBLISH_ENABLED == 'true' && (inputs.arch == 'amd64' || inputs.arch == 'arm64')
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Build and test exact image
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          image="ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
+          bash src/infra/registry/build-web.sh "$GITHUB_SHA" "$ARCH" "$image"
+      - name: Check package visibility before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 src/infra/registry/ghcr_pilot.py package-before
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push only tested platform image
+        id: push
+        env:
+          ARCH: ${{ inputs.arch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          docker push "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH" | tee "$RUNNER_TEMP/vip-web-push.log"
+          python3 src/infra/registry/ghcr_pilot.py verify-push "$ARCH" "$RUNNER_TEMP/vip-web-push.log"

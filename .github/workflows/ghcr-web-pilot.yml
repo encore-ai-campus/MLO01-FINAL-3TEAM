@@ -1,0 +1,99 @@
+name: GHCR web pilot
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - ".github/workflows/ghcr-web-pilot.yml"
+      - ".github/workflows/ghcr-web-platform.yml"
+      - "src/infra/registry/**"
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+# Do not make this workflow part of the existing Mac CD success gate.
+concurrency:
+  group: ghcr-web-pilot-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Test registry contract
+        run: python3 -m unittest discover -s src/infra/registry -p 'test_*.py'
+      - name: Native build and offline web check (no push)
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash src/infra/registry/build-web.sh "$GITHUB_SHA" "$ARCH" "vip-web:pr-$ARCH"
+
+  gate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false && vars.VIP_GHCR_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Require merged commit and successful exact develop CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m unittest discover -s src/infra/registry -p 'test_*.py'
+          python3 src/infra/registry/ghcr_pilot.py gate
+          python3 src/infra/registry/ghcr_pilot.py package-before
+
+  publish-amd64:
+    needs: gate
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ghcr-web-platform.yml
+    with:
+      arch: amd64
+
+  publish-arm64:
+    needs: gate
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ghcr-web-platform.yml
+    with:
+      arch: arm64
+
+  publish-index:
+    needs: [publish-amd64, publish-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish and verify two-platform digest index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.publish-arm64.outputs.digest }}
+        run: python3 src/infra/registry/ghcr_pilot.py assemble
