@@ -147,3 +147,28 @@ python3 src/infra/local-release/release.py verify-lan
 웹과 Grafana는 각각 `192.168.0.16:8000`, `192.168.0.16:13000`에 게시한다. `verify-lan`은 실행 중인 컨테이너의 실제 포트 바인딩, 웹 로그인 페이지, Grafana DB 상태를 확인한다. 중복으로 게시된 localhost 포트가 있어도 검증이 실패한다. Prometheus의 상태 확인은 기존 `127.0.0.1:19090`을 사용한다.
 
 Mac에서 즉시 확인하려면 `launchctl kickstart "gui/$(id -u)/local.voc.develop-release"`를 실행한다. 기존 작업이 끝나기 전에 재시작하는 `-k` 옵션은 사용하지 않는다. 에이전트 설치 코드를 갱신한 경우 최초 설치 명령을 다시 실행한다. 브랜치 직접 push와 PR 테스트만 성공한 커밋은 자동 배포 대상에서 제외한다. 이 경로가 신뢰하는 코드는 develop에 병합된 코드이므로 저장소의 병합 권한을 관리한다.
+
+### GHCR web image source (opt-in)
+
+The default remains local web builds. To switch a verified installation, set
+the owner-controlled release-state file `web-image-source` to `ghcr` after
+authenticating Docker to the private registry and validating a published
+candidate. The next eligible develop release is deferred until its exact
+successful GHCR publication is available. Do not enable it on a checkout
+without this implementation. No implicit local-build fallback is performed.
+Restore `local` explicitly only when an operator intends that policy.
+
+The existing deployment read token is used solely by the read-only GitHub
+publication resolver. Docker uses the separately configured registry login.
+Before existing production mutations, the controller checks that all prior
+web-image references are locally available and match the running containers.
+It verifies the exact merged SHA and registry platform descriptors, pulls by
+index digest, verifies ARM64 image metadata, and runs offline Django and
+isolated login HTTP checks. It pins the seven web-image services to that
+digest with no automatic Compose pull. The existing release transaction
+still performs its full checks and restores the prior profile on failure.
+Successful GHCR activation additionally verifies each running web-image
+container against the downloaded local image ID and writes
+`releases/<sha>/web-deployment.json`. Candidate and deployment evidence
+are different; an image published to GHCR is not yet a deployed release.
+Other images continue to follow their existing build/rollout policy.
