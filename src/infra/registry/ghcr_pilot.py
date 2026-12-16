@@ -178,6 +178,7 @@ def assemble():
         f.write("## Verified GHCR web candidate\n\n" + IMAGE + "@" + index + "\n\n"
                 + "\x60\x60\x60json\n" + json.dumps(evidence, indent=2) + "\n\x60\x60\x60\n")
     print("Verified published index", index)
+    print("VIP_WEB_RELEASE_EVIDENCE " + json.dumps(evidence, sort_keys=True, separators=(",", ":")))
 
 
 if __name__ == "__main__":
