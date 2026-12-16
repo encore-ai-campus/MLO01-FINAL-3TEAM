@@ -1,0 +1,26 @@
+{% extends "chat/management_base.html" %}
+{% load static %}
+{% block title %}PDF 등록 현황{% endblock %}
+{% block policy_content %}
+  <section class="desk-card settings-account-card policy-import">
+    <h2>{{ job.title }}</h2>
+    <p>{{ job.original_name }}</p>
+    {% if job.error %}
+      <div role="alert"><strong>PDF 등록 실패</strong><p>{{ job.error }}</p></div>
+      <div class="settings-actions"><a class="desk-button desk-button-solid" href="{{ retry_url }}">다시 등록</a></div>
+    {% else %}
+      <div data-pdf-import>
+        <div role="status" class="policy-library-tools">
+          <strong data-phase>{{ job.label }}</strong>
+          <span data-count>{% if job.total_pages %}{{ job.processed_pages }} / {{ job.total_pages }}쪽 · {{ job.percent }}%{% endif %}</span>
+        </div>
+        <progress max="100" aria-label="PDF 등록 진행률" {% if job.total_pages %}value="{{ job.percent }}"{% endif %}></progress>
+        <p>등록이 끝나면 미리보기가 열립니다. 이 화면을 닫아도 처리는 계속됩니다.</p>
+        <p data-offline role="alert" hidden>진행 상태를 다시 확인하고 있습니다.</p>
+        <noscript><a href="{{ request.path }}">진행 상태 새로고침</a></noscript>
+      </div>
+    {% endif %}
+    <a class="desk-button" href="{% url 'policy:documents' %}">문서 관리로 돌아가기</a>
+  </section>
+{% endblock %}
+{% block scripts %}{{ block.super }}{% if not job.error %}<script src="{% static 'chat/pdf_import.js' %}" defer></script>{% endif %}{% endblock %}

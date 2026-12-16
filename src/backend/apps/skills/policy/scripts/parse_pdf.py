@@ -7,18 +7,43 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 from .document import DocumentError
 
 MAX_PAGES = 200
 TIMEOUT = 60
+IMPORT_TIMEOUT = 900
 INVALID = "PDF를 읽을 수 없습니다. 원본을 PDF로 다시 저장해 주세요."
 logger = logging.getLogger(__name__)
 
 
-def parse_pdf(content):
+def validate_pdf(content):
     if not content[:1024].removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"%PDF-"):
         raise DocumentError(INVALID)
+
+
+def _communicate(worker, content, timeout, progress, path):
+    if progress is None:
+        return worker.communicate(content, timeout=timeout)[0]
+    # communicate() resumes draining stdout and writing stdin after a timeout.
+    # Never resend input. Progress is a separate, atomically replaced snapshot.
+    deadline = monotonic() + timeout
+    output = None
+    while output is None:
+        try:
+            output, _ = worker.communicate(content, timeout=min(0.5, deadline - monotonic()))
+        except subprocess.TimeoutExpired:
+            if monotonic() >= deadline:
+                raise
+            content = None
+        progress(*(json.loads(path.read_text()) if path.exists() else (0, 0)))
+    return output
+
+
+def parse_pdf(content, *, progress=None):
+    validate_pdf(content)
+    timeout = IMPORT_TIMEOUT if progress else TIMEOUT
     # PDFium is not thread-safe. A process per import also bounds its lifetime
     # and lets a timeout terminate Tesseract together with its parent.
     env = os.environ.copy()
@@ -37,19 +62,22 @@ def parse_pdf(content):
         env.setdefault("OPENBLAS_NUM_THREADS", "1")
     with TemporaryDirectory(prefix="policy-pdf-") as scratch, subprocess.Popen(
         [python, "-m", "apps.skills.policy.scripts.pdf_worker"],
-        cwd=Path(__file__).resolve().parents[4], start_new_session=True, env={**env, "TMPDIR": scratch},
+        cwd=Path(__file__).resolve().parents[4], start_new_session=True,
+        env={**env, "TMPDIR": scratch, "VOC_PDF_PROGRESS": str(Path(scratch) / "progress") if progress else ""},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as worker:
         try:
-            output, _ = worker.communicate(content, timeout=TIMEOUT)
+            output = _communicate(worker, content, timeout, progress, Path(scratch) / "progress")
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(worker.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            worker.communicate()
-            logger.warning("Policy PDF parsing exceeded %s seconds (input_bytes=%d)", TIMEOUT, len(content))
-            raise DocumentError(f"PDF 처리 시간이 {TIMEOUT}초를 넘었습니다. 문서를 분할해 등록해 주세요.") from None
+            logger.warning("Policy PDF parsing exceeded %s seconds (input_bytes=%d)", timeout, len(content))
+            raise DocumentError(f"PDF 처리 시간이 {timeout}초를 넘었습니다. 문서를 분할해 등록해 주세요.") from None
+        finally:
+            if worker.poll() is None:
+                try:
+                    os.killpg(worker.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                worker.communicate()
     if worker.returncode or not output:
         raise DocumentError("PDF 처리에 실패했습니다. 문서를 분할하거나 PDF로 다시 저장해 주세요.")
     result = json.loads(output)

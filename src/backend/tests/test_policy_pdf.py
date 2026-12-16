@@ -29,6 +29,120 @@ def sample_page(index, rotation=0):
 
 
 class PolicyPdfTests(TestCase):
+    def test_font_ascents_do_not_split_a_shared_baseline_or_merge_two_rows(self):
+        def glyph(text, x, baseline, ascent):
+            top = 200 - baseline - ascent
+            return dict(text=text, x0=x, x1=x+12, top=top, bottom=top+20, doctop=top, upright=True,
+                        size=20, matrix=(1, 0, 0, 1, x, baseline), y1=baseline+ascent)
+
+        chars = [glyph("3", 0, 150, 8), glyph("차", 12, 150, 20), glyph("표", 0, 128, 20)]
+        result = pdf_worker.native_words(SimpleNamespace(chars=chars))
+        self.assertEqual([word["text"] for word in result], ["3차", "표"])
+        self.assertEqual(chars[0]["top"], 42)
+
+    def test_wide_screenshot_uses_sparse_bilingual_ocr_but_not_for_dense_scans(self):
+        region = dict(width=1200, height=650, srcsize=(1600, 860))
+        raster = Image.new("RGB", (1440, 810), "white")
+        raster.paste("black", (50, 50, 200, 120))
+        page = SimpleNamespace(rotation=0, images=[region], cropbox=(0, 0, 1440, 810),
+                               to_image=lambda **kwargs: SimpleNamespace(original=raster))
+        caption = pdf_worker.Span("매장 데이터 Bronze", 12, 12, 100, 32, 91)
+        arrow = pdf_worker.Span("→", 112, 12, 120, 32, 30)
+        with patch.object(pdf_worker, "read_ocr", return_value=[caption, arrow]) as ocr:
+            self.assertEqual(pdf_worker.image_words(page, [], None), [caption])
+            self.assertEqual(ocr.call_args.kwargs, {"language": "kor+eng", "psm": 11})
+        region["srcsize"] = (4800, 2600)
+        self.assertFalse(pdf_worker.screen_page(page, 1440, 810))
+
+    def test_split_heading_recovers_leading_digit_but_keeps_review_flag(self):
+        raster = Image.new("L", (800, 600), 255)
+        raster.paste(0, (20, 12, 520, 88))
+        fragments = [pdf_worker.Span("8개 입력", 52, 12, 265, 88, 83),
+                     pdf_worker.Span("특성", 280, 12, 520, 88, 92)]
+        result = pdf_worker.Span("18개 입력 특성", 0, 0, 300, 44, 81)
+        with patch.object(pdf_worker, "read_ocr", return_value=[result]) as ocr:
+            row = pdf_worker.join_split_heading(raster, fragments, 120)
+            self.assertEqual(row[0].text, "18개 입력 특성")
+            self.assertIn("원문 확인", pdf_worker.ocr_mark(row))
+            fragments[1].left = 480
+            self.assertEqual(pdf_worker.join_split_heading(raster, fragments, 120), fragments)
+            self.assertEqual(ocr.call_count, 1)
+
+    def test_parallel_scans_retain_page_order_and_surface_failures(self):
+        def prepare(page, pool):
+            if page == 2:
+                return [2], []
+            return [], pool.submit(lambda: [page])
+
+        with patch.object(pdf_worker, "prepare_words", side_effect=prepare):
+            results = list(pdf_worker.ordered_pages([1, 2, 3, 4]))
+        self.assertEqual(results, [(n, [n]) for n in range(1, 5)])
+
+        def fail():
+            raise DocumentError("인식 실패")
+        with patch.object(pdf_worker, "prepare_words", side_effect=lambda p, pool: ([], pool.submit(fail))):
+            with self.assertRaisesRegex(DocumentError, "인식 실패"):
+                list(pdf_worker.ordered_pages([1]))
+
+    def test_masked_word_images_are_not_scanned_again_but_a_separate_table_is(self):
+        words = [{"text": value, "x0": x, "x1": x+8, "top": 20, "bottom": 30}
+                 for value, x in zip(("산출물", "제출", "방법"), (10, 40, 70))]
+        masks = [dict(word, x1=word["x0"]+25, height=10, srcsize=(2, 2),
+                      stream=SimpleNamespace(attrs={"SMask": object()})) for word in words]
+        table = dict(x0=0, x1=100, top=40, bottom=90, height=50, srcsize=(400, 200))
+        page = SimpleNamespace(cropbox=(0, 0, 100, 100), height=100, chars=words, images=masks+[table],
+                               crop=lambda *args, **kwargs: page, dedupe_chars=lambda: page,
+                               extract_words=lambda **kwargs: words)
+        row = pdf_worker.Span("마감 기한 11/20", 5, 50, 90, 60, 85)
+        with patch.object(pdf_worker, "image_words", return_value=[row]) as ocr:
+            result = pdf_worker.page_words(page)
+            self.assertEqual(ocr.call_args.args[2], [table])
+            self.assertEqual([w.text for w in result], ["산출물", "제출", "방법", row.text])
+            self.assertEqual(pdf_worker.columns(result[:3])[0][1], "산출물 제출 방법")
+            page.images = masks
+            self.assertEqual(len(pdf_worker.page_words(page)), 3)
+            self.assertEqual(ocr.call_count, 1)
+
+            # Unreadable glyphs must still trigger the full-page fallback.
+            words[0]["text"] = "(cid:99)"
+            pdf_worker.page_words(page)
+            self.assertIsNone(ocr.call_args.args[2])
+
+    def test_unrelated_transparency_keeps_mixed_page_ocr(self):
+        asset = dict(x0=60, top=20, bottom=30, srcsize=(2, 2), stream=SimpleNamespace(attrs={"SMask": 1}))
+        page = SimpleNamespace(chars=[{"x0": 3, "top": 20, "bottom": 30}], images=[asset]*5)
+        self.assertFalse(pdf_worker.word_tiles(page))
+
+    def test_transparent_scan_with_selectable_title_is_not_just_a_background(self):
+        image = dict(x0=0, top=0, x1=100, bottom=90, height=90, width=100, srcsize=(400, 360),
+                     stream=SimpleNamespace(attrs={"SMask": 1}))
+        page = SimpleNamespace(width=100, height=100, images=[image])
+        title = [pdf_worker.Span("표", 5, 5, 15, 15), pdf_worker.Span("1", 20, 5, 25, 15)]
+        self.assertEqual(pdf_worker.layered_images(page, [], title), [image])
+        label = pdf_worker.Span("품절", 10, 20, 30, 35, 25)
+        self.assertEqual(pdf_worker.layered_ocr([label]), [label])
+
+    def test_layered_dates_use_bilingual_reading_when_it_is_more_reliable(self):
+        raster = Image.new("RGB", (400, 400), "white")
+        raster.paste("black", (80, 80, 320, 240))
+        region = {"x0": 0, "top": 0, "x1": 100, "bottom": 100}
+        page = SimpleNamespace(cropbox=(0, 0, 100, 100), images=[region],
+                               to_image=lambda **kwargs: SimpleNamespace(original=raster))
+        labels = [pdf_worker.Span("산출물 마감기한 안내", 12, y, 140, y+10, 82) for y in (14, 34, 54)]
+        first = labels + [pdf_worker.Span("11720 11727", 15, 80, 160, 90, 0)]
+        second = labels + [pdf_worker.Span("11/20 11/27", 15, 80, 160, 90, 94)]
+        with patch.object(pdf_worker, "bars", return_value=[]), \
+                patch.object(pdf_worker, "read_ocr", side_effect=[first, second]) as ocr:
+            result = pdf_worker.image_words(page, [pdf_worker.Span("표", 0, 0, 5, 5)], [region], layered=True)
+        self.assertEqual(ocr.call_args.kwargs["language"], "eng+kor")
+        self.assertEqual(result[-1].text, "11/20 11/27")
+
+    def test_artwork_noise_does_not_hide_a_legible_caption_or_amount(self):
+        noise = [pdf_worker.Span("ㅁ 0098 ~~", 5, y, 30, y+5, 0) for y in range(10, 90, 10)]
+        label = pdf_worker.Span("제출 마감기한", 0, 95, 100, 100, 95)
+        amount = pdf_worker.Span("25,000원", 0, 105, 100, 110, 5)
+        self.assertEqual(pdf_worker.layered_ocr(noise + [label, amount]), [label, amount])
+
     def test_native_masks_use_the_local_background_and_ignore_outlier_pixels(self):
         canvas = Image.new("L", (100, 60), 9)
         canvas.paste(255, (0, 30, 100, 60))
@@ -238,15 +352,15 @@ class PolicyPdfTests(TestCase):
         sections = parse_policy("긴.pdf", stream.getvalue())
         self.assertTrue(any(pos.startswith("200쪽 · ") for pos in sections[-1]["positions"]))
 
-    def test_accepts_exactly_16_mib_and_rejects_one_extra_byte(self):
+    def test_accepts_exactly_20_mib_and_rejects_one_extra_byte(self):
         prefix, marker, trailer = sample_page(0).rpartition(b"startxref")
         self.assertTrue(marker)
-        size = 16 * 1024 * 1024
+        size = 20 * 1024 * 1024
         padding = b"%" + b"x" * (size - len(prefix + marker + trailer) - 2) + b"\n"
         content = prefix + padding + marker + trailer
         self.assertEqual(len(content), size)
         self.assertIn("결제 후 7일", parse_policy("규정.pdf", content)[1]["body"])
-        with self.assertRaisesRegex(DocumentError, "16 MiB"):
+        with self.assertRaisesRegex(DocumentError, "20 MiB"):
             parse_policy("규정.pdf", content + b"\n")
 
     def test_scan_table_and_partial_text_layer(self):
@@ -270,6 +384,30 @@ class PolicyPdfTests(TestCase):
         section, = parse_policy("스캔.pdf", sample_page(1, rotation=90))
         self.assertIn("25,000원", section["body"].replace(" ", ""))
         self.assertTrue(section["positions"][2].startswith("1쪽 · 3행 (OCR"))
+
+    def test_large_korean_letters_are_not_removed_as_table_rules(self):
+        with pdfium.PdfDocument(sample_page(1)) as source:
+            image = source[0].render(scale=3).to_pil().convert("RGB")
+        canvas = Image.new("RGB", (1920, 1080), "white")
+        canvas.paste(image, ((canvas.width-image.width)//2, (canvas.height-image.height)//2))
+        stream = BytesIO()
+        canvas.save(stream, "PDF", resolution=96, quality=90)
+        sections = parse_policy("가로 표.pdf", stream.getvalue())
+        body = "".join(s["body"] for s in sections).replace(" ", "")
+        for label in ("일반결제", "정기결제", "25,000원", "12,000원", "7일이내", "3일이내"):
+            self.assertIn(label, body)
+
+    def test_sloped_table_with_high_confidence_title_keeps_both_amounts(self):
+        with pdfium.PdfDocument(sample_page(1)) as source:
+            image = source[0].render(scale=2).to_pil().convert("RGB")
+        stream = BytesIO()
+        image.rotate(3, fillcolor="white", expand=True).save(stream, "PDF", resolution=144, quality=88)
+        sections = parse_policy("기울어진 표.pdf", stream.getvalue())
+        body = "".join(s["body"] for s in sections).replace(" ", "")
+        self.assertIn("25,000원", body)
+        self.assertIn("12,000원", body)
+        self.assertIn("7일이내", body)
+        self.assertIn("3일이내", body)
 
     def test_readable_upright_lines_do_not_trigger_rotation_retries(self):
         def line(text, top, confidence):

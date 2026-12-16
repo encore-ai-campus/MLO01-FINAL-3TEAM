@@ -40,6 +40,22 @@
       <button class="desk-button desk-button-solid" type="submit">{% if target %}개정판 등록하고 미리보기{% else %}등록하고 미리보기{% endif %}</button>
     </div>
   </form>
+  {% if imports %}
+    <details class="desk-card policy-folder">
+      <summary>내 PDF 등록 내역 · 최대 10건</summary>
+      <ul class="policy-document-list">
+        {% for job in imports %}
+          <li>
+            <div class="policy-document-info">
+              <a href="{% url 'policy:pdf_import' job.job_id %}">{{ job.title }}</a>
+              <small>{{ job.original_name }} · {{ job.created_at|date:"m/d H:i" }}</small>
+            </div>
+            <span>{{ job.label }}{% if job.state == "processing" and job.total_pages %} · {{ job.percent }}%{% endif %}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
   <section id="policy-library" class="policy-library" aria-labelledby="policy-library-title">
     <header class="policy-library-tools">
       <h2 id="policy-library-title">등록한 문서</h2>
@@ -75,4 +91,4 @@
     {% include "chat/pagination.html" with anchor="#policy-library" %}
   </section>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=3" defer></script>{% endblock %}
+{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=4" defer></script>{% endblock %}

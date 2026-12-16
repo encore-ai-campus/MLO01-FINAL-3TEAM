@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 from lxml import etree
 
-MAX_FILE_MIB = 16
+MAX_FILE_MIB = 20
 MAX_FILE = MAX_FILE_MIB * 1024 * 1024
 FILE_SIZE_ERROR = f"내용이 있는 {MAX_FILE_MIB} MiB 이하의 규정 파일을 선택해 주세요."
 MAX_EXPANDED = 32 * 1024 * 1024
