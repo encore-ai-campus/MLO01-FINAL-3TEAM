@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from docx import Document
 
+from apps.chat import pdf_imports
 from apps.tickets import discord_form_intake
 from config.http import DeskError
 from tests.database import use_database
@@ -1316,10 +1317,28 @@ class TicketTests(unittest.TestCase):
         fields = {"title": "상담용 PDF", "category": "PDF 검증", "effective_from": "2024-01-01"}
         response = self.client.get(url)
         self.assertContainsHTML(response, ".pptx, .pdf")
-        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("손상.pdf", b"%PDF-1.7 invalid")})
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("가짜.pdf", b"not a PDF")})
         self.assertEqual(bad.status_code, 422)
+        bad = self.client.post(url, {**fields, "document": SimpleUploadedFile("손상.pdf", b"%PDF-1.7 invalid")})
+        self.assertEqual(bad.status_code, 302)
+        self.assertTrue(pdf_imports.run_one())
+        self.assertContainsHTML(self.client.get(bad.url), "등록 실패")
+        self.cur.execute("SELECT state,content FROM knowledge.pdf_import_job WHERE job_id=%s", (bad.url.split("/")[-2],))
+        self.assertEqual(self.cur.fetchone(), ("failed", None))
+        self.cur.execute("SELECT count(*) FROM knowledge.document WHERE title=%s", (fields["title"],))
+        self.assertEqual(self.cur.fetchone()[0], 0)
         content = PDF_SAMPLE.read_bytes()
-        draft = self.client.post(url, {**fields, "document": SimpleUploadedFile("규정.PDF", content)})
+        pending = self.client.post(url, {**fields, "document": SimpleUploadedFile("규정.PDF", content)})
+        self.assertEqual(pending.status_code, 302, pending.text)
+        self.assertContainsHTML(self.client.get(pending.url), "처리 대기 중")
+        self.assertContainsHTML(self.client.get(url), pending.url)
+        self.assertTrue(pdf_imports.run_one())
+        self.assertFalse(pdf_imports.run_one())
+        status = self.client.get(pending.url, HTTP_ACCEPT="application/json").json()
+        self.assertEqual((status["state"], status["percent"]), ("completed", 100))
+        self.assertGreater(status["total_pages"], 1)
+        self.assertEqual(status["processed_pages"], status["total_pages"])
+        draft = self.client.get(pending.url)
         self.assertEqual(draft.status_code, 302, draft.text)
         self.cur.execute("SELECT document_id,source_format,original_docx FROM knowledge.document_version WHERE version_id=%s",
                          (draft.url.split("/")[-2],))
@@ -1336,6 +1355,89 @@ class TicketTests(unittest.TestCase):
         self.assertIn("25,000원", result["quotes"][0]["text"])
         self.assertTrue(result["quotes"][0]["location"].startswith("2쪽 · 3행 (OCR"))
         model.assert_called_once()
+
+    def test_pdf_import_progress_ownership_revisions_and_recovery(self):
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id IN %s", (tuple(self.employees),))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id IN %s", (tuple(self.employees),))
+        self.unlock_policy()
+        category = "비동기 PDF"
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": category})
+        self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": category})
+
+        def submit(url, **fields):
+            response = self.client.post(url, {
+                "document": SimpleUploadedFile("검증.pdf", b"%PDF-1.7"), "effective_from": "2024-01-01", **fields,
+            })
+            self.assertEqual(response.status_code, 302, response.text)
+            return response.url
+
+        url = submit(reverse("policy:documents"), title="신규", category=category)
+        job_id = url.split("/")[-2]
+        owner = self.client
+        self.client = Client()
+        self.login(2)
+        self.unlock_policy()
+        self.assertEqual(self.client.get(url, HTTP_ACCEPT="application/json").status_code, 404)
+        self.client = owner
+        with self.cn.cursor() as cursor:
+            abandoned = pdf_imports._claim(cursor)
+            self.assertIsNone(pdf_imports._claim(cursor))
+        self.cur.execute("UPDATE knowledge.pdf_import_job SET updated_at=now()-interval '2 minutes' WHERE job_id=%s", (job_id,))
+        sections = [{"heading": "조항", "body": "내용", "locator": "1쪽", "positions": ["1쪽"]}]
+
+        def parse(content, progress):
+            progress(1, 4)
+            response = self.client.get(url, HTTP_ACCEPT="application/json")
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertEqual(response.json()["percent"], 25)
+            self.assertContainsHTML(self.client.get(url), "1 / 4쪽")
+            progress(4, 4)
+            self.assertEqual(self.client.get(url, HTTP_ACCEPT="application/json").json()["percent"], 99)
+            return sections
+
+        with patch.object(pdf_imports, "parse_pdf", side_effect=parse):
+            self.assertTrue(pdf_imports.run_one())
+        self.cur.execute("SELECT document_id FROM knowledge.document WHERE category=%s", (category,))
+        document = self.cur.fetchone()[0]
+        self.addCleanup(self.delete_test_policy, document)
+        with self.assertRaises(pdf_imports.LostLease):
+            pdf_imports._finish(abandoned, b"other", sections)
+        self.cur.execute("SELECT attempt,state,content FROM knowledge.pdf_import_job WHERE job_id=%s", (job_id,))
+        self.assertEqual(self.cur.fetchone(), (2, "completed", None))
+        revise = reverse("policy:revise", args=[document])
+        with patch.object(pdf_imports, "parse_pdf", return_value=sections):
+            revision = submit(revise, expected=2)
+            self.assertTrue(pdf_imports.run_one())
+            self.assertIn("?back=", self.client.get(revision).url)
+            conflict = submit(revise, expected=4)
+            self.assertTrue(pdf_imports.run_one())
+            self.assertContainsHTML(self.client.get(conflict), "다른 개정판")
+            denied = submit(revise, expected=3)
+            self.cur.execute("UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+            self.assertTrue(pdf_imports.run_one())
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+            self.assertContainsHTML(self.client.get(denied), "등록 권한")
+        self.cur.execute("SELECT count(*) FROM knowledge.document_version WHERE document_id=%s", (document,))
+        self.assertEqual(self.cur.fetchone()[0], 2)
+
+    def test_pdf_import_lease_exhaustion_and_cleanup(self):
+        self.cur.execute("SELECT company_id FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
+        actor = {"company_id": self.cur.fetchone()[0], "staff_user_id": self.employees[0]}
+        fields = {"title": "작업 복구", "category": "테스트", "effective_from": "2024-01-01"}
+        identifier = pdf_imports.enqueue(self.cur, actor, None, fields, "중단.pdf", b"%PDF-1.7")
+        self.assertFalse(pdf_imports.jobs(self.cur, {**actor, "staff_user_id": uuid4()}, identifier))
+        self.cur.execute("""
+            UPDATE knowledge.pdf_import_job SET state='processing', attempt=2, updated_at=now()-interval '2 minutes'
+            WHERE job_id=%s
+        """, (identifier,))
+        pdf_imports._cleanup(self.cur)
+        self.cur.execute("SELECT state,content FROM knowledge.pdf_import_job WHERE job_id=%s", (identifier,))
+        self.assertEqual(self.cur.fetchone(), ("failed", None))
+        self.cur.execute("UPDATE knowledge.pdf_import_job SET updated_at=now()-interval '25 hours' WHERE job_id=%s",
+                         (identifier,))
+        pdf_imports._cleanup(self.cur)
+        self.assertFalse(pdf_imports.jobs(self.cur, actor, identifier))
 
     def test_policy_format_check_upgrades_an_existing_database(self):
         schema = (SRC / "collector" / "knowledge_schema.sql").read_text()

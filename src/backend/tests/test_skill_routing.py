@@ -330,9 +330,11 @@ class SkillRoutingTests(SimpleTestCase):
                 if event["type"] == "lifespan.startup.complete" and key:
                     await asyncio.wait_for(entered.wait(), 1)
 
-            with self.settings(VOC_RUNPOD_API_KEY=key), patch.object(asgi, "monitor_skill_worker", monitor):
+            with (self.settings(VOC_RUNPOD_API_KEY=key), patch.object(asgi, "monitor_skill_worker", monitor),
+                  patch("apps.chat.pdf_imports.monitor") as pdf_monitor):
                 receive = AsyncMock(side_effect=[{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}])
                 await asgi.application({"type": "lifespan"}, receive, send)
+            pdf_monitor.assert_called_once_with()
             self.assertEqual(entered.is_set(), bool(key))
             self.assertEqual(stopped.is_set(), bool(key))
 

@@ -57,6 +57,38 @@ ALTER TABLE knowledge.document_version DROP CONSTRAINT IF EXISTS document_versio
 CREATE INDEX IF NOT EXISTS knowledge_published_dates ON knowledge.document_version
     (company_id, effective_from, effective_to) WHERE published_at IS NOT NULL;
 
+-- Keep uploads out of the document library until parsing and draft creation succeed.
+CREATE TABLE IF NOT EXISTS knowledge.pdf_import_job (
+    job_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_id uuid NOT NULL,
+    staff_user_id uuid NOT NULL,
+    document_id uuid,
+    expected integer,
+    title text NOT NULL,
+    category text NOT NULL,
+    effective_from date NOT NULL,
+    original_name text NOT NULL,
+    content bytea,
+    state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'processing', 'completed', 'failed')),
+    processed_pages integer NOT NULL DEFAULT 0,
+    total_pages integer NOT NULL DEFAULT 0,
+    attempt integer NOT NULL DEFAULT 0 CHECK (attempt BETWEEN 0 AND 2),
+    version_id uuid REFERENCES knowledge.document_version(version_id) ON DELETE CASCADE,
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (company_id, staff_user_id) REFERENCES public.staff_user(company_id, staff_user_id) ON DELETE CASCADE,
+    FOREIGN KEY (company_id, document_id) REFERENCES knowledge.document(company_id, document_id) ON DELETE CASCADE,
+    CHECK ((document_id IS NULL AND expected IS NULL) OR (document_id IS NOT NULL AND expected IS NOT NULL AND expected >= 2)),
+    CHECK (processed_pages BETWEEN 0 AND total_pages),
+    CHECK ((state IN ('queued', 'processing')) = (content IS NOT NULL)),
+    CHECK ((state = 'completed') = (version_id IS NOT NULL)),
+    CHECK ((state = 'failed') = (error IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS knowledge_pdf_import_queue ON knowledge.pdf_import_job (created_at)
+    WHERE state IN ('queued', 'processing');
+CREATE INDEX IF NOT EXISTS knowledge_pdf_import_owner ON knowledge.pdf_import_job (company_id, staff_user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS knowledge.section (
     section_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     version_id uuid NOT NULL REFERENCES knowledge.document_version(version_id) ON DELETE CASCADE,

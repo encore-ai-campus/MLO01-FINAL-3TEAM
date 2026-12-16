@@ -36,8 +36,10 @@ async def monitor_skill_worker():
 async def application(scope, receive, send):
     if scope["type"] != "lifespan":
         return await django_application(scope, receive, send)
+    from apps.chat import pdf_imports
+
     await receive()
-    watchers = []
+    watchers = [asyncio.create_task(pdf_imports.monitor())]
     if settings.CANARY_KUBE_API_URL and settings.CANARY_KUBE_TOKEN and settings.ARGO_CD_APPLICATION:
         watchers.append(asyncio.create_task(record_canary_promotions()))
     if runpod.configured():

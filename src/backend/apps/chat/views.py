@@ -2,6 +2,7 @@ import json
 import logging
 from http.client import HTTPException
 from io import BytesIO
+from pathlib import Path
 
 from asgiref.sync import sync_to_async
 
@@ -13,6 +14,7 @@ from django.http import FileResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from django.views.decorators.clickjacking import xframe_options_sameorigin
@@ -27,11 +29,11 @@ from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, p
 from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.agent import REVIEW_MESSAGE, combine_answers, needs_review, safe_answer
 from apps.skills.policy.scripts.document import FILE_SIZE_ERROR, MAX_FILE, MAX_FILE_MIB, DocumentError
-from apps.skills.policy.scripts.parse_pdf import MAX_PAGES
+from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
 from apps.skills.policy.scripts.parse_policy import FORMATS, UNSUPPORTED_FORMAT, parse_policy
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, navigation, repository, trace
+from . import access, navigation, pdf_imports, repository, trace
 
 
 class FileForm(forms.Form):
@@ -126,6 +128,12 @@ def documents(request, actor, document=None):
             if upload.size > MAX_FILE:
                 raise DocumentError(FILE_SIZE_ERROR)
             content = upload.read()
+            if Path(upload.name).suffix.lower() == ".pdf":
+                validate_pdf(content)
+                with transaction.atomic(), connection.cursor() as cursor:
+                    actor, _, _ = access.verified_identity(request, cursor, lock=True)
+                    job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content)
+                return redirect("policy:pdf_import", job_id=job)
             sections = parse_policy(upload.name, content)
         except DocumentError as error:
             form.add_error("document", str(error))
@@ -149,11 +157,33 @@ def documents(request, actor, document=None):
     page = page_number(request)
     with connection.cursor() as cursor:
         rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+        imports = pdf_imports.jobs(cursor, actor)
     back = navigation.previous(request) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
-                  "query": query, "list_url": list_url, "target": target, "actor": actor, "active": "settings", "management_section": "policy"},
+                  "query": query, "list_url": list_url, "target": target, "imports": imports,
+                  "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
+
+
+@require_GET
+@never_cache
+@access.management
+def pdf_import(request, actor, job_id):
+    with connection.cursor() as cursor:
+        rows = pdf_imports.jobs(cursor, actor, job_id)
+    if not rows:
+        raise missing()
+    job = rows[0]
+    if request.headers.get("Accept") == "application/json":
+        return JsonResponse({key: job[key] for key in ("state", "label", "processed_pages", "total_pages", "percent")})
+    revision = reverse("policy:revise", args=[job["document_id"]]) if job["document_id"] else None
+    if job["state"] == "completed":
+        return redirect(navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision))
+    return render(request, "chat/pdf_import.html", {
+        "job": job, "retry_url": revision or reverse("policy:documents"),
+        "actor": actor, "active": "settings", "management_section": "policy",
+    })
 
 
 @require_GET
