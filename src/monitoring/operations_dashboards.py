@@ -9,6 +9,7 @@ PAGES = {
     "deployment": "03 · 분류 모델 및 Canary",
     "embedding": "04 · 임베딩 및 검색",
     "model-guard": "05 · 모델 학습 및 품질",
+    "cicd": "06 · CI/CD",
     "pipeline-stage": "상세 · 문의 처리 단계",
 }
 MAIN = tuple(PAGES)[:-1]
@@ -22,7 +23,10 @@ FRESH_SECONDS = 60
 
 
 def links():
-    return [{"type": "link", "title": PAGES[n], "url": "/d/voc-" + n,
+    titles = {"overview": "01 · 운영", "pipeline": "02 · 파이프라인",
+              "deployment": "03 · 분류·Canary", "embedding": "04 · 임베딩",
+              "model-guard": "05 · 학습·품질", "cicd": "06 · CI/CD"}
+    return [{"type": "link", "title": titles[n], "url": "/d/voc-" + n,
              "keepTime": True, "includeVars": False, "targetBlank": False} for n in MAIN]
 
 
@@ -444,10 +448,111 @@ ORDER BY company_uuid,priority"""),
     ],time="now-24h")
 
 
+def cicd():
+    """Each workflow is sampled independently. Hide results from stale batches."""
+    up = "voc_actions_collector_up"
+    active = f"({up} == 1 and time() - timestamp({up}) < 180)"
+
+    def action(metric, selector=""):
+        series = "voc_actions_" + metric + selector
+        return f"({series} and (timestamp({series}) == on() group_left timestamp({up})) and on() {active})"
+
+    def workflows(metric):
+        return [(action(metric, '{workflow="' + w + '"}'), w.upper()) for w in ("ci", "ghcr")]
+
+    def card(i, title, query, labels=None):
+        p = prom(i, title, ((i-1)*4, 2, 4, 4), query, kind="stat",
+                 unit="none" if labels else "suffix:초", description=(
+                     "최근 성공한 GHCR 실행에서 해당 플랫폼의 빌드와 게시에 걸린 시간" if not labels
+                     else "최근 판정이 끝난 develop push 기준" if i in (1, 4)
+                     else "Mac 운영 스냅샷 기준"))
+        p["options"].update(textMode="value", text={"valueSize": 24})
+        cfg = p["fieldConfig"]["defaults"]
+        cfg.update(color={"mode": "fixed", "fixedColor": "#74CBEC" if i == 2 else "#B7A4FA"})
+        if labels:
+            cfg["mappings"] = [{"type": "value", "options": {
+                str(k): {"text": label, "color": GREEN if k else AMBER if i == 5 else RED}
+                for k, label in enumerate(labels)}}]
+        return p
+
+    runs = workflows("runs")
+    failures = workflows("failures")
+    passed = [(f"{q} - {failures[j][0]}", label + " 성공") for j, (q, label) in enumerate(runs)]
+    failed = [(q, label + " 실패") for q, label in failures]
+    matches = fresh("voc_ops_release_matches")
+    web = fresh("voc_ops_web_http_ready")
+    banner = note(1001, "V.I.P  /  CI · Build · Registry · Deploy", (0, 0, 24, 2),
+                  "**develop**　 ·　워크플로별 최근 완료 결과　 /　빌드 시간은 마지막 성공 기준　 ·　"
+                  "[GitHub Actions 열기 ↗](https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM/actions?query=branch%3Adevelop)")
+    panels = [banner,
+              card(1, "01   CI 검증", workflows("last_success")[0][0], ("실패", "통과")),
+              card(2, "02   AMD64", action("build_publish_seconds", '{arch="amd64"}')),
+              card(3, "02   ARM64", action("build_publish_seconds", '{arch="arm64"}')),
+              card(4, "03   GHCR 게시", workflows("last_success")[1][0], ("실패", "완료")),
+              card(5, "04   운영 커밋", matches, ("미반영", "일치")),
+              card(6, "05   웹 로그인", web, ("실패", "정상"))]
+    timing = prom(8, "최근 실행 시간 · 대기 포함", (0, 6, 9, 7), workflows("last_duration_seconds"),
+                  kind="bargauge", unit="suffix:초", description="GHCR 시간에는 CI 검증 대기가 포함됩니다. 두 시간을 더하지 않습니다.")
+    counts = prom(9, "실행 결과 · 최근 30건 내 취소 제외", (9, 6, 9, 7),
+                  [passed[0], failed[0], passed[1], failed[1]], kind="bargauge",
+                  description="워크플로별 develop push 중 성공 및 실패로 판정된 건수입니다.")
+    for chart, colors in [(timing, ["#74CBEC", "#B7A4FA"]), (counts, ["#57D9B1", "#F47688"]*2)]:
+        chart["options"].update(displayMode="basic", namePlacement="left", text={"valueSize": 16, "titleSize": 15})
+        chart["fieldConfig"]["defaults"]["min"] = 0
+        for target, color in zip(chart["targets"], colors):
+            chart["fieldConfig"]["overrides"].append({
+                "matcher": {"id": "byFrameRefID", "options": target["refId"]},
+                "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]})
+    rate = prom(10, "실패율 · 판정 건수 기준", (18, 6, 6, 7), workflows("failure_ratio"),
+                kind="stat", unit="percentunit", thresholds=[(None, GREEN), (0.00001, RED)])
+    rate["type"] = "gauge"
+    rate["options"] = {"reduceOptions": rate["options"]["reduceOptions"], "showThresholdMarkers": False}
+    rate["fieldConfig"]["defaults"].update(decimals=1, min=0, max=1)
+    history = prom(7, "운영 반영 및 로그인 · 관측 이력", (0, 13, 12, 8),
+                   [(matches, "커밋 일치"), (web, "웹 로그인")], unit="none",
+                   description="1은 일치 또는 성공, 0은 미반영 또는 실패입니다. 빈 구간은 관측되지 않았습니다.")
+    history["fieldConfig"]["defaults"].update(min=0, max=1, decimals=0)
+    history["fieldConfig"]["defaults"]["custom"].update(lineInterpolation="stepAfter")
+    history["options"]["legend"].update(displayMode="list", calcs=[])
+    revisions = prom(11, "커밋 비교 · 앞 8자리", (12, 13, 7, 8),
+                     [(f'label_replace({fresh("voc_ops_release_revision", selector)}, "short", "$1", '
+                       '"revision", "([0-9a-f]{8}).*")', label + "  {{short}}")
+                      for selector, label in [('{kind="remote"}', "원격"), ('{kind="deployed"}', "운영")]],
+                     kind="stat")
+    revisions.update(type="volkovlabs-echarts-panel", pluginVersion="7.1.0", options={
+        "renderer": "svg", "map": "none", "editorMode": "code", "editor": {"format": "none"},
+        "themeEditor": {"name": "default", "config": "{}"}, "getOption": """
+const items = ['A','B'].map((key,i) => {
+  const series = context.panel.data.series.find(s => s.refId === key);
+  const sha = series?.fields.find(f => f.type === 'number')?.labels?.short || '미수집';
+  return {type:'text',left:'center',top:i ? '56%' : '10%',
+    style:{text:(i?'운영':'원격')+'\\n'+sha,fill:i?'#57D9B1':'#85BBFF',
+      font:'600 16px monospace',lineHeight:24,align:'center'}};
+});
+return {graphic:items};
+"""})
+    queue = prom(12, "진행 및 대기", (19, 13, 5, 8), workflows("pending"), kind="bargauge",
+                 thresholds=[(None, "#A5B1C6"), (1, AMBER)])
+    queue["options"].update(orientation="horizontal", displayMode="basic", text={"titleSize": 14, "valueSize": 18})
+    panels.extend([timing, counts, rate, history, revisions, queue])
+    details = [
+        state(21, "Actions 수집기", (0, 22, 8, 5), f"{up} and (time()-timestamp({up}) < 180)", "Mac"),
+        prom(22, "마지막 수집 이후", (8, 22, 8, 5), f"time()-timestamp({up})", kind="stat", unit="s",
+             legend="Actions"),
+        prom(23, "운영 스냅샷 경과", (16, 22, 8, 5), "time()-voc_ops_snapshot_timestamp_seconds",
+             kind="stat", unit="s", legend="운영"),
+        prom(24, "워크플로 완료 이후", (0, 27, 12, 5),
+             [("time()-"+q, label) for q, label in workflows("last_end_seconds")], kind="stat", unit="s"),
+        prom(25, "웹 응답률 · 최근 6시간", (12, 27, 12, 5),
+             "avg_over_time(voc_ops_web_http_ready[6h])", unit="percentunit", kind="stat", legend="관측 표본")]
+    panels.append(row(2000, "수집 상태 및 상세 지표", 21, details))
+    return dashboard("cicd", panels, time="now-6h")
+
+
 def documents(old):
-    # Build six managed UIDs. Existing panel IDs used by lineage links are retained where practical.
+    # Build seven managed UIDs. Existing panel IDs used by lineage links are retained where practical.
     from liquid_dashboards import apply
-    return apply([overview(), pipeline(old), classification(old), embedding(), lifecycle(old),
+    return apply([overview(), pipeline(old), classification(old), embedding(), lifecycle(old), cicd(),
                   dashboard("pipeline-stage",[moved(old.STAGE_DETAIL,21,(0,0,24,18))],
                             variables=[{**old.filter_variable,"hide":0}])])
 

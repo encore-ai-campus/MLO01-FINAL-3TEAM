@@ -1,0 +1,1415 @@
+{
+  "uid": "voc-cicd",
+  "title": "06 · CI/CD",
+  "tags": [
+    "VoC",
+    "voc-operations-v2",
+    "voc-liquid-glass"
+  ],
+  "schemaVersion": 41,
+  "version": 3,
+  "editable": false,
+  "timezone": "Asia/Seoul",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 운영",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류·Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 학습·품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "06 · CI/CD",
+      "url": "/d/voc-cicd",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1001,
+      "title": "V.I.P  /  CI · Build · Registry · Deploy",
+      "type": "text",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 2
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**develop**　 ·　워크플로별 최근 완료 결과　 /　빌드 시간은 마지막 성공 기준　 ·　[GitHub Actions 열기 ↗](https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM/actions?query=branch%3Adevelop)"
+      }
+    },
+    {
+      "id": 1,
+      "title": "01   CI 검증",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "description": "최근 판정이 끝난 develop push 기준",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B7A4FA"
+          },
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "실패",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "통과",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_last_success{workflow=\"ci\"} and (timestamp(voc_actions_last_success{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 24
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "02   AMD64",
+      "type": "stat",
+      "gridPos": {
+        "x": 4,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "description": "최근 성공한 GHCR 실행에서 해당 플랫폼의 빌드와 게시에 걸린 시간",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#74CBEC"
+          },
+          "unit": "suffix:초"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_build_publish_seconds{arch=\"amd64\"} and (timestamp(voc_actions_build_publish_seconds{arch=\"amd64\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 24
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "02   ARM64",
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "description": "최근 성공한 GHCR 실행에서 해당 플랫폼의 빌드와 게시에 걸린 시간",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B7A4FA"
+          },
+          "unit": "suffix:초"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_build_publish_seconds{arch=\"arm64\"} and (timestamp(voc_actions_build_publish_seconds{arch=\"arm64\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 24
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "03   GHCR 게시",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "description": "최근 판정이 끝난 develop push 기준",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B7A4FA"
+          },
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "실패",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "완료",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_last_success{workflow=\"ghcr\"} and (timestamp(voc_actions_last_success{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 24
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "04   운영 커밋",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Mac 운영 스냅샷 기준",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B7A4FA"
+          },
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "미반영",
+                  "color": "orange"
+                },
+                "1": {
+                  "text": "일치",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_ops_release_matches and (time()-timestamp(voc_ops_release_matches) < 60))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 24
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "05   웹 로그인",
+      "type": "stat",
+      "gridPos": {
+        "x": 20,
+        "y": 2,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Mac 운영 스냅샷 기준",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B7A4FA"
+          },
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "실패",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "정상",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_ops_web_http_ready and (time()-timestamp(voc_ops_web_http_ready) < 60))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "wideLayout": true,
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 24
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "최근 실행 시간 · 대기 포함",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 9,
+        "h": 7
+      },
+      "description": "GHCR 시간에는 CI 검증 대기가 포함됩니다. 두 시간을 더하지 않습니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "suffix:초",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#74CBEC"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B7A4FA"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_last_duration_seconds{workflow=\"ci\"} and (timestamp(voc_actions_last_duration_seconds{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "CI",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_last_duration_seconds{workflow=\"ghcr\"} and (timestamp(voc_actions_last_duration_seconds{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "GHCR",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "namePlacement": "left",
+        "text": {
+          "valueSize": 16,
+          "titleSize": 15
+        }
+      }
+    },
+    {
+      "id": 9,
+      "title": "실행 결과 · 최근 30건 내 취소 제외",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 9,
+        "y": 6,
+        "w": 9,
+        "h": 7
+      },
+      "description": "워크플로별 develop push 중 성공 및 실패로 판정된 건수입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#57D9B1"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F47688"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#57D9B1"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F47688"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_runs{workflow=\"ci\"} and (timestamp(voc_actions_runs{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180)) - (voc_actions_failures{workflow=\"ci\"} and (timestamp(voc_actions_failures{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "CI 성공",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_failures{workflow=\"ci\"} and (timestamp(voc_actions_failures{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "CI 실패",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_runs{workflow=\"ghcr\"} and (timestamp(voc_actions_runs{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180)) - (voc_actions_failures{workflow=\"ghcr\"} and (timestamp(voc_actions_failures{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "GHCR 성공",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_failures{workflow=\"ghcr\"} and (timestamp(voc_actions_failures{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "GHCR 실패",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "namePlacement": "left",
+        "text": {
+          "valueSize": 16,
+          "titleSize": 15
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "실패율 · 판정 건수 기준",
+      "type": "gauge",
+      "gridPos": {
+        "x": 18,
+        "y": 6,
+        "w": 6,
+        "h": 7
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1e-05
+              }
+            ]
+          },
+          "decimals": 1,
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_failure_ratio{workflow=\"ci\"} and (timestamp(voc_actions_failure_ratio{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "CI",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_failure_ratio{workflow=\"ghcr\"} and (timestamp(voc_actions_failure_ratio{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "GHCR",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": false
+      }
+    },
+    {
+      "id": 7,
+      "title": "운영 반영 및 로그인 · 관측 이력",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "description": "1은 일치 또는 성공, 0은 미반영 또는 실패입니다. 빈 구간은 관측되지 않았습니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false,
+            "showPoints": "never",
+            "lineInterpolation": "stepAfter"
+          },
+          "min": 0,
+          "max": 1,
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_ops_release_matches and (time()-timestamp(voc_ops_release_matches) < 60))",
+          "legendFormat": "커밋 일치",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_ops_web_http_ready and (time()-timestamp(voc_ops_web_http_ready) < 60))",
+          "legendFormat": "웹 로그인",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "커밋 비교 · 앞 8자리",
+      "type": "volkovlabs-echarts-panel",
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 7,
+        "h": 8
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "label_replace((voc_ops_release_revision{kind=\"remote\"} and (time()-timestamp(voc_ops_release_revision{kind=\"remote\"}) < 60)), \"short\", \"$1\", \"revision\", \"([0-9a-f]{8}).*\")",
+          "legendFormat": "원격  {{short}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "label_replace((voc_ops_release_revision{kind=\"deployed\"} and (time()-timestamp(voc_ops_release_revision{kind=\"deployed\"}) < 60)), \"short\", \"$1\", \"revision\", \"([0-9a-f]{8}).*\")",
+          "legendFormat": "운영  {{short}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "renderer": "svg",
+        "map": "none",
+        "editorMode": "code",
+        "editor": {
+          "format": "none"
+        },
+        "themeEditor": {
+          "name": "default",
+          "config": "{}"
+        },
+        "getOption": "\nconst items = ['A','B'].map((key,i) => {\n  const series = context.panel.data.series.find(s => s.refId === key);\n  const sha = series?.fields.find(f => f.type === 'number')?.labels?.short || '미수집';\n  return {type:'text',left:'center',top:i ? '56%' : '10%',\n    style:{text:(i?'운영':'원격')+'\\n'+sha,fill:i?'#57D9B1':'#85BBFF',\n      font:'600 16px monospace',lineHeight:24,align:'center'}};\n});\nreturn {graphic:items};\n"
+      },
+      "pluginVersion": "7.1.0"
+    },
+    {
+      "id": 12,
+      "title": "진행 및 대기",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 19,
+        "y": 13,
+        "w": 5,
+        "h": 8
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#A5B1C6",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "voc-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_pending{workflow=\"ci\"} and (timestamp(voc_actions_pending{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "CI",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "expr": "(voc_actions_pending{workflow=\"ghcr\"} and (timestamp(voc_actions_pending{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+          "legendFormat": "GHCR",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      }
+    },
+    {
+      "id": 2000,
+      "title": "수집 상태 및 상세 지표",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 21,
+          "title": "Actions 수집기",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 8,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "thresholds"
+              },
+              "unit": "none",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "red",
+                    "value": null
+                  },
+                  {
+                    "color": "green",
+                    "value": 1
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "장애",
+                      "color": "red"
+                    },
+                    "1": {
+                      "text": "정상",
+                      "color": "green"
+                    },
+                    "-1": {
+                      "text": "미수집",
+                      "color": "#64748b"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "voc_actions_collector_up and (time()-timestamp(voc_actions_collector_up) < 180)",
+              "legendFormat": "Mac",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 22,
+          "title": "마지막 수집 이후",
+          "type": "stat",
+          "gridPos": {
+            "x": 8,
+            "y": 22,
+            "w": 8,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "time()-timestamp(voc_actions_collector_up)",
+              "legendFormat": "Actions",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 23,
+          "title": "운영 스냅샷 경과",
+          "type": "stat",
+          "gridPos": {
+            "x": 16,
+            "y": 22,
+            "w": 8,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "time()-voc_ops_snapshot_timestamp_seconds",
+              "legendFormat": "운영",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 24,
+          "title": "워크플로 완료 이후",
+          "type": "stat",
+          "gridPos": {
+            "x": 0,
+            "y": 27,
+            "w": 12,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "time()-(voc_actions_last_end_seconds{workflow=\"ci\"} and (timestamp(voc_actions_last_end_seconds{workflow=\"ci\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+              "legendFormat": "CI",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "time()-(voc_actions_last_end_seconds{workflow=\"ghcr\"} and (timestamp(voc_actions_last_end_seconds{workflow=\"ghcr\"}) == on() group_left timestamp(voc_actions_collector_up)) and on() (voc_actions_collector_up == 1 and time() - timestamp(voc_actions_collector_up) < 180))",
+              "legendFormat": "GHCR",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 25,
+          "title": "웹 응답률 · 최근 6시간",
+          "type": "stat",
+          "gridPos": {
+            "x": 12,
+            "y": 27,
+            "w": 12,
+            "h": 5
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "voc-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "voc-prometheus"
+              },
+              "expr": "avg_over_time(voc_ops_web_http_ready[6h])",
+              "legendFormat": "관측 표본",
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value_and_name",
+            "wideLayout": true,
+            "justifyMode": "center"
+          }
+        }
+      ]
+    }
+  ]
+}

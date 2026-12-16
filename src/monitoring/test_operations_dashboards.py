@@ -25,7 +25,7 @@ class OperationsDashboardsTests(unittest.TestCase):
 
     def test_navigation_and_layout(self):
         docs = ops.documents(legacy)
-        self.assertEqual(len(docs), 6)
+        self.assertEqual(len(docs), 7)
         for d in docs:
             with self.subTest(uid=d["uid"]):
                 self.assertIn(ops.TAG, d["tags"])
@@ -73,6 +73,25 @@ class OperationsDashboardsTests(unittest.TestCase):
                         self.assertEqual(panel["pluginVersion"], "7.1.0")
         self.assertEqual(docs[-1]["uid"], "voc-pipeline-stage")
         self.assertEqual(docs[-1]["panels"][0]["id"], 21)
+
+    def test_cicd_navigation_and_collection(self):
+        docs = ops.documents(legacy)
+        for doc in docs:
+            links = [link for link in doc["links"] if link["url"] == "/d/voc-cicd"]
+            self.assertEqual(len(links), 1)
+            self.assertEqual(links[0]["title"], "06 · CI/CD")
+            self.assertTrue(links[0]["keepTime"])
+        ci = next(doc for doc in docs if doc["uid"] == "voc-cicd")
+        self.assertEqual(len(ci["links"]), 6)
+        self.assertEqual(ci["time"]["from"], "now-6h")
+        queries = [t["expr"] for p in ci["panels"] for t in p.get("targets", [])]
+        for q in queries:
+            if "voc_actions_" in q:
+                self.assertIn("timestamp(voc_actions_collector_up)", q)
+                self.assertIn(" < 180", q)
+        for arch in ("amd64", "arm64"):
+            self.assertTrue(any(f'arch="{arch}"' in q for q in queries))
+        self.assertTrue(any("voc_ops_release_matches" in q for q in queries))
 
     def test_measurement_contracts(self):
         docs = {x["uid"]: x for x in ops.documents(legacy)}
