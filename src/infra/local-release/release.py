@@ -1067,8 +1067,19 @@ def main(previous, sha):
         raise ReleaseDeferred("Training in progress; retry next poll")
     directory = STATE / "releases" / sha
     directory.mkdir(parents=True, exist_ok=True)
-    tag = f"voc-live-ticket-desk:develop-{sha[:12]}"
-    build(tag, "src/backend/Dockerfile", "src", "--label", f"org.opencontainers.image.revision={sha}")
+    import ghcr_web_cd
+    candidate = None
+    try:
+        source = ghcr_web_cd.mode(STATE)
+        if source == "ghcr":
+            candidate = ghcr_web_cd.prepare(STATE, directory, PROFILE, sha)
+    except ghcr_web_cd.RegistryDeferred as error:
+        raise ReleaseDeferred(str(error)) from None
+    if candidate is None:
+        tag = f"voc-live-ticket-desk:develop-{sha[:12]}"
+        build(tag, "src/backend/Dockerfile", "src", "--label", f"org.opencontainers.image.revision={sha}")
+    else:
+        tag = candidate.ref
     with contextlib.ExitStack() as undo:
         pipeline(sha, changed, directory, undo)
         release_models(previous, sha, changed, undo)
@@ -1093,6 +1104,8 @@ def main(previous, sha):
         configure_semantic_services(profile, tag)
         configure_softening_worker(profile, tag)
         configure_runpod_skills(profile)
+        if candidate is not None:
+            ghcr_web_cd.pin_profile(profile, candidate)
         undo.callback(compose, PROFILE, *existing)
         undo.callback(put, PROFILE, previous_profile)
         put(PROFILE, profile)
@@ -1103,6 +1116,7 @@ def main(previous, sha):
         verify()
         if read("docker","inspect","-f",'{{index .Config.Labels "org.opencontainers.image.revision"}}',WEB) != sha:
             raise RuntimeError("Unexpected running revision")
+        evidence = ghcr_web_cd.verify_runtime(PROFILE, candidate) if candidate is not None else None
         recovery = LIVE / "klue/web-current.json"
         undo.callback(atomic, recovery, recovery.read_bytes())
         put(recovery, profile)
@@ -1115,6 +1129,8 @@ def main(previous, sha):
         run("docker", "exec", WEB, "python", "manage.py", "run_discord_softening", "--enable")
         if changed("src/infra/helm/intel-inference") and (LIVE / "klue/intel-sentiment-percent").is_file():
             release_intel_chart(sha)
+        if evidence is not None:
+            put(directory / "web-deployment.json", evidence)
         undo.pop_all()
 
 
