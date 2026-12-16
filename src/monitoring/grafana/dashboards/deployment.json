@@ -18,7 +18,7 @@
   "links": [
     {
       "type": "link",
-      "title": "01 · 통합 운영 현황",
+      "title": "01 · 운영",
       "url": "/d/voc-overview",
       "keepTime": true,
       "includeVars": false,
@@ -26,7 +26,7 @@
     },
     {
       "type": "link",
-      "title": "02 · 데이터 파이프라인",
+      "title": "02 · 파이프라인",
       "url": "/d/voc-pipeline",
       "keepTime": true,
       "includeVars": false,
@@ -34,7 +34,7 @@
     },
     {
       "type": "link",
-      "title": "03 · 분류 모델 및 Canary",
+      "title": "03 · 분류·Canary",
       "url": "/d/voc-deployment",
       "keepTime": true,
       "includeVars": false,
@@ -42,7 +42,7 @@
     },
     {
       "type": "link",
-      "title": "04 · 임베딩 및 검색",
+      "title": "04 · 임베딩",
       "url": "/d/voc-embedding",
       "keepTime": true,
       "includeVars": false,
@@ -50,8 +50,16 @@
     },
     {
       "type": "link",
-      "title": "05 · 모델 학습 및 품질",
+      "title": "05 · 학습·품질",
       "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "06 · CI/CD",
+      "url": "/d/voc-cicd",
       "keepTime": true,
       "includeVars": false,
       "targetBlank": false

@@ -51,9 +51,10 @@ Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local
 | [분류·Canary](/d/voc-deployment) | Mac Traefik 설정/실측 비율, 모델 준비·표본·P95·오류율, CPU/RAM 한도 대비, 실제 운영 분류 기록 |
 | [임베딩·검색](/d/voc-embedding) | 활성 백엔드·Standby, 요청 유형별 P95·성공률·큐, Failover/Failback, 인덱스 대기 |
 | [학습 및 품질](/d/voc-model-guard) | 학습 실행/등록, 실제 평가셋별 F1·행 수, 기존 DB 워커 정책 |
+| [CI/CD](/d/voc-cicd) | develop CI, AMD64·ARM64 빌드 시간, GHCR 게시, 운영 커밋 일치, 웹 응답 및 실패율 |
 | [단계 상세](/d/voc-pipeline-stage) | 원본 ID, 수집/저장/검토 시각, Kafka 오프셋 |
 
-기본 조회 범위 1시간(임베딩 30분, 학습/품질 24시간), 30초 갱신. Prometheus 보관 기간은 기존 6시간이므로 장기간 모델 지표가 필요하면 보관 용량과 기간을 별도로 결정한다. 상태는 현재 시점, 누적 기록은 선택 기간을 구분한다. 요청이 없으면 비율/P95는 미정이며 미수집을 정상 0으로 보정하지 않는다. 활성 Rollout/Intel preview/독립 서비스의 카운터를 합산하지 않는다. 기존 30초 전체 SLO, 비용, 고정 평가셋 및 상담사 수정률은 계측이 완료될 때까지 표시하지 않는다.
+기본 조회 범위 1시간(임베딩 30분, 학습/품질 24시간, CI/CD 6시간), 30초 갱신. Prometheus 보관 기간은 기존 6시간이므로 장기간 모델 지표가 필요하면 보관 용량과 기간을 별도로 결정한다. 상태는 현재 시점, 누적 기록은 선택 기간을 구분한다. 요청이 없으면 비율/P95는 미정이며 미수집을 정상 0으로 보정하지 않는다. 활성 Rollout/Intel preview/독립 서비스의 카운터를 합산하지 않는다. 기존 30초 전체 SLO, 비용, 고정 평가셋 및 상담사 수정률은 계측이 완료될 때까지 표시하지 않는다.
 
 `voc_monitor.queue_backlog`는 분류 발행(classification, 기존 호환), 표준화 발행(standardize_publish), 분류 실행(classification_execute), 벡터 인덱스(embedding_index)를 구분한다. 인덱스의 대기 시간은 available_at 기준으로 최초 접수 시간이 아니다. 분류/임베딩 스키마가 없으면 해당 행을 반환하지 않는다. `training_quality`는 DB의 실제 학습 이력과 평가셋을 연결하며 MLflow의 전체 외부 등록 모델 수를 나타내지 않는다. 평가셋 전체 행 수와 헤드별 유효 표본 수를 구분한다.
 
@@ -114,7 +115,7 @@ docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml exec -T
 
 ### Liquid Glass 운영 화면 (Issue #238 후속)
 
-5개 메인 대시보드는 각각 핵심 KPI 6개와 분석 패널 6개로 구성한다.
+6개 메인 대시보드는 각각 핵심 KPI 6개와 분석 패널 6개로 구성한다.
 기존 UID 및 상세 패널 ID를 보존하고 나머지 진단 지표를 접이식 행에 둔다.
 문의 처리 단계 상세 UID는 별도로 유지한다. 운영 데이터는 기존 Prometheus 및
 읽기 전용 voc_monitor 뷰로 조회하며, 로컬 미리보기의 스냅샷·고객 데이터·자격 증명은 배포하지 않는다.
@@ -129,3 +130,11 @@ unsigned plugin 허용 설정은 사용하지 않는다. 기존 로그인 및 DB
 KPI의 관측 대상 가용률은 Prometheus up의 비율이며 서비스 SLO가 아니다.
 설정된 Canary weight와 실제 HTTP 요청 비율을 분리하고, 현재 DB 집계와 선택 기간의
 시계열을 구분한다. 미수집이나 표본 부족을 임의의 정상값으로 보정하지 않는다.
+
+
+### GitHub Actions 및 배포 모니터링
+
+상단의 **06 · CI/CD** 버튼은 기존 조회 기간을 유지한다. 직접 열면 최근 6시간을 표시한다.
+[Mac 수집기 설치 및 운영](actions_metrics.md)을 참조한다. 운영 커밋 일치와 웹 응답은
+기존 운영 스냅샷에서 조회한다. 두 워크플로의 최근 결과가 서로 다른 커밋에 해당할 수 있으므로
+특정 커밋의 게시 여부는 GitHub Actions 링크에서 확인한다.
