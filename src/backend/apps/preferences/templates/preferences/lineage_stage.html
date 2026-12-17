@@ -27,7 +27,7 @@
     {% elif panel.key == "flink" %}
       <dl>
         <div><dt>정제 요청 등록</dt><dd>{{ event.queued_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
-        <div><dt>Kafka 정제 요청 발행</dt><dd>{{ event.published_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
+        <div><dt>Flink 작업 선점</dt><dd>{{ event.queue_claimed_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
         <div><dt>요청 본문 버전</dt><dd>{{ event.requested_body_version|default_if_none:"기록 없음" }}</dd></div>
       </dl>
       {% if reviews %}<p><a class="settings-inline-link" href="#lineage-processing">처리 기록에서 입력 검토 보기</a></p>{% endif %}

@@ -15,8 +15,8 @@ FLOW = {
     )),
     "flink": ("Flink 정제", "처리", "voc.standardize_outbox", (
         ("bronze_message.event_id", "standardize_outbox.event_id", "원본 이벤트의 정제 요청 등록"),
-        ("voc.standardize.request.v4", "voc.standardized.v4", "입력 검증과 Silver v4 변환"),
-        ("입력 검증 실패", "voc.standardize.review.v4", "검토 이유 발행"),
+        ("standardize_outbox.queued_at", "standardize_outbox.queue_result_at", "Flink 작업 선점과 Silver v4 변환"),
+        ("입력 검증 실패", "voc.review_event", "검토 이유 기록"),
     )),
     "silver": ("표준화", "Silver v4", "voc.silver_message", (
         ("bronze_message.event_id", "silver_message.event_id", "원본 수집 이벤트와 연결"),
@@ -184,6 +184,18 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None,
         if not event:
             return {"notice": "소속 회사에서 해당 수집 이벤트를 찾을 수 없습니다. 수집 이벤트가 없는 티켓은 추적할 수 없습니다."}
 
+        cursor.execute("SELECT to_regclass('voc.standardize_queue_lineage')")
+        if cursor.fetchone()[0]:
+            cursor.execute("""
+                SELECT queue_claimed_at,queue_result_at,queue_failed_at,queue_attempts,
+                       CASE queue_error
+                           WHEN 'flink_attempts_exhausted' THEN 'Flink 정제 재시도 한도 초과'
+                           WHEN 'silver_attempts_exhausted' THEN 'Silver 저장 재시도 한도 초과'
+                       END AS queue_failure_label
+                FROM voc.standardize_queue_lineage WHERE event_id=%s
+            """, (event["event_id"],))
+            event.update(next(iter(fetch_rows(cursor)), {}))
+
         if event["ticket_id"]:
             cursor.execute("""
                 SELECT count(*) AS assignments, max(e.created_at) AS last_assigned_at
@@ -195,7 +207,7 @@ def event_trace(company, query, page, *, include_titles=True, recent_limit=None,
         cursor.execute("""
             SELECT topic, reason, recorded_at FROM voc.review_event
             WHERE event_id=%s AND schema_version=4
-              AND topic IN ('voc.raw.discord','voc.raw.gmail','voc.standardized.v4','voc.standardize.review.v4')
+              AND topic IN ('voc.raw.discord','voc.raw.gmail','voc.standardized.v4','voc.standardize.review.v4','postgres.queue.review')
             ORDER BY recorded_at DESC LIMIT 25
         """, (str(event["event_id"]),))
         reviews = fetch_rows(cursor)

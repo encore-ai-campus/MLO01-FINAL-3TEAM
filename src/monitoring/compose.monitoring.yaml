@@ -24,6 +24,11 @@ services:
     init: true
     read_only: true
     cap_drop: [ALL]
+    environment:
+      PGHOST: ${VOC_MONITOR_PGHOST:-postgres}
+      PGPORT: ${VOC_MONITOR_PGPORT:-5432}
+      PGDATABASE: ${VOC_MONITOR_PGDATABASE:-voc}
+    secrets: [monitor_reader_password]
     volumes: ["${VOC_CAPTURE_DIR:-./.local/collector/data}:/data:ro"]
   prometheus:
     image: prom/prometheus:v3.5.1

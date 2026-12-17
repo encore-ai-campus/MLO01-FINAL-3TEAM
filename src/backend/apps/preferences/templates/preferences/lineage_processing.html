@@ -1,12 +1,17 @@
 <section class="desk-card lineage-stage" id="lineage-processing" aria-labelledby="processing-title">
   <header>
     <h2 id="processing-title">처리 기록</h2>
-    <a class="desk-button" href="?view=replay&amp;q={{ q|urlencode }}">Kafka 전달 기록 보기</a>
+    {% if deliveries or historical_request_published_at %}<a class="desk-button" href="?view=replay&amp;mode=flink&amp;q={{ q|urlencode }}">이전 전달 기록 보기</a>{% endif %}
   </header>
   <dl class="lineage-timeline">
+    {% if standardization_path %}<div><dt>정제 경로</dt><dd>{{ standardization_path }}</dd></div>{% endif %}
     <div><dt>원본 수신</dt><dd>{{ event.received_at|date:"Y/m/d H:i:s" }}</dd></div>
-    <div><dt>정제 요청 등록</dt><dd>{{ event.queued_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
-    <div><dt>Kafka 정제 요청 발행</dt><dd>{{ event.published_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}{% if event.requested_body_version %}<small>본문 버전 {{ event.requested_body_version }}</small>{% endif %}</dd></div>
+    <div><dt>정제 요청 등록</dt><dd>{{ event.queued_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}{% if event.requested_body_version %}<small>본문 버전 {{ event.requested_body_version }}</small>{% endif %}</dd></div>
+    {% if event.queue_claimed_at or event.queue_failed_at %}
+    <div><dt>Flink 작업 선점</dt><dd>{{ event.queue_claimed_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}<small>{{ event.queue_attempts }}회 시도</small></dd></div>
+    {% if event.queue_result_at %}<div><dt>정제 결과 등록</dt><dd>{{ event.queue_result_at|date:"Y/m/d H:i:s" }}</dd></div>{% endif %}
+    {% if event.queue_failed_at %}<div><dt>최종 실패</dt><dd>{{ event.queue_failed_at|date:"Y/m/d H:i:s" }}<small>{{ event.queue_failure_label }}</small></dd></div>{% endif %}
+    {% endif %}
     <div><dt>최초 Silver 저장</dt><dd>{{ event.standardized_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
     {% if event.ticket_id %}
     <div><dt>최근 담당자 배정</dt><dd>{{ event.last_assigned_at|date:"Y/m/d H:i:s"|default:"기록 없음" }}</dd></div>
@@ -26,7 +31,7 @@
   <details class="lineage-disclosure"{% if not event.schema_version %} open{% endif %}>
     <summary>입력 검토 기록</summary>
     <div class="settings-table-wrap"><table class="desk-table" aria-label="입력 검토 기록">
-      <thead><tr><th scope="col">시각</th><th scope="col">사유</th><th scope="col">Kafka 토픽</th></tr></thead>
+      <thead><tr><th scope="col">시각</th><th scope="col">사유</th><th scope="col">처리 경로</th></tr></thead>
       <tbody>{% for review in reviews %}<tr><td>{{ review.recorded_at|date:"Y/m/d H:i:s" }}</td><td>{{ review.reason_label }}</td><td><code>{{ review.topic }}</code></td></tr>{% endfor %}</tbody>
     </table></div>
   </details>

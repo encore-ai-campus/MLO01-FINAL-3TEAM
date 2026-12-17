@@ -7,6 +7,7 @@ from pathlib import Path
 from .events import ROOT, status
 from .pipeline import init, migrate_capture, publish_spool, run_db
 from .sources import run_discord, run_gmail
+from . import postgres_queue
 
 
 def health(role):
@@ -35,7 +36,7 @@ def authorize_gmail():
 
 def main():
     parser = argparse.ArgumentParser(description="Encore VOC collection pipeline")
-    parser.add_argument("role", choices=["discord","gmail","init","publish","db","gmail-oauth","capture-migrate","health"])
+    parser.add_argument("role", choices=["discord","gmail","init","publish","db","init-postgres","postgres-queue","gmail-oauth","capture-migrate","health"])
     parser.add_argument("source", nargs="?", choices=["discord","gmail"])
     args = parser.parse_args()
     role = args.role
@@ -48,7 +49,8 @@ def main():
             asyncio.run(run_discord())
         else:
             {"gmail": run_gmail, "gmail-oauth": authorize_gmail,
-             "init": init, "capture-migrate": migrate_capture, "publish": publish_spool, "db": run_db}[role]()
+             "init": init, "init-postgres": postgres_queue.initialize, "postgres-queue": postgres_queue.run,
+             "capture-migrate": migrate_capture, "publish": publish_spool, "db": run_db}[role]()
     except Exception as exc:
         if role in ("discord","gmail"):
             status(role,"error",error=type(exc).__name__)

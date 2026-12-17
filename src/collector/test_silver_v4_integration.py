@@ -29,7 +29,7 @@ def run_isolated(legacy_schema=None):
     compose = ["docker", "compose", "--env-file", os.devnull, "-p", project]
     services = ("postgres", "kafka", "init-db-topics", "db-worker", "jobmanager", "taskmanager")
     config = json.loads(subprocess.check_output(
-        [*compose, "-f", str(root / "compose.yaml"), "config", "--format", "json", *services],
+        [*compose, "-f", str(root / "compose.experiment.yaml"), "--profile", "kafka", "config", "--format", "json", *services],
         env={**os.environ, "DISCORD_CHANNEL_ID": "1"},
     ))
     for key in list(config):
@@ -44,6 +44,7 @@ def run_isolated(legacy_schema=None):
         config["secrets"] = {"postgres_password": {"file": str(password)}}
         for name, service in config["services"].items():
             service.pop("ports", None)
+            service.pop("profiles", None)
             service["restart"] = "no"
             if name in ("db-worker", "init-db-topics"):
                 service["image"] = project + "-worker"

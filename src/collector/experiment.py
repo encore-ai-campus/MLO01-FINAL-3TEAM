@@ -20,7 +20,7 @@ from .experiment_data import MODES, SIZES, fixture_ids, fixtures, summarize, tim
 from .events import archive_path, atomic_json
 from .pipeline import STANDARD, db, init_schema, store_bronze
 from .silver import REQUEST_ROWS, VERSION, SilverError, store_silver
-from .spool import CaptureStore
+from .sqlite_spool import CaptureStore
 from . import experiment_stages, validation
 
 QUEUE_DSN = "postgresql://voc@postgres/voc_queue"

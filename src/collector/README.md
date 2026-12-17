@@ -31,7 +31,7 @@ init-db-topics의 종료 코드 0은 테이블 및 토픽 준비 완료를 뜻�
 
 DB를 사용하는 수집 워커, 웹, 분류 워커, 학습·스케줄러를 중지하고 PostgreSQL 백업을 만든다.
 새 소스의 `src/collector/schema-order.txt`에 나온 모든 SQL을 순서대로 한 트랜잭션에서 적용한다.
-Compose의 `init-db-topics`도 같은 순서와 트랜잭션을 사용한다. Kafka 초기화 없이 SQL만 적용할 때는 저장소 루트에서 실행한다.
+Compose의 `init-db-topics`도 같은 순서와 트랜잭션을 사용한다. SQL만 수동 적용할 때는 저장소 루트에서 실행한다.
 
 ~~~bash
 schema_sql=$(
@@ -89,16 +89,14 @@ DISCORD_FORM_CATEGORIES='{"배송":"11111111-1111-4111-8111-111111111111","결�
 | 단계 | 실행 서비스 | 동작 |
 | --- | --- | --- |
 | 수집 | discord, gmail | Discord Gateway의 새 메시지 이벤트와 Gmail API의 full Message를 채널별 원형으로 받는다. 다른 채널, Discord 봇·웹훅·시스템 알림은 제외한다. Gmail 메일 본문은 VOC 라벨로 조회한 대상에서 가져온다. |
-| 원본 발행 | publish | SQLite capture_outbox에서 미발행 원본을 가져와 voc.raw.discord 또는 voc.raw.gmail에 발행한다. Kafka ACK 뒤 published_at을 기록하고 대기열 본문을 비운다. 메시지 식별자는 중복 판정을 위해 남긴다. |
-| Bronze | db-worker, PostgreSQL | voc.bronze_message.raw_payload_json에 원본 JSONB를 보존한다. 최초 적재와 voc.standardize_outbox의 발행 대기 기록을 한 트랜잭션으로 저장하고 Kafka 위치를 커밋한다. |
-| 표준화 요청 | db-worker | Bronze 원본, 최초 수신 시각, 확인된 역할과 본문 버전을 `voc.standardize.request.v4`에 발행한다. Kafka ACK 후 해당 이벤트·스키마 버전의 발행 시각을 기록한다. |
-| 정제 | Flink JobManager, TaskManager | 정상 메시지는 19개 키의 JSON으로 `voc.standardized.v4`에 발행한다. 빈 본문, 잘못된 시각, 해석할 수 없는 MIME 등은 `voc.standardize.review.v4`로 보낸다. |
+| Bronze | db-worker, PostgreSQL | voc.capture_outbox에서 수집 원본을 선점한다. voc.bronze_message에 원본을 적재하고 정제 요청을 등록한 뒤, 같은 트랜잭션에서 수집 대기 건을 완료한다. |
+| 정제 | Flink JobManager, TaskManager | voc.standardize_outbox에서 요청을 임대하고, Bronze 원본을 Silver v4 형식으로 변환한다. 정제 결과 또는 입력 검토 결과를 같은 행에 저장한다. |
 | Silver | db-worker, PostgreSQL | `voc.silver_message`에 표준 필드를 컬럼별로 저장한다. `event_id`로 Bronze 원본을 찾고 `voc.review_event`에서 검토 사유를 확인한다. |
 | 업무 티켓 | PostgreSQL | 확인된 고객 문의와 업무 채널이 연결되면 Silver 트랜잭션에서 고객, 티켓, 최초 문의 메시지, 모델 입력과 감성·카테고리 분석 대기 요청을 함께 저장한다. 수신 후에 업무 채널을 등록해도 기존 문의를 찾아 적재한다. |
 
 **메시지 식별.** 회사·채널 유형·연결 계정 또는 서버·원천 메시지 ID로 같은 event_id를 계산한다. 다른 고객이 같은 글을 써도 서로 다른 원천 메시지 ID를 가지므로 별개로 저장한다. 전달은 재시도할 수 있으며, Bronze와 Silver의 유일 키로 같은 이벤트의 중복 행을 막는다.
 
-**JSON 파일.** .local/collector/data/raw/<discord 또는 gmail>/<연결 해시>/<원천 메시지 ID>.json으로 채널 원본도 확인할 수 있다. 두 어댑터와 발행기는 같은 호스트 볼륨의 .local/collector/data/capture.sqlite3에 발행 대기열과 커서를 저장한다. 운영상 기준 원본은 PostgreSQL Bronze다. 원본 파일과 DB에는 고객이 작성한 내용이 들어 있으므로 로컬 접근을 제한한다.
+**JSON 파일.** .local/collector/data/raw/<discord 또는 gmail>/<연결 해시>/<원천 메시지 ID>.json으로 채널 원본도 확인할 수 있다. 두 어댑터와 DB 워커는 PostgreSQL의 voc.capture_outbox와 voc.collector_checkpoint를 공유한다. 운영상 기준 원본은 PostgreSQL Bronze다. 원본 파일과 DB에는 고객이 작성한 내용이 들어 있으므로 로컬 접근을 제한한다.
 
 ### 공통 메시지 v4
 
@@ -114,7 +112,7 @@ DISCORD_FORM_CATEGORIES='{"배송":"11111111-1111-4111-8111-111111111111","결�
 | `occurred_at`, `received_at` | 원문 작성 시각과 최초 수집 시각 | `internalDate`와 최초 수집 시각. 양 채널 모두 UTC 소수점 6자리, 원천 시각 누락 시 NULL |
 | `source_metadata` | 빈 객체 `{}` | `label_ids`와 `to_addresses` 문자열 배열 |
 
-Silver는 **메시지 한 건당 한 행**이다. 전체 표준 JSON은 Kafka에서 전달하고, PostgreSQL에는 19개 필드와 DB 적재 시각 `standardized_at`을 둔다. Silver에서 JSONB를 사용하는 컬럼은 `source_metadata_json`이다. 원본은 Bronze의 `raw_payload_json`에서 조회한다. 부모 ID는 있지만 원글을 아직 확인하지 못한 Discord 답글은 `source_conversation_id = NULL`로 저장한다. 나중에 같은 회사·연결·채널에서 부모가 들어오면 후속 답글까지 연결한다.
+Silver는 **메시지 한 건당 한 행**이다. 전체 표준 JSON은 결과가 반영될 때까지 정제 대기열에 보관하고, PostgreSQL에는 19개 필드와 DB 적재 시각 `standardized_at`을 둔다. Silver에서 JSONB를 사용하는 컬럼은 `source_metadata_json`이다. 원본은 Bronze의 `raw_payload_json`에서 조회한다. 부모 ID는 있지만 원글을 아직 확인하지 못한 Discord 답글은 `source_conversation_id = NULL`로 저장한다. 나중에 같은 회사·연결·채널에서 부모가 들어오면 후속 답글까지 연결한다.
 
 `customer_inquiry`에서 업무 티켓을 생성한다. 같은 Gmail 스레드에서 온 후속 문의에도 새 번호를 발급한다. `voc.model_text_history`에 `body_text`를 저장하고, `voc.ticket_analysis_outbox`에 본문 버전별 감성·카테고리·임베딩 작업을 기록한다. 세부유형이 이미 지정된 Discord 접수는 카테고리 분류를 생략하고, 같은 접수에 이어진 고객 메시지는 기존 티켓의 임베딩을 갱신한다. 팀 Discord의 감성·순화 대상 메시지는 처리 중에 상태를 표시한다.
 
@@ -241,45 +239,36 @@ RETURNING source_channel_type,auto_customer_start_at;
 
 ~~~bash
 docker compose exec -T postgres psql -U voc -d voc -c "
-SELECT b.source_channel_type, b.source_message_id, b.origin, o.published_at IS NOT NULL AS sent,
+SELECT b.source_channel_type, b.source_message_id, b.origin, o.queue_claimed_at, o.queue_result_at, o.queue_completed_at, o.queue_error,
        s.schema_version, s.body_version, s.message_kind
 FROM voc.bronze_message b
 JOIN voc.standardize_outbox o ON o.event_id=b.event_id AND o.target_schema_version=4
 LEFT JOIN voc.silver_message s ON s.event_id=b.event_id AND s.schema_version=4
 ORDER BY b.received_at DESC LIMIT 20;"
 docker compose exec -T postgres psql -U voc -d voc -c "SELECT reason, count(*) FROM voc.review_event WHERE schema_version=4 GROUP BY reason;"
-docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
 docker compose exec -T discord python -m unittest infra.channel_probe.test_probe collector.test_collection
 ~~~
 
-저장소 루트에서 `python3 src/collector/test_silver_v4_integration.py`를 실행하면 합성 Discord·Gmail 메시지로 Kafka → Flink → PostgreSQL 경로를 검증한다. 임시 Compose 프로젝트는 고유한 이름과 별도 볼륨을 쓴다. 기존 v1 DDL 파일을 `--v1-schema 파일경로`로 전달하면 v1 이관도 검증한다.
+저장소 루트에서 `python3 src/collector/test_silver_v4_integration.py`를 실행하면 Kafka 비교 프로필에서 합성 Discord·Gmail 메시지로 기존 경로를 검증한다. 임시 Compose 프로젝트는 고유한 이름과 별도 볼륨을 쓴다. 기존 v1 DDL 파일을 `--v1-schema 파일경로`로 전달하면 v1 이관도 검증한다.
 
 ### 중단 후 재시작과 기존 설치 전환
 
-- **Discord**는 지정 서버·채널(또는 개별 스레드)의 마지막 REST 확인 메시지 ID 다음부터 복구한다. 대상 메시지와 페이지 커서는 한 SQLite 트랜잭션으로 저장한다. 같은 메시지가 Gateway에서 먼저 들어와도 REST 커서는 이력 확인 뒤에만 전진한다. 기존 설치는 과거 파일 커서를 가져오고, 새 설치는 최초 시작 시각부터 수집한다. 기록 조회 권한이 없으면 커서를 유지하고 그 구간을 capture_issue에 기록한다. 이미 삭제된 메시지는 Discord에서 복원할 수 없다.
+- **Discord**는 지정 서버·채널(또는 개별 스레드)의 마지막 REST 확인 메시지 ID 다음부터 복구한다. 대상 메시지와 페이지 커서는 한 PostgreSQL 트랜잭션으로 저장한다. 같은 메시지가 Gateway에서 먼저 들어와도 REST 커서는 이력 확인 뒤에만 전진한다. 기존 설치는 과거 파일 커서를 가져오고, 새 설치는 최초 시작 시각부터 수집한다. 기록 조회 권한이 없으면 커서를 유지하고 그 구간을 capture_issue에 기록한다. 이미 삭제된 메시지는 Discord에서 복원할 수 없다.
 - **Gmail**은 사서함·라벨별로 bootstrap 또는 active 단계와 historyId를 남긴다. 최초 전체 조회 및 이력 조회 도중 종료되면 저장한 기준점부터 재조회하고, 확보한 메일은 event_id로 건너뛴다. 마지막 이력 페이지까지 확보해야 새 historyId를 커밋한다. 만료 응답(404)은 capture_issue에 기록하고 현재 라벨 전체를 다시 대조한다. 조회 전에 라벨이 사라졌거나 메일이 삭제된 경우도 사유로 기록한다.
-- **발행기**는 published_at이 비어 있는 행을 다시 보낸다. Kafka ACK 직후 프로세스가 종료돼 재전송되더라도 Bronze의 고유 키가 중복 적재와 중복 정제 요청을 막는다.
+- **DB 워커**는 수집 대기 행을 잠그고 Bronze와 정제 요청을 함께 반영한다. 프로세스가 중단되면 트랜잭션이 롤백되고 해당 행을 다시 가져갈 수 있다.
+- **Flink**는 토큰과 만료 시각으로 정제 작업을 임대한다. 이전 임대의 결과는 거부하고, 한도에 도달하면 큐에 최종 실패 시각과 오류 코드를 남긴다. 검증에서 걸러진 입력은 검토 기록으로 남긴다.
 
-기존 **파일 대기열로 운영한 설치**를 전환할 때는 PostgreSQL이 가동된 상태에서 아래 순서를 사용한다. capture-migrate는 기존 pending 파일의 원래 봉투를 가져오고, Bronze에서 확인한 식별자에만 발행 확인을 기록한다. 이 경우 published_at은 기존 적재 사실을 확인한 시각이다. 이관은 반복할 수 있으며 기존 raw·pending·커서 파일을 보존한다. 새 설치는 위의 처음 실행 절차를 사용한다.
+기존 **Kafka 운영 설치**에서는 전환 전에 이전 Compose 기준으로 수집기와 원본 발행기를 먼저 중지한다. 기존 Kafka 원문을 Bronze까지 반영하고 정제 요청·결과·검토의 소비 상태를 확인한다. 이후 기존 DB 워커와 Flink 작업을 중지한다. 이전 Kafka 볼륨은 검증이 끝날 때까지 보관한다. PostgreSQL 큐 초기화는 저장 결과가 있는 과거 요청을 완료로 이관하고, Bronze가 있지만 결과를 확인할 수 없는 요청은 처리 대상으로 둔다.
 
-~~~bash
-docker compose build discord
-docker compose stop discord gmail publish
-docker compose --profile setup run --rm --no-deps capture-migrate
-docker compose up -d --no-deps --no-build --force-recreate discord gmail publish
-~~~
-
-**Silver v1에서 전환할 때** 기존 DB 워커와 Flink 작업을 먼저 멈춘다. PostgreSQL·Kafka·수집 대기열의 기존 볼륨을 사용한다.
+기존 **SQLite 또는 파일 대기열 설치**에서는 새 서비스를 시작하기 전에 PostgreSQL을 띄우고 아래 이관 명령을 실행한다. SQLite의 대기·완료 기록, 체크포인트, Discord 폼 연결, 수집 이슈와 과거 pending 파일을 가져온다. 이미 Bronze에 있는 이벤트는 수집 완료로 표시한다.
 
 ~~~bash
-docker compose build db-worker jobmanager
-docker compose stop db-worker taskmanager jobmanager
-docker compose run --rm --no-deps init-db-topics
-docker compose up -d --no-build
+docker compose --profile setup run --rm --no-deps --build capture-migrate
+docker compose up -d --build
 ~~~
 
-초기화는 과거 Silver와 요청을 `voc.silver_messages_v1`, `voc.standardize_outbox_v1`에 보존하고 **모든 Bronze 원본**에 대해 v4 요청을 한 번씩 등록한다. 이전 검토 기록도 버전 1로 보존한다. 초기화를 반복해도 이미 발행한 v4 요청의 상태는 유지된다.
+초기화는 과거 Silver와 요청을 `voc.silver_messages_v1`, `voc.standardize_outbox_v1`에 보존하고 **모든 Bronze 원본**에 대해 v4 요청을 한 번씩 등록한다. 이전 검토 기록도 버전 1로 보존한다. 초기화를 반복해도 기존 v4 큐 상태는 유지된다.
 
-한 건을 다시 정제할 때는 해당 `event_id`와 `target_schema_version = 4` 행의 `published_at`을 NULL로 바꾼다. 수신 경로와 고객을 확인한 뒤 같은 행의 `verified_message_kind`를 지정하면 해당 건만 다시 발행된다. 같은 버전의 동일 본문은 기존 행을 재사용하고, 같은 버전의 다른 본문은 검토 기록을 남긴다. 승인된 본문 정정에는 새 `body_version`을 사용한다.
+한 건을 다시 정제할 때는 해당 `event_id`와 `target_schema_version = 4` 행의 `published_at`을 NULL로 바꾼다. 수신 경로와 고객을 확인한 뒤 같은 행의 `verified_message_kind`를 지정하면 해당 건의 정제 큐 상태를 초기화하고 다시 처리한다. 같은 버전의 동일 본문은 기존 행을 재사용하고, 같은 버전의 다른 본문은 검토 기록을 남긴다. 승인된 본문 정정에는 새 `body_version`을 사용한다.
 
-DB와 Kafka는 Compose 내부 네트워크에서 접근한다. 토큰은 서비스별 읽기 전용 비밀 파일로 마운트하며 Docker 빌드 컨텍스트에는 필요한 소스 파일만 포함한다. 이 구성은 단일 브로커·단일 DB를 사용하는 로컬 프로토타입이다.
+DB와 Flink는 Compose 내부 네트워크에서 접근한다. 토큰은 서비스별 읽기 전용 비밀 파일로 마운트하며 Docker 빌드 컨텍스트에는 필요한 소스 파일만 포함한다. 이 구성은 단일 DB를 사용하는 로컬 프로토타입이다.

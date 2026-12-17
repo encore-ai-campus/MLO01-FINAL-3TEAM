@@ -79,14 +79,15 @@ async def run_discord():
 
     async def history():
         scope = Scope(COMPANY, "discord", str(channel.guild.id), str(channel_id))
-        init_discord_checkpoint(store, ROOT, scope, starting_position)
+        await asyncio.to_thread(init_discord_checkpoint, store, ROOT, scope, starting_position)
         while True:
             if client.is_ready():
                 try:
                     can_read = channel.permissions_for(channel.guild.me).read_message_history
-                    checkpoint = store.checkpoint(scope)
+                    checkpoint = await asyncio.to_thread(store.checkpoint, scope)
                     if not can_read:
-                        store.save_page(scope, checkpoint, issues=[("history_permission_missing", checkpoint.position)])
+                        await asyncio.to_thread(store.save_page, scope, checkpoint,
+                                                issues=[("history_permission_missing", checkpoint.position)])
                     while can_read:
                         page = await client.http.logs_from(channel_id, 100, after=int(checkpoint.position))
                         if not page:
@@ -95,7 +96,7 @@ async def run_discord():
                                                         isinstance(channel, discord.Thread), channel.name)
                         if not saved or len(page) < 100:
                             break
-                        checkpoint = store.checkpoint(scope)
+                        checkpoint = await asyncio.to_thread(store.checkpoint, scope)
                     status("discord", "ready", channel_id=str(channel_id), history=bool(can_read))
                 except discord.HTTPException as exc:
                     status("discord", "live_history_retry", channel_id=str(channel_id), http=exc.status)

@@ -45,7 +45,7 @@ CLASSIFICATION_INPUTS = (CHART, "src/workers/classification", "src/ml/serving",
                          "src/infra/argocd/voc-sentiment-controllers.yaml", "src/infra/canary-demo/klue")
 PROFILE = LIVE / "web.json"
 HTTP = build_opener(ProxyHandler({}))
-COLLECTOR_SERVICES = ("discord", "gmail", "publish", "db-worker")
+COLLECTOR_SERVICES = ("discord", "gmail", "db-worker")
 FLINK_SERVICES = ("jobmanager", "taskmanager")
 
 
@@ -1032,7 +1032,7 @@ print('Dense embedding store and cosine index ready')"""
                   "-c", "SELECT c.domain_id FROM public.company c JOIN public.staff_user s USING(company_id) "
                         "WHERE s.role='super_admin' ORDER BY c.company_id LIMIT 1")
     verify_classification(domain)
-    for name in ("discord","gmail","postgres","kafka","publish","db-worker","jobmanager","taskmanager","metrics"):
+    for name in ("discord","gmail","postgres","db-worker","jobmanager","taskmanager","metrics"):
         state = json.loads(read("docker","inspect","-f","{{json .State}}",f"encore-voc-collector-{name}-1"))
         if not state["Running"] or state.get("Health",{}).get("Status","healthy") != "healthy":
             raise RuntimeError(name + " is not ready")
