@@ -1135,7 +1135,7 @@
         },
         {
           "id": 6,
-          "title": "Kafka Lag 추이",
+          "title": "정제 대기 추이",
           "type": "timeseries",
           "gridPos": {
             "x": 0,
@@ -1172,8 +1172,8 @@
                 "type": "prometheus",
                 "uid": "voc-prometheus"
               },
-              "expr": "sum by(group,topic)(voc_kafka_consumer_lag)",
-              "legendFormat": "{{group}} · {{topic}}",
+              "expr": "voc_queue_pending{stage=\"standardize_publish\"}",
+              "legendFormat": "{{stage}}",
               "instant": false,
               "range": true,
               "format": "time_series",

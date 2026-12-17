@@ -6,6 +6,7 @@ x-queue-flink: &queue-flink
   secrets: [postgres_password]
   volumes: [queue_checkpoints:/opt/flink/checkpoints]
   environment:
+    VOC_QUEUE_MODE: experiment
     FLINK_PROPERTIES: |
       jobmanager.rpc.address: queue-jobmanager
       parallelism.default: 1
@@ -22,31 +23,60 @@ services:
     ports: ["127.0.0.1:15442:5432"]
 
   kafka:
-    extends: {file: compose.yaml, service: kafka}
     profiles: [kafka]
+    image: apache/kafka:4.1.2
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: Q29sbGVjdG9yS2Fma2FJRA
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_MESSAGE_MAX_BYTES: 67108864
+      KAFKA_REPLICA_FETCH_MAX_BYTES: 67108864
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes: [kafka_data:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD","/opt/kafka/bin/kafka-topics.sh","--bootstrap-server","localhost:9092","--list"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
 
   init-db-topics:
     extends: {file: compose.yaml, service: init-db-topics}
+    command: ["init"]
+    depends_on:
+      kafka: {condition: service_healthy}
     profiles: [kafka]
     image: voc-queue-experiment-collector:local
 
   publish:
-    extends: {file: compose.yaml, service: publish}
+    extends: {file: compose.yaml, service: db-worker}
+    command: ["publish"]
     profiles: [kafka]
     image: voc-queue-experiment-collector:local
-    volumes: [sqlite_spool:/data]
+    volumes: !override [sqlite_spool:/data]
 
   db-worker:
     extends: {file: compose.yaml, service: db-worker}
+    command: ["db"]
     profiles: [kafka]
     image: voc-queue-experiment-collector:local
     environment:
       DISCORD_CHANNEL_ID: "1"
       VOC_COMPANY: voc-queue-experiment
-    volumes: [form_categories:/data/form-categories]
+    volumes: !override [form_categories:/data/form-categories]
 
   jobmanager:
     extends: {file: compose.yaml, service: jobmanager}
+    command: ["standalone-job", "--job-classname", "voc.StandardizeJob"]
     profiles: [kafka]
     image: voc-queue-experiment-flink:local
     ports: !override ["127.0.0.1:18181:8081"]

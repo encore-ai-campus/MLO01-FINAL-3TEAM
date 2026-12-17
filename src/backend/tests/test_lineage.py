@@ -523,10 +523,28 @@ class LineageDatabaseTests(TestCase):
             response = Client().get("/lineage/?view=event&q=12&step=silver")
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
-        for label in ("Kafka 정제 요청 발행", "원본과 변환 결과 비교", "••• ••", "Kafka 전달 기록 보기"):
+        for label in ("정제 요청 등록", "원본과 변환 결과 비교", "••• ••", "이전 전달 기록 보기"):
             self.assertIn(label, html)
+        self.assertIn("Kafka → Flink 정제", html)
+        self.assertNotIn("Kafka 정제 요청 발행", html)
         self.assertNotIn("표준화 본문", html)
         self.assertNotIn("시연", html)
+
+    def test_new_queue_event_shows_postgres_standardization_path(self):
+        actor = {"role": "engineer", "can_view_engineering": True, "company_id": self.company,
+                 "visible_sidebar": [], "name": "관리자"}
+        trace = lineage.event_trace(self.company, "12", 1)
+        trace["event"]["queue_claimed_at"] = trace["event"]["published_at"]
+        trace["event"]["queue_attempts"] = 1
+        trace["deliveries"] = []
+        with (patch("apps.preferences.presentation.lineage.current_actor", return_value=actor),
+              patch.object(lineage, "event_trace", return_value=trace)):
+            response = Client().get("/lineage/?view=event&q=12")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("PostgreSQL 큐 → Flink 정제", response.text)
+        self.assertNotIn("Kafka → Flink 정제", response.text)
+        self.assertNotIn("이전 전달 기록 보기", response.text)
 
     def test_classification_shows_versioned_body_only_for_visible_ticket_readers(self):
         actor = {"role": "engineer", "company_id": self.company, "can_read": True}
@@ -558,6 +576,8 @@ class LineageDatabaseTests(TestCase):
             self.assertEqual(response.status_code, 200)
         self.assertIn("원천 이벤트 수신</td>", source.text)
         self.assertNotIn("Flink 요청 관측</td>", source.text)
+        self.assertIn("이전 Kafka 전달 기록", flink.text)
+        self.assertIn("정제 요청 발행 시각", flink.text)
         self.assertIn("Flink 요청 관측</td>", flink.text)
         self.assertIn("Silver 결과 수신</td>", flink.text)
         self.assertIn("2회", flink.text)

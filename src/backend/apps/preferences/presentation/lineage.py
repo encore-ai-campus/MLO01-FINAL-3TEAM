@@ -401,6 +401,16 @@ def page(request):
         status = 400
 
     event = context.get("event")
+    if event:
+        if event.get("queue_claimed_at") or event.get("queue_failed_at"):
+            context["standardization_path"] = "PostgreSQL 큐 → Flink 정제"
+        else:
+            context["historical_request_published_at"] = event.get("published_at")
+            if context["historical_request_published_at"] or any(
+                row["topic"] in {"voc.standardize.request.v4", "voc.standardized.v4"}
+                for row in context.get("deliveries", ())
+            ):
+                context["standardization_path"] = "Kafka → Flink 정제"
     if event and context["view"] == "replay":
         topics = ({"voc.raw.discord", "voc.raw.gmail"} if context["mode"] == "source"
                   else {"voc.standardize.request.v4", "voc.standardized.v4"})
@@ -409,8 +419,11 @@ def page(request):
     if event:
         records = {
             "bronze": "수집 확인",
-            "flink": ("검토 기록" if context["reviews"] and not event["schema_version"]
-                      else "요청 발행" if event["published_at"]
+            "flink": ("최종 실패" if event.get("queue_failed_at")
+                      else "정제 결과 등록" if event.get("queue_result_at")
+                      else "작업 선점" if event.get("queue_claimed_at")
+                      else "검토 기록" if context["reviews"] and not event["schema_version"]
+                      else "이전 전달 기록" if context.get("historical_request_published_at")
                       else "요청 등록" if event["queued_at"] else ""),
             "silver": "표준화 확인" if event["schema_version"] else "",
             "ticket": "적재 확인" if event["ticket_id"] else "",

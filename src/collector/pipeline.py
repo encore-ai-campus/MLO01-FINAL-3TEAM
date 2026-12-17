@@ -15,7 +15,7 @@ from .events import (
     DISCORD_FORM_THREAD_DELETE, ROOT, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD,
     archive_path, atomic_json, event_id, source_body_changed,
 )
-from .spool import CaptureStore
+from .spool import CaptureStore, connect_db
 from .silver import REQUEST_ROWS, VERSION, SilverError, known_root, store_silver
 
 BROKERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
@@ -27,9 +27,7 @@ MAX_BYTES = 64 * 1024 * 1024
 
 
 def db(dsn=None):
-    return psycopg.connect(dsn or os.environ.get("DATABASE_URL", "postgresql://voc@postgres/voc"),
-                           password=Path("/run/secrets/postgres_password").read_text().strip(),
-                           row_factory=dict_row, autocommit=True)
+    return connect_db(dsn, row_factory=dict_row)
 
 
 def init_schema(cn, *, only_if_empty=False):
@@ -79,30 +77,29 @@ def send(kafka, topic, key, value):
 
 
 def migrate_capture():
-    store = CaptureStore(ROOT)
-    count = 0
-    with db() as cn, cn.transaction(), cn.cursor(name="capture_migration") as cursor:
-        cursor.execute("""SELECT event_id, source_company_id AS company_id, source_channel_type AS channel,
-                                 source_connection_id AS connection_id, source_message_id,
-                                 received_at FROM voc.bronze_message""")
-        while rows := cursor.fetchmany(500):
-            store.confirm_bronze(rows)
-            count += len(rows)
-    print(f"기존 Bronze 수신 확인 {count}건", flush=True)
+    from .capture_migration import import_legacy_capture
+
+    with db() as cn, cn.transaction():
+        cn.execute("SELECT pg_advisory_xact_lock(710515404)")
+        cn.execute(Path(__file__).with_name("capture_schema.sql").read_text(encoding="utf-8"))
+    import_legacy_capture(CaptureStore(ROOT))
+    print("기존 수집 데이터 PostgreSQL 이관 완료", flush=True)
 
 
 def publish_next(store, root, kafka):
-    event = store.pending()
-    if event is None:
-        return False
-    atomic_json(archive_path(root, event), event["raw"])
-    send(kafka, "voc.raw." + event["channel"], event["event_id"], event)
-    store.published(event["event_id"])
+    with store.claim() as event:
+        if event is None:
+            return False
+        atomic_json(archive_path(root, event), event["raw"])
+        send(kafka, "voc.raw." + event["channel"], event["event_id"], event)
     return True
 
 
 def publish_spool():
-    store = CaptureStore(ROOT)
+    # The Kafka comparison still uses its isolated SQLite baseline.
+    from .sqlite_spool import CaptureStore as ExperimentStore
+
+    store = ExperimentStore(ROOT)
     kafka = producer()
     while True:
         if not publish_next(store, ROOT, kafka):
@@ -133,11 +130,17 @@ def resolve_team_form_category(cn, event):
 
 
 def store_bronze(cn, topic, event):
+    if topic != "voc.raw." + event["channel"]:
+        raise ValueError("invalid raw topic")
+    return record_bronze(cn, event)
+
+
+def record_bronze(cn, event):
     channel = event["channel"]
     fields = [event[k] for k in ("company_id","channel","connection_id","source_message_id")]
     if not all(isinstance(x,str) and x for x in fields) or channel not in ("discord","gmail"):
         raise ValueError("invalid source identity")
-    if (topic != "voc.raw." + channel or event_id(*fields) != event["event_id"]
+    if (event_id(*fields) != event["event_id"]
             or not isinstance(event["raw"], dict) or not isinstance(event["context"], dict)
             or not isinstance(event["origin"], str) or not isinstance(event["received_at"], str)):
         raise ValueError("invalid envelope")

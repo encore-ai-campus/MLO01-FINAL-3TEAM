@@ -33,13 +33,13 @@ public final class PostgresQueueJob {
                 ORDER BY queued_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
             ), claimed AS (
                 UPDATE voc.standardize_outbox o SET queue_token=?,
-                    queue_until=clock_timestamp()+interval '5 seconds',queue_attempts=queue_attempts+1,
-                    queue_claimed_at=clock_timestamp()
+                    queue_until=clock_timestamp()+interval '%s seconds',queue_attempts=queue_attempts+1,
+                    queue_claimed_at=clock_timestamp()%s
                 FROM next_job j WHERE o.event_id=j.event_id AND o.target_schema_version=4
                 RETURNING o.event_id
             )
             SELECT claimed.event_id,to_jsonb(request)::text AS payload FROM claimed
-            JOIN voc.queue_experiment_requests request ON request.event_id=claimed.event_id::text
+            JOIN voc.%s request ON request.event_id=claimed.event_id::text
             """;
         private static final String RESULT = """
             UPDATE voc.standardize_outbox SET queue_result=?::jsonb,queue_token=NULL,queue_until=NULL,queue_result_at=clock_timestamp()
@@ -51,15 +51,23 @@ public final class PostgresQueueJob {
         private transient PreparedStatement claim;
         private transient PreparedStatement result;
         private transient NormalizeMessage normalizer;
+        private transient int idleMillis;
 
         @Override
         public void open(OpenContext context) throws Exception {
             String password = Files.readString(Path.of("/run/secrets/postgres_password")).strip();
             Class.forName("org.postgresql.Driver");
+            boolean production = "production".equals(System.getenv("VOC_QUEUE_MODE"));
+            String database = production ? "voc" : "voc_queue";
             connection = DriverManager.getConnection(
-                "jdbc:postgresql://postgres:5432/voc_queue?connectTimeout=5&socketTimeout=10",
+                "jdbc:postgresql://postgres:5432/" + database + "?connectTimeout=5&socketTimeout=15",
                 "voc", password);
-            claim = connection.prepareStatement(CLAIM);
+            idleMillis = production ? 250 : 40;
+            claim = connection.prepareStatement(CLAIM.formatted(
+                production ? 30 : 5,
+                production ? ",published_at=COALESCE(published_at,clock_timestamp())" : "",
+                production ? "standardize_queue_requests" : "queue_experiment_requests"
+            ));
             result = connection.prepareStatement(RESULT);
             normalizer = new NormalizeMessage();
         }
@@ -72,7 +80,7 @@ public final class PostgresQueueJob {
             String payload;
             try (ResultSet rows = claim.executeQuery()) {
                 if (!rows.next()) {
-                    Thread.sleep(40);
+                    Thread.sleep(idleMillis);
                     return false;
                 }
                 eventId = rows.getObject("event_id", UUID.class);

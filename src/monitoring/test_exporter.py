@@ -1,11 +1,10 @@
 import json
-import sqlite3
 import unittest
-from contextlib import closing
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import exporter
 
@@ -21,18 +20,16 @@ class CollectorReadTests(unittest.TestCase):
                 "at": observed.isoformat(), "state": "ready", "account": "private-mailbox",
             }))
             (status / "discord.json").write_text('{"state":"ready"}')
-            with closing(sqlite3.connect(root / "capture.sqlite3")) as db:
-                db.executescript("""
-                    CREATE TABLE capture_outbox(channel text, published_at text, envelope text);
-                    INSERT INTO capture_outbox VALUES ('gmail', NULL, 'private-payload');
-                    CREATE TABLE collector_checkpoint(company_id text, channel text, connection_id text,
-                        scope_id text, position text, phase text);
-                    INSERT INTO collector_checkpoint VALUES
-                        ('example', 'gmail', 'private-mailbox', '', '42', 'active'),
-                        ('example', 'discord', 'private-guild', 'private-room', '1299555050899079218', 'active');
-                """)
+            connection = Mock()
+            connection.execute.side_effect = [
+                [("gmail", 1)],
+                [("gmail", "opaque-mail", "42", "active"),
+                 ("discord", "opaque-guild", "1299555050899079218", "active")],
+            ]
             rows = []
-            with patch.object(exporter, "ROOT", root):
+            with patch.object(exporter, "ROOT", root), patch.object(
+                exporter, "capture_connection", return_value=nullcontext(connection)
+            ):
                 exporter.capture_metrics(rows)
             actual = "\n".join(rows)
             self.assertIn('voc_collector_ready{channel="gmail"} 1', actual)
@@ -49,7 +46,7 @@ class CollectorReadTests(unittest.TestCase):
             status.mkdir()
             (status / "discord.json").write_text('{"at":"2025-01-01T00:00:00+00:00","state":"reconnecting"}')
             rows = []
-            with patch.object(exporter, "ROOT", root):
+            with patch.object(exporter, "ROOT", root), patch.object(exporter, "capture_connection", side_effect=OSError):
                 exporter.capture_metrics(rows)
             self.assertIn('voc_collector_ready{channel="discord"} 0', rows)
             self.assertFalse(any(row.startswith("voc_collector_position") for row in rows))

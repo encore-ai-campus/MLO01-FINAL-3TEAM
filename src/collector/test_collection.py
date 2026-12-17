@@ -16,7 +16,7 @@ from collector.discord_forms import Inquiry
 from collector.events import (
     COMPANY, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, archive_path, atomic_json, make_event,
 )
-from collector.spool import CaptureStore, Checkpoint, Scope
+from collector.sqlite_spool import CaptureStore, Checkpoint, Scope
 
 
 class CollectionTests(unittest.TestCase):
@@ -177,6 +177,7 @@ class CollectionTests(unittest.TestCase):
 
         client.start = start
         with (patch.object(sources, "DISCORD_CHANNEL", str(parent)), patch.object(sources, "ROOT", self.root),
+              patch.object(sources, "CaptureStore", side_effect=CaptureStore),
               patch.object(sources.Path, "read_text", return_value="test-token"),
               patch.object(sources.discord, "Client", return_value=client),
               patch("collector.discord_forms.app_commands.CommandTree", return_value=tree),
@@ -347,7 +348,7 @@ class CollectionTests(unittest.TestCase):
 import os, sys
 from pathlib import Path
 from collector.events import COMPANY, make_event
-from collector.spool import CaptureStore, Checkpoint, Scope
+from collector.sqlite_spool import CaptureStore, Checkpoint, Scope
 store = CaptureStore(Path(sys.argv[1]))
 def interrupted():
     yield make_event("discord", "3003", "101", "discord_history", {})

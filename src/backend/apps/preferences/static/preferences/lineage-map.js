@@ -28,7 +28,7 @@ function mountLineageMapping(explorer, updateModel) {
 
   const assets = {
     bronze: ['voc.bronze_message', 'Bronze · 수집 원본', ['event_id', 'source_message_id', 'raw_payload_json']],
-    outbox: ['voc.standardize_outbox', 'Flink · 정제 요청', ['event_id', 'body_version', 'published_at']],
+    outbox: ['voc.standardize_outbox', 'Flink · 정제 요청', ['event_id', 'body_version', 'queue_claimed_at', 'queue_result_at', 'queue_completed_at']],
     silver: ['voc.silver_message', 'Silver · 표준화', ['event_id', 'body_text', 'title', 'body_version', 'standardized_at']],
     ticket: ['public.ticket', '업무 데이터 · 티켓', ['ticket_id', 'source_event_id', 'title']],
     message: ['public.ticket_message', '업무 데이터 · 본문', ['ticket_id', 'source_event_id', 'body', 'body_version']],

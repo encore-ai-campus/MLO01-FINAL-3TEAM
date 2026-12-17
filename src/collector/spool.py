@@ -1,10 +1,21 @@
 """Durable capture and provider checkpoints shared by the three Compose workers."""
 import json
-import sqlite3
-from contextlib import closing, contextmanager
+import os
+from contextlib import contextmanager
+from pathlib import Path
 from typing import NamedTuple
 
-from .events import archive_path, event_id, now, source_body_changed
+import psycopg
+from psycopg.rows import tuple_row
+
+from .events import archive_path, now, source_body_changed
+
+
+def connect_db(dsn=None, *, row_factory=tuple_row):
+    password_file = Path("/run/secrets/postgres_password")
+    options = {"password": password_file.read_text().strip()} if password_file.is_file() else {}
+    return psycopg.connect(dsn or os.environ.get("DATABASE_URL", "postgresql://voc@postgres/voc"),
+                           row_factory=row_factory, autocommit=True, connect_timeout=5, **options)
 
 
 class Scope(NamedTuple):
@@ -19,80 +30,41 @@ class Checkpoint(NamedTuple):
     phase: str = "active"
 
 
-_SCOPE = "company_id=? AND channel=? AND connection_id=? AND scope_id=?"
+_SCOPE = "company_id=%s AND channel=%s AND connection_id=%s AND scope_id=%s"
 
 
 class CaptureStore:
-    def __init__(self, root):
-        root.mkdir(parents=True, exist_ok=True)
-        self.path = root / "capture.sqlite3"
-        with self.connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS capture_outbox (
-                    event_id TEXT PRIMARY KEY, company_id TEXT NOT NULL, channel TEXT NOT NULL,
-                    connection_id TEXT NOT NULL, source_message_id TEXT NOT NULL,
-                    captured_at TEXT NOT NULL, envelope TEXT, published_at TEXT,
-                    UNIQUE(company_id,channel,connection_id,source_message_id),
-                    CHECK ((published_at IS NULL) = (envelope IS NOT NULL))
-                );
-                CREATE INDEX IF NOT EXISTS waiting_for_publish ON capture_outbox(captured_at, event_id)
-                    WHERE published_at IS NULL;
-                CREATE TABLE IF NOT EXISTS collector_checkpoint (
-                    company_id TEXT, channel TEXT, connection_id TEXT, scope_id TEXT,
-                    position TEXT NOT NULL, phase TEXT NOT NULL,
-                    PRIMARY KEY(company_id,channel,connection_id,scope_id)
-                ) WITHOUT ROWID;
-                CREATE TABLE IF NOT EXISTS discord_form_intake (
-                    company_id TEXT NOT NULL, guild_id TEXT NOT NULL, parent_id TEXT NOT NULL,
-                    thread_id TEXT NOT NULL, root_message_id TEXT NOT NULL, requester_id TEXT NOT NULL,
-                    category_id TEXT NOT NULL,
-                    PRIMARY KEY(company_id,guild_id,parent_id,thread_id)
-                ) WITHOUT ROWID;
-                CREATE TABLE IF NOT EXISTS capture_issue (
-                    company_id TEXT, channel TEXT, connection_id TEXT, scope_id TEXT,
-                    reason TEXT, reference TEXT, recorded_at TEXT NOT NULL,
-                    PRIMARY KEY(company_id,channel,connection_id,scope_id,reason,reference)
-                ) WITHOUT ROWID;
-            """)
-        # A legacy pending file holds the original envelope even if a raw archive
-        # already exists. Import before contacting providers; replay is idempotent.
-        for path in sorted((root / "pending").glob("*.json")):
-            event = json.loads(path.read_bytes())
-            identity = [event[k] for k in ("company_id", "channel", "connection_id", "source_message_id")]
-            if path.stem != event["event_id"] or event_id(*identity) != path.stem:
-                raise ValueError("invalid legacy pending identity")
-            self.stage(event)
+    def __init__(self, root, dsn=None):
+        self.root = root
+        self.dsn = dsn
 
     @contextmanager
     def connect(self):
-        with closing(sqlite3.connect(self.path, timeout=30)) as db:
-            db.execute("PRAGMA synchronous=FULL")
-            with db:
-                yield db
+        with connect_db(self.dsn) as db, db.transaction():
+            yield db
 
     def _insert(self, db, event):
         payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         saved = db.execute("""
-            INSERT INTO capture_outbox
+            INSERT INTO voc.capture_outbox
             (event_id,company_id,channel,connection_id,source_message_id,captured_at,envelope)
-            VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING
+            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(event_id) DO NOTHING
         """, (event["event_id"], event["company_id"], event["channel"], event["connection_id"],
               event["source_message_id"], event["received_at"], payload)).rowcount == 1
         if not saved and event["channel"] == "discord":
-            row = db.execute("SELECT envelope FROM capture_outbox WHERE event_id=?", (event["event_id"],)).fetchone()
+            row = db.execute("SELECT envelope FROM voc.capture_outbox WHERE event_id=%s", (event["event_id"],)).fetchone()
             if row[0] is not None:
                 first_raw = json.loads(row[0])["raw"]
             else:
                 try:
-                    first_raw = json.loads(archive_path(self.path.parent, event).read_bytes())
+                    first_raw = json.loads(archive_path(self.root, event).read_bytes())
                 except FileNotFoundError:
                     # Bronze-confirmed legacy rows can predate the local archive.
                     return False
             if source_body_changed("discord", first_raw, event["raw"]):
                 message = first_raw.get("d", first_raw)
                 scope = message.get("channel_id") or event["context"].get("channel_id") or event["connection_id"]
-                db.execute("""INSERT INTO capture_issue VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+                db.execute("""INSERT INTO voc.capture_issue VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                            (event["company_id"], "discord", event["connection_id"], scope,
                             "source_body_changed", event["event_id"], now()))
         return saved
@@ -107,59 +79,49 @@ class CaptureStore:
                 self._insert(db, event)
 
     def stage_discord_form(self, event, parent_id, thread_id, requester_id, category_id):
-        # Existing SQLite spools require a non-null category value.
         with self.connect() as db:
-            db.execute("INSERT INTO discord_form_intake VALUES (?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO voc.discord_form_intake VALUES (%s,%s,%s,%s,%s,%s,%s)",
                        (event["company_id"], event["connection_id"], parent_id, thread_id,
                         event["source_message_id"], requester_id, category_id or ""))
             self._insert(db, event)
 
     def discord_form_threads(self, company, guild_id, parent_id):
         with self.connect() as db:
-            return db.execute("""SELECT thread_id,root_message_id,requester_id,NULLIF(category_id,'') FROM discord_form_intake
-                                 WHERE company_id=? AND guild_id=? AND parent_id=?
+            return db.execute("""SELECT thread_id,root_message_id,requester_id,NULLIF(category_id,'') FROM voc.discord_form_intake AS intake
+                                 WHERE company_id=%s AND guild_id=%s AND parent_id=%s
                                    AND NOT EXISTS (
-                                       SELECT 1 FROM capture_outbox AS deletion
-                                       WHERE deletion.company_id=discord_form_intake.company_id
+                                       SELECT 1 FROM voc.capture_outbox AS deletion
+                                       WHERE deletion.company_id=intake.company_id
                                          AND deletion.channel='discord'
-                                         AND deletion.connection_id=discord_form_intake.guild_id
-                                         AND deletion.source_message_id='thread-delete-'||discord_form_intake.thread_id
+                                         AND deletion.connection_id=intake.guild_id
+                                         AND deletion.source_message_id='thread-delete-'||intake.thread_id
                                    )""",
                               (company, guild_id, parent_id)).fetchall()
 
     def contains(self, ident):
         with self.connect() as db:
-            return db.execute("SELECT 1 FROM capture_outbox WHERE event_id=?", (ident,)).fetchone() is not None
+            return db.execute("SELECT 1 FROM voc.capture_outbox WHERE event_id=%s", (ident,)).fetchone() is not None
 
-    def pending(self):
+    @contextmanager
+    def claim(self):
+        """Hold the row through Kafka ACK; rollback makes it available for replay."""
         with self.connect() as db:
-            row = db.execute("""SELECT envelope FROM capture_outbox WHERE published_at IS NULL
-                                ORDER BY captured_at, event_id LIMIT 1""").fetchone()
-        return json.loads(row[0]) if row else None
-
-    def published(self, ident):
-        with self.connect() as db:
-            db.execute("""UPDATE capture_outbox SET published_at=?, envelope=NULL
-                          WHERE event_id=? AND published_at IS NULL""", (now(), ident))
-
-    def confirm_bronze(self, rows):
-        # A committed Bronze row proves delivery during migration. The timestamp
-        # records when that proof was imported, not the original broker ACK time.
-        confirmed_at = now()
-        with self.connect() as db:
-            db.executemany("""
-                INSERT INTO capture_outbox
-                (event_id,company_id,channel,connection_id,source_message_id,captured_at,published_at)
-                VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id) DO UPDATE
-                SET envelope=NULL, published_at=excluded.published_at
-                WHERE capture_outbox.published_at IS NULL
-            """, ((str(row["event_id"]), row["company_id"], row["channel"], row["connection_id"],
-                   row["source_message_id"], row["received_at"].isoformat(), confirmed_at)
-                  for row in rows))
+            row = db.execute("""
+                SELECT event_id,envelope FROM voc.capture_outbox WHERE published_at IS NULL
+                ORDER BY captured_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """).fetchone()
+            yield json.loads(row[1]) if row else None
+            if row:
+                db.execute("""
+                    UPDATE voc.capture_outbox SET published_at=clock_timestamp(), envelope=NULL WHERE event_id=%s
+                """, (row[0],))
 
     @staticmethod
-    def _read(db, scope):
-        row = db.execute("SELECT position,phase FROM collector_checkpoint WHERE " + _SCOPE, scope).fetchone()
+    def _read(db, scope, *, lock=False):
+        query = "SELECT position,phase FROM voc.collector_checkpoint WHERE " + _SCOPE
+        if lock:
+            query += " FOR UPDATE"
+        row = db.execute(query, scope).fetchone()
         return Checkpoint(*row) if row else None
 
     def checkpoint(self, scope):
@@ -168,21 +130,21 @@ class CaptureStore:
 
     def initialize(self, scope, initial):
         with self.connect() as db:
-            db.execute("INSERT INTO collector_checkpoint VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+            db.execute("INSERT INTO voc.collector_checkpoint VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                        (*scope, *initial))
             return self._read(db, scope)
 
     def save_page(self, scope, expected, events=(), *, advance=None, issues=()):
         """Only the reader of this exact cursor may commit its page and move it."""
         with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if self._read(db, scope) != expected:
+            current = self._read(db, scope, lock=True)
+            if current is None or current != expected:
                 return False
             for event in events:
                 self._insert(db, event)
-            db.executemany("INSERT INTO capture_issue VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+            db.cursor().executemany("INSERT INTO voc.capture_issue VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                            ((*scope, reason, ref, now()) for reason, ref in issues))
             if advance is not None:
-                db.execute("UPDATE collector_checkpoint SET position=?, phase=? WHERE " + _SCOPE,
+                db.execute("UPDATE voc.collector_checkpoint SET position=%s, phase=%s WHERE " + _SCOPE,
                            (*advance, *scope))
         return True

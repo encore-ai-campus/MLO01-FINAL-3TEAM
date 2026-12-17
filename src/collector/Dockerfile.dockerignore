@@ -12,6 +12,11 @@
 !collector/sources.py
 !collector/discord_forms.py
 !collector/spool.py
+!collector/sqlite_spool.py
+!collector/capture_migration.py
+!collector/capture_schema.sql
+!collector/standardize_queue_schema.sql
+!collector/postgres_queue.py
 !collector/test_collection.py
 !collector/schema.sql
 !collector/ticket_schema.sql

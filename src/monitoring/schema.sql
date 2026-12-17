@@ -61,8 +61,8 @@ SELECT 'classification'::text AS stage,count(*) FILTER (WHERE published_at IS NU
        extract(epoch FROM (statement_timestamp()-min(queued_at) FILTER (WHERE published_at IS NULL))) AS oldest_seconds
 FROM voc.ticket_analysis_outbox
 UNION ALL
-SELECT 'standardize_publish',count(*) FILTER (WHERE published_at IS NULL),
-       extract(epoch FROM (statement_timestamp()-min(queued_at) FILTER (WHERE published_at IS NULL)))
+SELECT 'standardize_publish',count(*) FILTER (WHERE queue_completed_at IS NULL AND queue_error IS NULL),
+       extract(epoch FROM (statement_timestamp()-min(queued_at) FILTER (WHERE queue_completed_at IS NULL AND queue_error IS NULL)))
 FROM voc.standardize_outbox
 UNION ALL SELECT * FROM voc_monitor.classification_backlog
 UNION ALL SELECT * FROM voc_monitor.embedding_backlog;
@@ -103,7 +103,7 @@ LEFT JOIN LATERAL (
            END AS reason
     FROM voc.review_event r
     WHERE r.event_id=b.event_id::text AND r.schema_version=4
-      AND r.topic IN ('voc.standardize.review.v4','voc.standardized.v4')
+      AND r.topic IN ('voc.standardize.review.v4','voc.standardized.v4','postgres.queue.review')
     ORDER BY r.recorded_at DESC, r.topic, r.partition_id, r.kafka_offset LIMIT 1
 ) review ON s.event_id IS NULL;
 
@@ -116,8 +116,8 @@ UNION ALL
 SELECT 'bronze',o.queued_at,'정제 요청 대기 등록',o.event_id::text,NULL,NULL,NULL,NULL
 FROM voc.standardize_outbox o WHERE o.target_schema_version=4
 UNION ALL
-SELECT 'bronze',o.published_at,'정제 요청 Kafka 전달 확인',o.event_id::text,'voc.standardize.request.v4',NULL,NULL,NULL
-FROM voc.standardize_outbox o WHERE o.target_schema_version=4 AND o.published_at IS NOT NULL
+SELECT 'flink',o.queue_claimed_at,'PostgreSQL 정제 작업 선점',o.event_id::text,NULL,NULL,NULL,NULL
+FROM voc.standardize_outbox o WHERE o.target_schema_version=4 AND o.queue_claimed_at IS NOT NULL
 UNION ALL
 SELECT 'flink',s.standardized_at,'Silver DB 저장',s.event_id::text,NULL,NULL,NULL,NULL
 FROM voc.silver_message s WHERE s.schema_version=4
@@ -263,6 +263,18 @@ CREATE OR REPLACE VIEW voc_monitor.feature_store_jobs AS
 SELECT NULL::text AS release,NULL::text AS feature_state,NULL::text AS job_state,
        NULL::bigint AS jobs,NULL::bigint AS keyed,NULL::bigint AS copied,NULL::bigint AS copy_pending WHERE false;
 \endif
+
+CREATE OR REPLACE VIEW voc_monitor.capture_backlog AS
+SELECT channel,count(*) AS pending
+FROM voc.capture_outbox
+WHERE published_at IS NULL AND failed_at IS NULL
+GROUP BY channel;
+
+CREATE OR REPLACE VIEW voc_monitor.capture_checkpoint AS
+SELECT channel, left(md5(jsonb_build_array(company_id,connection_id,scope_id)::text),12) AS source_key,
+       CASE WHEN position ~ '^[0-9]+$' THEN position ELSE '비공개' END AS position,
+       CASE WHEN phase IN ('bootstrap','active') THEN phase ELSE '미확인' END AS phase
+FROM voc.collector_checkpoint;
 
 GRANT USAGE ON SCHEMA voc_monitor TO voc_monitor_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA voc_monitor TO voc_monitor_reader;

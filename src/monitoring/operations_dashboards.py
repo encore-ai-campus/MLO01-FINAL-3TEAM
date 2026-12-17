@@ -171,7 +171,7 @@ def overview():
               legend="{{channel}}",description="최근 120초 내 수집기 상태 기록이 있는 경우만 표시."),
         state(7,"모델 API 준비 상태",(12,7,12,4),fresh("voc_model_ready",MODEL_JOBS),
               legend="{{job}} / {{lane}}",description="실제 Rollout 및 Intel preview 경로. 이 상태만으로 분배 비율이나 추론 성공을 판단하지 않습니다."),
-        prom(8,"현재 Kafka Lag",(0,11,6,4),'sum(voc_kafka_consumer_lag) and on() (voc_observation_available{metric="kafka"} == 1)',
+        prom(8,"정제 대기 건수",(0,11,6,4),'voc_queue_pending{stage="standardize_publish"}',
              kind="stat",thresholds=[(None,GREEN),(1,AMBER),(100,RED)],description="수집 대상 consumer group별 지연 합계. 서로 다른 그룹의 동일 토픽을 포함."),
         sql(9,"현재 파이프라인 대기",(6,11,18,4),'SELECT stage AS "단계",pending AS "건수" FROM voc_monitor.queue_backlog ORDER BY stage',
             kind="table",description="DB 스냅샷. 선택 기간이 아닌 현재 적체이며 상세는 파이프라인 화면."),
@@ -216,7 +216,7 @@ def pipeline(old):
     ps={p["id"]:p for p in old.PIPELINES}
     quality=old.QUALITY
     panels = [
-        note(1,"데이터 흐름",(0,0,24,3),"수집 → Bronze → Kafka 정제 요청 → Flink → Silver → 티켓·AI 작업. "
+        note(1,"데이터 흐름",(0,0,24,3),"수집 → Bronze → PostgreSQL 정제 큐 → Flink → Silver → 티켓·AI 작업. "
              "현재 적체와 선택 기간 유입을 따로 표시합니다. 전체 완료 30초 SLO는 완료 시각 계측 전까지 표시하지 않습니다."),
         prom(2,"채널 수집 상태",(0,3,8,4),f'{fresh("voc_collector_ready")} and on(channel) (time()-voc_collector_status_observed_seconds < 120)',
              kind="stat",legend="{{channel}}",thresholds=[(None,RED),(1,GREEN)],description="1 준비, 0 미준비. 오래된 수집 기록은 미수집."),
@@ -228,7 +228,7 @@ def pipeline(old):
 SELECT stage AS "단계",pending AS "대기 건수",round(oldest_seconds::numeric,1) AS "최대 대기 (초)"
 FROM voc_monitor.queue_backlog ORDER BY stage
 """,description="분류 발행·분류 실행·표준화 발행·임베딩 인덱스를 구분. 인덱스는 available_at 기준 지연이며 최초 접수 시각이 아님."),
-        prom(6,"Kafka Lag 추이",(0,13,16,8),'sum by(group,topic)(voc_kafka_consumer_lag)',legend="{{group}} · {{topic}}",
+        prom(6,"정제 대기 추이",(0,13,16,8),'voc_queue_pending{stage="standardize_publish"}',legend="{{stage}}",
              description="그룹·토픽별 적체. 소비 그룹 간 합산을 피함."),
         moved(ps[14],14,(16,13,8,4),title="Flink 마지막 성공 체크포인트"),
         prom(15,"체크포인트 소요시간",(16,17,8,4),"voc_flink_last_checkpoint_duration_ms",kind="stat",unit="ms"),

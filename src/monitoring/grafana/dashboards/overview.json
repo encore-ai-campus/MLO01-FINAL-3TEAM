@@ -1405,7 +1405,7 @@
         },
         {
           "id": 8,
-          "title": "현재 Kafka Lag",
+          "title": "정제 대기 건수",
           "type": "stat",
           "gridPos": {
             "x": 0,
@@ -1452,7 +1452,7 @@
                 "type": "prometheus",
                 "uid": "voc-prometheus"
               },
-              "expr": "sum(voc_kafka_consumer_lag) and on() (voc_observation_available{metric=\"kafka\"} == 1)",
+              "expr": "voc_queue_pending{stage=\"standardize_publish\"}",
               "legendFormat": "",
               "instant": true,
               "range": false,

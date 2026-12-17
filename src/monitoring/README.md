@@ -9,7 +9,7 @@ Grafana는 5개 운영 메인 대시보드와 1개 단계 상세 화면을 제�
 로컬에서 실제 체크포인트로 분류하려면 기존 Compose에 `src/workers/classification/compose.classification.yaml`을 추가한다. `VOC_CLASSIFICATION_COMPANY`에는 수집 경로가 연결된 회사 UUID, `VOC_STABLE_MODEL_DIR`과 `VOC_CANARY_MODEL_DIR`에는 체크포인트 디렉터리, `VOC_DOMAIN_MAP_FILE`에는 업무 도메인 UUID와 라벨을 연결한 JSON 파일을 지정한다. 두 버전 이름은 `STABLE_MODEL_VERSION`과 `CANARY_MODEL_VERSION`에 지정한다. 아래 명령은 저장소 루트에서 실행한다.
 
 ```sh
-docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml -f src/workers/classification/compose.classification.yaml up -d --build publish db-worker jobmanager taskmanager classification-worker canary-model grafana
+docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml -f src/workers/classification/compose.classification.yaml up -d --build db-worker jobmanager taskmanager classification-worker canary-model grafana
 ```
 
 감성과 세부유형의 후보 배정 비율은 각각 `SENTIMENT_CANARY_PERCENT`와 `CATEGORY_CANARY_PERCENT`로 정한다. 세부유형을 켤 때는 후보 모델이 해당 분류를 지원하도록 `CANARY_ANALYSIS_KINDS=sentiment,category`와 도메인 매핑을 함께 지정한다. 두 배정률의 기본값은 0이다.
@@ -38,7 +38,7 @@ docker compose -f compose.yaml -f src/monitoring/compose.monitoring.yaml up -d -
 
 Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local/monitoring/grafana-password`에 있다. 정해진 포트가 이미 사용 중이면 `VOC_GRAFANA_PORT`, `VOC_PROMETHEUS_PORT`를 지정한다.
 
-`monitor-db`는 모니터링 전용 스키마 `voc_monitor`와 조회 계정 `voc_monitor_reader`를 구성한다. Grafana의 DB 계정은 모니터링 뷰만 읽는다. 지표 수집기는 Kafka 조회, Flink REST 조회와 수집 상태 볼륨의 읽기 전용 마운트를 사용한다.
+`monitor-db`는 모니터링 전용 스키마 `voc_monitor`와 조회 계정 `voc_monitor_reader`를 구성한다. Grafana의 DB 계정은 모니터링 뷰만 읽는다. 지표 수집기는 PostgreSQL 큐 조회, Flink REST 조회와 수집 상태 볼륨의 읽기 전용 마운트를 사용한다.
 
 독립 테스트 Compose 프로젝트를 시작할 때도 원본 Compose의 `DISCORD_CHANNEL_ID` 보간이 필요하다. 모니터링 서비스만 시작하는 테스트 프로젝트에서는 `DISCORD_CHANNEL_ID=0`을 지정한다. 포트와 비밀번호 파일 경로는 다른 프로젝트와 구분한다.
 
@@ -46,13 +46,13 @@ Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local
 
 | 화면 | 확인하는 핵심 지표 |
 | --- | --- |
-| [통합 운영 현황](/d/voc-overview) | 수집기/정제/추론 준비, Kafka 적체, 배포 일치, Docker 및 Argo 상태, 학습·스토리지 Deployment |
+| [통합 운영 현황](/d/voc-overview) | 수집기/정제/추론 준비, 정제 큐 적체, 배포 일치, Docker 및 Argo 상태, 학습·스토리지 Deployment |
 | [데이터 파이프라인](/d/voc-pipeline) | 채널 상태, 발행/실행/인덱스 적체, 지연, 누락·중복·검토, Flink 체크포인트 |
 | [분류·Canary](/d/voc-deployment) | Mac Traefik 설정/실측 비율, 모델 준비·표본·P95·오류율, CPU/RAM 한도 대비, 실제 운영 분류 기록 |
 | [임베딩·검색](/d/voc-embedding) | 활성 백엔드·Standby, 요청 유형별 P95·성공률·큐, Failover/Failback, 인덱스 대기 |
 | [학습 및 품질](/d/voc-model-guard) | 학습 실행/등록, 실제 평가셋별 F1·행 수, 기존 DB 워커 정책 |
 | [CI/CD](/d/voc-cicd) | develop CI, AMD64·ARM64 빌드 시간, GHCR 게시, 운영 커밋 일치, 웹 응답 및 실패율 |
-| [단계 상세](/d/voc-pipeline-stage) | 원본 ID, 수집/저장/검토 시각, Kafka 오프셋 |
+| [단계 상세](/d/voc-pipeline-stage) | 원본 ID, 수집/저장/검토 시각, 정제 작업 기록 |
 
 기본 조회 범위 1시간(임베딩 30분, 학습/품질 24시간, CI/CD 6시간), 30초 갱신. Prometheus 보관 기간은 기존 6시간이므로 장기간 모델 지표가 필요하면 보관 용량과 기간을 별도로 결정한다. 상태는 현재 시점, 누적 기록은 선택 기간을 구분한다. 요청이 없으면 비율/P95는 미정이며 미수집을 정상 0으로 보정하지 않는다. 활성 Rollout/Intel preview/독립 서비스의 카운터를 합산하지 않는다. 기존 30초 전체 SLO, 비용, 고정 평가셋 및 상담사 수정률은 계측이 완료될 때까지 표시하지 않는다.
 
@@ -101,7 +101,7 @@ AI 호출 오류율의 분모는 완료 호출이다. 미완료는 별도로 표
 
 ~~~bash
 python3 src/monitoring/build_dashboards.py
-uv run --no-project --python 3.12 --with confluent-kafka==2.16.2 python -m unittest discover -s src/monitoring
+uv run --no-project --python 3.12 --with 'psycopg[binary]==3.3.9' python -m unittest discover -s src/monitoring
 curl -fsS http://127.0.0.1:13000/api/health
 curl -fsS 'http://127.0.0.1:19090/api/v1/query?query=up'
 ~~~

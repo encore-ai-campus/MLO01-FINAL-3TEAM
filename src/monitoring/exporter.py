@@ -1,23 +1,14 @@
-"""Read collector status, Kafka group offsets and Flink REST metadata."""
-import hashlib
+"""Read collector status, PostgreSQL queue status and Flink REST metadata."""
 import json
-import sqlite3
-from contextlib import closing
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 
-from confluent_kafka import Consumer, KafkaException, TopicPartition
+import psycopg
 
 ROOT = Path("/data")
-BROKERS = "kafka:9092"
 FLINK = "http://jobmanager:8081"
-GROUP_TOPICS = {
-    "encore-flink-standardize-v4": ("voc.standardize.request.v4",),
-    "encore-bronze-silver-v1": ("voc.raw.discord", "voc.raw.gmail", "voc.standardize.request.v4",
-                              "voc.standardized.v4", "voc.standardize.review.v4"),
-}
 SOURCES = ("gmail", "discord")
 
 
@@ -38,45 +29,29 @@ def capture_metrics(rows):
             sample(rows, "collector_ready", ready, channel=source)
         except (OSError, KeyError, ValueError, TypeError):
             continue
-    path = ROOT / "capture.sqlite3"
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as cn:
-            pending = dict(cn.execute("SELECT channel,count(*) FROM capture_outbox WHERE published_at IS NULL GROUP BY channel"))
-            cursors = cn.execute("SELECT company_id,channel,connection_id,scope_id,position,phase FROM collector_checkpoint")
-            for company, channel, connection, scope, position, phase in cursors:
-                opaque = hashlib.sha256(json.dumps([company, connection, scope]).encode()).hexdigest()[:12]
-                sample(rows, "collector_position", 1, channel=channel, source=opaque,
-                       position=position if position.isascii() and position.isdecimal() else "비공개",
-                       phase=phase if phase in {"bootstrap", "active"} else "미확인")
+        with capture_connection() as cn:
+            pending = dict(cn.execute("SELECT channel,pending FROM voc_monitor.capture_backlog"))
+            cursors = cn.execute("SELECT channel,source_key,position,phase FROM voc_monitor.capture_checkpoint")
+            for channel, source, position, phase in cursors:
+                sample(rows, "collector_position", 1, channel=channel, source=source, position=position, phase=phase)
             for source in SOURCES:
                 sample(rows, "capture_pending", pending.get(source, 0), channel=source)
-    except sqlite3.Error:
+    except (OSError, psycopg.Error):
         return
 
 
-def kafka_metrics(rows):
+def capture_connection():
+    password = Path("/run/secrets/monitor_reader_password").read_text().strip()
+    return psycopg.connect(user="voc_monitor_reader", password=password, connect_timeout=2)
+
+
+def queue_metrics(rows):
     try:
-        for group, topics in GROUP_TOPICS.items():
-            consumer = Consumer({"bootstrap.servers": BROKERS, "group.id": group, "enable.auto.commit": False,
-                                 "socket.timeout.ms": 1500, "log_level": 0})
-            try:
-                metadata = consumer.list_topics(timeout=1.5)
-                partitions = [TopicPartition(topic, part) for topic in topics if topic in metadata.topics
-                              for part in metadata.topics[topic].partitions]
-                if not partitions:
-                    continue
-                for entry in consumer.committed(partitions, timeout=1.5):
-                    if entry.error:
-                        continue
-                    low, high = consumer.get_watermark_offsets(TopicPartition(entry.topic, entry.partition), timeout=1)
-                    labels = {"group": group, "topic": entry.topic, "partition": entry.partition}
-                    sample(rows, "kafka_high_watermark", high, **labels)
-                    if entry.offset >= 0:
-                        sample(rows, "kafka_committed_offset", entry.offset, **labels)
-                        sample(rows, "kafka_consumer_lag", max(0, high - max(low, entry.offset)), **labels)
-            finally:
-                consumer.close()
-    except KafkaException:
+        with capture_connection() as cn:
+            for stage, count in cn.execute("SELECT stage,pending FROM voc_monitor.queue_backlog"):
+                sample(rows, "queue_pending", count, stage=stage)
+    except (OSError, psycopg.Error):
         return False
     return True
 
@@ -89,7 +64,7 @@ def flink_json(path):
 def flink_metrics(rows):
     try:
         jobs = flink_json("/jobs/overview")["jobs"]
-        jobs = [job for job in jobs if job["name"] == "Encore VOC standardization v4"]
+        jobs = [job for job in jobs if job["name"] == "VoC PostgreSQL queue standardization v4"]
         if not jobs:
             return True
         job = max(jobs, key=lambda item: item["start-time"])
@@ -123,7 +98,7 @@ def scrape():
     rows = []
     capture_metrics(rows)
     runtime_metrics(rows)
-    sample(rows, "observation_available", int(kafka_metrics(rows)), metric="kafka")
+    sample(rows, "observation_available", int(queue_metrics(rows)), metric="postgres_queue")
     sample(rows, "observation_available", int(flink_metrics(rows)), metric="flink")
     return "\n".join(rows) + "\n"
 
