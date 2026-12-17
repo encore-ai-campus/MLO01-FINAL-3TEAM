@@ -1,6 +1,8 @@
 stable:
   image: ""
   version: ""
+  modelUri: ""
+  customerFeatures: false
 canary:
   image: ""
   modelUri: ""
@@ -11,3 +13,14 @@ modelInit:
 
 # Opt-in only after all sentiment lanes and fallback have passed the body-v1 gate.
 featureStoreSecret: ""
+
+# Set all three fields together only after verifying the paired AMD64 images.
+canaryRegistry:
+  servingDigest: ""
+  initDigest: ""
+  pullSecret: ""
+
+stableRegistry:
+  servingDigest: ""
+  initDigest: ""
+  pullSecret: ""

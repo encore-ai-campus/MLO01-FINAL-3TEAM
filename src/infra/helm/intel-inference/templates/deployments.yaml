@@ -4,11 +4,27 @@
 {{- range $lane := list "stable" "canary" }}
 {{- $model := index $.Values $lane }}
 {{- $canary := eq $lane "canary" }}
-{{- $version := $.Values.stable.version }}
-{{- if $canary }}
-{{- if not (regexMatch "^models:/[A-Za-z0-9_.-]+/[1-9][0-9]*$" $model.modelUri) }}
-{{- fail "canary.modelUri must reference an immutable registered model version" }}
+{{- $registry := index $.Values (printf "%sRegistry" $lane) }}
+{{- $remote := or $registry.servingDigest $registry.initDigest $registry.pullSecret }}
+{{- if $remote }}
+{{- if not (and (regexMatch "^sha256:[0-9a-f]{64}$" $registry.servingDigest) (regexMatch "^sha256:[0-9a-f]{64}$" $registry.initDigest) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $registry.pullSecret)) }}
+{{- fail "Lane registry requires two SHA-256 digests and an image pull secret" }}
 {{- end }}
+{{- if or (eq $registry.servingDigest $registry.initDigest) (eq $registry.pullSecret $.Values.modelInit.artifactSecret) }}
+{{- fail "Use distinct images and separate registry and model credentials" }}
+{{- end }}
+{{- end }}
+{{- $load := or $canary $remote }}
+{{- if and $remote $.Values.featureStoreSecret $model.customerFeatures }}
+{{- fail "body-v1 requires body-only checkpoints" }}
+{{- end }}
+{{- $version := $.Values.stable.version }}
+{{- if $load }}
+{{- if not (regexMatch "^models:/[A-Za-z0-9_.-]+/[1-9][0-9]*$" $model.modelUri) }}
+{{- fail "modelUri must reference an immutable registered model version" }}
+{{- end }}
+{{- end }}
+{{- if $canary }}
 {{- $version = printf "mlflow-%s" (sha256sum $model.modelUri | trunc 24) }}
 {{- end }}
 ---
@@ -39,26 +55,35 @@ spec:
         prometheus.io/scrape: "true"
         vip.inference/cpu-profile: torch-2-intra-1-interop-cpu4
         vip.inference/identity: actual-intel-replicaset
-        {{- if $canary }}
+        {{- if $load }}
         voc.model/uri: {{ $model.modelUri | quote }}
         voc.model/customer-features: {{ $model.customerFeatures | quote }}
         {{- end }}
     spec:
+      {{- if $remote }}
+      imagePullSecrets:
+        - name: {{ $registry.pullSecret | quote }}
+      {{- end }}
       nodeSelector: {kubernetes.io/arch: amd64}
       automountServiceAccountToken: false
       securityContext:
-        {{- if $canary }}
+        {{- if $load }}
         fsGroup: 10001
         {{- end }}
         runAsGroup: 10001
         runAsNonRoot: true
         runAsUser: 10001
         seccompProfile: {type: RuntimeDefault}
-      {{- if $canary }}
+      {{- if $load }}
       initContainers:
         - name: fetch-model
+          {{- if $remote }}
+          image: "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-classifier-model-init@{{ $registry.initDigest }}"
+          imagePullPolicy: IfNotPresent
+          {{- else }}
           image: {{ required "modelInit.image is required" $.Values.modelInit.image | quote }}
           imagePullPolicy: Never
+          {{- end }}
           envFrom:
             - secretRef: {name: {{ required "modelInit.artifactSecret is required" $.Values.modelInit.artifactSecret | quote }}}
           env:
@@ -77,12 +102,22 @@ spec:
       {{- end }}
       containers:
         - name: model
+          {{- if $remote }}
+          image: "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-classifier-serving@{{ $registry.servingDigest }}"
+          imagePullPolicy: IfNotPresent
+          {{- else }}
           image: {{ required "model image is required" $model.image | quote }}
           imagePullPolicy: Never
+          {{- end }}
           command: [python, -c]
           args: ["import torch; torch.set_num_threads(2); torch.set_num_interop_threads(1); import uvicorn; uvicorn.run('server:app',host='0.0.0.0',port=8080)"]
           ports: [{name: http, containerPort: 8080}]
           env:
+            {{- if $remote }}
+            - {name: MODEL_PATH, value: /opt/model}
+            - {name: MODEL_DOMAIN_MAP, value: /opt/model/domains.json}
+            - {name: HF_HOME, value: /tmp/huggingface}
+            {{- end }}
             - {name: MODEL_VERSION, value: {{ $version | quote }}}
             - {name: MODEL_ANALYSIS_KINDS, value: "sentiment,category"}
             - name: MODEL_REPLICA_SET
@@ -111,12 +146,12 @@ spec:
           livenessProbe: {httpGet: {path: /livez, port: http}, periodSeconds: 15}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
-            {{- if $canary }}
+            {{- if $load }}
             - {name: model-files, mountPath: /opt/model, readOnly: true, subPath: checkpoint}
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {}}
-        {{- if $canary }}
+        {{- if $load }}
         - {name: model-files, emptyDir: {}}
         {{- end }}
 {{- end }}

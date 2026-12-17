@@ -17,3 +17,34 @@ Mac에 분류 워커와 Argo 컨트롤러를 두고 원격 AMD64 클러스터에
 - 외부 설치 프로필 `$VOC_LIVE/klue/intel-sentiment-percent`의 정수 값을 배포기가 분류 워커에 반영한다. 0이면 기존 Mac으로 배정하고 양수이면 첫 시도에 해당 비율을 Intel로 보낸다. Intel에 배정된 작업의 다음 시도는 Mac으로 간다.
 - 운영 워커에서 `traffic_report.py --minutes 120 --replica <Stable 해시> --replica <Canary 해시>`를 실행하면 실제 고객 문의에 한해 Intel 배정 수, 검증된 성공, 실패 시도, 재시도 성공, HTTP p95를 집계한다. 조회 기간 중 교체된 ReplicaSet도 포함한다. 모델 본문이나 계정 정보는 출력하지 않는다.
 - 5%, 25%, 50%, 100% 각 단계에서 실제 응답 식별자, 분류 반영, 오류율·지연 및 Mac 복귀를 검증한다. 현재 워커는 감성 재시도와 카테고리에 Mac 경로가 필요하다. 이 의존성과 대기 작업이 해소돼야 기존 Mac 추론 Pod를 줄일 수 있다.
+
+## Intel Canary 이미지의 GHCR 전환
+
+기본값은 노드에 적재된 이미지다. Stable은 기존 가중치 포함 이미지를 유지한다.
+
+1. develop 대상 PR에서 Ubuntu AMD64 CPU 이미지 두 개의 빌드와 임시 모델 추론을 검증한다.
+2. 조직의 패키지 비공개 설정을 확인한다. 저장소 변수 VIP_CLASSIFIER_GHCR_ENABLED가 true이고 관련 경로의 develop 병합 및 CI 검증이 성공해야 게시된다.
+3. 같은 실행에 기록된 서버와 모델 로더 digest를 확인한다. 일부만 게시되면 전환하지 않는다. voc-inference 네임스페이스에 읽기 전용 pull Secret을 준비한다. 인증 값은 저장소에 넣지 않는다.
+4. 격리 환경에서 기존 모델 URI 및 피처 계약을 검증한 후 Argo CD Helm 설정의 canaryRegistry.servingDigest, canaryRegistry.initDigest, canaryRegistry.pullSecret을 함께 지정한다. 로컬 이미지 값은 보존한다.
+5. 이미지 ID와 초기화 컨테이너 종료 상태, 두 모델의 /readyz와 감성·카테고리 추론을 확인한다. 롤백 시 세 설정을 함께 제거하고 기존 로컬 이미지로 복구됐는지 확인한다.
+
+## Stable, 임베딩, 학습 이미지
+
+PR에서는 AMD64 분류 서버·로더·임베딩과 ARM64 학습 이미지를 검사한다. 게시 작업은 플랫폼별로 독립적으로 실행된다. 네 digest와 소스 SHA를 모두 확인한 다음 순서대로 적용한다. 모델 가중치, 학습 데이터와 인증 정보는 이미지에 포함하지 않는다.
+
+- Stable 전환 전 기존 체크포인트와 등록본의 model.safetensors, domains.json 해시 및 피처 계약을 대조한다. 기존 Stable의 버전 표시는 유지한다. Canary 검증이 끝난 뒤 stable.modelUri에 숫자 버전 URI를, stable.customerFeatures에 실제 계약을 지정하고 stableRegistry에 같은 세 필드를 설정한다. 등록본이 없거나 다운로드에 실패하면 전환하지 않는다. 복귀할 때는 stableRegistry 세 필드를 비운다.
+- 임베딩과 학습은 클러스터마다 읽기 전용 GHCR Secret을 준비한다. 아래 명령은 저장소 루트에서 각 대상 컨텍스트를 선택한 뒤 따로 수행한다. DIGEST는 해당 플랫폼의 검증된 sha256 값을 사용한다. 패치는 기존 리소스 버전이 변경되면 실패하므로 최신 상태에서 다시 생성한다.
+
+```bash
+set -o pipefail
+# Intel2
+kubectl -n voc-embedding get deployment embedding-api -o json |
+  python3 src/infra/registry/classifier_pin.py embedding "$DIGEST" vip-ghcr-read |
+  kubectl -n voc-embedding patch deployment embedding-api --type=json --patch-file=/dev/stdin --dry-run=server -o name
+# Mac
+kubectl -n voc-training get workflowtemplate voc-training -o json |
+  python3 src/infra/registry/classifier_pin.py training "$DIGEST" vip-ghcr-read |
+  kubectl -n voc-training patch workflowtemplate voc-training --type=json --patch-file=/dev/stdin --dry-run=server -o name
+```
+
+기존 선언을 안전한 위치에 보관하고 모의 적용을 확인한 후에만 마지막 명령에서 --dry-run=server를 제거한다. 임베딩은 모델 리비전과 벡터 일치 여부를 확인하고 실패 시 rollout undo로 복귀한다. 학습은 신규 Workflow의 imageID와 작업 결과를 확인하고 실패 시 기존 템플릿을 복구한다. 실행 중인 학습과 MLflow 서버는 변경하지 않는다. 기존 로컬 배포기가 선언을 재생성하면 이미지가 원복될 수 있으므로 다음 릴리스에서 다시 점검한다.

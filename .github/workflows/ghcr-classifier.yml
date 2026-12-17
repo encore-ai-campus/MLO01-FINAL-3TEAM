@@ -1,0 +1,73 @@
+name: ML runtime images
+on:
+  pull_request:
+    branches: [develop]
+    paths: &inputs
+      - ".github/workflows/ghcr-classifier.yml"
+      - "src/ml/serving/**"
+      - "src/ml/training/**"
+      - "src/ml/embedding-inference/**"
+      - "src/workers/embedding/encoder.py"
+      - "src/workers/classification/online_features.py"
+      - "src/contracts/training-snapshot.json"
+      - "src/infra/registry/*classifier*"
+      - "src/infra/registry/ghcr_pilot.py"
+      - "src/infra/helm/intel-inference/**"
+  push:
+    branches: [develop]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request' && github.event.repository.private == false
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04, parts: "serving model-init embedding"}
+          - {arch: arm64, runner: ubuntu-24.04-arm, parts: "training"}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4
+        with: {version: v4.3.2}
+      - name: Test classifier publication guards
+        run: python3 -m unittest discover -s src/infra/registry -p 'test_classifier*.py'
+      - name: Build and smoke test CPU images
+        run: |
+          for part in ${{ matrix.parts }}; do
+            bash src/infra/registry/build-classifier.sh "$part" "$GITHUB_SHA" "classifier-$part:tested"
+          done
+  publish:
+    if: github.event_name == 'push' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false && github.ref == 'refs/heads/develop' && vars.VIP_CLASSIFIER_GHCR_ENABLED == 'true'
+    strategy: *platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Build and test images before logging in
+        run: |
+          python3 -m unittest discover -s src/infra/registry -p 'test_classifier*.py'
+          for part in ${{ matrix.parts }}; do
+            bash src/infra/registry/build-classifier.sh "$part" "$GITHUB_SHA" "classifier-$part:tested"
+          done
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Require merged develop CI and verify private digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 src/infra/registry/classifier_publish.py ${{ matrix.arch }}
