@@ -50,3 +50,29 @@ A valid candidate is not a full-system manifest. Registry Pull, isolated runtime
 smoke, exact local image identity and deployment/rollback gates are still
 required before switching the Mac CD. No token or operating environment
 values are stored in the manifest.
+
+## Read-only retention audit for the Mac CD host
+
+Run `python3 src/infra/registry/web_retention.py` from the repository root.
+Use `--save` for an atomic report under the local CD state directory.
+Run `python3 src/infra/registry/install_web_audit.py` once to install the
+user LaunchAgent. It runs at login and daily at 10:15 local time. It does
+not start CI, push images, delete versions or modify registry permissions.
+
+The audit derives the expected two-platform web index from successful develop
+push runs, reads the raw registry index using Docker and checks the running
+deployment against the local deployment evidence. It protects all running
+digest references, the last three verified deployments, the five most recent
+successful publications and everything younger than 14 days. A publication
+includes its index and both native manifests. Overlapping or extra versions,
+unrecognized tags, missing package list access or incomplete records prevent
+any review recommendation. Docker pull access and GitHub package inventory
+access are independent. Do not infer complete registry coverage from pull access.
+
+Check `~/.local/share/voc-develop-cd/web-retention.json` for checked_at and
+inventory_complete before using the report. A failed audit leaves the last
+successful snapshot intact. Review the LaunchAgent exit status and
+`web-audit/errors.log` before relying on an older snapshot. Review candidates
+require separate live verification before any destructive action.
+To unload, run `launchctl bootout gui/$(id -u)/local.voc.web-retention-audit`
+and move the corresponding plist out of ~/Library/LaunchAgents.
