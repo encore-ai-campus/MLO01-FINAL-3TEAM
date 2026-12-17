@@ -76,3 +76,31 @@ successful snapshot intact. Review the LaunchAgent exit status and
 require separate live verification before any destructive action.
 To unload, run `launchctl bootout gui/$(id -u)/local.voc.web-retention-audit`
 and move the corresponding plist out of ~/Library/LaunchAgents.
+
+## Web cleanup preview and guarded execution
+
+The read-only daily audit now records `preview_blocked` and `preview_versions`.
+A blocked preview is not evidence that there are no old versions. Inspect
+`checked_at`, `inventory_complete` and the agent exit status first. To refresh
+an existing Mac installation, deploy the reviewed web_retention.py beside
+ghcr_pilot.py in the installed web-audit directory. Leave the scheduled command
+unchanged. It has no deletion code or package write requirement.
+
+Run `python3 src/infra/registry/web_cleanup.py` from the repository root for
+a fresh dry run. The tool requires a complete inventory, matching running
+services, no pending publication or partial cleanup and a private web package
+owned by this project. The oldest eligible index and its two native versions
+are selected as one unit. Each registry version must also be at least 14 days
+old. Check for external consumers before authorizing a removal. The Mac cannot
+observe digest pins on other hosts.
+
+Only the separate cleanup tool accepts `--apply REVIEWED_INDEX_DIGEST` with
+the full reviewed SHA-256 index digest. This requires package deletion access.
+It takes the deployment lock and repeats the inventory before mutation. It
+rechecks each version ID, tag and digest, deletes the index first, then the
+two child versions, recording each completed request. These requests are
+not atomic. If a .pending file exists in web-retired, stop and reconcile all
+three registry versions with the journal before any retry. Preserve completed
+.jsonl receipts with the local deployment state so retired workflow runs can
+be distinguished from unexplained missing manifests. Never schedule --apply
+with the read-only LaunchAgent.
