@@ -7,7 +7,7 @@ from embedding_metrics import Stats, queue_metrics, cgroup_metrics, intel_state,
 
 class Encoder(BaseEncoder):
     def __init__(self, folder):
-        super().__init__(folder)
+        super().__init__(folder, batch_tickets=True)
         self.metrics = Stats('voc_embedding_engine', ('intel',))
     def encode(self, key, texts, *, task=Task.TICKET, query=False):
         if query: task = Task.TICKET_QUERY

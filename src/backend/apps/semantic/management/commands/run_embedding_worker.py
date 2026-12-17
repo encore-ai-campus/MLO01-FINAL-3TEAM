@@ -1,14 +1,30 @@
 import logging
+import select
 import time
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import OperationalError, close_old_connections
+from django.db import OperationalError, close_old_connections, connection
+from psycopg2 import OperationalError as ListenerError
 
 from apps.semantic import client, worker
 from apps.semantic.chunking import load_tokenizer
 
 log = logging.getLogger(__name__)
+
+
+def listen():
+    # Register before scanning the queue so a commit during the scan wakes us too.
+    with connection.cursor() as cursor:
+        cursor.execute("LISTEN voc_embedding_work")
+    return connection.connection
+
+
+def wait_for_work(listener, timeout=2):
+    # psycopg2 can already have buffered NOTIFY while executing a queue query.
+    if not listener.notifies and select.select([listener], [], [], timeout)[0]:
+        listener.poll()
+    listener.notifies.clear()
 
 
 class Command(BaseCommand):
@@ -22,6 +38,7 @@ class Command(BaseCommand):
         parser.add_argument("--rebuild-index", action="store_true", help="Replay all current chunks from PostgreSQL")
 
     def handle(self, *args, **options):
+        logging.basicConfig(level=logging.INFO)
         if options["rebuild_index"]:
             self.stdout.write(f"Queued chunks: {worker.queue_rebuild()}")
         if not settings.EMBEDDING_INDEX_URL:
@@ -32,9 +49,14 @@ class Command(BaseCommand):
         next_revision_check = next_index_check = 0
         tokenizer_ready = False
         index_ready = False
+        listener = None
         while True:
-            close_old_connections()
+            # Keep the subscription between scans, including when CONN_MAX_AGE is zero.
+            if listener is None:
+                close_old_connections()
             try:
+                if not options["once"] and (listener is None or connection.connection is not listener):
+                    listener = listen()
                 now = time.monotonic()
                 if encode and now >= next_revision_check:
                     try:
@@ -67,8 +89,10 @@ class Command(BaseCommand):
                     if not index_ready:
                         raise CommandError("The search index is unavailable; queued writes are retained.")
                     return
-                time.sleep(2)
-            except OperationalError:
+                wait_for_work(listener)
+            except (OperationalError, ListenerError, OSError):
+                connection.close()
+                listener = None
                 if options["once"]:
                     raise
                 log.warning("Embedding worker database is unavailable; retrying.")

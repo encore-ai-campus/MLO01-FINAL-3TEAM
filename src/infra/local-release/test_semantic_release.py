@@ -35,7 +35,7 @@ class SemanticReleaseTests(TestCase):
                 self.assertEqual(model["image"], "model-second")
                 self.assertEqual(set(model["networks"]), {"desk"})
                 self.assertEqual(model["secrets"], [{"source": "postgres_password"}])
-                self.assertNotIn("env_file", model)
+                self.assertEqual(model["env_file"], [config])
                 self.assertEqual(web["env_file"], [training, config])
                 self.assertEqual(worker["env_file"], [config])
                 self.assertEqual(worker["volumes"], web["volumes"])

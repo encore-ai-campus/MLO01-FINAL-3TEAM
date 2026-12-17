@@ -1,0 +1,131 @@
+"""Single Intel backend. No local checkpoint, implicit reroute or provider retry."""
+import json
+import math
+import time
+from http.client import HTTPException
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from prometheus_client import Counter, Gauge, Histogram
+
+from encoder import DIMENSION, Task
+from ticket_batches import TicketBatches
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+HTTP = build_opener(ProxyHandler({}), NoRedirect())
+MODEL = "Qwen/Qwen3-Embedding-0.6B"
+ROUTES = {Task.TICKET_QUERY: "/query", Task.POLICY_QUERY: "/v1/query/policy",
+          Task.TICKET: "/v1/documents", Task.POLICY_DOCUMENT: "/v1/documents"}
+READY = Gauge("voc_embedding_gateway_ready", "Pinned Intel revision available")
+REMOTE = Gauge("voc_embedding_gateway_remote_ready", "Intel health")
+ACTIVE = Gauge("voc_embedding_gateway_backend", "Active backend", ["backend"])
+REUSED = Gauge("voc_embedding_ticket_reused_total", "Reused ticket document embeddings")
+BUCKETS = (.05, .1, .2, .3, .5, .75, 1, 1.5, 2, 3, 4, 6, 8, 12, 18, 30, 60)
+
+
+class Calls:
+    def __init__(self, name, backend):
+        self.backend = backend
+        prefix = "voc_embedding_" + name
+        labels = ["backend", "task"]
+        self.duration = Histogram(prefix + "_duration_seconds", "Elapsed", labels + ["outcome"], buckets=BUCKETS)
+        self.requests = Counter(prefix + "_requests_total", "Calls", labels + ["outcome"])
+        self.vectors = Counter(prefix + "_vectors_total", "Vectors", labels)
+        self.inflight = Gauge(prefix + "_inflight", "Active", labels)
+
+    def call(self, task, fn, *args):
+        labels = self.backend, task.name.lower()
+        start, outcome = time.monotonic(), "error"
+        with self.inflight.labels(*labels).track_inprogress():
+            try:
+                result = fn(*args)
+                outcome = "success"
+                self.vectors.labels(*labels).inc(len(result))
+                return result
+            finally:
+                self.duration.labels(*labels, outcome).observe(time.monotonic()-start)
+                self.requests.labels(*labels, outcome).inc()
+
+
+GATEWAY = Calls("gateway", "gateway")
+BACKEND = Calls("backend", "intel")
+
+
+class IntelGateway:
+    def __init__(self, base, revision):
+        if (base and not base.startswith(("http://", "https://"))) or (revision and not revision.startswith("qwen3:")):
+            raise ValueError("Intel URL and pinned Qwen3 revision required")
+        self.base = base.rstrip("/")
+        self.expected = revision
+        self.key = None
+        self.tickets = TicketBatches(lambda texts: self._send(Task.TICKET, texts))
+        REUSED.set_function(lambda: self.tickets.reused)
+
+    def _request(self, path, body=None, timeout=2):
+        req = Request(self.base + path, json.dumps(body).encode() if body else None,
+                      headers={"Content-Type": "application/json"})
+        try:
+            with HTTP.open(req, timeout=timeout) as response:
+                return json.loads(response.read(1024 * 1024))
+        except (OSError, ValueError, HTTPException):
+            raise RuntimeError("Intel embedding endpoint unavailable") from None
+
+    def refresh(self):
+        if not self.base or not self.expected:
+            return None
+        try:
+            h = self._request("/healthz")
+            ready = (isinstance(h, dict) and h.get("status") == "ready"
+                     and h.get("revision") == self.expected and h.get("dimension") == DIMENSION)
+        except RuntimeError:
+            ready = False
+        self.key = self.expected if ready else None
+        READY.set(ready)
+        REMOTE.set(ready)
+        ACTIVE.labels("intel").set(ready)
+        ACTIVE.labels("none").set(not ready)
+        return self.key
+
+    def _remote(self, task, texts):
+        doc = task in (Task.TICKET, Task.POLICY_DOCUMENT)
+        if doc:
+            body = {"model": MODEL, "revision": self.expected, "mode": "document",
+                    "document_type": "ticket" if task is Task.TICKET else "policy",
+                    "items": [{"id": str(i), "text": t} for i, t in enumerate(texts)]}
+        else:
+            body = {"model": self.expected, "text": texts[0]}
+        reply = self._request(ROUTES[task], body, 18 if doc else 3.5)
+        try:
+            if doc:
+                if (reply["model"], reply["revision"]) != (MODEL, self.expected):
+                    raise ValueError
+                by_id = {item["id"]: item["vector"] for item in reply["items"]}
+                if len(by_id) != len(texts) or len(reply["items"]) != len(texts):
+                    raise ValueError
+                vectors = [by_id[str(i)] for i in range(len(texts))]
+            else:
+                vectors = [reply]
+            for v in vectors:
+                if (not isinstance(v, list) or len(v) != DIMENSION
+                        or any(type(n) not in (float, int) or not -1.01 <= n <= 1.01 for n in v)
+                        or not math.isclose(sum(n*n for n in v), 1., abs_tol=.025)):
+                    raise ValueError
+            return vectors
+        except (TypeError, KeyError, ValueError):
+            raise RuntimeError("Invalid Intel embedding response") from None
+
+    def _send(self, task, texts):
+        return BACKEND.call(task, self._remote, task, texts)
+
+    def encode(self, key, texts, *, task, scopes=None):
+        if not self.key:
+            raise RuntimeError("Intel unavailable")
+        if key != self.key:
+            raise LookupError("Intel revision unavailable")
+        if task is Task.TICKET:
+            return GATEWAY.call(task, self.tickets.encode, key, texts, scopes or [None]*len(texts))
+        return GATEWAY.call(task, self._send, task, texts)

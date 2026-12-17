@@ -111,3 +111,14 @@ ON knowledge.section FOR EACH ROW EXECUTE FUNCTION voc.embedding_section_changed
 -- Backfill adds only queue entries. No model call or vector generation occurs during migration.
 INSERT INTO voc.embedding_item(ticket_id) SELECT ticket_id FROM public.visible_ticket ON CONFLICT(ticket_id) DO NOTHING;
 INSERT INTO voc.embedding_item(section_id) SELECT section_id FROM knowledge.section ON CONFLICT(section_id) DO NOTHING;
+
+-- Notifications are only wakeups. Rows, leases and retries remain durable in PostgreSQL.
+CREATE OR REPLACE FUNCTION voc.wake_embedding_worker() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('voc_embedding_work', '');
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER wake_embedding_item AFTER INSERT OR UPDATE OF generation, state
+ON voc.embedding_item FOR EACH ROW WHEN (NEW.state='pending') EXECUTE FUNCTION voc.wake_embedding_worker();
+CREATE OR REPLACE TRIGGER wake_embedding_index AFTER INSERT ON voc.embedding_index_outbox
+FOR EACH STATEMENT EXECUTE FUNCTION voc.wake_embedding_worker();

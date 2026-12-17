@@ -1,0 +1,136 @@
+import sys
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
+from uuid import uuid4
+
+import numpy as np
+
+from encoder import DIMENSION, Task
+from intel_gateway import IntelGateway, MODEL
+from ticket_batches import TicketBatches
+from worker import encode_request, store_batch
+
+
+REVISION = "qwen3:test"
+
+
+class BatchTest(unittest.TestCase):
+    def batcher(self, send, **kwargs):
+        batch = TicketBatches(send, **kwargs)
+        self.addCleanup(batch.close)
+        return batch
+
+    def test_inflight_scope_and_exact_input(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def send(texts):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return texts
+
+        batch = self.batcher(Mock(side_effect=send))
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(batch.encode, REVISION, ["one"], [("tenant", "ticket")])
+            self.assertTrue(entered.wait(3))
+            # The second caller joins work in progress, before a vector exists.
+            same = batch._submit(REVISION, "one", ("tenant", "ticket"))
+            release.set()
+            self.assertEqual(first.result(), [same.result()])
+        self.assertEqual(batch.reused, 1)
+        for key, text, scope in [(REVISION, "one ", ("tenant", "ticket")),
+                                 (REVISION, "one", ("other", "ticket")),
+                                 (REVISION, "one", ("tenant", "other")),
+                                 ("qwen3:new", "one", ("tenant", "ticket"))]:
+            self.assertEqual(batch.encode(key, [text], [scope]), [text])
+        self.assertEqual(batch.send.call_count, 5)
+
+    def test_expiration_capacity_and_unscoped_requests(self):
+        for options in (dict(ttl=0), dict(capacity=1)):
+            batch = self.batcher(Mock(side_effect=lambda x: x), **options)
+            for scope in ("a", "b", "a", None, None):
+                batch.encode(REVISION, ["text"], [scope])
+            self.assertEqual(batch.reused, 0)
+            self.assertLessEqual(len(batch.recent), batch.capacity)
+
+    def test_failure_retries_and_batch_cap(self):
+        batch = self.batcher(Mock(side_effect=[RuntimeError(), [], list("abcd"), ["e"]]))
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                batch.encode(REVISION, ["a"], ["id"])
+        self.assertEqual(batch.encode(REVISION, list("abcde"), ["id"]*5), list("abcde"))
+        self.assertEqual([len(c.args[0]) for c in batch.send.call_args_list], [1, 1, 4, 1])
+
+
+class IntelTest(unittest.TestCase):
+    def setUp(self):
+        self.gateway = IntelGateway("http://intel:8080", REVISION)
+        self.addCleanup(self.gateway.tickets.close)
+        self.scope = (str(uuid4()), str(uuid4()))
+        self.row = dict(company_id=self.scope[0], ticket_id=self.scope[1], embedding_revision=1, body="배송")
+        self.body = dict(model=MODEL, revision=REVISION, mode="document", document_type="ticket",
+                         ticket_scope=list(self.scope), items=[dict(id="item", text="배송")])
+
+    def test_gateway_engine_http_and_two_storage_paths(self):
+        intel = Path(__file__).resolve().parents[2] / "ml" / "embedding-inference"
+        with patch.object(sys, "path", [str(intel), *sys.path]):
+            import server as inference
+        engine = inference.Encoder(".")
+        engine.key = REVISION
+        engine.model = Mock()
+        engine.model.encode.side_effect = lambda texts, **kwargs: np.eye(len(texts), DIMENSION)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), inference.query_handler(engine))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.gateway.base = f"http://127.0.0.1:{server.server_port}"
+        self.assertEqual(self.gateway.refresh(), REVISION)
+        db = MagicMock()
+        store_batch(db, self.gateway, REVISION, [{"wait_ms": 2}], [self.row])
+        self.assertEqual(db.execute.call_count, 2)
+        result = encode_request(self.gateway, Task.POLICY_DOCUMENT, self.body)
+        self.assertEqual(result["items"][0]["vector"][0], 1)
+        self.assertEqual(self.gateway.tickets.reused, 1)
+        engine.model.encode.assert_called_once()
+        self.gateway.encode(REVISION, ["배송", "교환", "반품"], task=Task.TICKET, scopes=[self.scope]*3)
+        self.assertEqual(engine.model.encode.call_args.args[0], ["교환", "반품"])
+        # Neither queries nor policy documents may hit the ticket cache.
+        for task in (Task.TICKET_QUERY, Task.POLICY_QUERY, Task.POLICY_DOCUMENT):
+            self.gateway.encode(REVISION, ["배송"], task=task)
+            self.assertEqual(engine.model.encode.call_args.kwargs["prompt"], task.prompt)
+        self.assertEqual(engine.model.encode.call_count, 5)
+
+    def test_unavailable_or_malformed_does_not_ack(self):
+        db = MagicMock()
+        with patch.object(self.gateway, "_request", return_value={"status": "ready", "revision": "old",
+                                                                "dimension": DIMENSION}):
+            self.assertIsNone(self.gateway.refresh())
+            with self.assertRaises(RuntimeError):
+                store_batch(db, self.gateway, REVISION, [{"wait_ms": 2}], [self.row])
+        self.gateway.key = REVISION
+        bad = dict(model=MODEL, revision=REVISION, items=[dict(id="0", vector=[0.]*DIMENSION)])
+        with patch.object(self.gateway, "_request", side_effect=[RuntimeError(), bad]):
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    store_batch(db, self.gateway, REVISION, [{"wait_ms": 2}], [self.row])
+        db.transaction.assert_not_called()
+        db.execute.assert_not_called()
+        self.assertFalse(self.gateway.tickets.recent)
+
+    def test_response_identity_and_scope_boundaries(self):
+        self.gateway.key = REVISION
+        rows = [dict(id=str(i), vector=v.tolist()) for i, v in enumerate(np.eye(2, DIMENSION))]
+        reply = dict(model=MODEL, revision=REVISION, items=rows[::-1])
+        with patch.object(self.gateway, "_request", return_value=reply) as remote:
+            vectors = self.gateway.encode(REVISION, ["가", "나"], task=Task.TICKET, scopes=[self.scope]*2)
+            self.assertEqual(vectors[0][:2], [1, 0])
+            self.assertNotIn("ticket_scope", remote.call_args.args[1])
+            reply["items"] = rows[:1]*2
+            with self.assertRaises(RuntimeError):
+                self.gateway.encode(REVISION, ["다", "라"], task=Task.TICKET)
+        for options in (dict(document_type="policy"), dict(ticket_scope=["bad", "id"])):
+            with self.assertRaises(ValueError):
+                encode_request(self.gateway, Task.POLICY_DOCUMENT, self.body | options)

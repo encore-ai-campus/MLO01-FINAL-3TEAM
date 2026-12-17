@@ -815,11 +815,16 @@ def configure_semantic_services(profile, tag):
 
 def configure_ticket_embeddings(profile, tag):
     web = profile["services"]["web"]
-    folder = Path(os.getenv("VOC_TICKET_MODELS_DIR", LIVE / ".local/ticket-models")).resolve()
     service = profile["services"].setdefault("ticket-embeddings", {})
-    service.update(image=tag, restart="unless-stopped", init=True,
-                   volumes=[{"type": "bind", "source": str(folder), "target": "/models", "read_only": True,
-                             "bind": {"create_host_path": True}}])
+    previous = service.get("environment", {})
+    # Discard legacy failover commands, checkpoint mounts and health checks.
+    service.update(image=tag, restart="unless-stopped", init=True, volumes=[], command=["python", "worker.py"])
+    service.pop("healthcheck", None)
+    intel = {}
+    for name in ("REMOTE_EMBEDDING_BASE_URL", "VOC_EMBEDDING_REVISION"):
+        value = os.getenv(name) or (previous.get(name) if name == "REMOTE_EMBEDDING_BASE_URL" else None)
+        if value:
+            intel[name] = value
     for key in ("networks", "extra_hosts"):
         if key in web:
             service[key] = copy.deepcopy(web[key])
@@ -832,11 +837,13 @@ def configure_ticket_embeddings(profile, tag):
     web_env = web.get("environment", {})
     service["environment"] = {k: web_env[k] for k in ("DATABASE_URL","PGPASSWORD","PGHOST","PGPORT","PGDATABASE","PGUSER")
                               if web_env.get(k)}
+    service["environment"].update(intel)
     service.pop("env_file", None)
     if not service["environment"].get("DATABASE_URL") and web.get("env_file"):
         service["env_file"] = [copy.deepcopy(entry) for entry in web["env_file"]
                                if Path(entry if isinstance(entry,str) else entry["path"]).name
-                               not in ("training-read.env", "embedding.env")]
+                               not in ("training-read.env", "embedding.env", "runpod-skills.env", "softening-canary.env")]
+    service.setdefault("env_file", []).append({"path": str(LIVE / "embedding.env"), "required": False})
     service.pop("secrets", None)
     for secret in web.get("secrets", []):
         target = secret if isinstance(secret, str) else secret.get("target", secret.get("source"))

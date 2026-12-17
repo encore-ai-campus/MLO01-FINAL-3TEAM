@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import select
 import unittest
 from base64 import b64decode
 from contextlib import closing
@@ -2750,6 +2751,35 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(receiver.post(notice["read_url"]).status_code, 200)
         self.assertFalse(next(item for item in receiver.get(alerts_url).json()["items"] if item["kind"] == "assignment")["unread"])
 
+    def test_ticket_worker_wakes_on_commit_and_recovers_without_signal(self):
+        from apps.semantic.management.commands.run_embedding_worker import listen, wait_for_work
+
+        self.cur.execute((SRC / "collector/embedding_schema.sql").read_text())
+        listener = listen()
+        try:
+            with closing(psycopg2.connect(self.dsn)) as writer, writer.cursor() as cur:
+                cur.execute("SELECT voc.queue_ticket_embedding(%s)", (self.tickets[0],))
+                self.assertFalse(select.select([listener], [], [], .05)[0])
+                writer.commit()
+                self.assertTrue(select.select([listener], [], [], 2)[0])
+                wait_for_work(listener, timeout=0)
+                self.assertFalse(listener.notifies)
+                cur.execute("INSERT INTO voc.embedding_index_outbox(chunk_id,operation) VALUES(%s,'delete')",
+                            (str(uuid4()),))
+                writer.rollback()
+                self.assertFalse(select.select([listener], [], [], .05)[0])
+                cur.execute("INSERT INTO voc.embedding_index_outbox(chunk_id,operation) VALUES(%s,'delete')",
+                            (str(uuid4()),))
+                writer.commit()
+                self.assertTrue(select.select([listener], [], [], 2)[0])
+                wait_for_work(listener, timeout=0)
+                wait_for_work(listener, timeout=.01)
+                self.cur.execute("SELECT state FROM voc.embedding_item WHERE ticket_id=%s", (self.tickets[0],))
+                self.assertEqual(self.cur.fetchone(), ("pending",))
+        finally:
+            with listener.cursor() as cur:
+                cur.execute("UNLISTEN voc_embedding_work")
+
     @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for the dense cosine integration")
     def test_semantic_tickets_policies_and_index_rebuild(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -2934,9 +2964,10 @@ class TicketTests(unittest.TestCase):
 
         self.cur.execute("UPDATE ticket SET title='이전 요청' WHERE ticket_id=%s", (related,))
         original_encode = index.encode
-        def edit_during_inference(mode, texts, *, kind):
+        def edit_during_inference(mode, texts, *, kind, ticket_scope):
+            self.assertEqual(str(ticket_scope[1]), str(related))
             self.cur.execute("UPDATE ticket SET title='보통 문의' WHERE ticket_id=%s", (related,))
-            return original_encode(mode, texts, kind=kind)
+            return original_encode(mode, texts, kind=kind, ticket_scope=ticket_scope)
 
         with patch.object(index, "encode", side_effect=edit_during_inference):
             self.assertTrue(worker.encode_next())

@@ -1,13 +1,13 @@
 """Load the operator's local checkpoint and keep its document and query spaces aligned."""
 import hashlib
 import json
+import logging
 import threading
+import time
 from collections import deque
 from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
-
-import numpy as np
 
 
 QUERY_PROMPT = "Instruct: Given a customer support ticket, retrieve existing issues that describe the same problem and require the same action.\nQuery:"
@@ -27,7 +27,7 @@ class Task(Enum):
 
 
 class InferenceQueue:
-    """Keep each request's FIFO position and reconsider priority after every text."""
+    """Keep each request's FIFO position and reconsider priority after every inference unit."""
 
     def __init__(self):
         self._changed = threading.Condition()
@@ -115,7 +115,8 @@ def load_checkpoint(folder, files):
 
 
 class Encoder:
-    def __init__(self, folder):
+    def __init__(self, folder, *, batch_tickets=False):
+        self.batch_tickets = batch_tickets
         self.folder = Path(folder)
         self.key = None
         self.model = None
@@ -141,21 +142,37 @@ class Encoder:
             return key
 
     def encode(self, key, texts, *, task=Task.TICKET, query=False):
+        import numpy as np
+
         if query:  # Existing callers use query=True for a counselor's ticket search.
             task = Task.TICKET_QUERY
         if not key or key != self.key:
             raise LookupError("Checkpoint is not ready")
 
-        def encode_one(text):
+        # Only batch ticket documents. Query prompts and policy preemption stay independent.
+        batched = self.batch_tickets and task is Task.TICKET and 1 < len(texts) <= 4
+        queued = time.monotonic()
+
+        def encode_piece(piece):
+            nonlocal queued
+            batch = piece if batched else [piece]
             with self.lock:
                 if key != self.key:
                     raise LookupError("Checkpoint changed while the request was queued")
                 prompt = task.prompt if key.startswith("qwen3:") else ""
-                values = self.model.encode([text], prompt=prompt, normalize_embeddings=True,
+                start = time.monotonic()
+                values = self.model.encode(batch, prompt=prompt, normalize_embeddings=True,
                                            convert_to_numpy=True, show_progress_bar=False)
-            if (values.shape != (1, DIMENSION) or not np.isfinite(values).all()
-                    or not np.isclose(np.linalg.norm(values[0]), 1.0, atol=1e-4)):
+                end = time.monotonic()
+            logging.getLogger("embedding.engine").info(
+                "task=%s size=%d queue_ms=%.2f inference_ms=%.2f",
+                task.name, len(batch), (start-queued)*1000, (end-start)*1000)
+            queued = end
+            if (values.shape != (len(batch), DIMENSION) or not np.isfinite(values).all()
+                    or not np.allclose(np.linalg.norm(values, axis=1), 1.0, atol=1e-4)):
                 raise RuntimeError("Invalid embedding returned by the model")
-            return values[0].tolist()
+            return values.tolist() if batched else values[0].tolist()
 
-        return self.queue.run(task.priority, texts, encode_one)
+        if batched:
+            return self.queue.run(task.priority, [texts], encode_piece)[0]
+        return self.queue.run(task.priority, texts, encode_piece)

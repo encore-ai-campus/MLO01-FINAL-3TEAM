@@ -13,6 +13,21 @@
 - 청크 검색이 꺼져 있거나 결과가 없으면 기존 `public.ticket.embedding` 검색을 사용한다. 이 벡터는 모델 서버가 티켓 단위로 적재하고, 청크 벡터는 별도 설정한 워커가 적재한다. 유사 티켓 API는 두 경로 모두 `ready`와 점수·전송된 답변을 반환한다. 벡터 준비 중에는 API가 `preparing`을 반환하고 상세 화면은 키워드 미리보기를 제공한다.
 - 규정은 시행 중인 게시 버전의 상위 3개 조항을 검색해 원문을 인용한다. 색인 미완료·인코더 시간 초과·규정용 주소 미설정 시 기존 규정 키워드 검색이 동작한다.
 
+## 티켓 대표 벡터와 검색 청크
+
+| 경로 | 실제 입력 | 저장 목적 |
+| --- | --- | --- |
+| `voc.ticket_analysis_outbox` | `voc.ticket_embedding_text`의 제목과 고객 문의들. 전처리 이력과 후속 문의를 반영하고 16,000자 및 모델 길이 제한을 적용한다. | `public.ticket.embedding`으로 티켓 단위 대체 검색 |
+| `voc.embedding_item` | 제목과 첫 고객 문의. 길이 예산 안에서는 한 건 그대로, 넘는 경우에만 분할한다. | `voc.embedding_chunk`로 거리 재계산과 색인 복구 |
+| `voc.embedding_index_outbox` | PostgreSQL에 저장된 청크 벡터 | Qdrant에 복사. 모델 호출 없음 |
+
+두 입력의 UTF-8 바이트가 같고 회사·티켓·모델 리비전까지 같은 경우에만 같은 게이트웨이 프로세스에서 진행 중인 계산과 완료 결과를 공유한다. 대표 벡터와 검색 청크는 각자 기존 저장 조건을 확인한 후 기록한다. 규정과 온라인 질문은 공유하지 않는다. 재시작, 만료, 다른 복제본에서는 다시 계산할 수 있다.
+
+- 청크 워커는 티켓 문서 요청에만 `ticket_scope: [company_uuid, ticket_uuid]`를 보낸다. 게이트웨이는 이 식별자를 Intel에 보내지 않는다. 식별자가 없으면 결과를 재사용하지 않는다. 성공 결과는 최대 256개, 120초 동안 재사용하며 키에는 본문 대신 SHA-256을 쓴다.
+- 티켓 문서는 첫 도착 후 최대 8ms 동안 모아서 4건까지 전송한다. Intel에서 한 번의 모델 호출로 처리하고 요청 ID 순서로 돌려준다. 오류와 불완전한 응답은 저장하지 않는다.
+- 청크 워커가 읽기 전에 `LISTEN voc_embedding_work`를 등록한다. 작업 또는 색인 이벤트를 커밋할 때 빈 알림을 전송한다. 알림이 유실되어도 2초마다 DB 대기열을 확인한다. 티켓 대표 벡터는 기존 `voc_ticket_embedding_pending`을 유지한다.
+- `ticket_store`, `chunk_store`, `ticket_batch`, `embedding.engine`, `index` 로그에서 DB 대기, 입력 준비, 게이트웨이 왕복, 모델 대기·추론, pgvector 저장, Qdrant 전송 시간을 확인한다. 왕복 시간에는 모델 처리 시간이 포함된다. 각 구간의 백분위수를 더해 전체 지연으로 해석하지 않는다. `/metrics`에서 요청·벡터 수, 재사용 횟수, 백엔드 가용성과 처리 시간 분포를 확인한다.
+
 ## 모델 서버와의 계약
 
 프로젝트의 `ticket-embeddings` 서비스는 `/v1/documents`로 적재 요청을, `/query`와 `/v1/query/policy`로 티켓·규정 질의를 받는다. 질문은 요청당 1건이다. 적재 요청에는 최상위 `document_type`이 필수다. 티켓이면 `ticket`, 사내 규정이면 `policy`를 보내며 한 배치에는 같은 종류의 청크 1~4개가 들어간다. 같은 배치의 각 ID는 한 번씩 응답해야 한다. 순서는 자유다.
@@ -29,16 +44,22 @@
 
 응답은 `{model, revision, items: [{id, vector}]}` 형식의 JSON이며 `vector`에는 유한 수치 1,024개가 들어간다. 공통 질의 요청은 `model`, `revision`, `mode="query"`, `items` 네 필드를 보낸다. 티켓용 `/query`는 기존 형식인 `{"model":"<전체 워커 리비전>","text":"질문"}`도 받고 숫자 배열을 직접 반환한다. 요청한 리비전이 활성 리비전과 다르면 청크 검색을 건너뛰고 위의 티켓 단위 검색을 시도한다.
 
-모델 서버가 대기 요청을 처리하는 순서는 실시간 질의(규정 질문과 유사 티켓 조회), 티켓 적재, 규정 적재 순이다. `document_type`은 스케줄링에 사용하며 임베딩할 텍스트는 각 항목의 `text`다. 모델은 텍스트 한 건의 추론이 끝날 때마다 우선순위를 다시 확인한다. 규정 청크 네 개를 함께 보내도 첫 번째를 처리하는 동안 질문이 들어오면 두 번째 청크보다 질문을 먼저 처리한다. 운영 체크포인트로 혼합 부하에서 질의 대기시간과 적재 처리량을 확인한다.
+모델 서버가 대기 요청을 처리하는 순서는 실시간 질의(규정 질문과 유사 티켓 조회), 티켓 적재, 규정 적재 순이다. `document_type`은 스케줄링에 사용하며 임베딩할 텍스트는 각 항목의 `text`다. 모델은 티켓 배치 한 묶음 또는 규정 한 건의 추론이 끝날 때마다 우선순위를 다시 확인한다. 규정 청크 네 개를 함께 보내도 첫 번째를 처리하는 동안 질문이 들어오면 두 번째 청크보다 질문을 먼저 처리한다. 운영 체크포인트로 혼합 부하에서 질의 대기시간과 적재 처리량을 확인한다.
 
 티켓 질문에는 유사 이슈를 찾는 지시문, 규정 질문에는 질문의 근거 조항을 찾는 지시문을 각 서빙 경로에서 적용한다. 문서는 원문을 그대로 인코딩한다. 질의용 지시문은 URL로 구분한다. 규정 전용 주소를 구성하기 전에는 규정 검색이 키워드를 사용한다. 온라인 질의에는 지시문·서빙 포맷용 64토큰을 확보한다. 448토큰을 넘는 티켓 질의는 앞부분과 마지막 고객 요청을 함께 사용하고, 조건이 긴 규정 질문은 원문 전체로 키워드 검색한다. 실제 두 지시문의 토큰 예산은 담당자가 제공한 체크포인트로 확인한다.
 
 ## 설정과 최초 검증
 
-배포 Mac의 `web.json` 옆 `embedding.env` 예시다. 아래 URL은 같은 Compose 네트워크의 기본 모델 서버를 가리킨다. 리비전에는 모델 서버 로그의 `Active embedding revision` 전체 값을 넣는다. `embedding-tokenizer/tokenizer.json`에는 문서 서빙 체크포인트에서 내보낸 파일을 둔다. 배포 프로필은 그 디렉터리를 웹·워커의 `/config/embedding`에 읽기 전용으로 연결한다. 토크나이저가 준비될 때까지 문서 작업은 대기한다.
+1. Intel 서버에서 `src/infra/registry/build-classifier.sh`의 `embedding` 대상이 빌드한 `src/ml/embedding-inference` 이미지에 읽기 전용 체크포인트를 연결한다. `TICKET_EMBEDDING_MODEL_DIR`와 `EXPECTED_REVISION`을 지정하고 `python server.py`으로 서비스한다. DB 연결 없이 실행한다. 내부망에서만 접근하도록 제한하고 `/healthz`가 준비 상태, 정확한 리비전, 1,024차원을 반환하는지 확인한다.
+2. 운영 릴리스 도구가 외부에서 이미지 해시, 기동 명령, 이전 로컬 모델 대체 설정을 고정한다면 먼저 새 이미지와 Intel 전용 동작을 검증하고 승인된 배포 설정을 갱신한다. 해당 검증이 끝나기 전에는 전환하지 않는다.
+3. 기존 스키마 순서대로 `src/collector/embedding_schema.sql`을 적용한다. 알림 함수 `voc.wake_embedding_worker()`와 트리거 `wake_embedding_item`, `wake_embedding_index`가 추가된다. 기존 데이터와 컬럼을 보존한다.
+4. 게이트웨이는 기본 명령 `python worker.py`로 실행한다. 게이트웨이, 웹, 문서 워커의 모델 리비전을 일치시킨다. Intel URL이나 리비전이 비었거나 서버가 준비되지 않으면 준비 상태는 503이며 작업을 보존한다. Mac에서 추론하거나 RunPod로 재전송하지 않는다.
+
+아래는 배포 설정 `web.json` 옆 `embedding.env` 예시다. 리비전은 실제 체크포인트의 전체 식별자로 교체한다. 일반 Compose에서는 같은 두 게이트웨이 변수를 실행 환경에 지정한다. `embedding-tokenizer/tokenizer.json`에는 문서 서빙 체크포인트에서 내보낸 파일을 둔다. 배포 프로필은 그 디렉터리를 웹·워커의 `/config/embedding`에 읽기 전용으로 연결한다. 토크나이저가 준비될 때까지 문서 작업은 대기한다.
 
 ```dotenv
-VOC_EMBEDDING_REVISION=example-revision
+REMOTE_EMBEDDING_BASE_URL=http://intel-encoder:8080
+VOC_EMBEDDING_REVISION=qwen3:<checkpoint-digest>
 VOC_EMBEDDING_DOCUMENT_URL=http://ticket-embeddings:8080/v1/documents
 VOC_EMBEDDING_TICKET_QUERY_URL=http://ticket-embeddings:8080/query
 VOC_EMBEDDING_TICKET_QUERY_FORMAT=legacy
@@ -48,7 +69,7 @@ VOC_EMBEDDING_DOCUMENT_BATCH=1
 
 - 티켓 전용 기존 서버를 쓰면 `legacy`를 설정한다. 공통 형식의 온라인 서버를 쓰면 `common`을 설정한다. 티켓 질의 주소를 생략하면 common 모드에서만 문서 주소를 공유한다. 규정 질의에는 규정 지시문이 설정된 독립 주소를 지정한다.
 - `VOC_EMBEDDING_API_TOKEN` 또는 Compose secret `embedding_api_token`으로 Bearer 인증을 설정할 수 있다. Compose 서비스 이름을 쓰려면 호출할 웹·워커와 모델 서버 간 DNS·네트워크 연결이 필요하다.
-- 실시간 질의는 6초, 문서 배치는 30초까지 기다린다. 초기 적재 배치는 1이다. 긴 규정 적재 중 티켓과 질문을 함께 넣어 다음 추론 순서, 질문의 왕복 시간, 규정 적재 재개를 모델 서버에서 확인한다. 설정 파일 갱신 후 `docker compose -f web.json up -d --no-deps --force-recreate web embedding-worker embedding-policy-worker`로 적용한다.
+- 실시간 질의는 6초, 문서 배치는 30초까지 기다린다. 초기 적재 배치는 1이다. 긴 규정 적재 중 티켓과 질문을 함께 넣어 다음 추론 순서, 질문의 왕복 시간, 규정 적재 재개를 모델 서버에서 확인한다. 설정 파일 갱신 후 `docker compose -f web.json up -d --no-deps --force-recreate ticket-embeddings web embedding-worker embedding-policy-worker`로 적용한다.
 - 리비전 교체 중 이전 모델로 검색하려면 `VOC_EMBEDDING_QUERY_REVISION`과 필요시 `VOC_EMBEDDING_QUERY_TOKENIZER_FILE`에 검색용 리비전·파일 경로를 지정한다. 두 리비전을 동시에 서빙하는 경로가 필요하다. 학습 가중치·토크나이저·전처리가 달라지면 고정 리비전을 갱신하고 원문에서 다시 인코딩한다.
 - 첫 검증은 유사 티켓의 정답 포함률(상위 5건), 규정 질문의 정답 조항 포함률(상위 3개)과 인용 원문을 각각 확인한다. 긴 표 끝의 예외, 근거 없는 질문, 타사 티켓·미게시/만료 규정 제외를 함께 점검한다. 초기 적재를 켠 상태에서 질문 p95와 키워드 전환 빈도를 측정한다.
 
@@ -63,3 +84,20 @@ SELECT operation, count(*) FROM voc.embedding_index_outbox GROUP BY 1;
 ```sh
 docker compose -f web.json run --rm --no-deps embedding-worker python manage.py run_embedding_worker --rebuild-index --index-only --once
 ```
+
+## Intel CPU 비교 실험
+
+Intel CPU 2스레드, 동일한 Qwen3-Embedding-0.6B 체크포인트(`qwen3:e7beca799b7d…`)로 준비 호출 후 수행했다. 저장소 루트에서 Intel 추론 환경과 같은 의존성을 설치한 뒤 실행한다.
+
+```sh
+PYTHONPATH=src/workers/embedding python tools/benchmark_ticket_embeddings.py /checkpoint --rounds 4
+```
+
+합성 질문 16개에 정답 티켓을 2개씩 배정했다. 32개 티켓을 매회 새 식별자로 4회 반복했다. 4건씩 동시에 두 경로를 호출하며 그중 1건은 대표 입력에 후속 문의가 포함된다. 백분위수는 두 경로가 모두 완료될 때까지 걸린 시간으로, 각 조건 32묶음 기준이다.
+
+| 조건 | 모델 호출 | 벡터 계산 | P50 | P95 | P99 | 티켓/초 | Recall@5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 건별 추론 | 256 | 256 | 12.22초 | 13.26초 | 13.39초 | 0.325 | 93.75% |
+| 동일 입력 재사용 및 배치 | 64 | 160 | 5.40초 | 5.95초 | 6.04초 | 0.743 | 93.75% |
+
+동일 문서의 전후 최소 코사인 유사도는 0.99999988이었다. Recall@5는 첫 회의 32개 문서를 대상으로 질의별 정답 2개 중 상위 5개에 포함된 비율을 평균했다. 표본이 작아 특히 P99는 참고값이다. 고정한 토크나이저에서 정규식 관련 경고가 발생했으며 두 조건 모두 같은 설정을 유지했다. 네트워크·DB·Qdrant와 권한 필터를 제외한 프로세스 내 비교다. 배포 검증에서는 개별 티켓의 접수부터 검색 가능 시점까지 별도로 측정한다.

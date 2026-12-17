@@ -72,7 +72,7 @@ def dense_vector(values):
     return values
 
 
-def encode(mode, texts, *, kind):
+def encode(mode, texts, *, kind, ticket_scope=None):
     if kind not in ("ticket", "policy"):
         raise ValueError("unknown embedding source")
     if mode == "query" and len(texts) == 1:
@@ -97,6 +97,8 @@ def encode(mode, texts, *, kind):
     body = {"model": MODEL, "revision": revision, "mode": mode, "items": items}
     if mode == "document":
         body["document_type"] = kind
+        if kind == "ticket" and ticket_scope:
+            body["ticket_scope"] = list(map(str, ticket_scope))
     result = request(url, "POST", body, headers=headers, timeout=timeout)
     if (result.get("model"), result.get("revision")) != (MODEL, revision):
         raise Unavailable("model_revision_mismatch")
