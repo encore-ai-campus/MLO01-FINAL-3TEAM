@@ -25,27 +25,31 @@ class TrainingServicesTest(TestCase):
             self.assertNotIn("TASK3_REPLY_CONNECTIONS", scheduler["environment"])
             self.assertNotIn("volumes", profile["services"]["assign"])
 
-    def test_embedding_service_uses_live_model_directory_and_database_access(self):
+    def test_embedding_service_removes_local_fallback_and_keeps_intel_route(self):
         with TemporaryDirectory() as workdir:
-            folder = Path(workdir) / "models"
             web = {"environment": {"DATABASE_URL": "postgresql://voc@db/voc", "DJANGO_SECRET_KEY": "web-only"},
                    "networks": ["desk"], "secrets": ["postgres_password", "django_secret_key"],
                    "env_file": ["training-read.env"], "ports": ["8000:8000"]}
-            profile = {"services": {"web": web}}
-            with patch.dict(release.os.environ, VOC_TICKET_MODELS_DIR=str(folder)):
+            intel = {"REMOTE_EMBEDDING_BASE_URL": "http://intel:8080", "VOC_EMBEDDING_REVISION": "qwen3:pinned"}
+            profile = {"services": {"web": web, "ticket-embeddings": {
+                "environment": {**intel, "FALLBACK_MODEL_DIR": "/models"}, "command": ["python", "failover-worker.py"],
+                "healthcheck": {"test": "old"}, "volumes": ["old:/models"]}}}
+            with patch.dict(release.os.environ, intel):
                 release.configure_ticket_embeddings(profile, "embedding-test")
             worker = profile["services"]["ticket-embeddings"]
-            self.assertEqual(worker["environment"], {"DATABASE_URL": "postgresql://voc@db/voc"})
+            self.assertEqual(worker["environment"], {"DATABASE_URL": "postgresql://voc@db/voc", **intel})
+            self.assertEqual(worker["command"], ["python", "worker.py"])
+            self.assertNotIn("healthcheck", worker)
             self.assertEqual(worker["networks"], ["desk"])
             self.assertEqual(worker["secrets"], ["postgres_password"])
-            self.assertEqual(worker["volumes"][0]["source"], str(folder.resolve()))
-            self.assertTrue(worker["volumes"][0]["read_only"])
-            self.assertNotIn("env_file", worker)
+            self.assertEqual(worker["volumes"], [])
+            env = {"path": str(release.LIVE / "embedding.env"), "required": False}
+            self.assertEqual(worker["env_file"], [env])
             self.assertNotIn("ports", worker)
             del web["environment"]["DATABASE_URL"]
             web["env_file"] = ["database.env", "training-read.env", {"path": "embedding.env", "required": False}]
             release.configure_ticket_embeddings(profile, "embedding-test")
-            self.assertEqual(worker["env_file"], ["database.env"])
+            self.assertEqual(worker["env_file"], ["database.env", env])
 
     def test_scheduler_shares_web_training_inputs_and_refreshes_domain_mapping(self):
         with TemporaryDirectory() as workdir:

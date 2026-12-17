@@ -146,8 +146,8 @@ services:
     init: true
     environment:
       DATABASE_URL: postgresql://voc@postgres/voc
-    volumes:
-      - ${VOC_TICKET_MODELS_DIR:-./.local/ticket-models}:/models:ro
+      REMOTE_EMBEDDING_BASE_URL: ${REMOTE_EMBEDDING_BASE_URL:-}
+      VOC_EMBEDDING_REVISION: ${VOC_EMBEDDING_REVISION:-}
     secrets: [postgres_password]
     depends_on: *initialized
   ticket-desk:

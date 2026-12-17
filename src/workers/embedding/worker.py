@@ -1,4 +1,4 @@
-"""Serve counselor searches and share one encoder with ticket and policy indexing."""
+"""Serve the Intel gateway and its PostgreSQL ticket indexer."""
 import json
 import logging
 import os
@@ -6,15 +6,18 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
 
-from encoder import Encoder, Task
+from encoder import DIMENSION, Task
+from intel_gateway import IntelGateway
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 
 LOG = logging.getLogger("ticket-embeddings")
-BATCH = 1
+BATCH = 4
 ROUTES = {"/query": Task.TICKET_QUERY, "/v1/query/policy": Task.POLICY_QUERY,
           "/v1/documents": Task.POLICY_DOCUMENT}
 MODEL_IDS = {"qwen3": "Qwen/Qwen3-Embedding-0.6B", "kure-v1": "nlpai-lab/KURE-v1"}
@@ -24,7 +27,8 @@ QUEUE = """
         WHERE analysis_kind='embedding' AND published_at IS NULL
         ORDER BY queued_at,event_id LIMIT %s
     )
-    SELECT q.*,t.ticket_id,t.embedding_model,t.embedding IS NOT NULL AS ready FROM queued q
+    SELECT q.*,t.ticket_id,t.embedding_model,t.embedding IS NOT NULL AS ready,
+           EXTRACT(epoch FROM clock_timestamp()-q.queued_at)*1000 AS wait_ms FROM queued q
     LEFT JOIN public.ticket_message m ON m.source_event_id=q.event_id
     LEFT JOIN public.visible_ticket t ON t.ticket_id=m.ticket_id AND t.company_id=q.company_id
     ORDER BY q.queued_at,q.event_id
@@ -50,7 +54,7 @@ def next_batch(db, key):
     else:
         ids = [r["ticket_id"] for r in db.execute(BACKFILL, {"model": key, "limit": BATCH})]
     if ids:
-        rows = db.execute("""SELECT t.ticket_id,t.embedding_revision,voc.ticket_embedding_text(t.ticket_id) AS body
+        rows = db.execute("""SELECT t.ticket_id,t.company_id,t.embedding_revision,voc.ticket_embedding_text(t.ticket_id) AS body
                              FROM unnest(%s::uuid[]) WITH ORDINALITY AS wanted(id,pos)
                              JOIN public.visible_ticket t ON t.ticket_id=wanted.id ORDER BY wanted.pos""",
                           (ids,)).fetchall()
@@ -62,7 +66,10 @@ def next_batch(db, key):
 def store_batch(db, encoder, key, jobs, rows):
     # An edit invalidates the vector and increments the revision during inference.
     # Only take row locks to persist a result that still matches its input.
-    vectors = encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET) if rows else []
+    started = time.monotonic()
+    vectors = encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET,
+                             scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows]) if rows else []
+    encoded = time.monotonic()
     with db.transaction():
         for row, vector in zip(rows, vectors, strict=True):
             db.execute("""UPDATE public.ticket SET embedding=%s::vector,embedding_model=%s
@@ -73,21 +80,17 @@ def store_batch(db, encoder, key, jobs, rows):
                           WHERE company_id=%(company_id)s AND event_id=%(event_id)s AND body_version=%(body_version)s
                             AND preprocess_version=%(preprocess_version)s AND analysis_kind='embedding'
                             AND published_at IS NULL""", job)
+    LOG.info("ticket_store rows=%d oldest_wait_ms=%.2f encode_ms=%.2f pg_ms=%.2f",
+             len(rows), max((job["wait_ms"] for job in jobs), default=0),
+             (encoded-started)*1000, (time.monotonic()-encoded)*1000)
 
 
 def drain_tickets(db, encoder):
-    key = encoder.key
-    if not key:
-        return
-    jobs, rows = next_batch(db, key)
-    if jobs or rows:
-        with encoder.queue.ticket_backlog():
-            while jobs or rows:
-                store_batch(db, encoder, key, jobs, rows)
-                key = encoder.key
-                if not key:
-                    return
-                jobs, rows = next_batch(db, key)
+    while key := encoder.key:
+        jobs, rows = next_batch(db, key)
+        if not jobs and not rows:
+            return
+        store_batch(db, encoder, key, jobs, rows)
 
 
 def connect():
@@ -113,7 +116,7 @@ def watch_checkpoint(encoder):
 
 
 def index_loop(encoder):
-    # The HTTP service can load the mounted model even while PostgreSQL is offline.
+    # Keep checking Intel readiness even when the DB connection is unavailable.
     threading.Thread(target=watch_checkpoint, args=(encoder,), daemon=True, name="embedding-checkpoint").start()
     while True:
         try:
@@ -173,13 +176,36 @@ def encode_request(encoder, task, data):
         raise ValueError("Expected model and revision")
     if MODEL_IDS.get(revision.partition(":")[0]) != model:
         raise LookupError("Model and revision do not match")
-    vectors = encoder.encode(revision, texts, task=task)
+    options = {}
+    scope = data.get("ticket_scope")
+    if scope is not None:
+        if (task is not Task.TICKET or not isinstance(scope, list) or len(scope) != 2
+                or not all(isinstance(part, str) for part in scope)):
+            raise ValueError("Invalid ticket scope")
+        options["scopes"] = [tuple(str(UUID(part)) for part in scope)] * len(texts)
+    vectors = encoder.encode(revision, texts, task=task, **options)
     return {"model": model, "revision": revision,
             "items": [{"id": ident, "vector": vec} for ident, vec in zip(ids, vectors, strict=True)]}
 
 
 def query_handler(encoder):
     class Query(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/metrics":
+                body, mime, status = generate_latest(), CONTENT_TYPE_LATEST, 200
+            elif self.path == "/healthz":
+                body = json.dumps({"status": "ready" if encoder.key else "not_ready",
+                                   "revision": encoder.key, "dimension": DIMENSION,
+                                   "backend": "intel" if encoder.key else "none"}).encode()
+                mime, status = "application/json", 200 if encoder.key else 503
+            else:
+                return self.send_error(404)
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
             task = ROUTES.get(self.path)
             if task is None:
@@ -208,10 +234,9 @@ def query_handler(encoder):
 
 
 if __name__ == "__main__":
-    import torch
-
     logging.basicConfig(level=logging.INFO)
-    torch.set_num_threads(4)
-    encoder = Encoder(os.environ.get("TICKET_EMBEDDING_MODEL_DIR", "/models/active"))
+    encoder = IntelGateway(os.getenv("REMOTE_EMBEDDING_BASE_URL", ""), os.getenv("VOC_EMBEDDING_REVISION", ""))
+    if not encoder.base or not encoder.expected:
+        LOG.warning("Intel URL or revision missing, leaving ticket jobs pending")
     threading.Thread(target=index_loop, args=(encoder,), daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8080), query_handler(encoder)).serve_forever()

@@ -1,7 +1,9 @@
 """Durable document encoding and replayable delivery of chunk vectors."""
 import hashlib
 import json
+import logging
 import tempfile
+import time
 from itertools import batched
 
 from django.conf import settings
@@ -9,6 +11,9 @@ from django.db import connection, transaction
 
 from . import client
 from .chunking import chunks
+
+
+log = logging.getLogger("embedding.storage")
 
 
 # These fixed predicates also support an unscoped, one-off worker.
@@ -20,13 +25,13 @@ def claim_item(document_type=None):
     with transaction.atomic(), connection.cursor() as cur:
         cur.execute(f"""
             WITH next AS (
-                SELECT item_id FROM voc.embedding_item
+                SELECT item_id, EXTRACT(epoch FROM clock_timestamp()-available_at)*1000 AS wait_ms FROM voc.embedding_item
                 WHERE state='pending' AND available_at<=now() AND {DOCUMENT_FILTER[document_type]}
                 ORDER BY available_at,item_id LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE voc.embedding_item i SET lease_id=gen_random_uuid(),available_at=now()+interval '3 minutes'
             FROM next WHERE i.item_id=next.item_id
-            RETURNING i.item_id,i.lease_id,i.ticket_id,i.section_id,i.input_hash,i.model_revision
+            RETURNING i.item_id,i.lease_id,i.ticket_id,i.section_id,i.input_hash,i.model_revision,next.wait_ms
         """)
         return cur.fetchone()
 
@@ -54,7 +59,9 @@ def encode_next(document_type=None):
     claim = claim_item(document_type)
     if claim is None:
         return False
-    item, lease, ticket, section, old_hash, old_revision = claim
+    item, lease, ticket, section, old_hash, old_revision, wait_ms = claim
+    started = time.monotonic()
+    remote_ms = 0.
     source_kind = "ticket" if ticket is not None else "policy"
     source = source_text(ticket, section)
     digest = hashlib.sha256(json.dumps(["qwen-dense-v1", source], ensure_ascii=False).encode()).hexdigest()
@@ -73,9 +80,13 @@ def encode_next(document_type=None):
                                        WHERE item_id=%s AND lease_id=%s""", (item, lease))
                         if not cur.rowcount:
                             return True
-                    embeddings = client.encode("document", [text for _, text in batch], kind=source_kind)
+                    sending = time.monotonic()
+                    embeddings = client.encode("document", [text for _, text in batch], kind=source_kind,
+                                               ticket_scope=(source[0], ticket) if ticket else None)
+                    remote_ms += (time.monotonic()-sending)*1000
                     for (bounds, _), vector in zip(batch, embeddings, strict=True):
                         spool.write(json.dumps([bounds, vector], separators=(",", ":")) + "\n")
+            storing = time.monotonic()
             with transaction.atomic(), connection.cursor() as cur:
                 cur.execute("""UPDATE voc.embedding_item SET state='ready',input_hash=%s,model_revision=%s,
                                encoded_generation=generation,lease_id=NULL,last_error=NULL,attempts=0
@@ -95,6 +106,9 @@ def encode_next(document_type=None):
                         (item_id,model_name,model_revision,embedding,input_hash,chunk_no,start_line,end_line,start_char,end_char)
                         VALUES (%s,%s,%s,%s::vector,%s,%s,%s,%s,%s,%s)""",
                                 (item, client.MODEL, settings.EMBEDDING_REVISION, json.dumps(vector), digest, number, *bounds))
+            log.info("chunk_store kind=%s wait_ms=%.2f remote_ms=%.2f prepare_ms=%.2f pg_ms=%.2f",
+                     source_kind, wait_ms, remote_ms, (storing-started)*1000-remote_ms,
+                     (time.monotonic()-storing)*1000)
     except client.Unavailable as error:
         with connection.cursor() as cur:
             cur.execute("""UPDATE voc.embedding_item SET lease_id=NULL,attempts=attempts+1,last_error=%s,
@@ -107,12 +121,13 @@ def index_next():
     # wait=true then acknowledge in PostgreSQL. Network loss after an applied
     # request simply replays an idempotent operation on the same immutable chunk ID.
     with transaction.atomic(), connection.cursor() as cur:
-        cur.execute("""SELECT chunk_id,operation FROM voc.embedding_index_outbox WHERE available_at<=now()
+        cur.execute("""SELECT chunk_id,operation, EXTRACT(epoch FROM clock_timestamp()-available_at)*1000
+                       FROM voc.embedding_index_outbox WHERE available_at<=now()
                        ORDER BY available_at,chunk_id LIMIT 1 FOR UPDATE SKIP LOCKED""")
         row = cur.fetchone()
         if not row:
             return False
-        chunk, operation = row
+        chunk, operation, wait_ms = row
         try:
             meta = None
             if operation == "upsert":
@@ -122,6 +137,7 @@ def index_next():
                                LEFT JOIN knowledge.section s USING(section_id)
                                LEFT JOIN knowledge.document_version v USING(version_id) WHERE c.chunk_id=%s""", (chunk,))
                 meta = cur.fetchone()
+            sending = time.monotonic()
             if meta:
                 company, ticket, section, version, model, revision, vector = meta
                 payload = {"company": str(company), "kind": "ticket" if ticket else "policy",
@@ -133,6 +149,8 @@ def index_next():
                 })
             else:
                 client.index_request("POST", "/points/delete?wait=true", {"points": [str(chunk)]})
+            log.info("index op=%s wait_ms=%.2f qdrant_ms=%.2f", operation, wait_ms,
+                     (time.monotonic()-sending)*1000)
             cur.execute("DELETE FROM voc.embedding_index_outbox WHERE chunk_id=%s", (chunk,))
         except client.Unavailable as error:
             cur.execute("""UPDATE voc.embedding_index_outbox SET attempts=attempts+1,last_error=%s,
