@@ -28,11 +28,23 @@ def github(path):
     return pages
 
 
+def stem_for(run):
+    return f"sha-{run['head_sha']}-{int(run['id'])}-{int(run['run_attempt'])}"
+
+
+def retired(run):
+    # Only a completed, locally recorded cleanup can retire a workflow.
+    stem = stem_for(run)
+    if not SHA.fullmatch(run["head_sha"]):
+        raise ValueError("Invalid revision")
+    return (STATE / "web-retired" / (stem + ".jsonl")).is_file()
+
+
 def published(run):
     sha = run["head_sha"]
     if not SHA.fullmatch(sha) or run["head_branch"] != "develop" or run["event"] != "push":
         raise ValueError("Unexpected workflow source")
-    stem = f"sha-{sha}-{int(run['id'])}-{int(run['run_attempt'])}"
+    stem = stem_for(run)
     raw = read("docker", "buildx", "imagetools", "inspect", IMAGE + ":" + stem, "--raw")
     index = json.loads(raw)
     children = {m["platform"]["architecture"]: m["digest"] for m in index["manifests"]}
@@ -73,7 +85,47 @@ def plan(records, current, pinned, versions, now):
                 checked_at=now.isoformat(), publications=result)
 
 
-def audit():
+def select(report, versions, now):
+    if not report["inventory_complete"] or not versions:
+        raise ValueError("Incomplete inventory")
+    review = [r for r in report["publications"] if r["decision"] == "review"]
+    if not review:
+        return None
+    item = min(review, key=lambda r: r["updated"])
+    if item["reasons"] or item["sha"] == report["current"]:
+        raise ValueError("Protected publication")
+    stem, = [t for t in item["tags"] if not t.endswith(("-amd64", "-arm64"))]
+    ordered = [stem, stem + "-amd64", stem + "-arm64"]
+    if set(ordered) != set(item["tags"]):
+        raise ValueError("Incomplete publication")
+    targets = []
+    for tag in ordered:
+        version, = [v for v in versions if v["name"] == item["tags"][tag]]
+        if version["metadata"]["container"]["tags"] != [tag]:
+            raise ValueError("Tag mismatch")
+        if type(version["id"]) is not int or version["id"] <= 0:
+            raise ValueError("Invalid version ID")
+        created = dt.datetime.fromisoformat(version["created_at"].replace("Z", "+00:00"))
+        if now - created < dt.timedelta(days=DAYS):
+            raise ValueError("Newly created registry version")
+        targets.append(dict(id=version["id"], digest=version["name"], tag=tag))
+    if len({t["id"] for t in targets}) != 3:
+        raise ValueError("Ambiguous version IDs")
+    return targets
+
+
+def verify_services(current, refs):
+    evidence = json.loads((STATE / "releases" / current / "web-deployment.json").read_text())
+    expected = evidence["services"]
+    actual = {}
+    for service, image, image_id in refs:
+        if image == evidence["image"] and image_id == evidence["image_id"]:
+            actual[service] = actual.get(service, 0) + 1
+    if not expected or actual != expected:
+        raise ValueError("Live services differ from the verified deployment")
+
+
+def audit(*, for_cleanup=False):
     current = (STATE / "deployed").read_text().strip()
     pinned = {}
     history = sorted((STATE / "releases").glob("*/web-deployment.json"),
@@ -85,7 +137,11 @@ def audit():
             raise ValueError("Invalid deployment evidence")
         pinned[sha] = digest
     running = read("docker", "ps", "--format", "{{.ID}}").decode().split()
-    refs = read("docker", "inspect", "--format", "{{.Config.Image}}", *running).decode().splitlines()
+    fmt = '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{.Image}}'
+    lines = read("docker", "inspect", "--format", fmt, *running).decode().splitlines()
+    services = [line.split("|") for line in lines]
+    verify_services(current, services)
+    refs = [image for _, image, _ in services]
     if IMAGE + "@" + pinned[current] not in refs:
         raise ValueError("Running image differs from deployment evidence")
     for i, ref in enumerate(refs):
@@ -97,8 +153,12 @@ def audit():
     runs = [r for page in pages for r in page["workflow_runs"]]
     if len(runs) != pages[0]["total_count"]:
         raise ValueError("Partial workflow history")
+    busy = any(r["status"] != "completed" for r in runs)
+    pending = any((STATE / "web-retired").glob("*.pending"))
+    if for_cleanup and (busy or pending):
+        raise ValueError("Publication or cleanup in progress")
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        records = list(pool.map(published, [r for r in runs if r["conclusion"] == "success"]))
+        records = list(pool.map(published, [r for r in runs if r["conclusion"] == "success" and not retired(r)]))
     try:
         pages = github(f"orgs/{OWNER}/packages/container/{quote(PACKAGE, safe='')}/versions?per_page=100")
         versions = [v for page in pages for v in page]
@@ -106,7 +166,12 @@ def audit():
         versions = None
     if (STATE / "deployed").read_text().strip() != current:
         raise ValueError("Deployment changed during audit")
-    return plan(records, current, pinned, versions, dt.datetime.now(dt.timezone.utc))
+    now = dt.datetime.now(dt.timezone.utc)
+    report = plan(records, current, pinned, versions, now)
+    blocked = busy or pending or not report["inventory_complete"]
+    report["preview_blocked"] = blocked
+    report["preview_versions"] = [] if blocked else (select(report, versions, now) or [])
+    return (report, versions) if for_cleanup else report
 
 
 if __name__ == "__main__":
