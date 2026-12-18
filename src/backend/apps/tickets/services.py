@@ -227,7 +227,7 @@ def _chunk_matches(token, ticket_id):
     searches = []
     try:
         for part in query_parts(source["body"], "ticket"):
-            vector, = semantic.encode("query", [part], kind="ticket")
+            vector = semantic.cached_query(part, "ticket", company)
             hits = semantic.search_index(vector, company, "ticket", exclude=ticket_id, limit=semantic.SEARCH_GROUP_LIMIT)
             if hits:
                 searches.append((hits, vector))

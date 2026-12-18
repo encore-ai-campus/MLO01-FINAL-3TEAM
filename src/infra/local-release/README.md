@@ -24,22 +24,21 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 상담 스킬의 Runpod 연결
 
-웹의 인수인계 요약, 규정 질의와 Discord 문의 순화는 RunPod 콘솔의 **Active Workers** 설정을 따른다. 웹과 순화 프로세스는 각각 [엔드포인트 설정 API](https://docs.runpod.io/api-reference-v2/serverless/get-a-serverless-endpoint)에서 `workers.min`을 읽는다. 조회가 끝나면 4초 후에 다시 확인한다. 설정 변경에 서버 재시작은 필요 없다.
+웹의 인수인계 요약, 규정 질의와 Discord 문의 순화는 RunPod 콘솔의 **Active Workers** 설정을 따른다. 웹과 순화 프로세스는 각각 RunPod GraphQL API에서 대상 ID가 일치하는 엔드포인트의 `workersMin`을 읽는다. 조회가 끝나면 4초 후에 다시 확인한다. 설정 변경에 서버 재시작은 필요 없다.
 
 로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 배포부터 웹과 Discord 감정순화 워커에 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일에는 아래 Runpod 설정만 넣는다.
 
 ```dotenv
 VOC_RUNPOD_ENDPOINT_ID=<endpoint-id>
 RUNPOD_API_KEY=<endpoint-scoped-key>
-# 추론 키에 serverless:read 권한이 없으면 별도의 읽기 전용 키를 지정한다.
-# RUNPOD_READ_API_KEY=<read-only-key>
+RUNPOD_READ_API_KEY=<read-only-key>
 VOC_RUNPOD_MODEL=google/gemma-4-e4b-it
 VOC_RUNPOD_TRANSPORT=openai
 ```
 
-**배포 전 권한 확인** — 추론 키에 해당 엔드포인트 실행 권한이 필요하다. 설정 조회에는 `serverless:read`가 필요하다. 별도 읽기 키를 지정하면 설정 조회에만 사용한다. Docker secret 경로는 각각 `/run/secrets/runpod_api_key`, `/run/secrets/runpod_read_api_key`다. 환경 파일에 새 키를 추가하면 웹과 순화 컨테이너를 재생성해야 한다. 이미 적용된 키의 권한 변경은 다음 조회 때 반영된다.
+**배포 전 권한 확인** — 추론 키에 해당 엔드포인트 실행 권한이 필요하다. 설정 조회에는 GraphQL에서 해당 엔드포인트를 조회할 수 있는 별도 읽기 키가 필요하다. 조회 키가 없거나 ID가 중복되거나 응답에 오류가 포함되면 로컬 모델을 사용한다. Docker secret 경로는 각각 `/run/secrets/runpod_api_key`, `/run/secrets/runpod_read_api_key`다. 환경 파일에 새 키를 추가하면 웹과 순화 컨테이너를 재생성해야 한다. 이미 적용된 키의 권한 변경은 다음 조회 때 반영된다.
 
-아래 명령은 배포한 웹 컨테이너에서 설정값만 조회한다. `http_403`이면 키의 설정 읽기 권한을 확인한다. 응답 전체에는 민감한 설정이 포함될 수 있으므로 기록하지 않는다.
+v4.4 클러스터에서 이 버전의 이미지로 전환할 때는 기존 runpod.py 파일 마운트를 함께 제거하고 조회 키와 호출 키의 Secret 참조를 유지한다. 아래 명령은 배포한 웹 컨테이너에서 설정값만 조회한다. `http_403`이면 키의 설정 읽기 권한을 확인한다. 응답 전체에는 민감한 설정이 포함될 수 있으므로 기록하지 않는다.
 
 ```sh
 docker exec voc-live-ticket-web python manage.py shell -v 0 -c 'from apps.skills import runpod; runpod.readiness.refresh(); print(runpod.readiness.status)'
@@ -172,3 +171,10 @@ container against the downloaded local image ID and writes
 `releases/<sha>/web-deployment.json`. Candidate and deployment evidence
 are different; an image published to GHCR is not yet a deployed release.
 Other images continue to follow their existing build/rollout policy.
+
+### 운영 웹 연결 및 모델 성능 설정
+
+- 웹 ASGI 프로세스에만 `VOC_WEB_DB_RECYCLE=1`을 지정하면 기본 PostgreSQL 연결을 재사용한다. 기본값은 꺼짐이다. 프로세스당 유휴 연결을 최대 4개 보관하며 60초 이상 유휴 상태인 연결은 다음 대여 시 폐기한다. 전체 접속 수의 상한은 아니다. 반환 시 DISCARD ALL, 재사용 시 복구 모드 여부를 확인한다. 실패한 업무 SQL은 자동 재실행하지 않는다. 운영자 전용 연결과 별도 작업자에는 적용하지 않는다. 해제 시 변수를 제거하고 웹 프로세스를 교체한다.
+- 티켓·규정 검색은 회사, 질의 종류, 인코더 리비전, URL, 요청 형식과 본문에 따라 프로세스별로 벡터를 최대 128개, 90초 동안 재사용한다. 캐시 키는 임시 비밀값을 사용한 해시다. 검색 결과와 고객 원문은 캐시하지 않는다. 요청별 권한 및 색인 조회는 유지한다.
+- 분류 차트에서 레지스트리 기반 감성 모델의 스레드 수는 `modelInit.sentimentThreads`로 설정한다. 기본 2개이며 1개일 때 OMP_WAIT_POLICY=PASSIVE를 설정한다. 적용 전 동일 모델 버전의 Stable과 Canary에서 같은 입력으로 지연과 라벨을 비교한다. 실험 이후 기본값 복구 시 해당 설정을 2로 되돌린다.
+- 임시 ConfigMap으로 웹 파일을 마운트한 클러스터는 이 버전으로 이미지를 전환할 때 해당 코드 마운트를 함께 해제한다. 모델 설정과 Secret 참조는 보존한다. 교체 전 리비전을 기록하고 연결 재사용, 검색, 권한 경계, 실제 활성 설정과 일치하는 모델 경로를 확인한다.
