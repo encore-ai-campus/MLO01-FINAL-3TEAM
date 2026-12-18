@@ -112,6 +112,10 @@ def request_softening(title, body, *, event_id=None, trace=None):
     attempts.update(input_title=title, fallbacks=[])
     if aws_gpu.enabled():
         attempts.update(route="aws_gpu", requested_model=settings.VOC_AWS_GPU_MODEL)
+        # Do not let quantities from a long body leak into a digit-free title.
+        # The existing per-field checks still validate the entire response.
+        if title is not None and not NUMBERS.search(title):
+            fields["title"]["pattern"] = r"^[^0-9\r\n]{1,50}$"
         candidate = aws_gpu.generate(messages, schema, max_tokens=None)
         attempts["model"] = settings.VOC_AWS_GPU_MODEL
         return validate_rewrite(candidate, original, blame)

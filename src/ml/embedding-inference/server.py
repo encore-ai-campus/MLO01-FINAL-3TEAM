@@ -1,17 +1,100 @@
+import hashlib
 import json
 import logging
 import os
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from encoder import Encoder as BaseEncoder, Task
 from embedding_metrics import Stats, queue_metrics, cgroup_metrics, intel_state, send_metrics
 
+
+class TicketQueries:
+    """Share only exact ticket-query vectors, never document or policy results."""
+
+    def __init__(self, ttl=120, capacity=128):
+        self.ttl = ttl
+        self.capacity = capacity
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.ready = OrderedDict()
+        self.salt = os.urandom(32)
+        self.hits = self.joined = self.misses = 0
+
+    def _expire(self, now):
+        while self.ready and next(iter(self.ready.values()))[0] <= now:
+            self.ready.popitem(last=False)
+
+    def expire(self):
+        with self.lock:
+            self._expire(time.monotonic())
+
+    def metrics(self):
+        with self.lock:
+            self._expire(time.monotonic())
+            return [f"voc_embedding_ticket_query_cache_hits_total {self.hits}",
+                    f"voc_embedding_ticket_query_joined_total {self.joined}",
+                    f"voc_embedding_ticket_query_computes_total {self.misses}",
+                    f"voc_embedding_ticket_query_cached {len(self.ready)}"]
+
+    def get(self, revision, text, compute):
+        key = revision, hashlib.blake2b(text.encode(), key=self.salt, digest_size=32).digest()
+        with self.lock:
+            self._expire(time.monotonic())
+            if key in self.ready:
+                self.hits += 1
+                return [list(self.ready[key][1])]
+            future = self.pending.get(key)
+            owner = future is None
+            if owner:
+                future = self.pending[key] = Future()
+                self.misses += 1
+            else:
+                self.joined += 1
+        if not owner:
+            return [list(future.result())]
+        try:
+            vector, = compute()
+            result = tuple(vector)
+            with self.lock:
+                self.ready[key] = time.monotonic() + self.ttl, result
+                if len(self.ready) > self.capacity:
+                    self.ready.popitem(last=False)
+            future.set_result(result)
+            return [list(result)]
+        except BaseException as error:
+            future.set_exception(error)
+            raise
+        finally:
+            with self.lock:
+                del self.pending[key]
+
+
 class Encoder(BaseEncoder):
     def __init__(self, folder):
         super().__init__(folder, batch_tickets=True)
+        # SentenceTransformer.encode may mutate model state. Keep the policy
+        # model, queue and lock independent of ticket and document inference.
+        self.policy = BaseEncoder(folder)
+        self.queries = TicketQueries()
         self.metrics = Stats('voc_embedding_engine', ('intel',))
+
+    def refresh(self):
+        revision = super().refresh()
+        if not revision or self.policy.refresh() != revision:
+            raise RuntimeError("Ticket and policy checkpoints must match")
+        return revision
+
     def encode(self, key, texts, *, task=Task.TICKET, query=False):
-        if query: task = Task.TICKET_QUERY
-        return self.metrics.call('intel', task, super().encode, key, texts, task=task)
+        if query:
+            task = Task.TICKET_QUERY
+        encode = self.policy.encode if task is Task.POLICY_QUERY else super().encode
+        if task is Task.TICKET_QUERY and key and key == self.key and len(texts) == 1:
+            return self.metrics.call('intel', task, self.queries.get, key, texts[0],
+                                     lambda: encode(key, texts, task=task))
+        return self.metrics.call('intel', task, encode, key, texts, task=task)
 
 LOG = logging.getLogger("embedding-inference")
 
@@ -68,9 +151,13 @@ def query_handler(encoder):
     class Query(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/metrics":
-                return send_metrics(self, encoder.metrics.render()+queue_metrics(encoder.queue,"intel")+cgroup_metrics("intel")+intel_state(encoder))
+                lines = (encoder.metrics.render() + encoder.queries.metrics()
+                         + queue_metrics(encoder.queue, "intel", encoder.policy.queue)
+                         + cgroup_metrics("intel") + intel_state(encoder))
+                return send_metrics(self, lines)
             if self.path != "/healthz":
                 return self.send_error(404)
+            encoder.queries.expire()  # Also evict expired vectors during idle periods.
             body = json.dumps({"status": "ready" if encoder.key else "not_ready", "revision": encoder.key, "dimension": 1024}).encode()
             self.send_response(200 if encoder.key else 503)
             self.send_header("Content-Type", "application/json")

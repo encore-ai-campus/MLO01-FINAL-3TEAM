@@ -92,6 +92,33 @@ class Chart(unittest.TestCase):
 
 
 class Pins(unittest.TestCase):
+    def test_embedding_code_mount_requires_explicit_verified_removal(self):
+        from classifier_pin import plan
+        mount = dict(name="query-reuse", mountPath="/app/server.py", subPath="server.py", readOnly=True)
+        cm = dict(name="vip-query-reuse-0123456789ab")
+        spec = dict(containers=[dict(name="inference", env=[dict(name="EXPECTED_REVISION")],
+                                    volumeMounts=[dict(mountPath="/models/active"), mount])],
+                    volumes=[dict(name="query-reuse", configMap=cm), dict(name="model")])
+        obj = dict(kind="Deployment", metadata=dict(namespace="voc-embedding", name="embedding-api",
+                   resourceVersion="32"), spec=dict(template=dict(spec=spec)))
+        args = (obj, "embedding", "sha256:" + "b"*64, "reader")
+        with self.assertRaises(ValueError):
+            plan(*args)
+        ops = plan(*args, remove_query_reuse=True)
+        self.assertEqual(ops[0], dict(op="test", path="/metadata/resourceVersion", value="32"))
+        self.assertEqual([p["path"] for p in ops if p["op"] == "remove"],
+                         ["/spec/template/spec/containers/0/volumeMounts/1", "/spec/template/spec/volumes/0"])
+        self.assertTrue(any(p["op"] == "replace" and p["path"].endswith("/image") for p in ops))
+        for change in (dict(readOnly=False), dict(subPath="other"), dict(mountPath="/app")):
+            with patch.dict(mount, change), self.assertRaises(ValueError):
+                plan(*args, remove_query_reuse=True)
+        cm["name"] = "different"
+        with self.assertRaises(ValueError):
+            plan(*args, remove_query_reuse=True)
+        spec["containers"][0]["volumeMounts"].pop()
+        with self.assertRaises(ValueError):
+            plan(*args, remove_query_reuse=True)
+
     def test_patch(self):
         from classifier_pin import plan
         digest = "sha256:"+"d"*64
@@ -114,5 +141,7 @@ class Pins(unittest.TestCase):
         obj = dict(kind="WorkflowTemplate", metadata=dict(namespace="voc-training", name="voc-training",
                    resourceVersion="2"), spec=dict(arguments=dict(parameters=[dict(name="image")])))
         patch = plan(obj, "training", digest, "reader")
+        with self.assertRaises(ValueError):
+            plan(obj, "training", digest, "reader", remove_query_reuse=True)
         self.assertIn("vip-training@"+digest, patch[1]["value"])
         self.assertEqual(patch[-1]["path"], "/spec/imagePullSecrets")

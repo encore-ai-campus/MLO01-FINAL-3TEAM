@@ -46,3 +46,10 @@ if [[ "$component" == serving ]]; then
     -e MODEL_PATH=/opt/model -e MODEL_DOMAIN_MAP=/opt/model/domains.json -e HF_HOME=/tmp/huggingface \
     --entrypoint python "$image" - < src/infra/registry/classifier_smoke.py
 fi
+
+if [[ "$component" == embedding ]]; then
+  docker run --platform linux/amd64 --rm --network none --read-only --tmpfs /tmp:rw,size=128m \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,src=$PWD/src/ml/embedding-inference/test_ticket_queries.py,dst=/app/test_ticket_queries.py,readonly" \
+    --entrypoint python "$image" -B -m unittest test_ticket_queries
+fi

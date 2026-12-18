@@ -3069,7 +3069,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE ticket SET assignee_id=%s WHERE ticket_id=%s", (self.employees[0], ticket))
         self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ticket,))
 
-    @patch("apps.tickets.summary.OLLAMA.open", side_effect=TimeoutError)
+    @patch("apps.tickets.summary.request_title", side_effect=TimeoutError)
     def test_handler_can_request_summary_before_assignment(self, inference):
         self.login()
         ticket = self.tickets[0]
