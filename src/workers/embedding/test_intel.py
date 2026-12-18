@@ -74,6 +74,12 @@ class IntelTest(unittest.TestCase):
         self.body = dict(model=MODEL, revision=REVISION, mode="document", document_type="ticket",
                          ticket_scope=list(self.scope), items=[dict(id="item", text="배송")])
 
+    def test_only_ticket_query_gets_longer_intel_deadline(self):
+        with patch.object(self.gateway, "_request", return_value=[1.] + [0.] * (DIMENSION-1)) as request:
+            for task in (Task.TICKET_QUERY, Task.POLICY_QUERY):
+                self.gateway._remote(task, ["배송"])
+            self.assertEqual([c.args[-1] for c in request.call_args_list], [40, 3.5])
+
     def test_gateway_engine_http_and_two_storage_paths(self):
         intel = Path(__file__).resolve().parents[2] / "ml" / "embedding-inference"
         with patch.object(sys, "path", [str(intel), *sys.path]):
