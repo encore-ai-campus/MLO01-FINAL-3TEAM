@@ -77,6 +77,8 @@ jobs:
       arch: arm64
 
   publish-index:
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
     needs: [publish-amd64, publish-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -92,8 +94,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish and verify two-platform digest index
+        id: index
         env:
           GH_TOKEN: ${{ github.token }}
           AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
           ARM64_DIGEST: ${{ needs.publish-arm64.outputs.digest }}
         run: python3 src/infra/registry/ghcr_pilot.py assemble
+
+  promote-web:
+    needs: [publish-index, publish-amd64, publish-arm64]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && vars.VIP_GHCR_PUBLISH_ENABLED == 'true' && vars.VIP_WEB_AUTO_PROMOTE == 'true'
+    concurrency:
+      group: production-web-promotion
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Promote verified web digest to GitOps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INDEX_DIGEST: ${{ needs.publish-index.outputs.digest }}
+          AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.publish-arm64.outputs.digest }}
+        run: python3 src/infra/registry/promote_web.py

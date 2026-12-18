@@ -1,0 +1,19 @@
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: pdf-runtime
+          $patch: delete
+      volumes:
+        - name: docling
+          emptyDir: null
+          image:
+            reference: docker.io/library/voc-docling:2.156.0-intel
+            pullPolicy: Never
+      containers:
+        - name: web
+          volumeMounts:
+            - name: docling
+              mountPath: /opt/vip-policy-pdf
+              subPath: opt/vip-policy-pdf
+              readOnly: true

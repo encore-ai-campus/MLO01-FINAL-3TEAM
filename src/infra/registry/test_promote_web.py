@@ -1,0 +1,53 @@
+import base64
+import json
+import unittest
+from unittest.mock import Mock
+import promote_web as p
+
+
+class PromotionTest(unittest.TestCase):
+    def setUp(self):
+        self.sha = "a" * 40
+        self.env = dict(GITHUB_SHA=self.sha, GITHUB_REF="refs/heads/develop",
+                        GITHUB_EVENT_NAME="push", GITHUB_REPOSITORY=p.REPO,
+                        GITHUB_RUN_ID="22", GITHUB_RUN_ATTEMPT="1",
+                        **{k+"_DIGEST": "sha256:"+c*64 for k,c in
+                           zip(("INDEX","AMD64","ARM64"),"123")})
+        self.ci = dict(head_sha=self.sha, head_branch="develop", event="push",
+                       id=11, status="completed", conclusion="success")
+        self.pull = dict(merge_commit_sha=self.sha, merged_at="today",
+                         base=dict(ref="develop", repo=dict(full_name=p.REPO)))
+        self.head = {"object": {"sha": self.sha}}
+        self.old = dict(sha="old", content="")
+        self.write = Mock()
+
+    def promote(self):
+        read = Mock(side_effect=[[self.pull], {"workflow_runs":[self.ci]}, self.old, self.head])
+        p.promote(self.env, read, self.write)
+
+    def test_scoped_and_idempotent(self):
+        self.promote()
+        data = json.loads(self.write.call_args.kwargs["input"])
+        self.assertEqual(data["branch"], "gitops-web-production")
+        self.assertEqual(data["sha"], "old")
+        obj = json.loads(base64.b64decode(data["content"]))
+        self.assertEqual(obj["metadata"]["namespace"], "voc-live")
+        self.assertEqual(obj["spec"], {"template":{"spec":{"containers":[
+            {"name":"web", "image":p.IMAGE+"@"+self.env["AMD64_DIGEST"]}]}}})
+        self.old["content"] = data["content"]
+        self.promote()
+        self.write.assert_called_once()
+
+    def test_refusal(self):
+        for target,key,bad in [(self.env,"GITHUB_EVENT_NAME","pull_request"),
+                               (self.ci,"conclusion","failure"), (self.pull,"merged_at",None),
+                               (self.head["object"],"sha","b"*40),
+                               (self.env,"ARM64_DIGEST","latest"),
+                               (self.env,"AMD64_DIGEST",self.env["INDEX_DIGEST"])]:
+            with self.subTest(key=key):
+                old = target[key]
+                target[key] = bad
+                with self.assertRaises(ValueError):
+                    self.promote()
+                target[key] = old
+        self.write.assert_not_called()
