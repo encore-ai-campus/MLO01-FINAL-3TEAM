@@ -39,6 +39,9 @@ jobs:
         run: bash src/infra/registry/build-web.sh "$GITHUB_SHA" "$ARCH" "vip-web:pr-$ARCH"
 
   gate:
+    outputs:
+      amd64: ${{ steps.previous.outputs.amd64 }}
+      arm64: ${{ steps.previous.outputs.arm64 }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false && vars.VIP_GHCR_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -58,6 +61,16 @@ jobs:
           python3 src/infra/registry/ghcr_pilot.py gate
           python3 src/infra/registry/ghcr_pilot.py package-before
 
+      - name: Find verified dependency cache for the previous develop revision
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          if ! timeout 90s python3 src/infra/registry/web_cache.py; then
+            echo "::notice::No verified prior publication. Building from scratch."
+          fi
+
   publish-amd64:
     needs: gate
     permissions:
@@ -66,6 +79,7 @@ jobs:
     uses: ./.github/workflows/ghcr-web-platform.yml
     with:
       arch: amd64
+      cache_digest: ${{ needs.gate.outputs.amd64 }}
 
   publish-arm64:
     needs: gate
@@ -75,6 +89,7 @@ jobs:
     uses: ./.github/workflows/ghcr-web-platform.yml
     with:
       arch: arm64
+      cache_digest: ${{ needs.gate.outputs.arm64 }}
 
   publish-index:
     outputs:
