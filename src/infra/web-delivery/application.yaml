@@ -1,0 +1,40 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: vip-web
+  namespace: argocd
+spec:
+  sourceRepos: ["https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git"]
+  destinations:
+    - namespace: voc-live
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: apps, kind: Deployment}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vip-web
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+spec:
+  project: vip-web
+  source:
+    repoURL: https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM.git
+    targetRevision: gitops-web-production
+    path: web
+    directory: {include: deployment.json}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: voc-live
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - Validate=false
+      - ClientSideApplyMigration=false
+      - FailOnSharedResource=true
+    retry:
+      limit: 2
+      backoff: {duration: 15s, factor: 2, maxDuration: 1m}

@@ -1,0 +1,58 @@
+"""Publish only the existing web Deployment's image field via GitOps."""
+import base64
+import json
+import os
+import subprocess
+
+from ghcr_pilot import DIGEST, IMAGE, REPO, SHA, api, matching_ci, merged
+
+BRANCH = "gitops-web-production"
+PATH = "web/deployment.json"
+ROOT = "repos/" + REPO
+
+
+def render(sha, index, amd, arm, ci, run, attempt):
+    if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd, arm)):
+        raise ValueError("Invalid revision or digest")
+    if len({index, amd, arm}) != 3 or any(not x.isascii() or not x.isdigit() or int(x) < 1
+                                         for x in (ci, run, attempt)):
+        raise ValueError("Invalid release evidence")
+    labels = dict(commit=sha, index=index, amd64=amd, arm64=arm, ci=ci, run=run, attempt=attempt)
+    obj = {
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": "web", "namespace": "voc-live",
+                     "annotations": {"delivery.vip/" + k: v for k, v in labels.items()}},
+        "spec": {"template": {"spec": {"containers": [
+            {"name": "web", "image": IMAGE + "@" + amd}
+        ]}}}
+    }
+    return json.dumps(obj, indent=2, sort_keys=True) + "\n"
+
+
+def promote(env, read=api, write=subprocess.run):
+    sha = env["GITHUB_SHA"]
+    if (env["GITHUB_REPOSITORY"] != REPO or env["GITHUB_REF"] != "refs/heads/develop"
+            or env["GITHUB_EVENT_NAME"] != "push" or not SHA.fullmatch(sha)):
+        raise ValueError("Untrusted event")
+    if not merged(read(ROOT + "/commits/" + sha + "/pulls"), sha):
+        raise ValueError("Missing merged PR")
+    ci = matching_ci(read(ROOT + "/actions/workflows/develop-local.yml/runs", {
+        "branch": "develop", "event": "push", "head_sha": sha})["workflow_runs"], sha)
+    if not ci or ci["status"] != "completed" or ci["conclusion"] != "success":
+        raise ValueError("No successful CI")
+    content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"], env["ARM64_DIGEST"],
+                     str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"])
+    url = ROOT + "/contents/" + PATH
+    current = read(url, {"ref": BRANCH})
+    if read(ROOT + "/git/ref/heads/develop")["object"]["sha"] != sha:
+        raise ValueError("Develop advanced")
+    if base64.b64decode(current["content"]) == content.encode():
+        return
+    payload = {"message": "운영 웹 이미지 승격 " + sha[:12], "branch": BRANCH,
+               "sha": current["sha"], "content": base64.b64encode(content.encode()).decode()}
+    write(["gh", "api", "-X", "PUT", url, "--input", "-", "--jq", ".commit.sha"],
+          input=json.dumps(payload), text=True, check=True, timeout=40)
+
+
+if __name__ == "__main__":
+    promote(os.environ)
