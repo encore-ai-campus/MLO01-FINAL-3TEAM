@@ -54,23 +54,33 @@ def request(path, *, timeout, body=None):
 FAILURES = (OSError, HTTPException, ValueError)
 
 
-def active_worker_count():
-    """Read only the configured minimum. A live Flex worker is not an opt-in."""
-    if not configured():
-        raise InvalidResponse("not_configured")
-    endpoint = settings.VOC_RUNPOD_ENDPOINT_ID
-    key = settings.VOC_RUNPOD_READ_API_KEY or settings.VOC_RUNPOD_API_KEY
-    req = Request(f"https://api.runpod.io/v2/serverless/{endpoint}",
-                  headers={"Authorization": f"Bearer {key}", "Cache-Control": "no-cache"})
-    with CLIENT.open(req, timeout=CONFIG_TIMEOUT) as response:
+def graphql_minimum(client, endpoint, key, timeout):
+    body = json.dumps({"query": "query { myself { endpoints { id workersMin } } }"}).encode()
+    request = Request("https://api.runpod.io/graphql", data=body,
+                      headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                               "Cache-Control": "no-cache"})
+    with client.open(request, timeout=timeout) as response:
         data = json.load(response)
-    if not isinstance(data, dict) or data.get("id") != endpoint:
-        raise InvalidResponse("endpoint_mismatch")
-    workers = data.get("workers")
-    minimum = workers.get("min") if isinstance(workers, dict) else None
+    if not isinstance(data, dict) or data.get("errors"):
+        raise InvalidResponse("graphql_error")
+    try:
+        rows = data["data"]["myself"]["endpoints"]
+        if not isinstance(rows, list):
+            raise ValueError("invalid_list")
+        match, = [row for row in rows if isinstance(row, dict) and row.get("id") == endpoint]
+        minimum = match["workersMin"]
+    except (KeyError, TypeError, ValueError):
+        raise InvalidResponse("endpoint_mismatch") from None
     if type(minimum) is not int or minimum < 0:
-        raise InvalidResponse("invalid_worker_minimum")
+        raise InvalidResponse("invalid_minimum")
     return minimum
+
+
+def active_worker_count():
+    if not configured() or not settings.VOC_RUNPOD_READ_API_KEY:
+        raise InvalidResponse("not_configured")
+    return graphql_minimum(CLIENT, settings.VOC_RUNPOD_ENDPOINT_ID,
+                           settings.VOC_RUNPOD_READ_API_KEY, CONFIG_TIMEOUT)
 
 
 def job(route, payload=None, *, admission_timeout=ADMISSION_TIMEOUT, inference_timeout=INFERENCE_TIMEOUT,

@@ -24,22 +24,21 @@ python3 src/infra/local-release/install.py /Users/2eelogan/project/mlo-01-final-
 
 ## 상담 스킬의 Runpod 연결
 
-웹의 인수인계 요약, 규정 질의와 Discord 문의 순화는 RunPod 콘솔의 **Active Workers** 설정을 따른다. 웹과 순화 프로세스는 각각 [엔드포인트 설정 API](https://docs.runpod.io/api-reference-v2/serverless/get-a-serverless-endpoint)에서 `workers.min`을 읽는다. 조회가 끝나면 4초 후에 다시 확인한다. 설정 변경에 서버 재시작은 필요 없다.
+웹의 인수인계 요약, 규정 질의와 Discord 문의 순화는 RunPod 콘솔의 **Active Workers** 설정을 따른다. 웹과 순화 프로세스는 각각 RunPod GraphQL API에서 대상 ID가 일치하는 엔드포인트의 `workersMin`을 읽는다. 조회가 끝나면 4초 후에 다시 확인한다. 설정 변경에 서버 재시작은 필요 없다.
 
 로컬 배포 프로필의 `web.json` 옆에 소유자만 읽을 수 있는 `runpod-skills.env` 파일을 두면 다음 배포부터 웹과 Discord 감정순화 워커에 적용된다. 저장소의 기본 Compose를 직접 쓰는 환경에서는 `.local/runpod-skills.env`를 사용한다. 이 파일에는 아래 Runpod 설정만 넣는다.
 
 ```dotenv
 VOC_RUNPOD_ENDPOINT_ID=<endpoint-id>
 RUNPOD_API_KEY=<endpoint-scoped-key>
-# 추론 키에 serverless:read 권한이 없으면 별도의 읽기 전용 키를 지정한다.
-# RUNPOD_READ_API_KEY=<read-only-key>
+RUNPOD_READ_API_KEY=<read-only-key>
 VOC_RUNPOD_MODEL=google/gemma-4-e4b-it
 VOC_RUNPOD_TRANSPORT=openai
 ```
 
-**배포 전 권한 확인** — 추론 키에 해당 엔드포인트 실행 권한이 필요하다. 설정 조회에는 `serverless:read`가 필요하다. 별도 읽기 키를 지정하면 설정 조회에만 사용한다. Docker secret 경로는 각각 `/run/secrets/runpod_api_key`, `/run/secrets/runpod_read_api_key`다. 환경 파일에 새 키를 추가하면 웹과 순화 컨테이너를 재생성해야 한다. 이미 적용된 키의 권한 변경은 다음 조회 때 반영된다.
+**배포 전 권한 확인** — 추론 키에 해당 엔드포인트 실행 권한이 필요하다. 설정 조회에는 GraphQL에서 해당 엔드포인트를 조회할 수 있는 별도 읽기 키가 필요하다. 조회 키가 없거나 ID가 중복되거나 응답에 오류가 포함되면 로컬 모델을 사용한다. Docker secret 경로는 각각 `/run/secrets/runpod_api_key`, `/run/secrets/runpod_read_api_key`다. 환경 파일에 새 키를 추가하면 웹과 순화 컨테이너를 재생성해야 한다. 이미 적용된 키의 권한 변경은 다음 조회 때 반영된다.
 
-아래 명령은 배포한 웹 컨테이너에서 설정값만 조회한다. `http_403`이면 키의 설정 읽기 권한을 확인한다. 응답 전체에는 민감한 설정이 포함될 수 있으므로 기록하지 않는다.
+v4.4 클러스터에서 이 버전의 이미지로 전환할 때는 기존 runpod.py 파일 마운트를 함께 제거하고 조회 키와 호출 키의 Secret 참조를 유지한다. 아래 명령은 배포한 웹 컨테이너에서 설정값만 조회한다. `http_403`이면 키의 설정 읽기 권한을 확인한다. 응답 전체에는 민감한 설정이 포함될 수 있으므로 기록하지 않는다.
 
 ```sh
 docker exec voc-live-ticket-web python manage.py shell -v 0 -c 'from apps.skills import runpod; runpod.readiness.refresh(); print(runpod.readiness.status)'

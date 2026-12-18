@@ -22,21 +22,30 @@ def chat(content, finish="stop"):
 
 
 class RunpodWireTests(SimpleTestCase):
-    @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="test-key", VOC_RUNPOD_READ_API_KEY="")
+    @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="test-key",
+                       VOC_RUNPOD_READ_API_KEY="read-only")
     def test_only_use_the_minimum_of_the_requested_endpoint(self):
-        def read(body):
+        def read(rows, **extra):
+            body = {"data": {"myself": {"endpoints": rows}}, **extra}
             with patch.object(runpod.CLIENT, "open", return_value=BytesIO(json.dumps(body).encode())) as http:
                 value = runpod.active_worker_count()
-                self.assertEqual(http.call_args.args[0].get_header("Authorization"), "Bearer test-key")
+                req = http.call_args.args[0]
+                self.assertEqual(req.get_header("Authorization"), "Bearer read-only")
+                self.assertEqual(req.full_url, "https://api.runpod.io/graphql")
+                self.assertIn("workersMin", json.loads(req.data)["query"])
                 return value
 
+        item = {"id": "fixture", "workersMin": 1}
         for count in (0, 1, 3):
-            self.assertEqual(read({"id": "fixture", "workers": {"min": count, "max": 5, "running": 1}}), count)
-        for data in (None, {}, {"id": "wrong", "workers": {"min": 1}},
-                     {"id": "fixture", "workers": {"running": 1, "max": 1}},
-                     *({"id": "fixture", "workers": {"min": x}} for x in [True, None, -1, "1", 0.5])):
-            with self.subTest(data=data), self.assertRaises(runpod.InvalidResponse):
-                read(data)
+            self.assertEqual(read([{"id": "other", "workersMin": 7}, dict(item, workersMin=count)]), count)
+        for rows in (None, {}, [], [item, item], [{"id": "wrong", "workersMin": 1}],
+                     [{"id": "fixture"}], *([dict(item, workersMin=x)] for x in [True, None, -1, "1", 0.5])):
+            with self.subTest(rows=rows), self.assertRaises(runpod.InvalidResponse):
+                read(rows)
+        with self.assertRaises(runpod.InvalidResponse):
+            read([item], errors=[{"message": "partial result"}])
+        with self.settings(VOC_RUNPOD_READ_API_KEY=""), self.assertRaises(runpod.InvalidResponse):
+            read([item])
 
     @override_settings(VOC_RUNPOD_ENDPOINT_ID="fixture", VOC_RUNPOD_API_KEY="fixture-key",
                        VOC_RUNPOD_READ_API_KEY="read-only", VOC_RUNPOD_TRANSPORT="queue",
@@ -56,15 +65,15 @@ class RunpodWireTests(SimpleTestCase):
                 self.wfile.write(json.dumps(data).encode())
 
             def do_GET(self):
-                if self.path == "/v2/serverless/fixture":
-                    reads.append(self.headers["Authorization"])
-                    self.reply({"id": "fixture", "workers": {"min": 1, "max": 1}})
-                else:
-                    job_id = self.path.rsplit("/", 1)[1]
-                    self.reply({"id": job_id, "status": "COMPLETED", "output": [results[job_id]]})
+                job_id = self.path.rsplit("/", 1)[1]
+                self.reply({"id": job_id, "status": "COMPLETED", "output": [results[job_id]]})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/graphql":
+                    reads.append(self.headers["Authorization"])
+                    self.reply({"data": {"myself": {"endpoints": [{"id": "fixture", "workersMin": 1}]}}})
+                    return
                 received.append((self.path, self.headers["Authorization"], body))
                 job_id = f"test-{len(received)}"
                 results[job_id] = chat('{"evidence":[1]}')
@@ -76,8 +85,8 @@ class RunpodWireTests(SimpleTestCase):
             local_http = build_opener(ProxyHandler({}))
 
             def loopback(req, *, timeout):
-                if req.full_url == "https://api.runpod.io/v2/serverless/fixture":
-                    self.assertEqual(req.get_method(), "GET")
+                if req.full_url == "https://api.runpod.io/graphql":
+                    self.assertEqual(req.get_method(), "POST")
                 else:
                     self.assertTrue(req.full_url.startswith("https://api.runpod.ai/v2/fixture/"))
                     self.assertEqual(req.get_header("Authorization"), "Bearer fixture-key")
