@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: vip-discord, namespace: voc-live}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: vip-discord-receipt, namespace: voc-live}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vip-discord, namespace: argocd}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames: [vip-web]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vip-discord, namespace: argocd}
+subjects: [{kind: ServiceAccount, name: vip-discord, namespace: voc-live}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vip-discord}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vip-discord, namespace: voc-live}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [web, vip-aws-softening]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [vip-discord-receipt]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vip-discord, namespace: voc-live}
+subjects: [{kind: ServiceAccount, name: vip-discord, namespace: voc-live}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vip-discord}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vip-discord, namespace: voc-live}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: vip-discord}
+  template:
+    metadata:
+      labels: {app: vip-discord}
+    spec:
+      serviceAccountName: vip-discord
+      nodeSelector: {kubernetes.io/arch: amd64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: notifier
+          image: docker.io/library/ruby:3.3-slim-bookworm@sha256:b5d5d1a4fa3be7e32d40225e4578cdb8ac89b52e25206b588eb798b1b3f378d4
+          command: [ruby, /app/production.rb]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 40Mi}
+            limits: {cpu: 150m, memory: 96Mi}
+          env:
+            - name: DISCORD_CICD_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef: {name: vip-discord-webhook, key: url}
+          volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+      volumes:
+        - name: code
+          configMap: {name: vip-discord-code}

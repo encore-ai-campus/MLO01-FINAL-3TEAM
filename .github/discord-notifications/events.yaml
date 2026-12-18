@@ -11,7 +11,18 @@ labels:
   commit: 커밋
   attempt: 실행 회차
   failed_jobs: 실패한 작업
+  web: 운영 웹
+  worker: 순화 워커
+  completed: 완료 시각 (KST)
+  elapsed: 배포 소요 시간
+  digest: AMD64 이미지
+  gitops: GitOps 리비전
+  health: Argo CD
+  run: 배포 실행
 events:
+  production:
+    title: 운영 서버 배포 완료
+    fields: [web, worker, pr, commit, completed, elapsed, digest, gitops, health, run]
   opened:
     title: PR 생성
     fields: [pr, title, author, branches]

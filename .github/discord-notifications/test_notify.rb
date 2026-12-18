@@ -41,7 +41,7 @@ class DiscordNoticeTest < Minitest::Test
   end
 
   def test_develop_push_and_feature_pr_only
-    e = run_event("completed","success")
+    e = run_event("completed","failure")
     run = e["workflow_run"]
     assert_includes D.event("workflow_run",e,REPO)["embeds"][0]["fields"].map { |f| f[:value] }, "feature/test → develop"
     run["pull_requests"][0]["base"]["ref"] = "main"
@@ -64,7 +64,7 @@ class DiscordNoticeTest < Minitest::Test
   end
 
   def test_missing_pr_metadata_is_resolved_by_commit_source_repo_and_branch
-    e = run_event("completed","success")
+    e = run_event("completed","failure")
     run = e["workflow_run"]
     run.update("pull_requests"=>[], "head_repository"=>{"full_name"=>"contributor/fork"})
     target = {"number"=>25, "base"=>{"ref"=>"develop","repo"=>{"full_name"=>REPO}},
@@ -93,7 +93,9 @@ class DiscordNoticeTest < Minitest::Test
 
   def test_ci_only_final_and_same_attempt
     assert_nil D.event("workflow_run", run_event("in_progress", nil), REPO)
+    assert_nil D.event("workflow_run", run_event("completed","success"), REPO)
     D::RESULTS.each do |result, label|
+      next if result == "success"
       observed = []
       data = D.event("workflow_run", run_event("completed",result), REPO,
                      ->(*args) { observed << args; "silver" })["embeds"].first
@@ -149,5 +151,79 @@ class DiscordNoticeTest < Minitest::Test
     assert_equal '${{ github.event.repository.default_branch }}', steps[0]["with"]["ref"]
     assert_equal false, steps[0]["with"]["persist-credentials"]
     assert_equal "ruby .github/discord-notifications/notify.rb", steps[1]["run"]
+  end
+end
+
+require_relative "production"
+
+class ProductionNoticeTest < Minitest::Test
+  P = ProductionNotice
+  REV = "b" * 40
+
+  def setup
+    @app = {"status"=>{"sync"=>{"status"=>"Synced","revision"=>REV}, "health"=>{"status"=>"Healthy"},
+      "operationState"=>{"phase"=>"Succeeded","startedAt"=>"2026-12-18T09:00:00Z","finishedAt"=>"2026-12-18T09:02:07Z",
+                         "syncResult"=>{"revision"=>REV}}}}
+    digest = "sha256:" + "c"*64
+    @web, @worker = %w[web worker].map do |name|
+      {"metadata"=>{"generation"=>2, "annotations"=>{"delivery.vip/commit"=>"a"*40,"delivery.vip/pr"=>"298",
+        "delivery.vip/amd64"=>digest,"delivery.vip/run"=>"123","delivery.vip/ci"=>"77","delivery.vip/attempt"=>"1"}},
+       "spec"=>{"replicas"=>1,"template"=>{"spec"=>{"containers"=>[{"name"=>name,"image"=>P::IMAGE+digest}]}}},
+       "status"=>{"observedGeneration"=>2,"updatedReplicas"=>1,"replicas"=>1,"readyReplicas"=>1,"availableReplicas"=>1}}
+    end
+  end
+
+  def test_verified_release_includes_paired_details
+    e = P.payload(@app, @web, @worker)["embeds"].first
+    assert_equal "운영 서버 배포 완료", e["title"]
+    assert_equal DiscordNotice::COLORS[:good], e["color"]
+    assert e["fields"].all? { |f| f[:inline] }
+    assert_includes e["url"], "/actions/runs/123/attempts/1"
+    fields = e["fields"].map { |f| f[:value] }
+    ["#298", "12/18 18:02:07", "2분 7초", "Synced · Healthy"].each { |v| assert_includes fields, v }
+  end
+
+  def test_waits_for_the_later_worker_completion_time
+    @worker["status"]["conditions"] = [{"type"=>"Progressing","reason"=>"NewReplicaSetAvailable",
+                                       "lastUpdateTime"=>"2026-12-18T09:03:05Z"}]
+    fields = P.payload(@app,@web,@worker)["embeds"][0]["fields"]
+    assert_includes fields.map { |f| f[:value] }, "3분 5초"
+  end
+
+  def test_no_early_or_mixed_revision_notice
+    [ [@app["status"]["health"],"status","Progressing"], [@app["status"]["sync"],"status","OutOfSync"],
+      [@app["status"]["sync"],"revision","d"*40], [@app["status"]["operationState"],"phase","Failed"],
+      [@web["status"],"observedGeneration",1], [@worker["status"],"availableReplicas",0],
+      [@web["status"],"replicas",2], [@worker["metadata"]["annotations"],"delivery.vip/commit","e"*40],
+      [@worker.dig("spec","template","spec","containers",0),"image","wrong"] ].each do |obj,key,value|
+      old = obj[key]
+      obj[key] = value
+      assert_nil P.payload(@app,@web,@worker)
+      obj[key] = old
+    end
+  end
+
+  def test_bootstrap_and_duplicate_suppression_and_retry
+    state = {"metadata"=>{"resourceVersion"=>"3"}}
+    objects = {P::APP=>@app,P::DEPLOY+"web"=>@web,P::DEPLOY+"vip-aws-softening"=>@worker,P::STATE=>state}
+    reads = lambda do |path, patch=nil|
+      objects.fetch(path).merge!(patch || {})
+    end
+    previous = ENV["DISCORD_CICD_WEBHOOK_URL"]
+    ENV["DISCORD_CICD_WEBHOOK_URL"] = "fixture"
+    sent = 0
+    P.stub(:kube, reads) do
+      DiscordNotice.stub(:deliver, ->(*) { flunk }) { 2.times { P.check } }
+      assert_equal REV, state.dig("data","revision")
+      state["data"]["revision"] = "a"*40
+      DiscordNotice.stub(:deliver, ->(*) { raise DiscordNotice::Error }) do
+        assert_raises(DiscordNotice::Error) { P.check }
+      end
+      assert_equal "a"*40, state.dig("data","revision")
+      DiscordNotice.stub(:deliver, ->(*) { sent += 1 }) { 2.times { P.check } }
+      assert_equal 1, sent
+    end
+  ensure
+    ENV["DISCORD_CICD_WEBHOOK_URL"] = previous
   end
 end

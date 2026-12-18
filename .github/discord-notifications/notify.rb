@@ -47,7 +47,13 @@ module DiscordNotice
             else :info end
     fields = spec.fetch("fields").each_with_object([]) do |key, list|
       value = text(data[key])
-      list << {name: CONFIG.fetch("labels").fetch(key), value: value, inline: false} unless value.empty?
+      list << {name: CONFIG.fetch("labels").fetch(key), value: value, inline: !%w[title branches branch failed_jobs].include?(key)} unless value.empty?
+    end
+    # Discord normally places three inline fields on one row. Keep the
+    # rollout details in pairs on desktop and readable when stacked on mobile.
+    if type == "production"
+      color = :good
+      fields = fields.each_slice(2).flat_map { |pair| pair + [{name: "\u200b", value: "\u200b", inline: true}] }
     end
     {"allowed_mentions"=>{"parse"=>[]}, "embeds"=>[{"title"=>[spec.fetch("title"), status].compact.join(" · "),
       "url"=>url, "color"=>COLORS.fetch(color), "fields"=>fields, "footer"=>{"text"=>repo}}]}
@@ -91,6 +97,8 @@ module DiscordNotice
       run = e.fetch("workflow_run")
       return unless e["action"] == "completed" && run["status"] == "completed" && !run["conclusion"].to_s.empty?
       return unless (run["path"] || e.dig("workflow","path")) == RELEASE_WORKFLOW
+      # CI green is not a deployment receipt. Only the cluster reports success.
+      return if run["conclusion"] == "success"
       linked = ci_pulls(run, repo, pulls)
       return unless linked
       id, attempt = number(run["id"]), number(run.fetch("run_attempt", 1))
