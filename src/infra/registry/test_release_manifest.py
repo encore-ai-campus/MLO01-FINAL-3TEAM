@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import release_manifest as r
+import web_cache
 
 SHA = "a" * 40
 AMD = "sha256:" + "b" * 64
@@ -39,6 +40,24 @@ def fixture():
 
 
 class ReleaseManifestTests(unittest.TestCase):
+    def test_cache_uses_verified_native_children(self):
+        candidate = r.make_manifest(SHA, *fixture())
+        with patch.object(web_cache, "resolve", return_value=candidate) as resolve:
+            self.assertEqual(web_cache.platform_digests(SHA), {"amd64": AMD, "arm64": ARM})
+            resolve.assert_called_once_with(SHA)
+
+    def test_cache_rejects_other_revision_repository_or_tag(self):
+        candidate = r.make_manifest(SHA, *fixture())
+        web = candidate["images"]["web"]
+        for mapping, key, value in ((candidate, "git_sha", "e" * 40),
+                                    (web, "repository", "other/web"),
+                                    (web["platform_digests"], "amd64", "latest"),
+                                    (web["platform_digests"], "arm64", AMD)):
+            with self.subTest(key=key), patch.dict(mapping, {key: value}), \
+                    patch.object(web_cache, "resolve", return_value=candidate):
+                with self.assertRaises(ValueError):
+                    web_cache.platform_digests(SHA)
+
     def test_valid_legacy_run(self):
         m = r.make_manifest(SHA, *fixture())
         self.assertEqual(r.validate(m, SHA)["index_digest"], INDEX)

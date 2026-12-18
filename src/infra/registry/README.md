@@ -26,6 +26,22 @@ on-premises model services and RunPod Gemma 4 are unchanged.
   testing. Organization budget settings remain unverified; monitor the
   current free GHCR policy before enabling publication.
 
+## Web and softening image layer reuse
+
+The publish gate uses the previous develop push SHA to resolve an already verified
+private web publication. A missing, expired or invalid release record leaves the
+cache input empty. There is a 90-second limit on this optional lookup. The gate
+for the current commit is mandatory. Each native publisher imports only its own
+child digest from the fixed web repository. PR builds do not log into GHCR or
+import private cache metadata. Inline metadata travels with the tested image
+and does not require a separate cache tag or Actions cache.
+
+The first publication after this change seeds the cache. In the same ISO week
+(UTC), code-only changes can reuse OS and Python layers. Changes to requirements
+rebuild Python dependencies. An updated base image, OS installation instruction
+or a new weekly build argument refreshes both layers. The weekly refresh takes
+place on the next build. A new or evicted node still needs the full image.
+
 ## Resolve a verified web release candidate
 
 From a trusted checkout with authenticated GitHub CLI (repository/actions read),

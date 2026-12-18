@@ -2,6 +2,9 @@ name: Publish verified web platform
 on:
   workflow_call:
     inputs:
+      cache_digest:
+        type: string
+        default: ""
       arch:
         required: true
         type: string
@@ -26,8 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - name: Build and test exact image
         env:
+          VIP_WEB_CACHE_DIGEST: ${{ inputs.cache_digest }}
           ARCH: ${{ inputs.arch }}
         run: |
           image="ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH"
@@ -36,11 +45,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 src/infra/registry/ghcr_pilot.py package-before
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
       - name: Push only tested platform image
         id: push
         env:

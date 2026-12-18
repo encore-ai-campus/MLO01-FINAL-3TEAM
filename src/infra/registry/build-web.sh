@@ -25,7 +25,12 @@ if any(deny.search(name) for name in names):
     raise SystemExit("Refusing tracked sensitive-file pattern in image context")
 PY
 git archive "$sha" -- "${paths[@]}" | tar -xf - -C "$context"
-docker buildx build --platform "linux/$arch" --load --provenance=false --sbom=false \
+cache=(--cache-to=type=inline --build-arg "VIP_DEPS_EPOCH=$(date -u +%G-W%V)")
+if [[ -n "${VIP_WEB_CACHE_DIGEST:-}" ]]; then
+  [[ "$VIP_WEB_CACHE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+  cache+=(--cache-from "type=registry,ref=ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@$VIP_WEB_CACHE_DIGEST")
+fi
+docker buildx build "${cache[@]}" --platform "linux/$arch" --load --provenance=false --sbom=false \
   --label "org.opencontainers.image.revision=$sha" \
   --label "org.opencontainers.image.source=https://github.com/encore-ai-campus/MLO01-FINAL-3TEAM" \
   -f "$context/src/backend/Dockerfile" -t "$tag" "$context/src"
