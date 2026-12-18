@@ -34,4 +34,5 @@ test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.openco
 docker run --rm --network none -e DJANGO_SECRET_KEY=ci-only --entrypoint python "$tag" manage.py check
 # Exercise the worker and provider from the final image without touching live queues.
 docker run --rm --network none -e DJANGO_SECRET_KEY=ci-only --entrypoint python "$tag" \
-  manage.py test tests.test_aws_gpu tests.test_softening_worker tests.test_skill_routing
+  manage.py test tests.test_aws_gpu tests.test_ticket_summary tests.test_softening_worker \
+    tests.test_softening_routing tests.test_skill_routing

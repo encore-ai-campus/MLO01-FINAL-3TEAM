@@ -65,6 +65,25 @@ class GpuOnlyTests(SimpleTestCase):
         self.assertEqual(trace["route"], "aws_gpu")
         self.assertNotIn("max_tokens", json.loads(self.http.call_args.args[0].data))
 
+    def test_gpu_title_constraints_leave_body_and_numbered_titles_intact(self):
+        for title in ("배송 지연", "배송 3건"):
+            with self.subTest(title=title):
+                self.http.return_value = self.response({"title": title, "body": "7일 지연"})
+                softening.request_softening(title, "7일 지연")
+                request = json.loads(self.http.call_args.args[0].data)
+                fields = request["response_format"]["json_schema"]["schema"]["properties"]
+                self.assertNotIn("pattern", fields["body"])
+                self.assertEqual("pattern" in fields["title"], title == "배송 지연")
+
+    def test_gpu_title_still_rejects_new_digits(self):
+        self.http.return_value = self.response({"title": "배송 지연 7일", "body": "7일 지연"})
+        with self.assertRaises(aws_gpu.Unavailable) as caught:
+            softening.request_softening("배송 지연", "7일 지연")
+        self.assertEqual(str(caught.exception.__cause__), "response_schema")
+        with patch.object(aws_gpu, "generate", return_value={"title": "배송 지연 7일", "body": "7일 지연"}):
+            with self.assertRaisesRegex(softening.RewriteError, "number_added"):
+                softening.request_softening("배송 지연", "7일 지연")
+
     def test_off_hours_no_requests(self):
         self.clock.now.return_value = datetime(2026,12,18,18,tzinfo=aws_gpu.SEOUL)
         result = list(views.answer_events(None, 1, "배송 규정은?"))[-1]["result"]

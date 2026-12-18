@@ -6,6 +6,15 @@ on:
       - ".github/workflows/ghcr-web-pilot.yml"
       - ".github/workflows/ghcr-web-platform.yml"
       - "src/infra/registry/**"
+      - "src/backend/apps/tickets/softening.py"
+      - "src/backend/apps/tickets/summary.py"
+      - "src/backend/apps/tickets/services.py"
+      - "src/backend/apps/skills/aws_gpu.py"
+      - "src/backend/tests/test_aws_gpu.py"
+      - "src/backend/tests/test_ticket_summary.py"
+      - "src/backend/tests/test_softening_worker.py"
+      - "src/backend/tests/test_softening_routing.py"
+      - "src/backend/tests/test_skill_routing.py"
   push:
     branches: [develop]
 
