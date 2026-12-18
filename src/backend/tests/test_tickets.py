@@ -2956,11 +2956,20 @@ class TicketTests(unittest.TestCase):
             drain()
             self.cur.execute("SELECT DISTINCT model_revision FROM voc.embedding_chunk")
             self.assertEqual({row[0] for row in self.cur}, {"fixture", "next"})
-            self.assertEqual(ask()["method"], "semantic")
-            self.assertEqual(calls[-1]["revision"], "fixture")
-            with override_settings(EMBEDDING_QUERY_REVISION="next"):
+            # Probe the query encoder with a cold cache after the document rebuild.
+            with patch.object(index, "_queries", type(index._queries)()):
+                before = len(calls)
                 self.assertEqual(ask()["method"], "semantic")
-                self.assertEqual(calls[-1]["revision"], "next")
+                self.assertEqual(len(calls), before + 1)
+                self.assertEqual(calls[-1]["mode"], "query")
+                self.assertEqual(calls[-1]["revision"], "fixture")
+                self.assertEqual(ask()["method"], "semantic")
+                self.assertEqual(len(calls), before + 1)
+                with override_settings(EMBEDDING_QUERY_REVISION="next"):
+                    self.assertEqual(ask()["method"], "semantic")
+                    self.assertEqual(len(calls), before + 2)
+                    self.assertEqual(calls[-1]["mode"], "query")
+                    self.assertEqual(calls[-1]["revision"], "next")
 
         self.cur.execute("UPDATE ticket SET title='이전 요청' WHERE ticket_id=%s", (related,))
         original_encode = index.encode
