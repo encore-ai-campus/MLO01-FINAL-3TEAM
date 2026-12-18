@@ -192,12 +192,9 @@ def query_handler(encoder):
     return Query
 
 if __name__ == "__main__":
-    # Split the existing CPU budget between the two independently active lanes.
-    threads = max(1, int(os.environ.get("TORCH_THREADS", "4")) // 2)
-    os.environ["OMP_NUM_THREADS"] = os.environ["MKL_NUM_THREADS"] = str(threads)
     import torch
     logging.basicConfig(level=logging.INFO)
-    torch.set_num_threads(threads)
+    torch.set_num_threads(int(os.environ.get("TORCH_THREADS", "4")))
     encoder = Encoder(os.environ.get("TICKET_EMBEDDING_MODEL_DIR", "/models/active"))
     revision = encoder.refresh()
     if revision != os.environ["EXPECTED_REVISION"]:
