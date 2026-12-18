@@ -12,6 +12,7 @@ models:
   category: null # The first sentiment promotion pins the category model.
 
 modelInit:
+  sentimentThreads: 2
   servingImage: {repository: voc-klue-api, tag: local, digest: ""}
   image: {repository: voc-model-init, tag: local, digest: ""}
   secretName: ""

@@ -1,6 +1,11 @@
 """Qwen3 dense embeddings and the rebuildable cosine search index."""
 import json
 import math
+import os
+from collections import OrderedDict
+from hashlib import blake2b
+from threading import Lock
+from time import monotonic
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -146,6 +151,32 @@ def prepare_index(*, before_create=None):
     return created
 
 
+_queries = OrderedDict()
+_query_lock = Lock()
+_query_secret = os.urandom(32)
+
+
+def cached_query(text, kind, company):
+    """Reuse only a validated vector. Always repeat permission and index checks."""
+    if not company or not query_revision() or not query_url(kind):
+        return encode("query", [text], kind=kind)[0]
+    raw = json.dumps([str(company), kind, query_revision(), query_url(kind),
+                      settings.EMBEDDING_TICKET_QUERY_FORMAT, text], ensure_ascii=False).encode()
+    key = blake2b(raw, key=_query_secret, digest_size=32).digest()
+    with _query_lock:
+        entry = _queries.get(key)
+        if entry and entry[0] > monotonic():
+            _queries.move_to_end(key)
+            return list(entry[1])
+    vector, = encode("query", [text], kind=kind)
+    with _query_lock:
+        _queries[key] = (monotonic() + 90, tuple(vector))
+        _queries.move_to_end(key)
+        if len(_queries) > 128:
+            _queries.popitem(last=False)
+    return vector
+
+
 def query_embedding(text, kind):
     vector, = encode("query", [query_text(text, kind)], kind=kind)
     return vector
@@ -154,7 +185,7 @@ def query_embedding(text, kind):
 def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
     if not enabled(kind) or not text.strip() or versions == []:
         return []
-    return search_index(query_embedding(text, kind), company, kind, exclude=exclude, versions=versions, limit=limit)
+    return search_index(cached_query(query_text(text, kind), kind, company), company, kind, exclude=exclude, versions=versions, limit=limit)
 
 
 def search_index(query, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):

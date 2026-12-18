@@ -74,6 +74,8 @@ ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").s
 ROOT_URLCONF = "config.urls"
 ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {"default": database_config(os.getenv("DATABASE_URL", "dbname=voc"))}
+if os.getenv("VOC_WEB_DB_RECYCLE") == "1":
+    DATABASES["default"]["ENGINE"] = "config.recycled_postgres"
 if not DATABASES["default"]["PASSWORD"]:
     DATABASES["default"]["PASSWORD"] = secret("PGPASSWORD", "postgres_password")
 

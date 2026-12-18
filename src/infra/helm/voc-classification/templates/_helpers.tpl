@@ -124,8 +124,12 @@ containers:
       {{- if $registry }}
       - {name: MODEL_PATH, value: /opt/model}
       - {name: MODEL_DOMAIN_MAP, value: /opt/model/domains.json}
-      - {name: OMP_NUM_THREADS, value: "2"}
-      - {name: MKL_NUM_THREADS, value: "2"}
+      {{- $threads := ternary (.root.Values.modelInit.sentimentThreads | default 2) 2 (eq (.analysisKinds | default "sentiment") "sentiment") }}
+      - {name: OMP_NUM_THREADS, value: {{ $threads | quote }}}
+      - {name: MKL_NUM_THREADS, value: {{ $threads | quote }}}
+      {{- if eq (int $threads) 1 }}
+      - {name: OMP_WAIT_POLICY, value: "PASSIVE"}
+      {{- end }}
       - {name: TOKENIZERS_PARALLELISM, value: "false"}
       - {name: HF_HOME, value: /tmp/huggingface}
       {{- else if .model.backend }}

@@ -171,3 +171,10 @@ container against the downloaded local image ID and writes
 `releases/<sha>/web-deployment.json`. Candidate and deployment evidence
 are different; an image published to GHCR is not yet a deployed release.
 Other images continue to follow their existing build/rollout policy.
+
+### 운영 웹 연결 및 모델 성능 설정
+
+- 웹 ASGI 프로세스에만 `VOC_WEB_DB_RECYCLE=1`을 지정하면 기본 PostgreSQL 연결을 재사용한다. 기본값은 꺼짐이다. 프로세스당 유휴 연결을 최대 4개 보관하며 60초 이상 유휴 상태인 연결은 다음 대여 시 폐기한다. 전체 접속 수의 상한은 아니다. 반환 시 DISCARD ALL, 재사용 시 복구 모드 여부를 확인한다. 실패한 업무 SQL은 자동 재실행하지 않는다. 운영자 전용 연결과 별도 작업자에는 적용하지 않는다. 해제 시 변수를 제거하고 웹 프로세스를 교체한다.
+- 티켓·규정 검색은 회사, 질의 종류, 인코더 리비전, URL, 요청 형식과 본문에 따라 프로세스별로 벡터를 최대 128개, 90초 동안 재사용한다. 캐시 키는 임시 비밀값을 사용한 해시다. 검색 결과와 고객 원문은 캐시하지 않는다. 요청별 권한 및 색인 조회는 유지한다.
+- 분류 차트에서 레지스트리 기반 감성 모델의 스레드 수는 `modelInit.sentimentThreads`로 설정한다. 기본 2개이며 1개일 때 OMP_WAIT_POLICY=PASSIVE를 설정한다. 적용 전 동일 모델 버전의 Stable과 Canary에서 같은 입력으로 지연과 라벨을 비교한다. 실험 이후 기본값 복구 시 해당 설정을 2로 되돌린다.
+- 임시 ConfigMap으로 웹 파일을 마운트한 클러스터는 이 버전으로 이미지를 전환할 때 해당 코드 마운트를 함께 해제한다. 모델 설정과 Secret 참조는 보존한다. 교체 전 리비전을 기록하고 연결 재사용, 검색, 권한 경계, 실제 활성 설정과 일치하는 모델 경로를 확인한다.
