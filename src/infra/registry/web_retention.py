@@ -48,7 +48,7 @@ def published(run):
     raw = read("docker", "buildx", "imagetools", "inspect", IMAGE + ":" + stem, "--raw")
     index = json.loads(raw)
     children = {m["platform"]["architecture"]: m["digest"] for m in index["manifests"]}
-    if set(children) != {"amd64", "arm64"} or not all(DIGEST.fullmatch(v) for v in children.values()):
+    if set(children) not in ({"amd64"}, {"amd64", "arm64"}) or not all(DIGEST.fullmatch(v) for v in children.values()):
         raise ValueError("Invalid platform manifests")
     check_index(index, children)
     digests = {stem: "sha256:" + hashlib.sha256(raw).hexdigest()}
@@ -95,7 +95,9 @@ def select(report, versions, now):
     if item["reasons"] or item["sha"] == report["current"]:
         raise ValueError("Protected publication")
     stem, = [t for t in item["tags"] if not t.endswith(("-amd64", "-arm64"))]
-    ordered = [stem, stem + "-amd64", stem + "-arm64"]
+    ordered = [stem, stem + "-amd64"]
+    if stem + "-arm64" in item["tags"]:
+        ordered.append(stem + "-arm64")
     if set(ordered) != set(item["tags"]):
         raise ValueError("Incomplete publication")
     targets = []
@@ -109,7 +111,7 @@ def select(report, versions, now):
         if now - created < dt.timedelta(days=DAYS):
             raise ValueError("Newly created registry version")
         targets.append(dict(id=version["id"], digest=version["name"], tag=tag))
-    if len({t["id"] for t in targets}) != 3:
+    if len({t["id"] for t in targets}) != len(ordered):
         raise ValueError("Ambiguous version IDs")
     return targets
 

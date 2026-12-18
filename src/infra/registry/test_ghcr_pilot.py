@@ -25,6 +25,26 @@ class TestRegistryPilot(unittest.TestCase):
         self.assertEqual(matching_ci(records, sha)["id"], 4)
         self.assertIsNone(matching_ci(records[2:], sha))
 
+    def test_publish_amd64_index(self):
+        import ghcr_pilot as pilot
+        import json
+        sha, digest, index = "a"*40, "sha256:"+"b"*64, "sha256:"+"c"*64
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(GITHUB_SHA=sha, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", AMD64_DIGEST=digest,
+                       GITHUB_OUTPUT=td+"/out", GITHUB_STEP_SUMMARY=td+"/summary")
+            raw = {"manifests":[{"platform":{"os":"linux","architecture":"amd64"}, "digest":digest}]}
+            with (patch.dict(os.environ, env, clear=True), patch.object(pilot, "package_private"),
+                  patch.object(pilot, "descriptor", side_effect=[digest, index]),
+                  patch.object(pilot, "check_child", return_value=digest) as verify,
+                  patch.object(pilot, "inspect", return_value=json.dumps(raw)),
+                  patch.object(pilot.subprocess, "run") as create):
+                pilot.assemble()
+                verify.assert_called_once_with(IMAGE+"@"+digest, "amd64", sha)
+                self.assertEqual(create.call_args.args[0][-1], IMAGE+"@"+digest)
+                self.assertEqual(Path(env["GITHUB_OUTPUT"]).read_text(), "digest="+index+"\n")
+                with self.assertRaises(ValueError):
+                    verify_push("arm64", "unused")
+
     def test_exact_platform_index(self):
         children = {"amd64": "sha256:"+"a"*64, "arm64": "sha256:"+"b"*64}
         manifests = [{"platform":{"os":"linux","architecture":a},"digest":d} for a,d in children.items()]
@@ -71,14 +91,14 @@ class TestRegistryPilot(unittest.TestCase):
             log.write_text("tag: digest: "+digest+" size: 123\n")
             with patch.dict(os.environ, {"GITHUB_SHA":sha,"GITHUB_RUN_ID":"1","GITHUB_RUN_ATTEMPT":"1","GITHUB_OUTPUT":str(output)}):
                 with patch("ghcr_pilot.descriptor", return_value=digest), patch("ghcr_pilot.check_child", return_value=digest), patch("ghcr_pilot.package_private"):
-                    verify_push("arm64", str(log))
+                    verify_push("amd64", str(log))
                     self.assertEqual(output.read_text(), "digest="+digest+"\n")
                 with patch("ghcr_pilot.descriptor", return_value="sha256:"+"c"*64):
                     with self.assertRaises(ValueError):
-                        verify_push("arm64", str(log))
+                        verify_push("amd64", str(log))
                 log.write_text("missing digest")
                 with self.assertRaises(ValueError):
-                    verify_push("arm64", str(log))
+                    verify_push("amd64", str(log))
 
 
 if __name__ == "__main__":

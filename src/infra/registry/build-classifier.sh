@@ -22,7 +22,6 @@ case "$component" in
     smoke='import server, encoder, embedding_metrics; assert callable(encoder.Encoder)'
     ;;
   training)
-    arch=arm64
     context=.
     options=(-f src/ml/training/Dockerfile)
     smoke='from ml.training import workflow, datasets, offline_features; assert all(os.access(p, os.R_OK) for p in pathlib.Path("/app/src").rglob("*.py"))'

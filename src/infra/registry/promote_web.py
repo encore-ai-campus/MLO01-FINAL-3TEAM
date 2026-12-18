@@ -11,13 +11,13 @@ PATH = "web/deployment.json"
 ROOT = "repos/" + REPO
 
 
-def render(sha, index, amd, arm, ci, run, attempt, *, worker=False):
-    if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd, arm)):
+def render(sha, index, amd, ci, run, attempt, *, worker=False):
+    if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd)):
         raise ValueError("Invalid revision or digest")
-    if len({index, amd, arm}) != 3 or any(not x.isascii() or not x.isdigit() or int(x) < 1
+    if len({index, amd}) != 2 or any(not x.isascii() or not x.isdigit() or int(x) < 1
                                          for x in (ci, run, attempt)):
         raise ValueError("Invalid release evidence")
-    labels = dict(commit=sha, index=index, amd64=amd, arm64=arm, ci=ci, run=run, attempt=attempt)
+    labels = dict(commit=sha, index=index, amd64=amd, ci=ci, run=run, attempt=attempt)
     obj = {
         "apiVersion": "apps/v1", "kind": "Deployment",
         "metadata": {"name": "web", "namespace": "voc-live",
@@ -48,7 +48,7 @@ def promote(env, read=api, write=subprocess.run):
         "branch": "develop", "event": "push", "head_sha": sha})["workflow_runs"], sha)
     if not ci or ci["status"] != "completed" or ci["conclusion"] != "success":
         raise ValueError("No successful CI")
-    content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"], env["ARM64_DIGEST"],
+    content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"],
                      str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"],
                      worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     url = ROOT + "/contents/" + PATH

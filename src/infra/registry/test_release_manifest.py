@@ -43,7 +43,7 @@ class ReleaseManifestTests(unittest.TestCase):
     def test_cache_uses_verified_native_children(self):
         candidate = r.make_manifest(SHA, *fixture())
         with patch.object(web_cache, "resolve", return_value=candidate) as resolve:
-            self.assertEqual(web_cache.platform_digests(SHA), {"amd64": AMD, "arm64": ARM})
+            self.assertEqual(web_cache.platform_digests(SHA), {"amd64": AMD})
             resolve.assert_called_once_with(SHA)
 
     def test_cache_rejects_other_revision_repository_or_tag(self):
@@ -57,6 +57,28 @@ class ReleaseManifestTests(unittest.TestCase):
                     patch.object(web_cache, "resolve", return_value=candidate):
                 with self.assertRaises(ValueError):
                     web_cache.platform_digests(SHA)
+
+    def test_single_platform_requires_matching_v2_evidence(self):
+        ci, pub, jobs, logs = fixture()
+        del jobs["arm64"], logs["arm64"], jobs["index"], logs["index"]
+        logs["amd64"] += "\n" + log(r.JOBS["amd64"], "Verified published index " + INDEX)
+        rows = [dict(name=r.JOBS[k], id=v, run_id=pub["id"], run_attempt=pub["run_attempt"],
+                     head_sha=SHA, status="completed", conclusion="success") for k,v in jobs.items()]
+        self.assertEqual(r.jobs_for(pub, rows), jobs)
+        with self.assertRaises(ValueError):
+            r.make_manifest(SHA, ci, pub, jobs, logs)
+        evidence = {"schema": 2, "status": "verified-web-pilot", "git_sha": SHA,
+                    "image": r.IMAGE, "index_digest": INDEX, "platform_digests": {"amd64": AMD},
+                    "run_id": "10", "run_attempt": "2", "visibility": "private",
+                    "production_deployment": False}
+        logs["amd64"] += "\n" + log(r.JOBS["amd64"], r.PREFIX + json.dumps(evidence))
+        manifest = r.make_manifest(SHA, ci, pub, jobs, logs)
+        self.assertEqual(r.validate(manifest, SHA)["platform_digests"], {"amd64": AMD})
+        with patch.object(web_cache, "resolve", return_value=manifest):
+            self.assertEqual(web_cache.platform_digests(SHA), {"amd64": AMD})
+        manifest["images"]["web"]["platform_digests"]["arm64"] = ARM
+        with self.assertRaises(ValueError):
+            r.validate(manifest, SHA)
 
     def test_valid_legacy_run(self):
         m = r.make_manifest(SHA, *fixture())

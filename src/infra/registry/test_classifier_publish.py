@@ -44,8 +44,13 @@ class Publication(unittest.TestCase):
                 self.assertFalse(summary.exists())
                 check.return_value = digest
                 cp.publish()
-                for part in cp.PARTS:
+                for part in (*cp.PARTS, "embedding"):
                     self.assertIn(cp.repository(part)+"@"+digest,summary.read_text())
+                self.assertNotIn("vip-training", summary.read_text())
+                cp.publish("training")
+                check.assert_called_with("ghcr.io/" + cp.gh.OWNER + "/" + cp.repository("training")
+                                         + "@" + digest, "amd64", env["GITHUB_SHA"])
+                self.assertIn(cp.repository("training")+"@"+digest, summary.read_text())
 
 
 @unittest.skipUnless(shutil.which("helm"), "requires Helm")

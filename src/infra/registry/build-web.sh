@@ -6,7 +6,7 @@ test "$#" = 3
 sha=$1 arch=$2 tag=$3
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
 case "$arch:$(uname -m)" in
-  amd64:x86_64|arm64:aarch64|arm64:arm64) ;;
+  amd64:x86_64) ;;
   *) echo "Native architecture required" >&2; exit 2 ;;
 esac
 test "$(git rev-parse HEAD)" = "$sha"
