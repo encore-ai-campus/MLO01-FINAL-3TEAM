@@ -79,8 +79,10 @@ class IntelTest(unittest.TestCase):
         with patch.object(sys, "path", [str(intel), *sys.path]):
             import server as inference
         engine = inference.Encoder(".")
-        engine.key = REVISION
+        engine.key = engine.policy.key = REVISION
         engine.model = Mock()
+        engine.policy.model = Mock()
+        engine.policy.model.encode.return_value = np.eye(1, DIMENSION)
         engine.model.encode.side_effect = lambda texts, **kwargs: np.eye(len(texts), DIMENSION)
         server = ThreadingHTTPServer(("127.0.0.1", 0), inference.query_handler(engine))
         self.addCleanup(server.server_close)
@@ -100,8 +102,10 @@ class IntelTest(unittest.TestCase):
         # Neither queries nor policy documents may hit the ticket cache.
         for task in (Task.TICKET_QUERY, Task.POLICY_QUERY, Task.POLICY_DOCUMENT):
             self.gateway.encode(REVISION, ["배송"], task=task)
-            self.assertEqual(engine.model.encode.call_args.kwargs["prompt"], task.prompt)
-        self.assertEqual(engine.model.encode.call_count, 5)
+            model = engine.policy.model if task is Task.POLICY_QUERY else engine.model
+            self.assertEqual(model.encode.call_args.kwargs["prompt"], task.prompt)
+        self.assertEqual(engine.model.encode.call_count, 4)
+        engine.policy.model.encode.assert_called_once()
 
     def test_unavailable_or_malformed_does_not_ack(self):
         db = MagicMock()

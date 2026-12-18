@@ -59,12 +59,17 @@ class Stats:
         out+=family(p+"_vectors_total","counter","Successfully generated vectors.")
         out+= [row(p+"_vectors_total",vectors.get((b,t),0),backend=b,task=t) for b,t in sorted({k[:2] for k in vals})]
         return out
-def queue_metrics(queue,backend):
+def queue_metrics(queue,backend,policy_queue=None):
     with queue._changed:
         sizes=[len(lane) for lane in queue._lanes]
         busy=int(queue._running)
     out=family("voc_embedding_engine_queue_requests","gauge","Outstanding requests per priority lane, including the active request.")
     out += [row("voc_embedding_engine_queue_requests",n,backend=backend,priority=p) for p,n in zip(("p0_query","p1_ticket","p2_policy"),sizes)]
+    if policy_queue is not None:
+        with policy_queue._changed:
+            count = len(policy_queue._lanes[0])
+            busy = int(busy or policy_queue._running)
+        out.append(row("voc_embedding_engine_queue_requests", count, backend=backend, priority="p0_policy_query"))
     out+=family("voc_embedding_engine_busy","gauge","Whether one text is executing.")
     out.append(row("voc_embedding_engine_busy",busy,backend=backend))
     return out

@@ -48,3 +48,11 @@ kubectl -n voc-training get workflowtemplate voc-training -o json |
 ```
 
 기존 선언을 안전한 위치에 보관하고 모의 적용을 확인한 후에만 마지막 명령에서 --dry-run=server를 제거한다. 임베딩은 모델 리비전과 벡터 일치 여부를 확인하고 실패 시 rollout undo로 복귀한다. 학습은 신규 Workflow의 imageID와 작업 결과를 확인하고 실패 시 기존 템플릿을 복구한다. 실행 중인 학습과 MLflow 서버는 변경하지 않는다. 기존 로컬 배포기가 선언을 재생성하면 이미지가 원복될 수 있으므로 다음 릴리스에서 다시 점검한다.
+
+### Intel 임베딩 대기열 분리 적용
+
+규정 질문은 별도 모델 인스턴스와 대기열을 쓴다. 두 인스턴스는 같은 체크포인트를 읽고 리비전이 일치해야 기동한다. 기존 벡터는 다시 만들지 않는다. TORCH_THREADS가 4라면 인스턴스당 2개를 사용한다. 전환 전에 모델 두 벌을 올릴 메모리와 교체 중 Pod 여유를 확인한다. 동일 리비전의 같은 단일 티켓 질의는 연산을 공유하고 벡터를 최대 128개, 120초간 메모리에서 재사용한다. 캐시 키에는 원문 대신 프로세스별 키로 만든 해시를 사용한다.
+
+1. 위 Intel2 모의 적용 시 임시 query-reuse 마운트가 남아 있으면 검증된 새 이미지에 한해 `classifier_pin.py embedding "$DIGEST" vip-ghcr-read --remove-query-reuse`를 사용한다. 새 이미지와 함께 해당 server.py 마운트와 볼륨 참조만 하나의 패치로 제거한다. 기존 ConfigMap은 복구용으로 유지한다. 다른 소스 마운트가 있으면 내용을 먼저 확인한다.
+2. 적용 후 실제 이미지 ID와 /healthz 리비전을 확인한다. 장문 티켓 처리 중 규정 질문을 보내고 /metrics에서 voc_embedding_engine_queue_requests의 p0_query와 p0_policy_query, 메모리 사용량, 응답 시간을 확인한다. 동일 질문의 단독 및 동시 실행 벡터를 비교한다.
+3. 기동 실패, 메모리 초과, 벡터 불일치 시 직전 Deployment 리비전으로 복귀한다. 기존 이미지와 임시 마운트가 함께 복원됐는지 확인한다.
