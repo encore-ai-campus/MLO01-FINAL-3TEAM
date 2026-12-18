@@ -65,7 +65,7 @@ def get(cursor, company, query, *, current_only=False):
           AND m.sender_type='customer' AND m.message_type='inquiry' AND a.softening_state IS NOT NULL
         ORDER BY m.created_at,m.ticket_message_id,a.body_version DESC,a.preprocess_version DESC
     """, (company, ticket["ticket_id"]))
-    routes = {"gemma": "Gemma", "canary": "Canary", "qwen": "로컬 Qwen"}
+    routes = {"aws_gpu": "AWS GPU", "gemma": "Gemma", "canary": "Canary", "qwen": "로컬 Qwen"}
     states = {"pending": "대기", "running": "순화 중", "succeeded": "순화됨", "failed": "순화 실패"}
     ticket["results"] = fetch_rows(cursor)
     for row in ticket["results"]:

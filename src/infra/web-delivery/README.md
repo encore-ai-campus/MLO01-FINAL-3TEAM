@@ -22,3 +22,13 @@ kubectl -n voc-live exec -i deploy/web -- python -c 'import sys;from apps.skills
 develop 병합 후 CI와 두 플랫폼 게시가 성공하면 현재 브랜치 헤드와 병합 PR을 다시 검사한다. GitHub Contents API로 기존 파일 SHA가 일치할 때만 갱신한다. Argo CD는 서버 측 부분 적용으로 웹 이미지만 교체한다. 초기 prune, allowEmpty, selfHeal은 모두 끈다. 운영 성공 기준은 Actions 완료 후에도 Application의 목표 Git 커밋 및 Synced/Healthy, 실제 웹 이미지 digest, 로그인과 티켓 조회 성공이다. startupProbe는 시작 시 로그인·DB·PDF 경로를 검사한다. 외부 사용자 인증과 전체 티켓 생성은 별도 시험한다.
 
 실패하면 VIP_WEB_AUTO_PROMOTE를 false로 변경하고 진행 중인 승격 작업이 없는지 확인한다. GitOps 브랜치에서 직전 정상 커밋으로 git revert 후 동기화와 실제 응답을 확인한다. 초기 이관 이전에만 이전 Deployment 리비전으로 복구한다. 데이터베이스·볼륨·수집기·AWS 리소스는 이 배포의 관리 대상에서 제외한다.
+
+## AWS GPU 전환과 Discord 순화 워커
+
+기존 vip-aws-softening 한 개가 웹과 같은 AMD64 이미지를 사용한다. VOC_LLM_PROVIDER=aws_gpu일 때만 전용 GPU 클라이언트를 사용한다. 평일 한국 시간 13시 이상 18시 미만에만 추론하며 장애나 운영 시간 외에 다른 제공자로 전송하지 않는다. 호스트·CA·API 키와 기존 데이터베이스 연결은 클러스터에서 유지한다. 컨테이너 빌드 검사는 외부 네트워크를 끄고 실행한다.
+
+1. 기존 워커가 단일 복제본, Recreate, run_discord_softening 명령, 준비 파일 검사와 GPU 설정을 유지하는지 확인한다. vip-web-registry 인증 참조를 추가하고 동일한 검증 이미지 pull을 확인한다.
+2. VIP_SOFTENING_AUTO_PROMOTE=true로 core.rb를 렌더링하면 vip-web-delivery Role의 patch 대상에 vip-aws-softening 하나가 추가된다. 기존 클러스터에서는 Role 차이만 적용한다. 서버 측 부분 적용 전 Deployment의 이미지 이외 설정이 기존 관리자의 소유로 남는지 확인한다.
+3. GitHub 변수 VIP_SOFTENING_AUTO_PROMOTE를 true로 지정한다. 운영 브랜치의 단일 파일에 두 Deployment를 List로 기록한다. 웹이 준비되면 두 번째 동기화 단계에서 워커가 교체된다. Git 승인 기록은 배포 성공과 구분한다.
+4. 최초 이관 때 두 Pod의 실제 이미지와 게시 digest를 확인한 뒤 원본 이미지 내 GPU 파일과 임시 마운트의 해시를 대조한다. 일치할 때만 웹, 워커 순으로 gpu-code 마운트와 해당 볼륨만 해제한다. 인증서와 Secret은 유지한다. 워커 실행 명령, 복제본 수, 준비 상태와 웹의 verify.py를 다시 확인한다.
+5. 복구 시 두 항목을 함께 직전 정상 digest로 되돌린다. GPU 코드가 포함되기 전의 이미지로 복구하려면 기존 코드 마운트부터 복원한다. 워커 승격 플래그를 끄더라도 prune이 비활성이라 기존 워커는 자동 삭제되지 않는다.

@@ -1,4 +1,4 @@
-"""Publish only the existing web Deployment's image field via GitOps."""
+"""Publish image fields on existing Deployments via GitOps."""
 import base64
 import json
 import os
@@ -11,7 +11,7 @@ PATH = "web/deployment.json"
 ROOT = "repos/" + REPO
 
 
-def render(sha, index, amd, arm, ci, run, attempt):
+def render(sha, index, amd, arm, ci, run, attempt, *, worker=False):
     if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd, arm)):
         raise ValueError("Invalid revision or digest")
     if len({index, amd, arm}) != 3 or any(not x.isascii() or not x.isdigit() or int(x) < 1
@@ -26,6 +26,14 @@ def render(sha, index, amd, arm, ci, run, attempt):
             {"name": "web", "image": IMAGE + "@" + amd}
         ]}}}
     }
+    if worker:
+        # One Git commit for both consumers. Let the web startup probe pass first.
+        from copy import deepcopy
+        other = deepcopy(obj)
+        other["metadata"]["name"] = "vip-aws-softening"
+        other["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] = "1"
+        other["spec"]["template"]["spec"]["containers"][0]["name"] = "worker"
+        obj = {"apiVersion": "v1", "kind": "List", "items": [obj, other]}
     return json.dumps(obj, indent=2, sort_keys=True) + "\n"
 
 
@@ -41,7 +49,8 @@ def promote(env, read=api, write=subprocess.run):
     if not ci or ci["status"] != "completed" or ci["conclusion"] != "success":
         raise ValueError("No successful CI")
     content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"], env["ARM64_DIGEST"],
-                     str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"])
+                     str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"],
+                     worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     url = ROOT + "/contents/" + PATH
     current = read(url, {"ref": BRANCH})
     if read(ROOT + "/git/ref/heads/develop")["object"]["sha"] != sha:

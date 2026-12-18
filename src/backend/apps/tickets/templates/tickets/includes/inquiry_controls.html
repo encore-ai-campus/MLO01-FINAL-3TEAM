@@ -4,5 +4,8 @@
   {% endif %}
   <button type="button" class="desk-button" data-inquiry-original aria-pressed="false"{% if state != '순화됨' and state != '감성 분석 실패' and state != '순화 실패' %} hidden{% endif %}>원문보기</button>
   {% if allow_retry %}<button type="button" class="desk-button" data-inquiry-retry{% if state != '감성 분석 실패' and state != '순화 실패' %} hidden{% endif %}>다시 시도</button>{% endif %}
+  {% if gpu_hours and mark_softened %}
+    <small class="detail-caption" data-gpu-notice role="status"{% if state != '순화 실패' %} hidden{% endif %}>AI 순화를 완료하지 못했습니다. {{ gpu_hours }} 운영 시간 중에도 문제가 계속되면 잠시 후 다시 시도해 주세요.</small>
+  {% endif %}
   <small class="detail-caption" data-inquiry-error role="status" hidden></small>
 </div>

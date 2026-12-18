@@ -9,7 +9,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
 
-from . import runpod
+from . import aws_gpu, runpod
 
 CLIENT = build_opener(ProxyHandler({}))
 MODEL = "qwen2.5:1.5b"
@@ -19,7 +19,8 @@ current_route = ContextVar("counselor_skill_route", default=None)
 
 class SkillRoute:
     def __init__(self):
-        self.remote = runpod.readiness.available()
+        self.remote = not aws_gpu.enabled() and runpod.readiness.available()
+        self.gpu_notice = None
         self.model_used = None
 
 
@@ -54,6 +55,16 @@ def run_skill(path, data, schema):
     ]
     route = current_route.get() or SkillRoute()
     route.model_used = None
+    if aws_gpu.enabled():
+        if route.gpu_notice:
+            raise aws_gpu.Unavailable("gpu_unavailable")
+        try:
+            result = aws_gpu.generate(messages, schema)
+        except aws_gpu.Unavailable as error:
+            route.gpu_notice = error.notice
+            raise
+        route.model_used = ("AWS GPU", settings.VOC_AWS_GPU_MODEL)
+        return result
     if route.remote and runpod.readiness.available():
         try:
             result = runpod.generate(messages, schema)

@@ -76,6 +76,8 @@
       action.setAttribute("aria-pressed", "false");
       panel.querySelector("[data-inquiry-error]").hidden = true;
     }
+    const gpuNotice = panel.querySelector("[data-gpu-notice]");
+    if (gpuNotice) gpuNotice.hidden = state !== "순화 실패";
     const badge = panel.querySelector("[data-softened-label]");
     if (badge) badge.hidden = state !== "순화됨";
     const sentimentBadge = panel.querySelector("[data-inquiry-sentiment-badge]");
