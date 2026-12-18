@@ -13,6 +13,7 @@ from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_pe
 from apps.assignment.repository import record_manual_event
 from apps.semantic import client as semantic
 from apps.semantic.chunking import query_parts
+from apps.skills import aws_gpu
 from apps.skills.handover.scripts.summarize import summarize as summarize_handover
 from config.database import read_snapshot
 from config.http import DeskError
@@ -307,8 +308,10 @@ def summarize_ticket(token, ticket_id, *, handover=False):
     audit = {}
     try:
         if not handover:
-            return summary.summarize_inquiry(source["body"], source["channel"], settings.VOC_OLLAMA_URL)
+            return summary.summarize_inquiry(source["body"], source["channel"])
         result = summarize_handover(source["messages"], source["channel"], audit=audit)
+    except aws_gpu.Unavailable as error:
+        raise DeskError(503, "SUMMARY_UNAVAILABLE", error.notice) from None
     except summary.EmptyInquiry:
         raise DeskError(422, "SUMMARY_QUOTED_ONLY", "인용된 메일을 제외하면 요약할 본문이 없습니다.") from None
     except (OSError, HTTPException):
