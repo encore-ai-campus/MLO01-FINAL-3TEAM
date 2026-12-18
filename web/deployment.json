@@ -1,29 +1,65 @@
 {
-  "apiVersion": "apps/v1",
-  "kind": "Deployment",
-  "metadata": {
-    "annotations": {
-      "delivery.vip/amd64": "sha256:a37a724904de076ebf09b2881763c00b50841a69da0642bd1c835e4a044d3425",
-      "delivery.vip/arm64": "sha256:402be8c17dd70d778b200a7d83ba7f82239fe6c66238c1c88a8d620324068d11",
-      "delivery.vip/attempt": "1",
-      "delivery.vip/ci": "50255146989",
-      "delivery.vip/commit": "b358261707c3cee39484fd203f1f0caea57a26f3",
-      "delivery.vip/index": "sha256:800724e39e5ce4c66a6eb77854c94a3ad2d159dd7d646f7cb46da27f3b202729",
-      "delivery.vip/run": "50255146938"
-    },
-    "name": "web",
-    "namespace": "voc-live"
-  },
-  "spec": {
-    "template": {
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "annotations": {
+          "delivery.vip/amd64": "sha256:b5644e0733cb344d09d8821ba3f408182069ed06080e1b5d6d4ca5c5a1a74ab4",
+          "delivery.vip/arm64": "sha256:0312547d2e3a38727cf64ccca25885d197fe4a382dccb81d7f73406061a64266",
+          "delivery.vip/attempt": "1",
+          "delivery.vip/ci": "50256549506",
+          "delivery.vip/commit": "bd346f6cd4dd3a891f4ff9277035d3e3d4548fdd",
+          "delivery.vip/index": "sha256:8308e572af732bf454b0651e66f62387b593d1316ed161489c632c2e168711e8",
+          "delivery.vip/run": "50256549662"
+        },
+        "name": "web",
+        "namespace": "voc-live"
+      },
       "spec": {
-        "containers": [
-          {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:a37a724904de076ebf09b2881763c00b50841a69da0642bd1c835e4a044d3425",
-            "name": "web"
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:b5644e0733cb344d09d8821ba3f408182069ed06080e1b5d6d4ca5c5a1a74ab4",
+                "name": "web"
+              }
+            ]
           }
-        ]
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "annotations": {
+          "argocd.argoproj.io/sync-wave": "1",
+          "delivery.vip/amd64": "sha256:b5644e0733cb344d09d8821ba3f408182069ed06080e1b5d6d4ca5c5a1a74ab4",
+          "delivery.vip/arm64": "sha256:0312547d2e3a38727cf64ccca25885d197fe4a382dccb81d7f73406061a64266",
+          "delivery.vip/attempt": "1",
+          "delivery.vip/ci": "50256549506",
+          "delivery.vip/commit": "bd346f6cd4dd3a891f4ff9277035d3e3d4548fdd",
+          "delivery.vip/index": "sha256:8308e572af732bf454b0651e66f62387b593d1316ed161489c632c2e168711e8",
+          "delivery.vip/run": "50256549662"
+        },
+        "name": "vip-aws-softening",
+        "namespace": "voc-live"
+      },
+      "spec": {
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:b5644e0733cb344d09d8821ba3f408182069ed06080e1b5d6d4ca5c5a1a74ab4",
+                "name": "worker"
+              }
+            ]
+          }
+        }
       }
     }
-  }
+  ],
+  "kind": "List"
 }
