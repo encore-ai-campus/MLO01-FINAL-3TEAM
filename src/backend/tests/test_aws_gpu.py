@@ -1,0 +1,122 @@
+import json
+from datetime import datetime
+from io import BytesIO
+from unittest.mock import patch
+
+from django.conf import settings
+from django.template.loader import render_to_string
+from django.test import SimpleTestCase, override_settings
+
+from apps.chat import views
+from apps.skills import aws_gpu, ollama, runpod
+from apps.skills.policy.planning import PLAN
+from apps.tickets import softening
+
+
+@override_settings(VOC_LLM_PROVIDER="aws_gpu", VOC_AWS_GPU_HOST="vip-l4.test.ts.net",
+                   VOC_AWS_GPU_API_KEY="fixture", VOC_RUNPOD_API_KEY="also-configured",
+                   VOC_RUNPOD_ENDPOINT_ID="test")
+class GpuOnlyTests(SimpleTestCase):
+    def setUp(self):
+        for target, name in [(runpod, "generate"), (runpod.readiness, "available"),
+                             (softening, "local_rewrite"), (softening, "canary_rewrite"),
+                             (ollama.CLIENT, "open")]:
+            self.enterContext(patch.object(target, name, side_effect=AssertionError(name)))
+        self.http = self.enterContext(patch.object(runpod.CLIENT, "open"))
+        self.clock = self.enterContext(patch.object(aws_gpu, "datetime"))
+        self.clock.now.return_value = datetime(2026, 12, 18, 13, tzinfo=aws_gpu.SEOUL)
+
+    def response(self, content, finish="stop"):
+        return BytesIO(json.dumps({"model": settings.VOC_AWS_GPU_MODEL, "choices": [
+            {"finish_reason": finish, "message": {"content": json.dumps(content)}}
+        ]}).encode())
+
+    def test_weekday_window(self):
+        for day, hour, minute, expected in [(18,12,59,False), (18,13,0,True), (18,17,59,True),
+                                             (18,18,0,False), (19,14,0,False), (20,14,0,False)]:
+            self.clock.now.return_value = datetime(2026,12,day,hour,minute,tzinfo=aws_gpu.SEOUL)
+            self.assertEqual(aws_gpu.in_service_hours(), expected)
+            self.clock.now.assert_called_with(aws_gpu.SEOUL)
+
+    def test_no_runpod_even_with_existing_credentials(self):
+        self.assertFalse(runpod.configured())
+        with self.assertRaises(runpod.InvalidResponse):
+            runpod.active_worker_count()
+        with self.assertRaises(runpod.ActiveWorkersUnavailable):
+            runpod.request("health", timeout=1)
+        self.http.assert_not_called()
+
+    def test_private_vllm(self):
+        self.http.return_value = self.response({"answer": "OK"})
+        with ollama.skill_request():
+            result = ollama.run_skill(PLAN, {}, {"type": "object"})
+            self.assertEqual(ollama.skill_metadata(PLAN)["provider"], "AWS GPU")
+        self.assertEqual(result["answer"], "OK")
+        request = self.http.call_args.args[0]
+        self.assertEqual(request.full_url, "https://vip-l4.test.ts.net/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer fixture")
+        self.assertEqual(json.loads(request.data)["max_tokens"], 320)
+
+    def test_softening_success(self):
+        self.http.return_value = self.response({"body": "배송 일정을 확인해 주세요."})
+        trace = {}
+        result = softening.request_softening(None, "배송 일정을 알려 줘.", trace=trace)
+        self.assertIn("배송", result["body"])
+        self.assertEqual(trace["route"], "aws_gpu")
+        self.assertNotIn("max_tokens", json.loads(self.http.call_args.args[0].data))
+
+    def test_off_hours_no_requests(self):
+        self.clock.now.return_value = datetime(2026,12,18,18,tzinfo=aws_gpu.SEOUL)
+        result = list(views.answer_events(None, 1, "배송 규정은?"))[-1]["result"]
+        self.assertEqual(result["answer"], aws_gpu.HOURS)
+        with self.assertRaisesRegex(aws_gpu.Unavailable, "outside_hours"):
+            softening.request_softening(None, "배송 확인")
+        self.http.assert_not_called()
+
+    def test_outage(self):
+        self.http.side_effect = TimeoutError()
+        result = list(views.answer_events(None, 1, "배송 규정은?"))[-1]["result"]
+        self.assertEqual(result["answer"], aws_gpu.UNAVAILABLE)
+        self.assertEqual(self.http.call_count, 1)
+        with self.assertRaises(aws_gpu.Unavailable):
+            softening.request_softening(None, "배송 확인")
+
+    def test_no_silent_completion(self):
+        for response in (self.response({}, "length"), self.response([]), BytesIO(b"{}")):
+            self.http.return_value = response
+            with self.assertRaises(aws_gpu.Unavailable):
+                ollama.run_skill(PLAN, {}, {"type": "object"})
+
+    def test_no_key_or_non_tailnet(self):
+        for config in ({"VOC_AWS_GPU_API_KEY": ""}, {"VOC_AWS_GPU_HOST":"public.example.org"}):
+            with self.settings(**config), self.assertRaises(aws_gpu.Unavailable):
+                ollama.run_skill(PLAN, {}, {})
+        self.http.assert_not_called()
+
+    def test_failure_shows_notice_and_retains_original_button(self):
+        html = render_to_string("tickets/includes/inquiry_controls.html",
+                                {"state":"순화 실패", "gpu_hours":aws_gpu.HOURS, "mark_softened":True})
+        self.assertIn(aws_gpu.HOURS, html)
+        self.assertIn("원문보기", html)
+        self.assertNotIn('data-gpu-notice role="status" hidden', html)
+
+    def test_worker_stops_after_outage_and_records_reason(self):
+        job = dict(title=None, body="배송 확인", company_id=1, event_id=2, preprocess_version=4,
+                   body_version=1, softening_attempt_count=1, softening_attempt_base=0)
+        self.http.side_effect = TimeoutError()
+        with (patch.object(softening, "claim", return_value=(True, job)),
+              patch.object(softening, "transaction"), patch.object(softening, "connection") as db):
+            self.assertTrue(softening.process_one())
+        params = db.cursor.return_value.__enter__.return_value.execute.call_args.args[1]
+        self.assertEqual(params[0], "failed")
+        self.assertEqual(json.loads(params[3])["error"]["reason"], "gpu_unavailable")
+        self.http.assert_called_once()
+
+    def test_deadline_checked_before_each_skill(self):
+        self.http.return_value = self.response({"answer": "OK"})
+        with ollama.skill_request():
+            ollama.run_skill(PLAN, {}, {})
+            self.clock.now.return_value = datetime(2026, 12, 18, 18, tzinfo=aws_gpu.SEOUL)
+            with self.assertRaisesRegex(aws_gpu.Unavailable, "outside_hours"):
+                ollama.run_skill(PLAN, {}, {})
+        self.http.assert_called_once()

@@ -119,6 +119,7 @@ jobs:
       - name: Promote verified web digest to GitOps
         env:
           GH_TOKEN: ${{ github.token }}
+          VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
           INDEX_DIGEST: ${{ needs.publish-index.outputs.digest }}
           AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
           ARM64_DIGEST: ${{ needs.publish-arm64.outputs.digest }}

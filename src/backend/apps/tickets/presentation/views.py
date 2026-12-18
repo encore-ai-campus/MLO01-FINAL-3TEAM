@@ -7,6 +7,7 @@ from django.views.decorators.http import require_GET, require_POST
 from django.utils.http import content_disposition_header
 
 from apps.accounts.presentation.views import session_token
+from apps.skills import aws_gpu
 from apps.followup.presentation.forms import TicketFollowUpForm
 from apps.followup.presentation.page import page_url
 from apps.followup.services import open_desk as open_followup
@@ -138,6 +139,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
+        "gpu_hours": aws_gpu.HOURS if aws_gpu.enabled() else "",
         "can_review_inquiry": result["can_conduct"] and can_act
         and (ticket["analysis_enabled"] or ticket["title_analysis_state"])
         and ticket["status"] != "해결" and ticket["inquiry_state"] != "linked",

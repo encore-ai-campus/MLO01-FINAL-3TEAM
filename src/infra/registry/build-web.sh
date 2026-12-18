@@ -32,3 +32,6 @@ docker buildx build --platform "linux/$arch" --load --provenance=false --sbom=fa
 test "$(docker image inspect "$tag" --format '{{.Os}}/{{.Architecture}}')" = "linux/$arch"
 test "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$sha"
 docker run --rm --network none -e DJANGO_SECRET_KEY=ci-only --entrypoint python "$tag" manage.py check
+# Exercise the worker and provider from the final image without touching live queues.
+docker run --rm --network none -e DJANGO_SECRET_KEY=ci-only --entrypoint python "$tag" \
+  manage.py test tests.test_aws_gpu tests.test_softening_worker tests.test_skill_routing

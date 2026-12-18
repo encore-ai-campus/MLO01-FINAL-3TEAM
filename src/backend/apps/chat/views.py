@@ -23,6 +23,7 @@ from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor
 from apps.semantic import client as semantic
+from apps.skills import aws_gpu
 from apps.skills.ollama import SkillRoute, skill_request
 from apps.skills.policy.catalog import catalog_answer
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
@@ -385,6 +386,8 @@ def ask(request, section):
         else:
             with skill_request():
                 result = answer(question, item["body_text"], positions, audit=audit)
+    except aws_gpu.Unavailable as error:
+        result = {"answer": f"{error.notice} 아래 규정 원문을 확인해 주세요.", "quotes": [], "unavailable": True}
     except (OSError, HTTPException, ValueError):
         # The selected, authorized source is useful even when local inference is unavailable.
         result = {"answer": "요약을 생성하지 못했습니다. 아래 규정 원문을 확인해 주세요.", "quotes": []}
@@ -460,13 +463,24 @@ def traced_answer_events(request, actor, question):
         yield event
 
 
+def gpu_notice(message):
+    return {"result": {"answer": message, "quotes": [], "items": [], "unavailable": True,
+                       "method": "unavailable", "candidate_method": "unavailable"}}
+
+
 def answer_events(request, company, question, *, audit=None):
     yield {"stage": "plan"}
     # ASGI may advance each frame in a separate context. Keep the choice on
     # this generator and release the context variable before every yield.
+    if aws_gpu.enabled() and not aws_gpu.in_service_hours():
+        yield gpu_notice(aws_gpu.HOURS)
+        return
     route = SkillRoute()
     with skill_request(route):
         plan = plan_question(question)
+    if route.gpu_notice:
+        yield gpu_notice(route.gpu_notice)
+        return
     parts = list(plan)
     if len(parts) > MAX_PARTS:
         yield {"result": {"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify", "candidate_method": "clarify"}}
@@ -505,6 +519,9 @@ def answer_events(request, company, question, *, audit=None):
     with skill_request(route):
         answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
                    for part, (_, sources, _) in matches.items()}
+    if route.gpu_notice:
+        yield gpu_notice(route.gpu_notice)
+        return
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
     yield {"stage": "verify"}

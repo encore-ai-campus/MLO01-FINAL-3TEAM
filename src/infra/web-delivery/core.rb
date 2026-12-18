@@ -17,6 +17,8 @@ def policy(kind,name,rules,ns=nil)
   [base.merge("kind"=>kind,"metadata"=>m,"rules"=>rules),base.merge("kind"=>kind+"Binding","metadata"=>m,"subjects"=>[{"kind"=>"ServiceAccount","name"=>"argocd-application-controller","namespace"=>"argocd"}],"roleRef"=>{"apiGroup"=>"rbac.authorization.k8s.io","kind"=>kind,"name"=>name})]
 end
 docs+=policy("ClusterRole","vip-web-observe",[{"apiGroups"=>["apps"],"resources"=>["deployments"],"verbs"=>%w[get list watch]}])
-docs+=policy("Role","vip-web-delivery",[{"apiGroups"=>["apps"],"resources"=>["deployments"],"resourceNames"=>["web"],"verbs"=>%w[get patch]}],"voc-live")
+targets = ["web"]
+targets << "vip-aws-softening" if ENV["VIP_SOFTENING_AUTO_PROMOTE"] == "true"
+docs+=policy("Role","vip-web-delivery",[{"apiGroups"=>["apps"],"resources"=>["deployments"],"resourceNames"=>targets,"verbs"=>%w[get patch]}],"voc-live")
 docs.each{|d| d["metadata"]["namespace"]||="argocd" unless %w[CustomResourceDefinition ClusterRole ClusterRoleBinding].include?(d["kind"])}
 puts JSON.generate({"kind"=>"List","apiVersion"=>"v1","items"=>docs})

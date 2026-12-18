@@ -10,7 +10,7 @@ from urllib.request import Request
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 
-from apps.skills import ollama, runpod
+from apps.skills import aws_gpu, ollama, runpod
 from config.database import fetch_rows
 from config.http import DeskError
 
@@ -65,6 +65,8 @@ class RewriteError(ValueError):
 
 def failure_reason(error):
     # Only fixed codes enter logs. A JSON error or HTTP reason can contain response content.
+    if isinstance(error, aws_gpu.Unavailable):
+        return error.reason, "-"
     if isinstance(error, RewriteError):
         return error.reason, error.field
     if isinstance(error, runpod.InvalidResponse):
@@ -108,6 +110,11 @@ def request_softening(title, body, *, event_id=None, trace=None):
                 {"role": "user", "content": json.dumps(original, ensure_ascii=False)}]
     attempts = trace if trace is not None else {}
     attempts.update(input_title=title, fallbacks=[])
+    if aws_gpu.enabled():
+        attempts.update(route="aws_gpu", requested_model=settings.VOC_AWS_GPU_MODEL)
+        candidate = aws_gpu.generate(messages, schema, max_tokens=None)
+        attempts["model"] = settings.VOC_AWS_GPU_MODEL
+        return validate_rewrite(candidate, original, blame)
     # A configured endpoint with Active Workers off must go straight to Qwen.
     allow_canary = not runpod.configured()
     if runpod.readiness.available():
@@ -319,7 +326,7 @@ def process_one():
     try:
         rewritten = request_softening(job["title"], job["body"], event_id=job["event_id"], trace=trace)
     except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
-        outcome = "failed" if attempts == MAX_ATTEMPTS else "pending"
+        outcome = "failed" if aws_gpu.enabled() or attempts == MAX_ATTEMPTS else "pending"
         rewritten = {}
         reason, field = failure_reason(error)
         trace["error"] = {"reason": reason, "field": field}

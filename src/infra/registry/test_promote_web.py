@@ -38,6 +38,21 @@ class PromotionTest(unittest.TestCase):
         self.promote()
         self.write.assert_called_once()
 
+    def test_one_digest_for_web_and_single_existing_worker(self):
+        self.env["VIP_SOFTENING_AUTO_PROMOTE"] = "true"
+        self.promote()
+        body = json.loads(self.write.call_args.kwargs["input"])
+        desired = json.loads(base64.b64decode(body["content"]))
+        self.assertEqual(desired["kind"], "List")
+        web, worker = desired["items"]
+        self.assertEqual(worker["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "1")
+        for item, name, container in [(web, "web", "web"), (worker, "vip-aws-softening", "worker")]:
+            self.assertEqual(item["metadata"]["name"], name)
+            self.assertEqual(item["metadata"]["namespace"], "voc-live")
+            self.assertEqual(item["spec"], {"template": {"spec": {"containers": [
+                {"name": container, "image": p.IMAGE + "@" + self.env["AMD64_DIGEST"]}
+            ]}}})
+
     def test_refusal(self):
         for target,key,bad in [(self.env,"GITHUB_EVENT_NAME","pull_request"),
                                (self.ci,"conclusion","failure"), (self.pull,"merged_at",None),

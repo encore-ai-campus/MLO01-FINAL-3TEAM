@@ -37,10 +37,14 @@ class ActiveWorkersUnavailable(InvalidResponse):
 
 
 def configured():
+    if settings.VOC_LLM_PROVIDER != "runpod":
+        return False
     return bool(settings.VOC_RUNPOD_API_KEY and re.fullmatch(r"[a-zA-Z0-9_-]+", settings.VOC_RUNPOD_ENDPOINT_ID))
 
 
 def request(path, *, timeout, body=None):
+    if settings.VOC_LLM_PROVIDER != "runpod":
+        raise ActiveWorkersUnavailable("provider_disabled")
     url = f"https://api.runpod.ai/v2/{settings.VOC_RUNPOD_ENDPOINT_ID}/{path}"
     headers = {"Authorization": f"Bearer {settings.VOC_RUNPOD_API_KEY}", "Content-Type": "application/json"}
     req = Request(url, headers=headers, data=None if body is None else json.dumps(body).encode())
