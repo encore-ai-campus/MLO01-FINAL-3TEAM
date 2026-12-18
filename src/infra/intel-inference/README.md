@@ -30,10 +30,10 @@ Mac에 분류 워커와 Argo 컨트롤러를 두고 원격 AMD64 클러스터에
 
 ## Stable, 임베딩, 학습 이미지
 
-PR에서는 AMD64 분류 서버·로더·임베딩과 ARM64 학습 이미지를 검사한다. 게시 작업은 플랫폼별로 독립적으로 실행된다. 네 digest와 소스 SHA를 모두 확인한 다음 순서대로 적용한다. 모델 가중치, 학습 데이터와 인증 정보는 이미지에 포함하지 않는다.
+PR에서는 분류 서버·로더·임베딩과 학습 이미지를 모두 Linux AMD64 환경에서 검사한다. 추론과 학습 이미지는 서로 다른 작업으로 병렬 게시한다. 네 digest와 소스 SHA를 모두 확인한 다음 순서대로 적용한다. 모델 가중치, 학습 데이터와 인증 정보는 이미지에 포함하지 않는다.
 
 - Stable 전환 전 기존 체크포인트와 등록본의 model.safetensors, domains.json 해시 및 피처 계약을 대조한다. 기존 Stable의 버전 표시는 유지한다. Canary 검증이 끝난 뒤 stable.modelUri에 숫자 버전 URI를, stable.customerFeatures에 실제 계약을 지정하고 stableRegistry에 같은 세 필드를 설정한다. 등록본이 없거나 다운로드에 실패하면 전환하지 않는다. 복귀할 때는 stableRegistry 세 필드를 비운다.
-- 임베딩과 학습은 클러스터마다 읽기 전용 GHCR Secret을 준비한다. 아래 명령은 저장소 루트에서 각 대상 컨텍스트를 선택한 뒤 따로 수행한다. DIGEST는 해당 플랫폼의 검증된 sha256 값을 사용한다. 패치는 기존 리소스 버전이 변경되면 실패하므로 최신 상태에서 다시 생성한다.
+- 임베딩과 학습은 클러스터마다 읽기 전용 GHCR Secret을 준비한다. 아래 명령은 저장소 루트에서 각 대상 컨텍스트를 선택한 뒤 따로 수행한다. DIGEST는 해당 AMD64 이미지의 검증된 sha256 값을 사용한다. 패치는 기존 리소스 버전이 변경되면 실패하므로 최신 상태에서 다시 생성한다.
 
 ```bash
 set -o pipefail
@@ -41,7 +41,7 @@ set -o pipefail
 kubectl -n voc-embedding get deployment embedding-api -o json |
   python3 src/infra/registry/classifier_pin.py embedding "$DIGEST" vip-ghcr-read |
   kubectl -n voc-embedding patch deployment embedding-api --type=json --patch-file=/dev/stdin --dry-run=server -o name
-# Mac
+# AMD64 학습 노드에 WorkflowTemplate이 설치된 경우에만 실행
 kubectl -n voc-training get workflowtemplate voc-training -o json |
   python3 src/infra/registry/classifier_pin.py training "$DIGEST" vip-ghcr-read |
   kubectl -n voc-training patch workflowtemplate voc-training --type=json --patch-file=/dev/stdin --dry-run=server -o name

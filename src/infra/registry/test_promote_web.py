@@ -12,7 +12,7 @@ class PromotionTest(unittest.TestCase):
                         GITHUB_EVENT_NAME="push", GITHUB_REPOSITORY=p.REPO,
                         GITHUB_RUN_ID="22", GITHUB_RUN_ATTEMPT="1",
                         **{k+"_DIGEST": "sha256:"+c*64 for k,c in
-                           zip(("INDEX","AMD64","ARM64"),"123")})
+                           zip(("INDEX","AMD64"),"12")})
         self.ci = dict(head_sha=self.sha, head_branch="develop", event="push",
                        id=11, status="completed", conclusion="success")
         self.pull = dict(merge_commit_sha=self.sha, merged_at="today",
@@ -47,6 +47,7 @@ class PromotionTest(unittest.TestCase):
         web, worker = desired["items"]
         self.assertEqual(worker["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "1")
         for item, name, container in [(web, "web", "web"), (worker, "vip-aws-softening", "worker")]:
+            self.assertNotIn("delivery.vip/arm64", item["metadata"]["annotations"])
             self.assertEqual(item["metadata"]["name"], name)
             self.assertEqual(item["metadata"]["namespace"], "voc-live")
             self.assertEqual(item["spec"], {"template": {"spec": {"containers": [
@@ -57,7 +58,7 @@ class PromotionTest(unittest.TestCase):
         for target,key,bad in [(self.env,"GITHUB_EVENT_NAME","pull_request"),
                                (self.ci,"conclusion","failure"), (self.pull,"merged_at",None),
                                (self.head["object"],"sha","b"*40),
-                               (self.env,"ARM64_DIGEST","latest"),
+                               (self.env,"AMD64_DIGEST","latest"),
                                (self.env,"AMD64_DIGEST",self.env["INDEX_DIGEST"])]:
             with self.subTest(key=key):
                 old = target[key]

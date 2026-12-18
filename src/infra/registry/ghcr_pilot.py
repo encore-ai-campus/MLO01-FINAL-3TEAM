@@ -130,7 +130,7 @@ def check_index(raw, children):
 def verify_push(arch, log_path):
     sha = os.environ["GITHUB_SHA"]
     stem = "sha-" + sha + "-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
-    if arch not in ("amd64", "arm64") or not SHA.fullmatch(sha):
+    if arch != "amd64" or not SHA.fullmatch(sha):
         raise ValueError("Invalid platform or revision")
     with open(log_path) as f:
         pushed = re.findall(r"digest:\s+(sha256:[0-9a-f]{64})\s+size:", f.read())
@@ -153,24 +153,23 @@ def assemble():
         raise ValueError("Invalid source/run identity")
     stem = "sha-" + sha + "-" + run_id + "-" + attempt
     package_private()
-    children = {}
-    for arch in ("amd64", "arm64"):
-        digest = os.environ[arch.upper() + "_DIGEST"]
-        if not DIGEST.fullmatch(digest):
-            raise ValueError("Invalid verified platform digest")
-        child_tag = IMAGE + ":" + stem + "-" + arch
-        if descriptor(child_tag) != digest:
-            raise ValueError("Platform tag changed after tested push")
-        children[arch] = check_child(IMAGE + "@" + digest, arch, sha)
-        if children[arch] != digest:
-            raise ValueError("Child digest mismatch")
+    digest = os.environ["AMD64_DIGEST"]
+    if not DIGEST.fullmatch(digest):
+        raise ValueError("Invalid AMD64 digest")
+    if descriptor(IMAGE + ":" + stem + "-amd64") != digest:
+        raise ValueError("Platform tag changed after tested push")
+    pinned = IMAGE + "@" + digest
+    if check_child(pinned, "amd64", sha) != digest:
+        raise ValueError("Child digest mismatch")
+    children = {"amd64": digest}
+    # Preserve the immutable release tag and audit contract with a single platform.
     final = IMAGE + ":" + stem
-    subprocess.run(["docker","buildx","imagetools","create","--tag",final]
-                   + [IMAGE+"@"+d for d in children.values()], check=True, timeout=120)
+    subprocess.run(["docker", "buildx", "imagetools", "create", "--prefer-index=true",
+                    "--tag", final, pinned], check=True, timeout=120)
     index = descriptor(final)
     check_index(json.loads(inspect(IMAGE+"@"+index, raw=True)), children)
     package_private()
-    evidence = {"schema": 1, "status": "verified-web-pilot", "git_sha": sha,
+    evidence = {"schema": 2, "status": "verified-web-pilot", "git_sha": sha,
                 "image": IMAGE, "index_digest": index, "platform_digests": children,
                 "run_id": run_id, "run_attempt": attempt, "visibility": "private",
                 "production_deployment": False}

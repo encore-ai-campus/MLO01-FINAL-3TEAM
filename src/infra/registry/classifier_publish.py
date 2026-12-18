@@ -31,8 +31,9 @@ def private(package, *, first=False):
         raise ValueError("Unexpected classifier package scope")
 
 
-def publish(arch="amd64"):
-    parts = {"amd64": (*PARTS, "embedding"), "arm64": ("training",)}[arch]
+def publish(group="inference"):
+    arch = "amd64"
+    parts = {"inference": (*PARTS, "embedding"), "training": ("training",)}[group]
     sha = os.environ["GITHUB_SHA"]
     tag = f"sha-{sha}-{int(os.environ['GITHUB_RUN_ID'])}-{int(os.environ['GITHUB_RUN_ATTEMPT'])}-{arch}"
     gh.gate()
@@ -62,5 +63,5 @@ def publish(arch="amd64"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("arch", choices=["amd64", "arm64"])
-    publish(parser.parse_args().arch)
+    parser.add_argument("group", choices=["inference", "training"])
+    publish(parser.parse_args().group)

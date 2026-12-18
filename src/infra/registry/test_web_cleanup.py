@@ -34,6 +34,15 @@ class CleanupTests(unittest.TestCase):
     def test_oldest_complete_group(self):
         self.assertEqual([t["id"] for t in self.targets], [22, 23, 24])
 
+    def test_mixed_inventory_keeps_amd64_group_intact(self):
+        tags = self.rows[-1]["tags"]
+        del tags[self.versions[-1]["metadata"]["container"]["tags"][0]]
+        versions = self.versions[:-1]
+        current = self.rows[0]["sha"]
+        report = retention.plan(self.rows, current, {current:next(iter(self.rows[0]["tags"].values()))},
+                                versions, self.now)
+        self.assertEqual([t["id"] for t in retention.select(report, versions, self.now)], [22, 23])
+
     def test_no_candidate(self):
         self.report["publications"] = self.report["publications"][:5]
         self.assertIsNone(retention.select(self.report, self.versions, self.now))

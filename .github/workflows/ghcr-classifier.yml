@@ -27,8 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: amd64, runner: ubuntu-24.04, parts: "serving model-init embedding"}
-          - {arch: arm64, runner: ubuntu-24.04-arm, parts: "training"}
+          - {group: inference, runner: ubuntu-24.04, parts: "serving model-init embedding"}
+          - {group: training, runner: ubuntu-24.04, parts: "training"}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -70,4 +70,4 @@ jobs:
       - name: Require merged develop CI and verify private digests
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 src/infra/registry/classifier_publish.py ${{ matrix.arch }}
+        run: python3 src/infra/registry/classifier_publish.py ${{ matrix.group }}

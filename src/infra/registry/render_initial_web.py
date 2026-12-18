@@ -11,7 +11,7 @@ def initial(sha, directory):
     image = m["images"]["web"]
     platforms = image["platform_digests"]
     release = m["publication"]
-    text = render(sha, image["index_digest"], platforms["amd64"], platforms["arm64"],
+    text = render(sha, image["index_digest"], platforms["amd64"],
                   str(m["develop_ci"]["run_id"]), str(release["run_id"]), str(release["attempt"]))
     target = Path(directory) / PATH
     target.parent.mkdir(parents=True, exist_ok=True)

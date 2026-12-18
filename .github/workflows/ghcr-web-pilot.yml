@@ -29,13 +29,7 @@ concurrency:
 jobs:
   validate:
     if: github.event_name == 'pull_request' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: ubuntu-24.04, arch: amd64}
-          - {runner: ubuntu-24.04-arm, arch: arm64}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -44,13 +38,12 @@ jobs:
         run: python3 -m unittest discover -s src/infra/registry -p 'test_*.py'
       - name: Native build and offline web check (no push)
         env:
-          ARCH: ${{ matrix.arch }}
+          ARCH: amd64
         run: bash src/infra/registry/build-web.sh "$GITHUB_SHA" "$ARCH" "vip-web:pr-$ARCH"
 
   gate:
     outputs:
       amd64: ${{ steps.previous.outputs.amd64 }}
-      arm64: ${{ steps.previous.outputs.arm64 }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false && vars.VIP_GHCR_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -90,43 +83,8 @@ jobs:
       arch: amd64
       cache_digest: ${{ needs.gate.outputs.amd64 }}
 
-  publish-arm64:
-    needs: gate
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/ghcr-web-platform.yml
-    with:
-      arch: arm64
-      cache_digest: ${{ needs.gate.outputs.arm64 }}
-
-  publish-index:
-    outputs:
-      digest: ${{ steps.index.outputs.digest }}
-    needs: [publish-amd64, publish-arm64]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {persist-credentials: false}
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Publish and verify two-platform digest index
-        id: index
-        env:
-          GH_TOKEN: ${{ github.token }}
-          AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
-          ARM64_DIGEST: ${{ needs.publish-arm64.outputs.digest }}
-        run: python3 src/infra/registry/ghcr_pilot.py assemble
-
   promote-web:
-    needs: [publish-index, publish-amd64, publish-arm64]
+    needs: publish-amd64
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && vars.VIP_GHCR_PUBLISH_ENABLED == 'true' && vars.VIP_WEB_AUTO_PROMOTE == 'true'
     concurrency:
       group: production-web-promotion
@@ -144,7 +102,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
-          INDEX_DIGEST: ${{ needs.publish-index.outputs.digest }}
+          INDEX_DIGEST: ${{ needs.publish-amd64.outputs.index_digest }}
           AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
-          ARM64_DIGEST: ${{ needs.publish-arm64.outputs.digest }}
         run: python3 src/infra/registry/promote_web.py

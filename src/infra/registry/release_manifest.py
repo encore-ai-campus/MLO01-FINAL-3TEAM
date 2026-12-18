@@ -19,6 +19,7 @@ PILOT = ".github/workflows/ghcr-web-pilot.yml"
 CI = ".github/workflows/develop-local.yml"
 JOBS = {"gate": "gate", "amd64": "publish-amd64 / publish",
         "arm64": "publish-arm64 / publish", "index": "publish-index"}
+AMD_JOBS = {key: name for key, name in JOBS.items() if key in ("gate", "amd64")}
 PREFIX = "VIP_WEB_RELEASE_EVIDENCE "
 
 
@@ -67,7 +68,8 @@ def latest_run(sha, workflow):
 
 def jobs_for(run, rows):
     jobs = {}
-    for key, name in JOBS.items():
+    required = JOBS if any(j.get("name") == JOBS["arm64"] for j in rows) else AMD_JOBS
+    for key, name in required.items():
         matches = [j for j in rows if j.get("name") == name]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous publication job: " + name)
@@ -78,7 +80,7 @@ def jobs_for(run, rows):
                 or not positive_int(j.get("id"))):
             raise ValueError("Invalid or unsuccessful publication job: " + name)
         jobs[key] = j["id"]
-    if len(set(jobs.values())) != len(JOBS):
+    if len(set(jobs.values())) != len(jobs):
         raise ValueError("Duplicate publication job identity")
     return jobs
 
@@ -109,14 +111,16 @@ def make_manifest(sha, ci, publication, jobs, logs):
     if gate.count(expected) != 1:
         raise ValueError("Publication gate did not verify this exact CI run and SHA")
     children = {}
-    for arch in ("amd64", "arm64"):
+    schema = 1 if "arm64" in jobs else 2
+    for arch in (("amd64", "arm64") if schema == 1 else ("amd64",)):
         lines = payload_lines(logs[arch], JOBS[arch])
         require_private(lines)
         children[arch] = unique_match(lines, r"Verified tested image publication " + arch + r" (sha256:[a-f0-9]{64})")
-    lines = payload_lines(logs["index"], JOBS["index"])
+    index_job = "index" if schema == 1 else "amd64"
+    lines = payload_lines(logs[index_job], JOBS[index_job])
     require_private(lines)
     index = unique_match(lines, r"Verified published index (sha256:[a-f0-9]{64})")
-    manifest = {"schema": 1, "kind": "vip-web-release-candidate",
+    manifest = {"schema": schema, "kind": "vip-web-release-candidate",
                 "repository": REPO, "git_sha": sha,
                 "develop_ci": {"run_id": ci["id"], "attempt": ci["run_attempt"]},
                 "publication": {"run_id": publication["id"], "attempt": publication["run_attempt"],
@@ -127,11 +131,11 @@ def make_manifest(sha, ci, publication, jobs, logs):
     # New runs emit structured evidence as well. Old successful pilot runs
     # (before this feature) retain the strict legacy log contract above.
     markers = [line.removeprefix(PREFIX) for line in lines if line.startswith(PREFIX)]
-    if markers:
+    if markers or schema == 2:
         if len(markers) != 1:
             raise ValueError("Ambiguous structured publication evidence")
         evidence = json.loads(markers[0])
-        expected_evidence = {"schema": 1, "status": "verified-web-pilot",
+        expected_evidence = {"schema": schema, "status": "verified-web-pilot",
                              "git_sha": sha, "image": IMAGE, "index_digest": index,
                              "platform_digests": children, "run_id": str(publication["id"]),
                              "run_attempt": str(publication["run_attempt"]),
@@ -151,7 +155,7 @@ def validate(m, sha):
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("Expected full Git commit SHA")
     keys(m, ("schema", "kind", "repository", "git_sha", "develop_ci", "publication", "images", "production_deployment"))
-    if (type(m["schema"]) is not int or m["schema"] != 1
+    if (type(m["schema"]) is not int or m["schema"] not in (1, 2)
             or m["kind"] != "vip-web-release-candidate" or m["repository"] != REPO
             or m["git_sha"] != sha or m["production_deployment"] is not False):
         raise ValueError("Wrong candidate identity or scope")
@@ -163,16 +167,16 @@ def validate(m, sha):
     if m["publication"]["visibility"] != "private":
         raise ValueError("Non-private publication")
     jobs = m["publication"]["jobs"]
-    keys(jobs, JOBS)
-    if not all(positive_int(x) for x in jobs.values()) or len(set(jobs.values())) != len(JOBS):
+    keys(jobs, JOBS if m["schema"] == 1 else AMD_JOBS)
+    if not all(positive_int(x) for x in jobs.values()) or len(set(jobs.values())) != len(jobs):
         raise ValueError("Invalid job identities")
     keys(m["images"], ("web",))
     web = m["images"]["web"]
     keys(web, ("repository", "index_digest", "platform_digests"))
-    keys(web["platform_digests"], ("amd64", "arm64"))
+    keys(web["platform_digests"], ("amd64", "arm64") if m["schema"] == 1 else ("amd64",))
     ds = [web["index_digest"], *web["platform_digests"].values()]
     if (web["repository"] != IMAGE or not all(isinstance(x, str) and DIGEST.fullmatch(x) for x in ds)
-            or len(set(ds)) != 3):
+            or len(set(ds)) != len(ds)):
         raise ValueError("Invalid repository or image digests")
     return web
 
