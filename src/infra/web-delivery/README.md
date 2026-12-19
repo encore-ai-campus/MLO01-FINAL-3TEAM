@@ -1,6 +1,6 @@
 # 운영 웹 배포
 
-대상은 voc-live의 web과 vip-aws-softening이다. PDF 변경과 운영 승격은 따로 적용할 수 있다. 웹은 RollingUpdate로 교체하고 단일 순화 워커는 새 웹이 준비된 뒤 교체한다. Secret 본문·운영 환경변수·kubeconfig는 Git과 Actions에 올리지 않는다.
+기본 대상은 voc-live의 web과 vip-aws-softening이다. ticket-embeddings는 아래 초기 전환 후에 관리한다. PDF 변경과 운영 승격은 따로 적용할 수 있다. 웹은 RollingUpdate로 교체하고 단일 순화 워커는 새 웹이 준비된 뒤 교체한다. Secret 본문·운영 환경변수·kubeconfig는 Git과 Actions에 올리지 않는다.
 
 ## PDF 환경
 
@@ -41,3 +41,39 @@ develop 병합 후 CI와 AMD64 이미지 게시가 성공하면 현재 브랜치
 2. 병합 후 웹과 순화 워커가 동일한 새 digest로 교체됐는지 확인한다. 두 Pod의 앱 소스 경로에 이전 gpu-code 마운트가 없고 GPU 인증용 마운트와 환경 설정이 유지되는지 확인한다. 기존 배포의 소스 마운트가 남았다면 위 초기 이관 절차를 먼저 완료한다.
 3. 운영시간에 합성 문의로 한 줄 제목과 순화 결과를 검증한다. 예를 들어 ‘배송 지연’ 제목과 ‘7일 지연’ 본문에서 7은 본문에만 있어야 한다. 운영시간 밖에는 모델 호출 없이 안내가 나오는지 확인한다.
 4. 기존 Mac 터널은 이전 웹 복제본이 모두 종료되고 해당 연결을 쓰는 다른 워크로드가 없음을 확인한 후 해제한다. 이전 digest로 되돌릴 때는 제목 요약의 연결 의존성도 함께 점검한다.
+
+## 티켓 임베딩 게이트웨이 전환
+
+기존 Deployment `voc-live/ticket-embeddings` 한 개만 갱신한다. Intel 모델 서버와 DB 설정은 그대로 둔다.
+기존 `/app`의 ticket-entry ConfigMap은 복구용으로 남긴다. 운영 이미지는 `/opt/vip-gateway`에서
+기존 상대 명령 `python worker.py`를 실행한다. 로컬 빌드의 기본 경로는 계속 `/app`이다.
+
+1. 기존 웹 게시와 승격에 필요한 두 변수 `VIP_GHCR_PUBLISH_ENABLED`, `VIP_WEB_AUTO_PROMOTE`를 확인한다.
+   GitHub 저장소 변수 `VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE`가 없거나 false면 최초 전환을 하지 않는다.
+   먼저 `candidate`로 두고 develop 병합 후 GHCR web pilot의 publish-gateway 로그에서 검증된 digest를 확인한다.
+   이 단계에서도 기존 웹·순화 배포는 진행된다. 게이트웨이 검증에 실패하면 해당 실행의 전체 승격을 차단한다.
+2. 새 비공개 패키지 `vip-ticket-embeddings`에 대해 기존 `vip-web-registry`가 읽기 가능한지 확인한다.
+   배포 대상 노드에서 같은 Secret과 후보 digest로 일회성 pull 및 import를 시험한다. 실제 큐 소비자는 실행하지 않는다.
+   기존 Deployment의 리비전, 이미지, pull 정책, 실행 명령, 작업 경로, 마운트와 이전 노드 이미지의 가용성을 확인한다.
+   절대경로로 /app을 실행하거나 새 작업 경로에 마운트가 있다면 전환을 중단한다.
+3. 고정 원본을 사용해 `VIP_SOFTENING_AUTO_PROMOTE=true VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE=true ruby core.rb core-install.yaml`로 렌더링한다.
+   기존 클러스터에는 `voc-live/vip-web-delivery` Role에서 기존 대상에 ticket-embeddings 하나만 추가되는지 확인하고 해당 Role만 적용한다.
+   Argo CD 컨트롤러에 이 Deployment의 get·patch가 허용되는지 확인한다.
+4. 대기 및 처리 건수를 확인한 뒤 GitHub 변수를 `true`로 전환한다. 다음 develop 병합 시 웹과 순화 이후 wave 2에서 반영한다.
+   단일 Recreate 워커의 교체 중에는 일시적인 검색 지연이 생길 수 있다.
+   Dockerfile 또는 네 개 실행 파일이 바뀌면 새 이미지를 게시한다. 변경이 없으면 기존 GitOps digest와 원본 커밋을 다시 검증해 유지한다.
+   강제 재빌드가 필요하면 Dockerfile에서 런타임 버전을 명시적으로 갱신한다.
+5. Argo CD의 해당 GitOps 리비전이 Synced/Healthy인지, 아래 확인 결과가 게시한 digest와 작업 경로에 맞는지 확인한다.
+   이어서 합성 티켓 검색과 규정 질의, 큐 처리 재개를 확인한다.
+
+```sh
+kubectl -n voc-live rollout status deploy/ticket-embeddings --timeout=300s
+kubectl -n voc-live get pods -o json | jq -r '.items[].status.containerStatuses[]? | select(.name=="ticket-embeddings") | [.image,.imageID,.ready] | @tsv'
+kubectl -n voc-live exec deploy/ticket-embeddings -- python -B -c 'import intel_gateway,urllib.request; print(intel_gateway.__file__); print(urllib.request.urlopen("http://127.0.0.1:8080/healthz",timeout=5).status)'
+```
+
+복구 시 웹 승격과 게이트웨이 승격을 모두 끄고 실행 중인 작업이 끝났는지 확인한다.
+전환 이후에는 GitOps 파일에서 게이트웨이 항목만 직전 정상 버전으로 되돌린다.
+최초 전환 실패 시에는 해당 항목을 제거하고 동기화한 뒤, prune이 꺼져 있으므로 기존 Deployment의
+이전 리비전으로 직접 복구한다. /app 마운트와 로컬 이미지, 준비 상태를 다시 확인한다.
+게이트웨이 변수만 끄면 마지막 GitOps 항목이 유지되므로 자동 롤백되지 않는다.

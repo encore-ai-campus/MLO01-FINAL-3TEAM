@@ -68,3 +68,22 @@ class PromotionTest(unittest.TestCase):
                     self.promote()
                 target[key] = old
         self.write.assert_not_called()
+
+    def test_gateway_after_web_and_softening_without_managing_database_or_volumes(self):
+        self.env.update(VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE="true",
+                        VIP_SOFTENING_AUTO_PROMOTE="true", GATEWAY_REVISION=self.sha,
+                        GATEWAY_DIGEST="sha256:" + "3"*64)
+        self.promote()
+        self.old["content"] = json.loads(self.write.call_args.kwargs["input"])["content"]
+        items = json.loads(base64.b64decode(self.old["content"]))["items"]
+        self.assertEqual([x["metadata"]["name"] for x in items],
+                         ["web", "vip-aws-softening", "ticket-embeddings"])
+        self.assertEqual(items[2]["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "2")
+        self.assertEqual(items[2]["spec"], {"template": {"spec": {
+            "imagePullSecrets": [{"name": "vip-web-registry"}],
+            "containers": [{"name": "ticket-embeddings", "imagePullPolicy": "IfNotPresent",
+                            "workingDir": "/opt/vip-gateway",
+                            "image": p.embedding_gateway.IMAGE + "@" + self.env["GATEWAY_DIGEST"]}]
+        }}})
+        self.promote()
+        self.write.assert_called_once()
