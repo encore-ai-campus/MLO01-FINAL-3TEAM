@@ -1,10 +1,11 @@
-# 가상 고객사 VoC 테스트 서버 (#287)
+# 가상 고객사 VoC 테스트 서버 (#311)
 
-FastMCP 서버 인스턴스 하나와 세션 관리자 하나가 채널별 접속 주소 세 개를 공유합니다.
-서버는 각 요청의 접속 경로에서 채널을 결정합니다. 같은 프로세스에서 모의 REST 경로도 제공합니다.
-서버는 디스코드, 지메일, 노션, 모의 REST 채널별로 고정 샘플 세 건을 메모리에 올립니다.
-`customer-clients.json`은 가상 고객사 측 Client 세 개의 연결 설정 예시입니다.
-실제 채널 API 호출, 고객사 Client 실행, Ticketz 파이프라인 연동은 이 테스트 서버 범위에서 제외합니다.
+고객사 내부에서 Notion, Discord, Gmail 수집 Client가 각각 담당 채널의 더미 VoC를 읽습니다.
+`customer-clients.json`에 채널별 메시지 세 건씩을 정의합니다. 외부 계정이나 API 키 없이 수집을 모의합니다.
+
+Ticketz 역할의 테스트 Client는 통합 FastMCP 서버 한 곳에 접속합니다. 서버는 요청의
+`channel` 값으로 고객사 내부 Client를 선택합니다. 모의 REST 채널은 별도 경로를 사용합니다.
+실제 Ticketz Adapter와 PostgreSQL Queue 적재는 #283에서 다룹니다.
 
 ## 로컬 실행
 
@@ -20,16 +21,25 @@ $env:MOCK_VOC_API_KEY = 'local-voc-demo-key'
 
 ## MCP 조회
 
-MCP Inspector에서 `Streamable HTTP`를 선택하고 아래 주소에 각각 연결합니다.
+MCP Inspector 또는 Ticketz 테스트 Client에서 아래 설정으로 한 번 연결합니다.
 
-| 채널 | 주소 |
-| --- | --- |
-| 디스코드 | `http://127.0.0.1:8787/discord/mcp` |
-| 지메일 | `http://127.0.0.1:8787/gmail/mcp` |
-| 노션 | `http://127.0.0.1:8787/notion/mcp` |
+```json
+{"transport": "streamable-http", "url": "http://127.0.0.1:8787/mcp"}
+```
 
-- `get_cursor`는 채널의 첫 커서, 마지막 커서, 전체 샘플 건수를 반환합니다.
-- `collect_voc`는 기본 두 건씩 조회합니다. 첫 요청은 `cursor` 없이 보내고, 다음 요청에는 이전 응답의 `next_cursor`를 전달합니다.
+같은 Client 세션에서 아래 순서로 호출합니다. 서버는 요청별로 처리하며 Client가 채널별 커서를 보관합니다.
+
+| 도구 | 입력 | 기대 결과 |
+| --- | --- | --- |
+| `get_cursor` | `{"channel":"discord"}` | 처음 위치 `discord:0`, 마지막 위치 `discord:3`, 총 3건 |
+| `collect_voc` | `{"channel":"discord"}` | 원본 001·002, 다음 커서 `discord:2` |
+| `collect_voc` | `{"channel":"gmail"}` | 지메일 001·002 |
+| `collect_voc` | `{"channel":"notion"}` | 노션 001·002 |
+| `collect_voc` | `{"channel":"discord","cursor":"discord:2"}` | 디스코드 003, `has_more=false` |
+
+두 도구 모두 `channel`이 필수입니다. 기존 채널별 주소는 404를 반환합니다.
+`limit`은 1~100이며 기본값은 2입니다.
+
 - `has_more`가 `false`이면 마지막 페이지입니다. 이때도 `next_cursor`를 저장할 수 있습니다. 그 커서를 재사용하면 빈 페이지와 같은 커서가 반환됩니다.
 - 커서는 채널에 종속됩니다. 같은 커서와 페이지 크기로 다시 조회하면 같은 원본 ID가 반환됩니다.
 
