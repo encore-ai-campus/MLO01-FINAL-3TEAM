@@ -1,0 +1,5 @@
+{
+  "discord": {"transport": "streamable-http", "url": "http://127.0.0.1:8787/discord/mcp"},
+  "gmail": {"transport": "streamable-http", "url": "http://127.0.0.1:8787/gmail/mcp"},
+  "notion": {"transport": "streamable-http", "url": "http://127.0.0.1:8787/notion/mcp"}
+}
