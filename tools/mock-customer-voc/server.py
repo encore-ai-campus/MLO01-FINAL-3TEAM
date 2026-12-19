@@ -2,12 +2,12 @@
 
 import os
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from hmac import compare_digest
 from typing import Annotated, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.applications import Starlette
@@ -82,21 +82,30 @@ def read_page(channel: Channel, cursor: str | None, limit: int) -> VoCPage:
     )
 
 
-def create_channel_server(channel: Channel) -> FastMCP:
+def request_channel(ctx: Context) -> Channel:
+    # Starlette appends the matched channel mount to this request's root path.
+    mount = ctx.request_context.request.scope["root_path"]
+    return mount.rsplit("/", 1)[-1]
+
+
+def create_mcp_server() -> FastMCP:
     server = FastMCP(
-        f"Mock customer VoC ({channel})",
+        "Mock customer VoC",
         stateless_http=True,
         json_response=True,
     )
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def collect_voc(cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE) -> VoCPage:
+    def collect_voc(
+        ctx: Context, cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE
+    ) -> VoCPage:
         """Read a page of preloaded VoC. Save next_cursor to resume after this page."""
-        return read_page(channel, cursor, limit)
+        return read_page(request_channel(ctx), cursor, limit)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def get_cursor() -> CursorStatus:
+    def get_cursor(ctx: Context) -> CursorStatus:
         """Return the first and latest available cursor for this channel."""
+        channel = request_channel(ctx)
         cursors = CURSORS[channel]
         return CursorStatus(
             channel=channel,
@@ -129,17 +138,13 @@ def create_app() -> Starlette:
             return JSONResponse({"error": str(error)}, status_code=400)
         return JSONResponse(page.model_dump(mode="json"))
 
-    servers = {channel: create_channel_server(channel) for channel in MCP_CHANNELS}
-    mcp_routes = [
-        Mount(f"/{channel}", app=server.streamable_http_app())
-        for channel, server in servers.items()
-    ]
+    server = create_mcp_server()
+    mcp_app = server.streamable_http_app()
+    mcp_routes = [Mount(f"/{channel}", app=mcp_app) for channel in MCP_CHANNELS]
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
-        async with AsyncExitStack() as stack:
-            for server in servers.values():
-                await stack.enter_async_context(server.session_manager.run())
+        async with server.session_manager.run():
             yield
 
     return Starlette(

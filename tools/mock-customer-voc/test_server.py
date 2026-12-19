@@ -1,21 +1,27 @@
+import asyncio
 import contextlib
+import json
 import os
 import socket
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.server.fastmcp import FastMCP
 
 from server import create_app
 
 
 TEST_API_KEY = "fixture-test-key"
 RECORD_FIELDS = {"source_id", "channel", "collected_at", "body"}
+CLIENTS = json.loads(Path(__file__).with_name("customer-clients.json").read_text(encoding="utf-8"))
 
 
 class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
@@ -46,7 +52,8 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
     @contextlib.asynccontextmanager
     async def connect(self, channel):
-        async with streamable_http_client(f"{self.base_url}/{channel}/mcp") as streams:
+        path = urlsplit(CLIENTS[channel]["url"]).path
+        async with streamable_http_client(self.base_url + path) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
                 yield session
@@ -93,6 +100,23 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["channel"], channel)
             self.assertTrue(row["collected_at"])
             self.assertTrue(row["body"])
+
+    def test_one_mcp_server(self):
+        with patch.dict(os.environ, {"MOCK_VOC_API_KEY": TEST_API_KEY}):
+            with patch("server.FastMCP", wraps=FastMCP) as factory:
+                create_app()
+                factory.assert_called_once()
+
+    async def test_three_client_settings_share_one_server(self):
+        self.assertEqual(set(CLIENTS), {"discord", "gmail", "notion"})
+        async with contextlib.AsyncExitStack() as stack:
+            sessions = []
+            for channel, config in CLIENTS.items():
+                self.assertEqual(config["transport"], "streamable-http")
+                sessions.append(await stack.enter_async_context(self.connect(channel)))
+            pages = await asyncio.gather(*(self.call(client, "collect_voc") for client in sessions))
+            for channel, page in zip(CLIENTS, pages):
+                self.assertEqual({row["channel"] for row in page["items"]}, {channel})
 
     async def test_discord_cursors_and_data(self):
         await self.check_channel("discord")
