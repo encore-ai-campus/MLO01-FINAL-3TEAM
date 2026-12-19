@@ -98,7 +98,10 @@ class IntelGateway:
                     "items": [{"id": str(i), "text": t} for i, t in enumerate(texts)]}
         else:
             body = {"model": self.expected, "text": texts[0]}
-        reply = self._request(ROUTES[task], body, 18 if doc else 3.5)
+        # Ticket search runs off the web request path. Leave room for a cold
+        # CPU query and one queued query, below the 45 s client deadline.
+        timeout = 40 if task is Task.TICKET_QUERY else (18 if doc else 3.5)
+        reply = self._request(ROUTES[task], body, timeout)
         try:
             if doc:
                 if (reply["model"], reply["revision"]) != (MODEL, self.expected):

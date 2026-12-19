@@ -3,6 +3,7 @@ import json
 import math
 import os
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait
 from hashlib import blake2b
 from threading import Lock
 from time import monotonic
@@ -77,13 +78,13 @@ def dense_vector(values):
     return values
 
 
-def encode(mode, texts, *, kind, ticket_scope=None):
+def encode(mode, texts, *, kind, ticket_scope=None, query_timeout=6):
     if kind not in ("ticket", "policy"):
         raise ValueError("unknown embedding source")
     if mode == "query" and len(texts) == 1:
         url = query_url(kind)
         revision = query_revision()
-        timeout = 6
+        timeout = query_timeout
     elif mode == "document" and 1 <= len(texts) <= BATCH_SIZE:
         url = settings.EMBEDDING_DOCUMENT_URL
         revision = settings.EMBEDDING_REVISION
@@ -156,25 +157,88 @@ _query_lock = Lock()
 _query_secret = os.urandom(32)
 
 
-def cached_query(text, kind, company):
-    """Reuse only a validated vector. Always repeat permission and index checks."""
-    if not company or not query_revision() or not query_url(kind):
-        return encode("query", [text], kind=kind)[0]
-    raw = json.dumps([str(company), kind, query_revision(), query_url(kind),
-                      settings.EMBEDDING_TICKET_QUERY_FORMAT, text], ensure_ascii=False).encode()
-    key = blake2b(raw, key=_query_secret, digest_size=32).digest()
-    with _query_lock:
-        entry = _queries.get(key)
-        if entry and entry[0] > monotonic():
-            _queries.move_to_end(key)
-            return list(entry[1])
-    vector, = encode("query", [text], kind=kind)
+class TicketPending(Exception):
+    """Return a preview without falling through to another inference request."""
+
+
+# No sessions, DB connections or result rows enter the pool. Only keep the
+# keyed digest while busy and a validated vector for the next UI poll.
+_TICKET_LIMIT = 2
+_TICKET_WAIT = 0.35
+_TICKET_TIMEOUT = 45
+_ticket_pool = ThreadPoolExecutor(max_workers=_TICKET_LIMIT, thread_name_prefix="ticket-vector")
+_pending = {}
+
+
+def _key(company, kind, revision, url, wire_format, text):
+    raw = json.dumps([str(company), kind, revision, url, wire_format, text], ensure_ascii=False).encode()
+    return blake2b(raw, key=_query_secret, digest_size=32).digest()
+
+
+def _lookup(key):
+    entry = _queries.get(key)
+    if entry and entry[0] > monotonic():
+        _queries.move_to_end(key)
+        return list(entry[1])
+
+
+def _remember(key, vector):
     with _query_lock:
         _queries[key] = (monotonic() + 90, tuple(vector))
         _queries.move_to_end(key)
         if len(_queries) > 128:
             _queries.popitem(last=False)
+
+
+def cached_query(text, kind, company):
+    """Reuse only a validated vector. Always repeat permission and index checks."""
+    if not company or not query_revision() or not query_url(kind):
+        return encode("query", [text], kind=kind)[0]
+    key = _key(company, kind, query_revision(), query_url(kind), settings.EMBEDDING_TICKET_QUERY_FORMAT, text)
+    with _query_lock:
+        vector = _lookup(key)
+    if vector is None:
+        vector, = encode("query", [text], kind=kind)
+        _remember(key, vector)
     return vector
+
+
+def _load_ticket(key, text, stored_model):
+    try:
+        if stored_model:
+            values = request(settings.VOC_TICKET_EMBEDDING_URL.rstrip("/") + "/query", "POST",
+                             {"model": stored_model, "text": text}, timeout=_TICKET_TIMEOUT, response_type=list)
+            vector = dense_vector(values)
+        else:
+            vector, = encode("query", [text], kind="ticket", query_timeout=_TICKET_TIMEOUT)
+        _remember(key, vector)
+        return vector
+    finally:
+        with _query_lock:
+            _pending.pop(key, None)
+
+
+def ticket_vector(text, company, *, stored_model=None):
+    if not company:
+        raise Unavailable("missing_company")
+    if stored_model:
+        url = settings.VOC_TICKET_EMBEDDING_URL.rstrip("/") + "/query"
+        key = _key(company, "ticket", stored_model, url, "legacy", text)
+    else:
+        key = _key(company, "ticket", query_revision(), query_url("ticket"),
+                   settings.EMBEDDING_TICKET_QUERY_FORMAT, text)
+    with _query_lock:
+        vector = _lookup(key)
+        if vector is not None:
+            return vector
+        future = _pending.get(key)
+        if future is None:
+            if len(_pending) >= _TICKET_LIMIT:
+                raise TicketPending
+            future = _pending[key] = _ticket_pool.submit(_load_ticket, key, text, stored_model)
+    if not wait([future], timeout=_TICKET_WAIT).done:
+        raise TicketPending
+    return list(future.result())
 
 
 def query_embedding(text, kind):

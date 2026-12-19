@@ -1,12 +1,8 @@
 import json
 import logging
-import math
 from contextlib import contextmanager
 from http.client import HTTPException
-from urllib.error import HTTPError
-from urllib.request import ProxyHandler, Request, build_opener
 
-from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
@@ -228,7 +224,7 @@ def _chunk_matches(token, ticket_id):
     searches = []
     try:
         for part in query_parts(source["body"], "ticket"):
-            vector = semantic.cached_query(part, "ticket", company)
+            vector = semantic.ticket_vector(part, company)
             hits = semantic.search_index(vector, company, "ticket", exclude=ticket_id, limit=semantic.SEARCH_GROUP_LIMIT)
             if hits:
                 searches.append((hits, vector))
@@ -250,12 +246,14 @@ def _chunk_matches(token, ticket_id):
 
 
 def find_similar_tickets(token, ticket_id, *, keyword_preview=False):
-    if semantic.enabled("ticket"):
-        rows = _chunk_matches(token, ticket_id)
-        if rows:
-            return {"status": "ready", "tickets": rows}
     try:
+        if semantic.enabled("ticket"):
+            rows = _chunk_matches(token, ticket_id)
+            if rows:
+                return {"status": "ready", "tickets": rows}
         result = _stored_similar_tickets(token, ticket_id)
+    except semantic.TicketPending:
+        result = {"status": "preparing", "tickets": []}
     except DeskError as error:
         if not keyword_preview or error.code != "EMBEDDING_UNAVAILABLE":
             raise
@@ -275,27 +273,20 @@ def _stored_similar_tickets(token, ticket_id):
         if not source["embedding_model"].startswith("qwen3:"):
             return desk.similar_results(ticket_id, source)
 
-    # Qwen's query has an instruction; the stored document does not. Keep one
-    # vector per ticket and release the read snapshot before CPU inference.
-    payload = json.dumps({"model": source["embedding_model"], "text": source["body"]}, ensure_ascii=False).encode()
-    request = Request(settings.VOC_TICKET_EMBEDDING_URL.rstrip("/") + "/query", data=payload,
-                      headers={"Content-Type": "application/json"})
+        company = desk.actor["company_id"]
+
+    # Qwen query vectors include an instruction absent from stored documents.
     try:
-        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
-            vector = json.loads(response.read(65537))
-        if not isinstance(vector, list) or len(vector) != 1024 or not all(
-            type(v) in (int, float) and math.isfinite(v) for v in vector
-        ) or not any(vector):
-            raise ValueError("Invalid query embedding")
-    except HTTPError as error:
-        if error.code == 409:
+        vector = semantic.ticket_vector(source["body"], company, stored_model=source["embedding_model"])
+    except semantic.Unavailable as error:
+        if str(error) == "http_409":
             return preparing
         raise DeskError(503, "EMBEDDING_UNAVAILABLE", "유사 티켓을 조회할 수 없습니다.") from None
-    except (OSError, HTTPException, ValueError):
-        raise DeskError(503, "EMBEDDING_UNAVAILABLE", "유사 티켓을 조회할 수 없습니다.") from None
     with open_desk(token) as desk:
+        if desk.actor["company_id"] != company:
+            return preparing
         current = desk.similar_source(ticket_id)
-        if (current["embedding_model"], current["embedding_revision"]) != (source["embedding_model"], source["embedding_revision"]):
+        if not current["ready"] or any(current[k] != source[k] for k in ("body", "embedding_model", "embedding_revision")):
             return preparing
         return desk.similar_results(ticket_id, current, json.dumps(vector))
 
