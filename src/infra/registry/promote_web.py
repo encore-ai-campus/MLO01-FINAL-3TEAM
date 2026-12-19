@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 
+import embedding_gateway
 from ghcr_pilot import DIGEST, IMAGE, REPO, SHA, api, matching_ci, merged
 
 BRANCH = "gitops-web-production"
@@ -11,7 +12,7 @@ PATH = "web/deployment.json"
 ROOT = "repos/" + REPO
 
 
-def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None):
+def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None, gateway=None):
     if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd)):
         raise ValueError("Invalid revision or digest")
     if len({index, amd}) != 2 or any(not x.isascii() or not x.isdigit() or int(x) < 1
@@ -30,6 +31,7 @@ def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None):
             {"name": "web", "image": IMAGE + "@" + amd}
         ]}}}
     }
+    items = [obj]
     if worker:
         # One Git commit for both consumers. Let the web startup probe pass first.
         from copy import deepcopy
@@ -37,7 +39,11 @@ def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None):
         other["metadata"]["name"] = "vip-aws-softening"
         other["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] = "1"
         other["spec"]["template"]["spec"]["containers"][0]["name"] = "worker"
-        obj = {"apiVersion": "v1", "kind": "List", "items": [obj, other]}
+        items.append(other)
+    if gateway:
+        items.append(gateway)
+    if len(items) > 1:
+        obj = {"apiVersion": "v1", "kind": "List", "items": items}
     return json.dumps(obj, indent=2, sort_keys=True) + "\n"
 
 
@@ -54,11 +60,12 @@ def promote(env, read=api, write=subprocess.run):
         "branch": "develop", "event": "push", "head_sha": sha})["workflow_runs"], sha)
     if not ci or ci["status"] != "completed" or ci["conclusion"] != "success":
         raise ValueError("No successful CI")
-    content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"],
-                     str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"],
-                     pr=match.get("number"), worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     url = ROOT + "/contents/" + PATH
     current = read(url, {"ref": BRANCH})
+    content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"],
+                     str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"],
+                     gateway=embedding_gateway.desired(current, env),
+                     pr=match.get("number"), worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     if read(ROOT + "/git/ref/heads/develop")["object"]["sha"] != sha:
         raise ValueError("Develop advanced")
     if base64.b64decode(current["content"]) == content.encode():
