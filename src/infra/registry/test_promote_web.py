@@ -15,7 +15,7 @@ class PromotionTest(unittest.TestCase):
                            zip(("INDEX","AMD64"),"12")})
         self.ci = dict(head_sha=self.sha, head_branch="develop", event="push",
                        id=11, status="completed", conclusion="success")
-        self.pull = dict(merge_commit_sha=self.sha, merged_at="today",
+        self.pull = dict(number=42, merge_commit_sha=self.sha, merged_at="today",
                          base=dict(ref="develop", repo=dict(full_name=p.REPO)))
         self.head = {"object": {"sha": self.sha}}
         self.old = dict(sha="old", content="")
@@ -47,6 +47,7 @@ class PromotionTest(unittest.TestCase):
         web, worker = desired["items"]
         self.assertEqual(worker["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "1")
         for item, name, container in [(web, "web", "web"), (worker, "vip-aws-softening", "worker")]:
+            self.assertEqual(item["metadata"]["annotations"]["delivery.vip/pr"], "42")
             self.assertNotIn("delivery.vip/arm64", item["metadata"]["annotations"])
             self.assertEqual(item["metadata"]["name"], name)
             self.assertEqual(item["metadata"]["namespace"], "voc-live")

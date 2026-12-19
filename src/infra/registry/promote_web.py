@@ -11,13 +11,17 @@ PATH = "web/deployment.json"
 ROOT = "repos/" + REPO
 
 
-def render(sha, index, amd, ci, run, attempt, *, worker=False):
+def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None):
     if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd)):
         raise ValueError("Invalid revision or digest")
     if len({index, amd}) != 2 or any(not x.isascii() or not x.isdigit() or int(x) < 1
                                          for x in (ci, run, attempt)):
         raise ValueError("Invalid release evidence")
     labels = dict(commit=sha, index=index, amd64=amd, ci=ci, run=run, attempt=attempt)
+    if pr is not None:
+        if type(pr) is not int or pr < 1:
+            raise ValueError("Invalid PR number")
+        labels["pr"] = str(pr)
     obj = {
         "apiVersion": "apps/v1", "kind": "Deployment",
         "metadata": {"name": "web", "namespace": "voc-live",
@@ -42,7 +46,9 @@ def promote(env, read=api, write=subprocess.run):
     if (env["GITHUB_REPOSITORY"] != REPO or env["GITHUB_REF"] != "refs/heads/develop"
             or env["GITHUB_EVENT_NAME"] != "push" or not SHA.fullmatch(sha)):
         raise ValueError("Untrusted event")
-    if not merged(read(ROOT + "/commits/" + sha + "/pulls"), sha):
+    pulls = read(ROOT + "/commits/" + sha + "/pulls")
+    match = next((pr for pr in pulls if merged([pr], sha)), None)
+    if not match:
         raise ValueError("Missing merged PR")
     ci = matching_ci(read(ROOT + "/actions/workflows/develop-local.yml/runs", {
         "branch": "develop", "event": "push", "head_sha": sha})["workflow_runs"], sha)
@@ -50,7 +56,7 @@ def promote(env, read=api, write=subprocess.run):
         raise ValueError("No successful CI")
     content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"],
                      str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"],
-                     worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
+                     pr=match.get("number"), worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     url = ROOT + "/contents/" + PATH
     current = read(url, {"ref": BRANCH})
     if read(ROOT + "/git/ref/heads/develop")["object"]["sha"] != sha:
