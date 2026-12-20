@@ -1,23 +1,5 @@
 {
-  "discord": {
-    "messages": [
-      "알림이 두 번 왔어요.",
-      "첨부 이미지가 열리지 않아요.",
-      "문의 채널에 글을 남겼어요."
-    ]
-  },
-  "gmail": {
-    "messages": [
-      "배송 상태를 확인해 주세요.",
-      "영수증을 다시 보내 주세요.",
-      "주문을 취소하고 싶어요."
-    ]
-  },
-  "notion": {
-    "messages": [
-      "FAQ 링크가 깨져 있어요.",
-      "교환 정책을 추가해 주세요.",
-      "제품 안내 문구가 달라요."
-    ]
-  }
+  "gmail": {"offset_minutes": 0},
+  "discord": {"offset_minutes": 1},
+  "notion": {"offset_minutes": 2}
 }
