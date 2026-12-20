@@ -15,8 +15,9 @@ from starlette.responses import JSONResponse
 from voc_store import Inbox
 
 
-MCPChannel = Literal["discord", "gmail", "notion"]
-Channel = Literal[MCPChannel, "rest"]
+ExternalChannel = Literal["discord", "gmail", "notion"]
+WebsiteChannel = Literal["website"]
+Channel = Literal[ExternalChannel, WebsiteChannel, "rest"]
 PageSize = Annotated[int, Field(ge=1, le=100)]
 DEFAULT_PAGE_SIZE = 2
 PAGE_SIZE_ADAPTER = TypeAdapter(PageSize)
@@ -76,19 +77,24 @@ def read_page(
 
 
 def create_mcp_server() -> FastMCP:
+    mode = os.getenv("MOCK_VOC_MODE", "legacy")
+    if mode not in ("legacy", "website"):
+        raise ValueError("MOCK_VOC_MODE must be legacy or website")
+    # FastMCP uses the selected Literal for both tool discovery and input validation.
+    AllowedChannel = WebsiteChannel if mode == "website" else ExternalChannel
     inbox = Inbox()
     server = FastMCP("Mock customer VoC", stateless_http=True, json_response=True)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def collect_voc(
-        channel: MCPChannel, cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE
+        channel: AllowedChannel, cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE
     ) -> VoCPage:
         """Read one channel's VoC and resume using its next_cursor."""
         records = tuple(VoC(**row) for row in inbox.records(channel))
         return read_page(channel, records, cursor, limit)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def get_cursor(channel: MCPChannel) -> CursorStatus:
+    def get_cursor(channel: AllowedChannel) -> CursorStatus:
         """Return this channel's initial and latest available cursors."""
         count = len(inbox.records(channel))
         return CursorStatus(

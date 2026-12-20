@@ -24,15 +24,18 @@ class Inbox:
                 );
             """)
 
-    def load(self, clients):
+    def load(self, clients, *, website=()):
+        batches = {client.channel: client.collect() for client in clients}
+        if website:
+            batches["website"] = website
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
             added = {}
-            for client in clients:
+            for channel, records in batches.items():
                 count = 0
-                for source_id, timestamp, body, review in client.collect():
-                    key = (client.channel, source_id)
+                for source_id, timestamp, body, review in records:
+                    key = (channel, source_id)
                     existing = db.execute(
                         "SELECT collected_at, body FROM voc WHERE channel=? AND source_id=?", key
                     ).fetchone()
@@ -50,7 +53,7 @@ class Inbox:
                         "category=excluded.category, is_urgent=excluded.is_urgent, reason=excluded.reason",
                         (*key, *review),
                     )
-                added[client.channel] = count
+                added[channel] = count
             return added
 
     def records(self, channel):

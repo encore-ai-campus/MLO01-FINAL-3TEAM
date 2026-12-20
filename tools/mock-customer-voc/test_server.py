@@ -16,7 +16,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.fastmcp import FastMCP
 
-from collector import customer_clients
+from collector import WEBSITE_INQUIRIES, customer_clients
 from server import create_app
 from voc_store import Inbox
 
@@ -26,45 +26,47 @@ RECORD_FIELDS = {"source_id", "channel", "collected_at", "body"}
 CHANNELS = ("discord", "gmail", "notion")
 
 
-class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        listener = socket.socket()
-        cls.addClassCleanup(listener.close)
+@contextlib.contextmanager
+def running_server(env):
+    with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        cls.base_url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        env = {"MOCK_VOC_API_KEY": TEST_API_KEY, "MOCK_CUSTOMER_DB": str(Path(tmp.name) / "db")}
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
         with patch.dict(os.environ, env):
-            inbox = Inbox()
-            cls.inbox = inbox
-            cls.clients = customer_clients()
-            cls.inserted = inbox.load(cls.clients)
             with patch("server.FastMCP", wraps=FastMCP) as factory:
                 app = create_app()
-        cls.server_count = factory.call_count
-        cls.routes = [route.path for route in app.routes]
+                factory.assert_called_once()
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
-
-        def stop():
+        try:
+            deadline = time.monotonic() + 5
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("Fixture server did not start.")
+                time.sleep(0.02)
+            yield url, [route.path for route in app.routes]
+        finally:
             server.should_exit = True
             thread.join(timeout=5)
             if thread.is_alive():
                 raise RuntimeError("Fixture server did not shut down.")
 
-        cls.addClassCleanup(stop)
-        deadline = time.monotonic() + 5
-        while not server.started:
-            if not thread.is_alive() or time.monotonic() >= deadline:
-                raise RuntimeError("Fixture server did not start.")
-            time.sleep(0.02)
+
+class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = cls.enterClassContext(tempfile.TemporaryDirectory())
+        cls.env = {"MOCK_VOC_API_KEY": TEST_API_KEY, "MOCK_CUSTOMER_DB": str(Path(tmp) / "db")}
+        with patch.dict(os.environ, cls.env):
+            cls.inbox = Inbox()
+        cls.clients = customer_clients()
+        cls.inserted = cls.inbox.load(cls.clients)
+        cls.website_added = cls.inbox.load([], website=WEBSITE_INQUIRIES)
+        cls.base_url, cls.routes = cls.enterClassContext(running_server(dict(cls.env, MOCK_VOC_MODE="legacy")))
 
     @contextlib.asynccontextmanager
-    async def connect(self):
-        async with streamable_http_client(self.base_url + "/mcp") as (reader, writer, _):
+    async def connect(self, url=None):
+        async with streamable_http_client((url or self.base_url) + "/mcp") as (reader, writer, _):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 yield session
@@ -84,7 +86,19 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
                       if isinstance(node, ast.Assign) and node.targets[0].id == "STANDARD_LABELS")
         expected = {(domain, category) for domain, codes in labels.items() for category in codes}
         with contextlib.closing(sqlite3.connect(self.inbox.path)) as db:
-            self.assertEqual(db.execute("SELECT count(DISTINCT body) FROM voc").fetchone()[0], 150)
+            self.assertEqual(self.website_added, {"website": 3})
+            self.assertEqual(self.inbox.load(self.clients, website=WEBSITE_INQUIRIES),
+                             dict.fromkeys((*CHANNELS, "website"), 0))
+            self.assertEqual(db.execute("SELECT count(*), count(DISTINCT body) FROM voc").fetchone(), (153, 153))
+            reviews = db.execute(
+                "SELECT domain, category, is_urgent, reason FROM sample_review "
+                "WHERE channel='website' ORDER BY source_id"
+            ).fetchall()
+            self.assertEqual(reviews, [item[3] for item in WEBSITE_INQUIRIES])
+            for domain, category, urgent, reason in reviews:
+                self.assertIn((domain, category), expected)
+                self.assertIn(urgent, (0, 1))
+                self.assertTrue(reason.strip())
             for channel in CHANNELS:
                 rows = db.execute(
                     "SELECT domain, category, is_urgent, reason FROM sample_review WHERE channel=?",
@@ -96,7 +110,6 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(row[3].strip() for row in rows))
 
     def test_integrated_routes_and_server_count(self):
-        self.assertEqual(self.server_count, 1)
         self.assertCountEqual(self.routes, ["/mcp", "/rest/voc"])
 
     async def test_legacy_channel_urls_removed(self):
@@ -151,7 +164,7 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_or_missing_channel_rejected(self):
         async with self.connect() as client:
             for tool in ("get_cursor", "collect_voc"):
-                for args in ({}, {"channel": "rest"}, {"channel": "unregistered"}):
+                for args in ({}, {"channel": "rest"}, {"channel": "website"}, {"channel": "unregistered"}):
                     with self.subTest(tool=tool, args=args):
                         result = await client.call_tool(tool, args)
                         self.assertTrue(result.isError)
@@ -167,6 +180,68 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(arguments=arguments):
                     response = await client.call_tool("collect_voc", {"channel": "discord", **arguments})
                     self.assertTrue(response.isError)
+
+    def test_invalid_mode_fails_closed(self):
+        with patch.dict(os.environ, dict(self.env, MOCK_VOC_MODE="typo")):
+            with self.assertRaises(ValueError):
+                create_app()
+
+    async def test_website_isolation_and_rest(self):
+        with running_server(dict(self.env, MOCK_VOC_MODE="website")) as (url, routes):
+            self.assertCountEqual(routes, ["/mcp", "/rest/voc"])
+            async with self.connect(url) as client:
+                for tool in ("get_cursor", "collect_voc"):
+                    for channel in (*CHANNELS, "unknown", "rest"):
+                        with self.subTest(tool=tool, channel=channel):
+                            response = await client.call_tool(tool, {"channel": channel})
+                            self.assertTrue(response.isError)
+                for cursor in ("gmail:1", "notion:0", "discord:2", "website:-1", "website:4", ""):
+                    response = await client.call_tool("collect_voc", {"channel": "website", "cursor": cursor})
+                    self.assertTrue(response.isError)
+                status = await self.call(client, "get_cursor", channel="website")
+                self.assertEqual(status, {"initial_cursor": "website:0", "latest_cursor": "website:3",
+                                          "channel": "website", "total_count": 3})
+                first = await self.call(client, "collect_voc", channel="website")
+                self.assertTrue(first["has_more"])
+                self.assertEqual(first["next_cursor"], "website:2")
+                second = await self.call(client, "collect_voc", channel="website", cursor="website:2")
+                self.assertFalse(second["has_more"])
+                self.assertEqual(second["next_cursor"], "website:3")
+                rows = first["items"] + second["items"]
+                self.assertEqual(rows, self.inbox.records("website"))
+                self.assertEqual([r["source_id"] for r in rows], [r[0] for r in WEBSITE_INQUIRIES])
+                for row in rows:
+                    self.assertEqual(set(row), RECORD_FIELDS)
+                tail = await self.call(client, "collect_voc", channel="website", cursor="website:3")
+                self.assertEqual(tail, {"items": [], "next_cursor": "website:3", "has_more": False})
+            async with httpx.AsyncClient(base_url=url) as http:
+                self.assertEqual((await http.get("/rest/voc")).status_code, 401)
+                response = await http.get("/rest/voc", headers={"X-API-Key": TEST_API_KEY})
+                self.assertEqual(response.json()["next_cursor"], "rest:2")
+                self.assertTrue(all(row["channel"] == "rest" for row in response.json()["items"]))
+
+    async def test_website_increment_across_server_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(self.env, MOCK_VOC_MODE="website", MOCK_CUSTOMER_DB=str(Path(tmp) / "db"))
+            with patch.dict(os.environ, env):
+                inbox = Inbox()
+            inbox.load([], website=WEBSITE_INQUIRIES)
+            with running_server(env) as (url, _):
+                async with self.connect(url) as client:
+                    first = await self.call(client, "collect_voc", channel="website", limit=10)
+                    cursor = first["next_cursor"]
+                    self.assertEqual(cursor, "website:3")
+            with running_server(env) as (url, _):
+                async with self.connect(url) as client:
+                    added = ("website-004", "2026-01-02T10:00:00Z", "예약 배송이 늦어졌어요.",
+                             ("commerce", "delivery_delay", 0, "배송 일정 확인"))
+                    self.assertEqual(inbox.load([], website=[added]), {"website": 1})
+                    page = await self.call(client, "collect_voc", channel="website", cursor=cursor)
+                    self.assertEqual([r["source_id"] for r in page["items"]], ["website-004"])
+                    self.assertEqual(page["next_cursor"], "website:4")
+                    self.assertFalse(page["has_more"])
+                    tail = await self.call(client, "collect_voc", channel="website", cursor="website:4")
+                    self.assertEqual(tail["items"], [])
 
     async def test_rest_accepts_valid_key_and_paginates(self):
         async with httpx.AsyncClient(base_url=self.base_url) as client:
