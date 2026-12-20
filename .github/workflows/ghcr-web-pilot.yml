@@ -6,6 +6,8 @@ on:
       - ".github/workflows/ghcr-web-pilot.yml"
       - ".github/workflows/ghcr-web-platform.yml"
       - "src/infra/registry/**"
+      - "src/workers/embedding/**"
+      - "src/infra/web-delivery/core.rb"
       - "src/backend/apps/tickets/softening.py"
       - "src/backend/apps/tickets/summary.py"
       - "src/backend/apps/tickets/services.py"
@@ -36,6 +38,8 @@ jobs:
         with: {persist-credentials: false}
       - name: Test registry contract
         run: python3 -m unittest discover -s src/infra/registry -p 'test_*.py'
+      - name: Native build and offline ticket gateway check (no push)
+        run: python3 src/infra/registry/embedding_gateway.py check
       - name: Native build and offline web check (no push)
         env:
           ARCH: amd64
@@ -83,9 +87,43 @@ jobs:
       arch: amd64
       cache_digest: ${{ needs.gate.outputs.amd64 }}
 
+  publish-gateway:
+    needs: gate
+    if: vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE == 'true' || vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE == 'candidate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: write
+    outputs:
+      digest: ${{ steps.gateway.outputs.digest }}
+      revision: ${{ steps.gateway.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish or reuse verified ticket gateway
+        id: gateway
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 src/infra/registry/embedding_gateway.py publish
+
   promote-web:
-    needs: publish-amd64
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && vars.VIP_GHCR_PUBLISH_ENABLED == 'true' && vars.VIP_WEB_AUTO_PROMOTE == 'true'
+    needs: [gate, publish-amd64, publish-gateway]
+    if: >-
+      !cancelled() && needs.gate.result == 'success' && needs.publish-amd64.result == 'success' &&
+      (needs.publish-gateway.result == 'success' ||
+        (needs.publish-gateway.result == 'skipped' && vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE != 'true' &&
+         vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE != 'candidate')) &&
+      github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
+      github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' &&
+      vars.VIP_GHCR_PUBLISH_ENABLED == 'true' && vars.VIP_WEB_AUTO_PROMOTE == 'true'
     concurrency:
       group: production-web-promotion
       cancel-in-progress: false
@@ -102,6 +140,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
+          VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE: ${{ vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE }}
+          GATEWAY_DIGEST: ${{ needs.publish-gateway.outputs.digest }}
+          GATEWAY_REVISION: ${{ needs.publish-gateway.outputs.revision }}
           INDEX_DIGEST: ${{ needs.publish-amd64.outputs.index_digest }}
           AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
         run: python3 src/infra/registry/promote_web.py
