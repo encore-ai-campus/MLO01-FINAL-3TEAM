@@ -3,8 +3,7 @@
 import os
 from datetime import datetime, timezone
 from hmac import compare_digest
-from pathlib import Path
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -12,6 +11,8 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+from voc_store import Inbox
 
 
 MCPChannel = Literal["discord", "gmail", "notion"]
@@ -74,39 +75,8 @@ def read_page(
     )
 
 
-class CustomerChannelClient:
-    """A customer-side collector backed by one simulated external channel."""
-
-    def __init__(self, channel: MCPChannel, messages: tuple[str, ...]):
-        self.channel = channel
-        self.records = sample_records(channel, messages)
-
-    def collect(self, cursor: str | None, limit: int) -> VoCPage:
-        return read_page(self.channel, self.records, cursor, limit)
-
-    def cursor_status(self) -> CursorStatus:
-        count = len(self.records)
-        return CursorStatus(
-            channel=self.channel,
-            initial_cursor=f"{self.channel}:0",
-            latest_cursor=f"{self.channel}:{count}",
-            total_count=count,
-        )
-
-
-class ChannelFixture(BaseModel, extra="forbid"):
-    messages: tuple[str, ...] = Field(min_length=1)
-
-
 def create_mcp_server() -> FastMCP:
-    path = Path(__file__).with_name("customer-clients.json")
-    fixtures = TypeAdapter(dict[MCPChannel, ChannelFixture]).validate_json(path.read_bytes())
-    if set(fixtures) != set(get_args(MCPChannel)):
-        raise ValueError("Configure a fixture for discord, gmail and notion.")
-    clients = {
-        channel: CustomerChannelClient(channel, fixture.messages)
-        for channel, fixture in fixtures.items()
-    }
+    inbox = Inbox()
     server = FastMCP("Mock customer VoC", stateless_http=True, json_response=True)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -114,12 +84,17 @@ def create_mcp_server() -> FastMCP:
         channel: MCPChannel, cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE
     ) -> VoCPage:
         """Read one channel's VoC and resume using its next_cursor."""
-        return clients[channel].collect(cursor, limit)
+        records = tuple(VoC(**row) for row in inbox.records(channel))
+        return read_page(channel, records, cursor, limit)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def get_cursor(channel: MCPChannel) -> CursorStatus:
         """Return this channel's initial and latest available cursors."""
-        return clients[channel].cursor_status()
+        count = len(inbox.records(channel))
+        return CursorStatus(
+            channel=channel, initial_cursor=f"{channel}:0",
+            latest_cursor=f"{channel}:{count}", total_count=count,
+        )
 
     return server
 

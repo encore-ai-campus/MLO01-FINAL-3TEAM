@@ -1,63 +1,76 @@
-# 가상 고객사 VoC 테스트 서버 (#311)
+# 가상 고객사 VoC 150건과 통합 MCP (#311)
 
-고객사 내부에서 Notion, Discord, Gmail 수집 Client가 각각 담당 채널의 더미 VoC를 읽습니다.
-`customer-clients.json`에 채널별 메시지 세 건씩을 정의합니다. 외부 계정이나 API 키 없이 수집을 모의합니다.
+고객사 내부 Gmail·Discord·Notion 모의 Client가 각자 `samples.tsv`에서 담당 채널의 문의 50건을 읽어
+SQLite에 저장합니다. 외부 채널 서버나 계정은 필요 없습니다. 통합 FastMCP 서버 한 개가 저장소를 읽습니다.
 
-Ticketz 역할의 테스트 Client는 통합 FastMCP 서버 한 곳에 접속합니다. 서버는 요청의
-`channel` 값으로 고객사 내부 Client를 선택합니다. 모의 REST 채널은 별도 경로를 사용합니다.
-실제 Ticketz Adapter와 PostgreSQL Queue 적재는 #283에서 다룹니다.
+## Windows PowerShell 실행
 
-## 로컬 실행
-
-Python 3.11 이상에서 아래 명령을 실행합니다. Windows PowerShell 기준입니다.
+저장소 루트에서 Python 3.11 이상으로 실행합니다. 두 번째 실행부터는 가상환경 설치를 생략할 수 있습니다.
 
 ```powershell
-cd tools/mock-customer-voc
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+python -m venv tools/mock-customer-voc/.venv
+$py = '.\tools\mock-customer-voc\.venv\Scripts\python.exe'
+& $py -m pip install -r tools/mock-customer-voc/requirements.txt
+& $py tools/mock-customer-voc/collector.py
 $env:MOCK_VOC_API_KEY = 'local-voc-demo-key'
-.\.venv\Scripts\python.exe -m uvicorn server:create_app --factory --host 127.0.0.1 --port 8787
+& $py -m uvicorn server:create_app --factory --app-dir tools/mock-customer-voc --host 127.0.0.1 --port 8787
 ```
 
-## MCP 조회
+기본 DB는 이 폴더의 `customer.sqlite3`입니다. Git에는 원본 시나리오와 적재 코드를 포함합니다.
+동일한 데이터를 다시 적재하면 추가 0건입니다. 기존 ID의 시각 또는 본문이 다르면 전체 변경이 롤백됩니다.
+별도 DB가 필요하면 적재·서버·검증 창에 같은 절대 경로를 `MOCK_CUSTOMER_DB`로 지정하세요.
 
-MCP Inspector 또는 Ticketz 테스트 Client에서 아래 설정으로 한 번 연결합니다.
+## 발표 시연
 
-```json
-{"transport": "streamable-http", "url": "http://127.0.0.1:8787/mcp"}
+두 번째 창에서 저장소 루트 기준으로 아래 명령을 실행합니다. 검증기가 한 MCP ClientSession에서
+채널별 10건씩 5페이지를 읽고 SQLite 원본과 ID·채널·UTC 시각·본문을 대조합니다.
+
+```powershell
+& .\tools\mock-customer-voc\.venv\Scripts\python.exe tools/mock-customer-voc/verify_demo.py
 ```
 
-같은 Client 세션에서 아래 순서로 호출합니다. 서버는 요청별로 처리하며 Client가 채널별 커서를 보관합니다.
+1. 고객사 Client 3개 → SQLite 150건 → 통합 MCP 1개 → 테스트 Client 1개 흐름을 표시합니다.
+2. Inspector에서 Streamable HTTP로 `http://127.0.0.1:8787/mcp`에 연결합니다.
+   `get_cursor`에 `{"channel":"gmail"}`을 넣어 total_count 50을 확인합니다.
+3. `collect_voc`에 `{"channel":"gmail","cursor":"gmail:18","limit":1}`을 넣으면
+   분실 카드 정지 요청 `gmail-019`와 다음 커서 `gmail:19`가 나옵니다.
+   아래 SQL로 같은 ID의 검수 사유를 확인합니다.
+4. 검증 결과 화면에서 채널별 50건 일치, 마지막 커서 재조회 0건을 보여줍니다.
 
-| 도구 | 입력 | 기대 결과 |
-| --- | --- | --- |
-| `get_cursor` | `{"channel":"discord"}` | 처음 위치 `discord:0`, 마지막 위치 `discord:3`, 총 3건 |
-| `collect_voc` | `{"channel":"discord"}` | 원본 001·002, 다음 커서 `discord:2` |
-| `collect_voc` | `{"channel":"gmail"}` | 지메일 001·002 |
-| `collect_voc` | `{"channel":"notion"}` | 노션 001·002 |
-| `collect_voc` | `{"channel":"discord","cursor":"discord:2"}` | 디스코드 003, `has_more=false` |
+```sql
+SELECT source_id, body, domain, category, is_urgent, reason
+FROM voc JOIN sample_review USING (channel, source_id)
+WHERE source_id = 'gmail-019';
+```
 
-두 도구 모두 `channel`이 필수입니다. 기존 채널별 주소는 404를 반환합니다.
-`limit`은 1~100이며 기본값은 2입니다.
+두 도구 모두 channel(gmail, discord, notion)이 필수입니다. get_cursor는 initial_cursor,
+latest_cursor, total_count와 channel을 반환합니다. collect_voc의 cursor는 생략 가능하며
+limit은 1~100(기본 2)입니다. 응답은 items, next_cursor, has_more로 구성됩니다.
+items는 source_id, channel, collected_at, body만 포함합니다. 마지막 커서에서 조회하면 빈 배열이 반환됩니다.
 
-- `has_more`가 `false`이면 마지막 페이지입니다. 이때도 `next_cursor`를 저장할 수 있습니다. 그 커서를 재사용하면 빈 페이지와 같은 커서가 반환됩니다.
-- 커서는 채널에 종속됩니다. 같은 커서와 페이지 크기로 다시 조회하면 같은 원본 ID가 반환됩니다.
+## 데이터 기준과 한계
 
-## 모의 REST 조회
+50개 상황을 채널별로 다르게 표현했습니다. 표준 분류는
+[STANDARD_LABELS](../../src/backend/apps/preferences/model_domains.py)의 커머스·금융·외식배달 각 4개입니다.
+[검수 양식](../../src/backend/apps/assignment/presentation/forms.py)의 긴급·일반에 맞춰
+즉시 차단이 필요한 분실·미승인 거래, 안전 위험, 마감 임박 등을 긴급 예시로 정했습니다.
+[검수 사유](../../src/backend/apps/assignment/services.py)와 분류 기대값은 sample_review에 따로 둡니다.
+긴급 51건과 일반 99건은 합성 시나리오의 기대값입니다. 모델 정확도, 실제 외부 수집,
+Ticketz Adapter와 PostgreSQL Queue 적재(#283)는 검증 범위 밖입니다.
 
-`GET /rest/voc`는 같은 페이지 형식을 사용하고, `X-API-Key` 헤더에 서버 실행 시 설정한 키를 받습니다.
-키가 없거나 다르면 `401`, 커서 또는 페이지 크기가 유효하지 않으면 `400`을 반환합니다.
+## 모의 REST
+
+`GET /rest/voc`는 독립된 고정 샘플 3건을 같은 페이지 형식으로 반환합니다.
+X-API-Key 누락·오류는 401, 잘못된 cursor·limit은 400입니다.
 
 ```powershell
 curl.exe -fsS -H "X-API-Key: local-voc-demo-key" "http://127.0.0.1:8787/rest/voc?limit=2"
 ```
 
-MCP와 REST의 각 레코드는 `source_id`, `channel`, `collected_at`(UTC), `body`를 제공합니다.
+## 자동 테스트
 
-## 통합 테스트
-
-별도로 서버를 켜지 않은 상태에서도 실행할 수 있습니다. 테스트가 빈 로컬 포트에서 서버를 시작하고 종료합니다.
+임시 DB와 임의의 로컬 포트에서 실행합니다.
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest -v
+& .\tools\mock-customer-voc\.venv\Scripts\python.exe -m unittest discover -s tools/mock-customer-voc -v
 ```
