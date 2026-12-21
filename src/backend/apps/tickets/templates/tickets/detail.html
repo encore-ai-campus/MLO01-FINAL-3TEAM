@@ -36,6 +36,13 @@
       </header>
       <section class="detail-chat" aria-label="문의 대화">
         <ol class="detail-messages">
+          {% if ticket.handoff %}
+            <li class="detail-message" data-agent-handoff>
+              <strong>Agent → 상담사</strong>
+              <span>{% if ticket.handoff.reason_code == 'ATTACHMENT_REQUIRED' %}첨부 파일 확인 필요{% else %}{{ ticket.handoff.reason_code }}{% endif %} · 추가 질문 {{ ticket.handoff.question_count }}회</span>
+              <time datetime="{{ ticket.handoff.handed_at|timestamp }}">{{ ticket.handoff.handed_at|date:"Y-m-d H:i:s" }}</time>
+            </li>
+          {% endif %}
           {% for message in conversation %}
             <li class="detail-message" data-sender="{{ message.sender_type }}" data-message-type="{{ message.message_type }}" data-message-created-at="{{ message.created_at|timestamp }}"{% if message.linked_ticket_id %} data-ticket-link{% endif %}{% if message.sender_type == 'customer' and message.message_type == 'inquiry' %} data-inquiry-part="body" data-message-id="{{ message.ticket_message_id }}" data-analysis-state="{{ message.analysis_state|default_if_none:'' }}" data-analysis-version="{{ message.analysis_version|default_if_none:'' }}" data-message-sentiment="{{ message.message_sentiment|default_if_none:'' }}"{% endif %}>
               <span class="detail-avatar" aria-hidden="true">{% if message.show_avatar %}<svg><use href="#desk-person"></use></svg>{% endif %}</span>

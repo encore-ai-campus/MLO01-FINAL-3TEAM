@@ -1,0 +1,27 @@
+name: agent-local-test
+x-common: &common
+  image: voc-agent:local
+  pull_policy: never
+  read_only: true
+  volumes:
+    - type: bind
+      source: ${TEST_SOCKET:?temporary test socket required}
+      target: /socket
+      read_only: true
+      bind: {create_host_path: false}
+services:
+  worker:
+    <<: *common
+    network_mode: host
+    environment:
+      PGUSER: ${TEST_AGENT_USER:?test worker user required}
+    command: [python, -m, workers.agent.runtime, --socket, /socket, --database, agent_test, --build, local]
+    deploy: {replicas: 2}
+  watch:
+    <<: *common
+    network_mode: none
+    environment:
+      PGUSER: ${TEST_WATCH_USER:?test monitor user required}
+      PGHOST: /socket
+      PGDATABASE: agent_test
+    command: [python, -m, workers.agent.maintenance, watch]

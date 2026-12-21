@@ -122,7 +122,8 @@ BEGIN
     INTO item FROM public.ticket t JOIN public.ticket_message m USING(ticket_id)
     JOIN voc.agent_run r ON r.run_id=m.agent_run_id
     WHERE t.company_id=tenant AND t.ticket_id=target AND t.agent_state='SENDING'
-      AND m.request_key=request AND m.delivery_status='sending' AND m.agent_attempts=0
+      AND m.request_key=request AND m.delivery_status='sending' AND (m.agent_attempts=0
+           OR (m.agent_attempts BETWEEN 1 AND 3 AND m.agent_error_code='REJECTED'))
       FOR UPDATE OF t,m;
     IF NOT FOUND THEN RETURN false; END IF;
     IF item.revision<>item.customer_message_revision THEN
@@ -163,3 +164,35 @@ BEGIN
             voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[]) TO voc_agent_worker;
     END IF;
 END $$;
+
+-- Only aggregated operational measurements are exposed to monitoring.
+CREATE OR REPLACE VIEW voc.agent_metrics AS
+WITH replies AS (
+    SELECT m.*,b.received_at FROM public.ticket_message m JOIN public.ticket t USING(ticket_id)
+    JOIN voc.bronze_message b ON b.event_id=t.source_event_id WHERE m.sender_type='agent'
+), timings AS (
+    SELECT stage,extract(epoch FROM finished_at-started_at) seconds FROM voc.agent_call WHERE finished_at IS NOT NULL
+    UNION ALL SELECT 'delivery',extract(epoch FROM sent_at-agent_last_attempt_at) FROM replies WHERE delivery_status='sent'
+    UNION ALL SELECT 'total',extract(epoch FROM sent_at-received_at) FROM replies WHERE delivery_status='sent'
+    UNION ALL SELECT 'run',extract(epoch FROM finished_at-started_at) FROM voc.agent_run WHERE finished_at IS NOT NULL
+), latency AS (
+    SELECT stage,percentile_cont(ARRAY[0.50,0.95,0.99]) WITHIN GROUP (ORDER BY seconds) AS q
+    FROM timings WHERE seconds>=0 GROUP BY stage
+)
+SELECT 'tickets'::text AS metric,agent_state AS label,count(*)::float8 AS value
+FROM public.ticket WHERE agent_state IS NOT NULL GROUP BY agent_state
+UNION ALL SELECT 'handoffs',reason_code,count(*) FROM voc.agent_handoff GROUP BY reason_code
+UNION ALL SELECT 'runs',outcome,count(*) FROM voc.agent_run GROUP BY outcome
+UNION ALL SELECT 'watch_seconds','lag',greatest(0,extract(epoch FROM now()-last_checked_at)) FROM voc.agent_watch
+UNION ALL SELECT 'workers','live',count(*) FROM voc.agent_worker WHERE heartbeat_at>now()-interval '30 seconds'
+UNION ALL SELECT 'oldest_seconds','pending',greatest(0,extract(epoch FROM now()-min(first_pending_at))) FROM voc.agent_outbox
+UNION ALL SELECT 'deliveries',delivery_status,count(*) FROM replies GROUP BY delivery_status
+UNION ALL SELECT 'retries','delivery',coalesce(sum(greatest(0,agent_attempts-1)),0) FROM replies
+UNION ALL SELECT 'questions','mean',avg(agent_question_count) FROM public.ticket WHERE agent_state IS NOT NULL
+UNION ALL SELECT 'calls',result_code,count(*) FROM voc.agent_call WHERE result_code IS NOT NULL GROUP BY result_code
+UNION ALL SELECT 'tokens','input',sum(input_tokens) FROM voc.agent_call
+UNION ALL SELECT 'tokens','output',sum(output_tokens) FROM voc.agent_call
+UNION ALL SELECT 'cache_ratio','prefix',sum(cached_tokens)::float8/nullif(sum(input_tokens),0)
+    FROM voc.agent_call WHERE cached_tokens IS NOT NULL
+UNION ALL SELECT 'latency_seconds',stage||':'||(ARRAY['p50','p95','p99'])[i],q[i]
+    FROM latency CROSS JOIN generate_series(1,3) i;

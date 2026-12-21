@@ -1,7 +1,7 @@
 # This expression is shared by ticket reads and operations holding the ticket lock.
 # Both queries expose the source ticket as t.
 CLOSE_AT_SQL = """
-    COALESCE(t.manually_closed_at, CASE WHEN t.status = '답변완료' THEN (
+    COALESCE(t.agent_closed_at,t.manually_closed_at, CASE WHEN (t.agent_state IS NULL OR t.agent_state='HANDOFF') AND t.status = '답변완료' THEN (
         SELECT max(m.sent_at) + interval '72 hours'
         FROM ticket_message m
         WHERE m.ticket_id = t.ticket_id AND m.message_type = 'reply'

@@ -113,6 +113,9 @@ with psycopg.connect(host=host, dbname=db, user="postgres", row_factory=dict_row
         transaction.set_rollback(True)
     print("OK", db, "attachment-only root + followup + replay + deletion")
 PY
+    docker exec -i -e MONITOR_READER_PASSWORD=disposable "$db" psql -h /var/run/postgresql -Xq -U postgres \
+        -d "$database" -v ON_ERROR_STOP=1 < monitoring/schema.sql
+    psql_local -c 'SET ROLE voc_monitor_reader; SELECT count(*) FROM voc_monitor.agent_metrics' > /dev/null
     python -m workers.agent.check_recovery "$socket_dir/socket" "$database"
     PYTHONPATH="$PWD:$PWD/backend" python -m workers.agent.check_runtime "$socket_dir/socket" "$database"
 done
