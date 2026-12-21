@@ -38,6 +38,8 @@ from . import access, navigation, pdf_imports, repository, trace
 
 
 class FileForm(forms.Form):
+    visibility = forms.ChoiceField(label="고객 공개 여부", required=False, initial="private",
+                                   choices=[("private", "내부 전용"), ("public", "고객 공개")])
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
     document = forms.FileField(
@@ -158,7 +160,8 @@ def documents(request, actor, document=None):
                 else:
                     try:
                         version = repository.save_draft(cursor, actor, doc_id, fields["effective_from"],
-                                                        upload.name, content, sections, fields.get("expected"))
+                                                        upload.name, content, sections, fields.get("expected"),
+                                                        visible=fields.get("visibility") == "public")
                     except repository.RevisionConflict:
                         raise DeskError(409, "POLICY_REVISION_CHANGED", "다른 개정판이 등록됐습니다. 개정판 등록 화면을 다시 열어 주세요.") from None
                     if not version:
@@ -332,6 +335,24 @@ def preview(request, actor, version):
     return render(request, "chat/preview.html", {
         "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS), "item": item, "actor": actor, "active": "settings", "management_section": "policy",
     })
+
+
+@require_POST
+@access.management
+def visibility(request, actor, version):
+    choice = request.POST.getlist("visibility")
+    if choice not in (["public"], ["private"]):
+        raise DeskError(422, "INVALID_VISIBILITY", "고객 공개 여부를 선택해 주세요.")
+    with transaction.atomic(), connection.cursor() as cursor:
+        actor, _, _ = access.verified_identity(request, cursor, lock=True)
+        cursor.execute("""SELECT document_id FROM knowledge.document_version
+                          WHERE company_id=%s AND version_id=%s FOR UPDATE""", (actor["company_id"], version))
+        row = cursor.fetchone()
+        if not row:
+            raise missing()
+        repository.set_visibility(cursor, actor, version, choice == ["public"])
+    return redirect(navigation.local_page(request.POST.get("back", ""), {"policy:documents", "policy:history"})
+                    or reverse("policy:documents"))
 
 
 @require_POST

@@ -116,3 +116,53 @@ ON CONFLICT DO NOTHING;
 UPDATE knowledge.document d SET category = NULL
 FROM knowledge.category c
 WHERE d.company_id = c.company_id AND d.category = c.name AND NOT c.active;
+
+ALTER TABLE knowledge.pdf_import_job ADD COLUMN IF NOT EXISTS is_customer_visible boolean NOT NULL DEFAULT false;
+-- Publication and customer visibility are independent. New revisions start private.
+ALTER TABLE knowledge.document_version
+  ADD COLUMN IF NOT EXISTS is_customer_visible boolean NOT NULL DEFAULT false;
+
+-- Retain the audit trail even after the policy is deleted. Never copy document content.
+CREATE TABLE IF NOT EXISTS knowledge.document_visibility_history (
+    change_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    company_id uuid NOT NULL,
+    version_id uuid NOT NULL,
+    changed_by uuid NOT NULL,
+    changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    was_visible boolean NOT NULL,
+    is_visible boolean NOT NULL,
+    CHECK (was_visible <> is_visible)
+);
+CREATE INDEX IF NOT EXISTS document_visibility_changes
+    ON knowledge.document_visibility_history(company_id,version_id,change_id);
+
+-- The caller authorizes the policy manager. Bind the actor and version to the same tenant.
+CREATE OR REPLACE FUNCTION knowledge.set_customer_visibility(
+    tenant uuid, target uuid, actor uuid, visible boolean
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+DECLARE
+    previous boolean;
+BEGIN
+    IF visible IS NULL OR NOT EXISTS (
+        SELECT FROM public.staff_user WHERE company_id=tenant AND staff_user_id=actor
+    ) THEN
+        RAISE EXCEPTION 'Invalid visibility change' USING ERRCODE='42501';
+    END IF;
+    SELECT is_customer_visible INTO STRICT previous FROM knowledge.document_version
+    WHERE company_id=tenant AND version_id=target FOR UPDATE;
+    IF previous=visible THEN RETURN false; END IF;
+    UPDATE knowledge.document_version SET is_customer_visible=visible
+    WHERE company_id=tenant AND version_id=target;
+    INSERT INTO knowledge.document_visibility_history
+        (company_id,version_id,changed_by,was_visible,is_visible)
+        VALUES (tenant,target,actor,previous,visible);
+    RETURN true;
+END $$;
+
+-- No file data or internal URLs. The caller supplies the same business date as staff RAG.
+CREATE OR REPLACE FUNCTION knowledge.customer_policy_ids(tenant uuid, as_of date)
+RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY INVOKER AS $$
+    SELECT version_id FROM knowledge.document_version
+    WHERE company_id=tenant AND is_customer_visible AND published_at IS NOT NULL
+      AND effective_from<=as_of AND (effective_to IS NULL OR effective_to>as_of)
+$$;

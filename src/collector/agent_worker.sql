@@ -1,0 +1,165 @@
+-- Worker entry points. Lock ticket before outbox, never hold either during model calls.
+ALTER TABLE voc.agent_run ADD COLUMN IF NOT EXISTS policy_versions uuid[] NOT NULL DEFAULT '{}';
+CREATE OR REPLACE FUNCTION voc.agent_now() RETURNS timestamptz LANGUAGE sql VOLATILE AS $$
+    SELECT clock_timestamp()
+$$;
+
+CREATE OR REPLACE VIEW knowledge.agent_sections WITH (security_barrier=true) AS
+SELECT d.company_id, d.title, d.category, v.version_id,v.version_no,v.effective_from,
+       s.section_id,s.section_order,s.heading_path,s.body_text,s.source_positions,s.source_locator
+FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+JOIN knowledge.section s USING(version_id)
+WHERE v.is_customer_visible AND v.published_at IS NOT NULL
+  AND v.effective_from <= (voc.agent_now() AT TIME ZONE 'Asia/Seoul')::date
+  AND (v.effective_to IS NULL OR v.effective_to > (voc.agent_now() AT TIME ZONE 'Asia/Seoul')::date);
+
+CREATE OR REPLACE FUNCTION voc.agent_claim(worker uuid, build text, tools text)
+RETURNS TABLE(tenant uuid,target uuid,rev bigint,token uuid,execution uuid,questions smallint,turns jsonb)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    item record;
+BEGIN
+    INSERT INTO voc.agent_worker(worker_id,pod_name) VALUES(worker,'local')
+    ON CONFLICT(worker_id) DO UPDATE SET heartbeat_at=clock_timestamp();
+    SELECT t.company_id,t.ticket_id,t.customer_message_revision,t.agent_question_count,o.active_run_id
+    INTO item FROM public.ticket t JOIN voc.agent_outbox o USING(ticket_id)
+    WHERE t.agent_state IN ('PENDING','PROCESSING') AND o.latest_revision=t.customer_message_revision
+      AND (o.owner_id IS NULL OR o.lease_until<=clock_timestamp())
+      AND (o.due_at<=voc.agent_now() OR (t.agent_state='PROCESSING' AND o.lease_until<=clock_timestamp()))
+      AND NOT EXISTS (SELECT FROM public.ticket_message m WHERE m.ticket_id=t.ticket_id AND m.delivery_status IN ('sending','unknown'))
+    ORDER BY o.due_at NULLS FIRST,t.ticket_id LIMIT 1 FOR UPDATE OF t,o SKIP LOCKED;
+    IF NOT FOUND THEN RETURN; END IF;
+    tenant:=item.company_id; target:=item.ticket_id; rev:=item.customer_message_revision;
+    token:=gen_random_uuid(); questions:=item.agent_question_count;
+    UPDATE voc.agent_run SET outcome='ABANDONED',finished_at=clock_timestamp()
+      WHERE run_id=item.active_run_id AND outcome='RUNNING';
+    INSERT INTO voc.agent_run(ticket_id,revision,worker_id,build_revision,tool_version)
+      VALUES(target,rev,worker,build,tools) RETURNING run_id INTO execution;
+    UPDATE public.ticket SET agent_state='PROCESSING' WHERE ticket_id=target;
+    UPDATE voc.agent_outbox SET owner_id=worker,lease_token=token,lease_until=clock_timestamp()+interval '30 seconds',
+      active_run_id=execution,pending_count=0,first_pending_at=NULL,due_at=NULL WHERE ticket_id=target;
+    SELECT jsonb_agg(jsonb_build_array(m.sender_type,m.body)
+        ORDER BY coalesce(m.sent_at,b.received_at,m.created_at),m.ticket_message_id)
+    INTO turns FROM public.ticket_message m LEFT JOIN voc.bronze_message b ON b.event_id=m.source_event_id
+    WHERE m.ticket_id=target AND ((m.sender_type,m.message_type)=('customer','inquiry')
+         OR (m.sender_type='agent' AND m.message_type='reply' AND m.delivery_status='sent'));
+    RETURN NEXT;
+END $$;
+
+CREATE OR REPLACE FUNCTION voc.agent_public(tenant uuid, ids uuid[])
+RETURNS boolean LANGUAGE sql VOLATILE AS $$
+    SELECT cardinality(ids)>0 AND NOT EXISTS (
+        SELECT FROM unnest(ids) x(id) WHERE NOT EXISTS (
+            SELECT FROM knowledge.agent_sections s WHERE s.company_id=tenant AND s.version_id=x.id))
+$$;
+
+-- A heartbeat, a final decision and a stale release all use the same ownership checks.
+CREATE OR REPLACE FUNCTION voc.agent_step(worker uuid,tenant uuid,target uuid,rev bigint,token uuid,
+    execution uuid,action text,content text DEFAULT NULL,ids uuid[] DEFAULT '{}')
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    item record;
+    stamp timestamptz;
+BEGIN
+    SELECT t.agent_state,t.customer_message_revision,t.agent_question_count,o.lease_until
+    INTO item FROM public.ticket t JOIN voc.agent_outbox o USING(ticket_id)
+    WHERE t.ticket_id=target AND t.company_id=tenant AND o.owner_id=worker
+      AND o.lease_token=token AND o.active_run_id=execution
+      AND EXISTS (SELECT FROM voc.agent_run r WHERE r.run_id=execution AND r.ticket_id=target
+                  AND r.worker_id=worker AND r.revision=rev AND r.outcome='RUNNING') FOR UPDATE OF t,o;
+    IF NOT FOUND OR item.lease_until<=clock_timestamp() THEN RETURN 'STALE'; END IF;
+    IF item.agent_state<>'PROCESSING' OR item.customer_message_revision<>rev THEN
+        UPDATE voc.agent_run SET outcome='STALE',finished_at=clock_timestamp()
+          WHERE run_id=execution AND outcome='RUNNING';
+        UPDATE voc.agent_outbox SET owner_id=NULL,lease_token=NULL,lease_until=NULL,active_run_id=NULL WHERE ticket_id=target;
+        RETURN 'STALE';
+    END IF;
+    UPDATE voc.agent_worker SET heartbeat_at=clock_timestamp() WHERE worker_id=worker;
+    IF action='ANSWER' THEN
+        PERFORM 1 FROM knowledge.document_version WHERE company_id=tenant AND version_id=ANY(ids)
+          ORDER BY version_id FOR SHARE;
+    END IF;
+    -- A concurrent policy edit may have held the lock past lease or business hours.
+    IF item.lease_until<=clock_timestamp() THEN RETURN 'STALE'; END IF;
+    stamp:=voc.agent_now();
+    IF NOT voc.agent_open_at(stamp) THEN
+        action:='HANDOFF'; content:='GPU_OUTSIDE_HOURS';
+    ELSIF EXISTS (SELECT FROM voc.agent_watch WHERE service='discord-agent'
+                  AND unavailable_since <= stamp-interval '5 minutes') THEN
+        action:='HANDOFF'; content:='AGENT_WORKER_UNAVAILABLE';
+    ELSIF action='RENEW' THEN
+        UPDATE voc.agent_outbox SET lease_until=clock_timestamp()+interval '30 seconds' WHERE ticket_id=target;
+        RETURN 'CURRENT';
+    ELSIF action='ASK' AND item.agent_question_count>=5 THEN
+        action:='HANDOFF'; content:='MAX_QUESTIONS';
+    ELSIF action='ANSWER' THEN
+        IF voc.agent_public(tenant,ids) IS NOT TRUE THEN
+            action:='HANDOFF'; content:='INSUFFICIENT_EVIDENCE';
+        END IF;
+    END IF;
+    IF action='HANDOFF' THEN
+        IF voc.handoff_agent(tenant,target,rev,content,execution) THEN RETURN 'HANDOFF'; END IF;
+        RETURN 'STALE';
+    END IF;
+    IF action NOT IN ('ASK','ANSWER') OR nullif(btrim(content),'') IS NULL THEN RAISE EXCEPTION 'invalid action'; END IF;
+    UPDATE voc.agent_run SET outcome=action,finished_at=clock_timestamp(),policy_versions=ids WHERE run_id=execution;
+    INSERT INTO public.ticket_message(ticket_id,sender_type,message_type,body,created_at,request_key,
+                                     delivery_status,agent_run_id,agent_kind)
+      VALUES(target,'agent','reply',content,clock_timestamp(),gen_random_uuid(),'sending',execution,action);
+    UPDATE public.ticket SET agent_state='SENDING' WHERE ticket_id=target;
+    UPDATE voc.agent_outbox SET owner_id=NULL,lease_token=NULL,lease_until=NULL,delivery_due_at=clock_timestamp()
+      WHERE ticket_id=target;
+    RETURN action;
+END $$;
+
+-- #321 calls this inside its reservation transaction before attempting any network send.
+CREATE OR REPLACE FUNCTION voc.agent_delivery_ready(tenant uuid,target uuid,request uuid)
+RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+    item record;
+BEGIN
+    SELECT m.agent_kind,m.agent_run_id,m.ticket_message_id,r.policy_versions,r.revision,t.customer_message_revision
+    INTO item FROM public.ticket t JOIN public.ticket_message m USING(ticket_id)
+    JOIN voc.agent_run r ON r.run_id=m.agent_run_id
+    WHERE t.company_id=tenant AND t.ticket_id=target AND t.agent_state='SENDING'
+      AND m.request_key=request AND m.delivery_status='sending' AND m.agent_attempts=0
+      FOR UPDATE OF t,m;
+    IF NOT FOUND THEN RETURN false; END IF;
+    IF item.revision<>item.customer_message_revision THEN
+        UPDATE public.ticket_message SET delivery_status='failed',agent_error_code='STALE'
+          WHERE ticket_message_id=item.ticket_message_id;
+        UPDATE public.ticket SET agent_state='PENDING' WHERE ticket_id=target;
+        UPDATE voc.agent_outbox SET delivery_due_at=NULL,active_run_id=NULL WHERE ticket_id=target;
+        PERFORM voc.handoff_agent(tenant,target,item.customer_message_revision,deferred_reason)
+          FROM voc.agent_outbox WHERE ticket_id=target AND deferred_reason IS NOT NULL;
+        RETURN false;
+    END IF;
+    IF item.agent_kind='ANSWER' THEN
+        PERFORM 1 FROM knowledge.document_version WHERE company_id=tenant AND version_id=ANY(item.policy_versions)
+          ORDER BY version_id FOR SHARE;
+        IF NOT voc.agent_public(tenant,item.policy_versions) THEN
+            UPDATE public.ticket_message SET delivery_status='failed',agent_error_code='POLICY_REVOKED'
+              WHERE ticket_message_id=item.ticket_message_id;
+            PERFORM voc.handoff_agent(tenant,target,item.revision,'INSUFFICIENT_EVIDENCE');
+            RETURN false;
+        END IF;
+    END IF;
+    RETURN true;
+END $$;
+
+REVOKE ALL ON FUNCTION voc.agent_claim(uuid,text,text),
+    voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[]) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname='voc_agent_worker') THEN
+        -- Do not let workers overwrite their own ownership proof or read internal messages.
+        REVOKE INSERT,UPDATE ON voc.agent_run,voc.agent_worker FROM voc_agent_worker;
+        REVOKE SELECT,UPDATE ON voc.agent_outbox FROM voc_agent_worker;
+        REVOKE SELECT (ticket_id,ticket_message_id,sender_type,message_type,delivery_status,
+                       body,created_at,sent_at) ON public.ticket_message FROM voc_agent_worker;
+        GRANT USAGE ON SCHEMA knowledge TO voc_agent_worker;
+        GRANT SELECT ON knowledge.agent_sections TO voc_agent_worker;
+        GRANT EXECUTE ON FUNCTION voc.agent_claim(uuid,text,text),
+            voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[]) TO voc_agent_worker;
+    END IF;
+END $$;

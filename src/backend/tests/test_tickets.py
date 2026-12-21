@@ -1046,6 +1046,45 @@ class TicketTests(unittest.TestCase):
                                         "current_password": "SamplePass1!"})
         self.assertEqual(result.status_code, 302, result.text)
 
+    def test_policy_customer_visibility(self):
+        self.login()
+        endpoint = reverse("policy:documents")
+        self.assertEqual(self.client.post(reverse("policy:visibility", args=[uuid4()]),
+                                          {"visibility": "public"}).status_code, 403)
+        for staff in self.employees:
+            self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (staff,))
+            self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (staff,))
+        self.unlock_policy()
+        self.assertIn('name="visibility"', self.client.get(endpoint).text)
+        self.client.post(reverse("policy:categories"), {"action": "add", "name": "고객공개검증"})
+        first = self.client.post(endpoint, {"title":"공개범위", "category":"고객공개검증",
+            "effective_from":"2025-01-01","visibility":"public",
+            "document":SimpleUploadedFile("test.docx", policy_file())})
+        self.assertEqual(first.status_code, 302, first.text)
+        version = first.url.rstrip("/").split("/")[-1]
+        change = reverse("policy:visibility", args=[version])
+        self.cur.execute("SELECT document_id, is_customer_visible FROM knowledge.document_version WHERE version_id=%s", (version,))
+        doc, visible = self.cur.fetchone()
+        self.assertTrue(visible)
+        self.assertIn("공개 철회", self.client.get(endpoint).text)
+        self.assertEqual(self.client.post(change, {"visibility":"bad"}).status_code, 422)
+        for _ in range(2):
+            self.assertEqual(self.client.post(change, {"visibility":"private"}).status_code, 302)
+        self.assertEqual(self.client.post(change, {"visibility":"public"}).status_code, 302)
+        self.cur.execute("SELECT is_visible FROM knowledge.document_visibility_history WHERE version_id=%s ORDER BY change_id", (version,))
+        self.assertEqual(self.cur.fetchall(), [(True,), (False,), (True,)])
+        revision = self.client.post(reverse("policy:revise", args=[doc]), {"expected":2,"effective_from":"2025-02-01",
+            "document":SimpleUploadedFile("second.docx", policy_file("새 정책"))})
+        self.assertEqual(revision.status_code, 302, revision.text)
+        self.cur.execute("SELECT is_customer_visible FROM knowledge.document_version WHERE document_id=%s AND version_no=2",(doc,))
+        self.assertEqual(self.cur.fetchone(), (False,))
+        self.assertIn("내부 전용", self.client.get(reverse("policy:history", args=[doc])).text)
+        self.login(2)
+        self.unlock_policy()
+        self.assertEqual(self.client.post(change, {"visibility":"private"}).status_code, 404)
+        self.cur.execute("SELECT is_customer_visible FROM knowledge.document_version WHERE version_id=%s",(version,))
+        self.assertEqual(self.cur.fetchone(), (True,))
+
     def test_policy_progress_precedes_work_and_requires_counselor_access(self):
         self.login()
         endpoint = reverse("policy:answer_question")
@@ -1373,7 +1412,7 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(response.status_code, 302, response.text)
             return response.url
 
-        url = submit(reverse("policy:documents"), title="신규", category=category)
+        url = submit(reverse("policy:documents"), title="신규", category=category, visibility="public")
         job_id = url.split("/")[-2]
         owner = self.client
         self.client = Client()
@@ -1411,6 +1450,8 @@ class TicketTests(unittest.TestCase):
             pdf_imports._finish(abandoned, b"other", sections)
         self.cur.execute("SELECT attempt,state,content FROM knowledge.pdf_import_job WHERE job_id=%s", (job_id,))
         self.assertEqual(self.cur.fetchone(), (2, "completed", None))
+        self.cur.execute("SELECT is_customer_visible FROM knowledge.document_version WHERE document_id=%s", (document,))
+        self.assertEqual(self.cur.fetchone(), (True,))
         revise = reverse("policy:revise", args=[document])
         with patch.object(pdf_imports, "parse_pdf", return_value=sections):
             pending = submit(reverse("policy:documents"), title="대기", category=category)

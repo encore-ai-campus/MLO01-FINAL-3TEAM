@@ -2,7 +2,7 @@
 import hashlib
 from pathlib import Path
 
-from apps.skills.policy.keywords import keywords
+from apps.skills.policy.keywords import KEYWORD_JOIN, keywords
 from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
 from config.database import fetch_rows
 
@@ -140,7 +140,12 @@ class RevisionConflict(ValueError):
     pass
 
 
-def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None):
+def set_visibility(cursor, actor, version, visible):
+    cursor.execute("SELECT knowledge.set_customer_visibility(%s,%s,%s,%s)",
+                   (actor["company_id"], version, actor["staff_user_id"], visible))
+
+
+def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None, *, visible=False):
     company = actor["company_id"]
     cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
                    (company, document_id))
@@ -167,6 +172,8 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
     """, (company, document_id, next_no, start, filename, content, digest, actor["staff_user_id"],
           Path(filename).suffix.lower()[1:]))
     version_id = cursor.fetchone()[0]
+    if visible:
+        set_visibility(cursor, actor, version_id, True)
     cursor.executemany("""
         INSERT INTO knowledge.section(version_id, section_order, heading_path, body_text, source_locator, source_positions)
         VALUES (%s,%s,%s,%s,%s,%s)
@@ -188,7 +195,7 @@ def document_list(cursor, company, query, limit, offset):
         SELECT d.document_id, d.category, d.title, selected.*
         FROM {DOCUMENTS} d
         CROSS JOIN LATERAL (
-            SELECT v.version_id, v.version_no, v.effective_from, v.published_at
+            SELECT v.version_id, v.version_no, v.effective_from, v.published_at, v.is_customer_visible
             FROM knowledge.document_version v WHERE v.document_id=d.document_id AND v.company_id=d.company_id
         """ + match + """
             ORDER BY v.version_no DESC LIMIT 1
@@ -201,7 +208,7 @@ def document_list(cursor, company, query, limit, offset):
 
 def version_history(cursor, company, document, limit, offset):
     cursor.execute(f"""
-        SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader,
+        SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader, v.is_customer_visible,
                v.effective_from, v.effective_to, v.published_at
         FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
         JOIN public.staff_user u ON u.company_id=v.company_id AND u.staff_user_id=v.uploaded_by
@@ -255,11 +262,7 @@ def search(cursor, company, question, today):
                left(s.body_text, 140) AS excerpt
         FROM {DOCUMENTS} d JOIN knowledge.document_version v USING(company_id,document_id)
         JOIN knowledge.section s USING(version_id)
-        CROSS JOIN LATERAL (
-          SELECT sum((strpos(lower(d.title), term)>0)::int * 3 + (strpos(lower(d.category), term)>0)::int * 2
-                   + (strpos(lower(s.heading_path), term)>0)::int * 3 + (strpos(lower(s.body_text), term)>0)::int) AS score
-          FROM unnest(%s::text[]) AS terms(term)
-        ) matches
+        {KEYWORD_JOIN.format(document='d')}
         WHERE d.company_id=%s AND matches.score>0
     """ + ACTIVE + " ORDER BY matches.score DESC,d.title,d.document_id,s.section_order LIMIT 12",
                    (terms, company, today, today))

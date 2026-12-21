@@ -15,6 +15,7 @@
             <span>{{ item.original_name }}</span>
             <small>등록 {{ item.uploaded_at|date:"Y-m-d H:i" }}{% if item.uploader %} ({{ item.uploader }}){% endif %} · 시행 {{ item.effective_from|date:"Y-m-d" }}{% if item.published_at %} · 게시 {{ item.published_at|date:"Y-m-d H:i" }}{% endif %}{% if item.effective_to %} · 대체 {{ item.effective_to|date:"Y-m-d" }}{% endif %}</small>
           </div>
+          {% include "chat/visibility.html" %}
           <a class="desk-button" aria-label="v{{ item.version_no }} 미리보기" href="{% url 'policy:preview' item.version_id %}?back={{ request.get_full_path|urlencode:'' }}">미리보기</a>
         </li>
       {% endfor %}
