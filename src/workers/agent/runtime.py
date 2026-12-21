@@ -21,7 +21,7 @@ from apps.skills.ollama import instructions as skill_prompt
 from apps.skills.policy.agent import single_answer
 from apps.skills.policy.planning import MAX_PARTS, plan_question, comparison_peers
 from apps.skills.policy.keywords import KEYWORD_JOIN, keywords
-from .domain import Conversation, Evidence
+from .domain import Conversation, Evidence, parse_tool
 from .probe_local import BASE, CLIENT, MODEL, TOOLS, instructions
 from .worker import Job, Ports, build_worker
 
@@ -92,12 +92,36 @@ class ContextLimit(Exception):
     pass
 
 
+class InvalidTool(ValueError):
+    pass
+
+
+def check_context(payload, timeout):
+    """Use the serving tokenizer and the same chat template before generation."""
+    fields = ("model", "messages", "tools", "chat_template_kwargs")
+    body = {key: payload[key] for key in fields if key in payload}
+    request = Request(BASE.removesuffix("/v1") + "/tokenize", json.dumps(body).encode(),
+                      {"Content-Type": "application/json"})
+    with CLIENT.open(request, timeout=timeout) as response:
+        info = json.load(response)
+    count, capacity = info["count"], info["max_model_len"]
+    if type(count) is not int or count <= 0 or type(capacity) is not int or capacity <= 0:
+        raise ValueError("invalid tokenizer response")
+    if count + payload["max_tokens"] > capacity:
+        raise ContextLimit
+
+
 def chat(payload, timeout):
     """Local vLLM only. Reject partial completions and unexpected tools."""
+    deadline = time.monotonic() + timeout
     request = Request(BASE + "/chat/completions", json.dumps(payload).encode(),
                       {"Content-Type": "application/json"})
     try:
-        with CLIENT.open(request, timeout=timeout) as response:
+        check_context(payload, timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        with CLIENT.open(request, timeout=remaining) as response:
             result = json.load(response)
     except HTTPError as error:
         if error.code == 400 and b"context" in error.read(8192).lower():
@@ -108,9 +132,13 @@ def chat(payload, timeout):
         raise ContextLimit
     msg = choice["message"]
     if "tools" in payload:
-        call, = msg.get("tool_calls") or []
-        function = call["function"]
-        return {"name": function["name"], "arguments": json.loads(function["arguments"])}, result["usage"]
+        try:
+            call, = msg.get("tool_calls") or []
+            function = call["function"]
+            args = json.loads(function["arguments"])
+            return {"name": function["name"], "arguments": args}, result["usage"]
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise InvalidTool("invalid tool envelope") from exc
     return json.loads(msg["content"]), result["usage"]
 
 
@@ -201,8 +229,17 @@ class Runner:
             answer, usage = future.result()
             if not self.current(self.job):
                 raise LostJob
+            # Validate before persisting success, including injected model providers.
+            if "tools" in options and parse_tool(answer, self.input.questions) is None:
+                raise InvalidTool("invalid tool contract")
             code = "OK"
             return answer
+        except InvalidTool:
+            code = "INVALID_TOOL"
+            raise
+        except ContextLimit:
+            code = "CONTEXT_LIMIT"
+            raise
         except TimeoutError:
             code = "TIMEOUT"
             raise
@@ -223,7 +260,7 @@ class Runner:
                     for role,text in conversation.turns]
         # A plain-text continuation is never sent. On the existing single retry,
         # present the same turns as data so the model can select a tool instead.
-        if self.ordinal and self.last_error == "FAILED":
+        if self.ordinal and self.last_error in ("FAILED", "INVALID_TOOL"):
             messages = [{"role":"user","content":json.dumps({"대화 기록":messages},ensure_ascii=False)}]
         return self.call("intent", instructions(), messages, {"tools":TOOLS,"tool_choice":"auto"})
 

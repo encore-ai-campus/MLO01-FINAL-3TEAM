@@ -98,6 +98,50 @@ def main(host, name):
         assert a.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
         print("OK claim, lease recovery, old token, new revision",flush=True)
 
+        # The real chat adapter must stop before generation even when RAG
+        # pushes an initially valid conversation over the limit.
+        from io import BytesIO
+        from unittest.mock import patch
+        from .runtime import CLIENT, chat
+
+        def oversized_evidence(payload, timeout):
+            if "tools" in payload or "parts" in payload["structured_outputs"]["json"]["required"]:
+                return model(payload, timeout)
+            return chat(payload, timeout)
+
+        for key, provider, stage in (("6105", chat, "intent"), ("6106", oversized_evidence, "compose.md")):
+            target = submit(key, key)
+            limited = Runner(connect, "budget", model=provider)
+            count = BytesIO(b'{"count":3585,"max_model_len":4096}')
+            with patch.object(CLIENT, "open", return_value=count) as send:
+                assert limited.once()=="HANDOFF"
+                send.assert_called_once()
+                assert send.call_args.args[0].full_url.endswith("/tokenize")
+            assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="CONTEXT_LIMIT"
+            assert scalar("SELECT result_code FROM voc.agent_call WHERE run_id=%s AND stage=%s",
+                          limited.run_id,stage)=="CONTEXT_LIMIT"
+            assert not scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type='agent'",target)
+        print("OK D03 E07 context limit before generation",flush=True)
+
+        # An HTTP success is not evidence of a valid tool decision.
+        invalid = [
+            {"name":"UNKNOWN","arguments":{}},
+            {"name":"ASK","arguments":{}},
+            {"name":"SEARCH","arguments":{"query":"환불","company":"other"}},
+            {"name":"ANSWER","arguments":{"answer":"네"}},
+        ]
+        for i, response in enumerate(invalid):
+            key = str(6110+i)
+            target = submit(key,key)
+            rejected = Runner(connect,"invalid-tool",model=lambda *_args, value=response: (value,{}))
+            assert rejected.once()=="HANDOFF"
+            codes = db.execute("SELECT result_code FROM voc.agent_call WHERE run_id=%s",
+                               (rejected.run_id,)).fetchall()
+            assert codes == [("INVALID_TOOL",), ("INVALID_TOOL",)]
+            assert scalar("SELECT count(*) FROM voc.agent_handoff WHERE ticket_id=%s",target)==1
+            assert not scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type='agent'",target)
+        print("OK D07 invalid tools rejected and recorded",flush=True)
+
         target = submit("6200","6200")
         assert a.once()=="ANSWER",a.outcome
         assert scalar("SELECT count(*) FROM voc.agent_call WHERE run_id=%s AND result_code='OK'",a.run_id)>=4

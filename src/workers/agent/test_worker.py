@@ -146,3 +146,51 @@ class AcceptanceBoundaryTests(TestCase):
         build_worker(ports).invoke({"job":j})
         reserve.assert_not_called()
         handoff.assert_called_once_with(j,Decision("HANDOFF","INSUFFICIENT_EVIDENCE"))
+
+
+class TokenBudgetTests(TestCase):
+    def test_exact_budget_includes_template_and_tools(self):
+        import json
+        from io import BytesIO
+        from unittest.mock import patch
+        from . import runtime
+
+        for tools in ([], runtime.TOOLS):
+            payload = dict(model=runtime.MODEL, max_tokens=512,
+                           messages=[{"role":"user","content":"가상 문의"}],
+                           chat_template_kwargs={"enable_thinking":False})
+            if tools:
+                payload.update(tools=tools, tool_choice="auto")
+            for count in (3583, 3584, 3585):
+                with self.subTest(count=count, tools=bool(tools)), patch.object(runtime.CLIENT, "open") as send:
+                    send.return_value = BytesIO(json.dumps({"count":count, "max_model_len":4096}).encode())
+                    if count > 3584:
+                        with self.assertRaises(runtime.ContextLimit):
+                            runtime.chat(payload, 60)
+                    else:
+                        runtime.check_context(payload, 60)
+                    send.assert_called_once()
+                    req = send.call_args.args[0]
+                    self.assertEqual(req.full_url, "http://127.0.0.1:18317/tokenize")
+                    self.assertEqual(json.loads(req.data), {k:v for k,v in payload.items()
+                                                           if k not in ("max_tokens","tool_choice")})
+
+    def test_bad_token_count_never_starts_generation(self):
+        from io import BytesIO
+        from unittest.mock import patch
+        from . import runtime
+
+        with patch.object(runtime.CLIENT, "open", return_value=BytesIO(b'{"count":-1,"max_model_len":4096}')) as send:
+            with self.assertRaises(ValueError):
+                runtime.chat({"max_tokens":512}, 60)
+            send.assert_called_once()
+
+    def test_tokenization_consumes_call_budget(self):
+        from unittest.mock import patch
+        from . import runtime
+
+        with patch.object(runtime, "check_context"), patch.object(runtime.CLIENT, "open") as send, \
+                patch.object(runtime.time, "monotonic", side_effect=[0,60]):
+            with self.assertRaises(TimeoutError):
+                runtime.chat({}, 60)
+            send.assert_not_called()

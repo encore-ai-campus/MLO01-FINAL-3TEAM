@@ -2,6 +2,12 @@
 
 신규 접수는 기본 비활성이다. 실제 Discord나 운영 DB를 사용하지 않는다. 추론 Worker는 발송을 예약한다. 검증 스크립트는 Discord 통신을 모의 객체로 대체한다.
 
+## 모델 호출 검증
+
+Worker는 판단과 정책 근거 검증을 포함한 각 생성 요청 직전에 같은 로컬 vLLM의 `/tokenize`로 대화·도구·지시문을 계산한다. 서버의 `max_model_len`에서 출력 예산을 뺀 길이까지 허용한다. 현재 설정은 4,096에서 512를 뺀 3,584토큰이다. 초과하면 생성을 건너뛰고 `CONTEXT_LIMIT`으로 이관한다. 토큰 계산도 호출 시간 제한에 포함된다.
+
+`voc.agent_call.result_code`의 `INVALID_TOOL`은 도구 형식 또는 인자 검증 거부를 뜻한다. 한 번의 재시도까지 거부되면 답변을 발송하지 않고 `INFERENCE_FAILED`로 이관한다.
+
 ## 실행
 
 저장소 루트에서 src와 src/backend를 PYTHONPATH에 넣는다. Worker 의존성은 requirements.txt에 정의했다. 격리 시나리오는 추가로 backend와 collector 테스트 의존성, Docker의 pgvector/pgvector:pg16 이미지가 필요하다. 모델은 별도 환경에 준비한다.
