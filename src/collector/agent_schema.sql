@@ -128,6 +128,19 @@ CREATE TABLE IF NOT EXISTS voc.agent_handoff (
   FOREIGN KEY(ticket_id,run_id) REFERENCES voc.agent_run(ticket_id,run_id)
 );
 CREATE INDEX IF NOT EXISTS agent_handoff_time ON voc.agent_handoff(handed_at,reason_code);
+-- Enqueued only by new handoffs. Schema upgrades never notify historical tickets.
+CREATE TABLE IF NOT EXISTS voc.agent_handoff_notice (
+  ticket_id uuid PRIMARY KEY REFERENCES voc.agent_handoff ON DELETE CASCADE,
+  request_key uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  body text NOT NULL DEFAULT '문의 내용을 담당 상담사에게 전달했습니다. 담당자가 확인 후 답변드리겠습니다.',
+  state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','unknown','failed','sent','cancelled')),
+  attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 4),
+  due_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  provider_id text,
+  CHECK ((state='sent')=(provider_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS agent_handoff_notice_due ON voc.agent_handoff_notice(due_at,ticket_id)
+  WHERE state='pending';
 CREATE TABLE IF NOT EXISTS voc.agent_worker (
   worker_id uuid PRIMARY KEY,
   pod_name text NOT NULL,

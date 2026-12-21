@@ -92,6 +92,10 @@ class ContextLimit(Exception):
     pass
 
 
+class InterruptedInference(OSError):
+    """The local server disconnected during generation."""
+
+
 class InvalidTool(ValueError):
     pass
 
@@ -123,6 +127,8 @@ def chat(payload, timeout):
             raise TimeoutError
         with CLIENT.open(request, timeout=remaining) as response:
             result = json.load(response)
+    except (ConnectionError, HTTPException) as error:
+        raise InterruptedInference from error
     except HTTPError as error:
         if error.code == 400 and b"context" in error.read(8192).lower():
             raise ContextLimit from error
@@ -190,11 +196,32 @@ class Runner:
             action, text = "HANDOFF", "UNSAFE_OUTPUT"
         return job == self.job and self.step(action,text) == action
 
+    def wait_for_restart(self, limit):
+        # Only probe readiness after an interrupted request. This uses the
+        # retry budget and never keeps a transaction open during network I/O.
+        until = min(limit, time.monotonic() + 60)
+        while time.monotonic() < until:
+            if not self.current(self.job):
+                raise LostJob
+            left = until - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                with CLIENT.open(BASE.removesuffix("/v1") + "/health", timeout=min(1, left)):
+                    return
+            except (OSError, HTTPException):
+                time.sleep(min(1, max(0, until - time.monotonic())))
+
     def call(self, stage, prompt, messages, options):
         if not self.current(self.job):
             raise LostJob
         started = time.monotonic()
         limit = min(started+self.timeout, self.deadline)
+        if getattr(self, "last_error", None) == "INTERRUPTED":
+            self.wait_for_restart(limit)
+            if not self.current(self.job):
+                raise LostJob
+            started = time.monotonic()
         if limit <= started:
             raise TimeoutError
         self.ordinal += 1
@@ -234,6 +261,9 @@ class Runner:
                 raise InvalidTool("invalid tool contract")
             code = "OK"
             return answer
+        except InterruptedInference:
+            code = "INTERRUPTED"
+            raise
         except InvalidTool:
             code = "INVALID_TOOL"
             raise

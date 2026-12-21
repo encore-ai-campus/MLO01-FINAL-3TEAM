@@ -50,6 +50,7 @@ def main():
     args = parser.parse_args()
     if args.mode == "delivery":
         from .delivery import dispatch
+        from .notice import dispatch_notice
         bot = os.environ["VOC_AGENT_BOT_ID"]
     with psycopg.connect(autocommit=True) as db:
         while True:
@@ -58,6 +59,9 @@ def main():
                 result = watch(db, now), deadlines(db, now)
             else:
                 result = dispatch(db, bot)
+                notice = dispatch_notice(db, bot)
+                if result == "IDLE":
+                    result = notice
             if args.once:
                 print(result)
                 return

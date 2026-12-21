@@ -58,6 +58,7 @@ BEGIN
     WHERE m.ticket_id=target AND (m.sender_type,m.message_type)=('customer','inquiry');
     INSERT INTO voc.agent_handoff(ticket_id,run_id,revision,reason_code,question_count,customer_inputs)
     VALUES(target,execution,expected,reason,t.agent_question_count,inputs);
+    INSERT INTO voc.agent_handoff_notice(ticket_id) VALUES(target);
     UPDATE public.ticket SET agent_state='HANDOFF',agent_deadline_at=NULL,status='미처리',
         updated_at=clock_timestamp() WHERE ticket_id=target;
     UPDATE voc.agent_run SET outcome=CASE WHEN run_id=execution THEN 'HANDOFF' ELSE 'STALE' END,

@@ -50,7 +50,8 @@ class AnalyticsPageTests(TestCase):
             CREATE TABLE ticket (
                 ticket_id uuid PRIMARY KEY, company_id uuid, assigned_team_id uuid, assignee_id uuid,
                 category_id uuid, domain_id uuid, status text, sentiment text, created_at timestamptz, visible boolean,
-                inquiry_state text, inquiry_decided_at timestamptz, manually_closed_at timestamptz
+                inquiry_state text, inquiry_decided_at timestamptz, manually_closed_at timestamptz,
+                agent_state text, agent_closed_at timestamptz
             );
             CREATE VIEW visible_ticket AS SELECT * FROM ticket WHERE visible;
             CREATE SCHEMA voc;
@@ -194,6 +195,22 @@ class AnalyticsPageTests(TestCase):
         metrics = {label: value for label, value, _, _ in response.context["metrics"]}
         self.assertEqual((metrics["답변완료"], metrics["해결"]), (1, 2))
         self.assertEqual(response.context["pending"]["total"], 2)
+
+    def test_agent_closure_counts_only_at_confirmed_close_time(self):
+        self.events()
+        self.login()
+        target = self.ticket("2026-11-23T10:00:00+09", None, "답변완료")
+        self.cur.execute("UPDATE ticket SET agent_state='ANSWERED' WHERE ticket_id=%s", (target,))
+
+        def resolved():
+            response = self.client.get("/analytics/", {"scope": self.team})
+            self.assertEqual(response.status_code, 200)
+            return next(value for label, value, _, _ in response.context["metrics"] if label == "해결")
+
+        before = resolved()
+        self.cur.execute("UPDATE ticket SET agent_state='CLOSED', agent_closed_at=%s WHERE ticket_id=%s",
+                         ("2026-11-24T11:00:00+09", target))
+        self.assertEqual(resolved(), before + 1)
 
     def test_counselor_history_comparison_and_scope(self):
         self.events()

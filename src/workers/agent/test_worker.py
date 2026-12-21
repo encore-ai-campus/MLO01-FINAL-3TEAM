@@ -194,3 +194,31 @@ class TokenBudgetTests(TestCase):
             with self.assertRaises(TimeoutError):
                 runtime.chat({}, 60)
             send.assert_not_called()
+
+
+class RestartTests(TestCase):
+    def test_health_probes_renew_ownership_until_ready(self):
+        from io import BytesIO
+        from unittest.mock import patch
+        from . import runtime
+
+        runner = runtime.Runner(Mock(), "fixture")
+        runner.job = Mock()
+        runner.current = Mock(return_value=True)
+        with patch.object(runtime.CLIENT, "open", side_effect=[OSError(), BytesIO()]) as probe, \
+                patch.object(runtime.time, "sleep"):
+            runner.wait_for_restart(runtime.time.monotonic() + 10)
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(runner.current.call_count, 2)
+
+    def test_recovery_stops_when_lease_is_lost(self):
+        from unittest.mock import patch
+        from . import runtime
+
+        runner = runtime.Runner(Mock(), "fixture")
+        runner.job = Mock()
+        runner.current = Mock(return_value=False)
+        with patch.object(runtime.CLIENT, "open") as probe:
+            with self.assertRaises(runtime.LostJob):
+                runner.wait_for_restart(runtime.time.monotonic() + 10)
+            probe.assert_not_called()

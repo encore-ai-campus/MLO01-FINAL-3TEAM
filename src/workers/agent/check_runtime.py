@@ -67,6 +67,8 @@ def main(host, name):
             return {key:output[key]}, {}
 
         a,b = (Runner(connect,"fixture",model=model,tick=.02) for _ in range(2))
+        from .check_notice import exercise as notices
+        notices(db, scalar, submit, a)
         locked = submit("6000","6000")
         other = submit("6010","6010")
         with db.transaction():

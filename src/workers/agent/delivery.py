@@ -7,21 +7,25 @@ from datetime import datetime
 from apps.tickets import delivery
 from .recovery import Evidence, delivery_nonce, reconcile
 
-CANDIDATE = """
-    SELECT t.company_id,t.ticket_id,m.request_key,m.agent_attempts,m.agent_error_code,
-           b.context_json->>'channel_id',b.source_connection_id,b.context_json->>'form_parent',
-           b.source_company_id,m.body,t.customer_message_revision,
-           (b.source_channel_type='discord' AND b.context_json->>'form_root'=b.source_message_id
+ROUTE_VALID = """(b.source_channel_type='discord' AND b.context_json->>'form_root'=b.source_message_id
             AND voc.is_team_discord_room(b.source_connection_id,r.source_channel_id)
             AND voc.source_intake_room(b.context_json->>'channel_id',b.context_json)=r.source_channel_id
-            AND b.context_json->>'channel_id'<>r.source_channel_id) AS valid
-    FROM public.ticket t JOIN voc.agent_outbox o USING(ticket_id)
-    JOIN public.ticket_message m ON m.ticket_id=t.ticket_id AND m.agent_run_id=o.active_run_id
+            AND b.context_json->>'channel_id'<>r.source_channel_id)"""
+ROUTE_JOIN = """
     JOIN voc.bronze_message b ON b.event_id=t.source_event_id
     LEFT JOIN voc.ticket_source_connection r ON (
         b.source_company_id,b.source_channel_type,b.source_connection_id,b.context_json->>'form_parent',
         t.company_id,t.channel_id
     )=(r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id,r.company_id,r.channel_id)
+"""
+CANDIDATE = f"""
+    SELECT t.company_id,t.ticket_id,m.request_key,m.agent_attempts,m.agent_error_code,
+           b.context_json->>'channel_id',b.source_connection_id,b.context_json->>'form_parent',
+           b.source_company_id,m.body,t.customer_message_revision,
+           {ROUTE_VALID} AS valid
+    FROM public.ticket t JOIN voc.agent_outbox o USING(ticket_id)
+    JOIN public.ticket_message m ON m.ticket_id=t.ticket_id AND m.agent_run_id=o.active_run_id
+    {ROUTE_JOIN}
     WHERE t.agent_state='SENDING' AND m.delivery_status='sending' AND m.sender_type='agent'
       AND o.delivery_due_at<=clock_timestamp() AND o.owner_id IS NULL
     ORDER BY o.delivery_due_at,t.ticket_id LIMIT 1 FOR UPDATE OF t,o,m SKIP LOCKED
@@ -42,19 +46,14 @@ def evidence(message):
                     message["author"]["id"], datetime.fromisoformat(message["timestamp"]))
 
 
-def dispatch(db, bot, request=delivery.request_json):
-    # autocommit connection. GET is advisory, repeat all DB checks before POST.
-    with db.transaction():
-        job = db.execute(CANDIDATE).fetchone()
-        if not job:
-            return "IDLE"
-        company, ticket, key, attempts, error, thread, guild, parent, source, body, rev, valid = job
-        if attempts and error != "REJECTED":
-            return reconcile(db, company, ticket, key, bot, None)
-        if not (valid and re.fullmatch(r"[1-9][0-9]{0,19}", thread or "")
+def configured(valid, thread, parent, source, bot):
+    return (valid and re.fullmatch(r"[1-9][0-9]{0,19}", thread or "")
                 and source == os.environ.get("VOC_DISCORD_REPLY_SOURCE_COMPANY")
-                and parent == os.environ.get("VOC_DISCORD_REPLY_PARENT_ID") and bot):
-            return fail(db, company, ticket, key, rev, "DELIVERY_FAILED")
+                and parent == os.environ.get("VOC_DISCORD_REPLY_PARENT_ID") and bot)
+
+
+def check_thread(request, company, thread, guild, parent, source):
+    auth = None
     delay = 0
     url = f"https://discord.com/api/v10/channels/{thread}"
     try:
@@ -67,6 +66,21 @@ def dispatch(db, bot, request=delivery.request_json):
     except (delivery.DeliveryError, OSError, ValueError, KeyError) as exc:
         delay = getattr(exc, "retry_after", 0)
         ready = False
+    return url, auth, ready, delay
+
+
+def dispatch(db, bot, request=delivery.request_json):
+    # autocommit connection. GET is advisory, repeat all DB checks before POST.
+    with db.transaction():
+        job = db.execute(CANDIDATE).fetchone()
+        if not job:
+            return "IDLE"
+        company, ticket, key, attempts, error, thread, guild, parent, source, body, rev, valid = job
+        if attempts and error != "REJECTED":
+            return reconcile(db, company, ticket, key, bot, None)
+        if not configured(valid, thread, parent, source, bot):
+            return fail(db, company, ticket, key, rev, "DELIVERY_FAILED")
+    url, auth, ready, delay = check_thread(request, company, thread, guild, parent, source)
     with db.transaction():
         if db.execute(CANDIDATE).fetchone() != job:
             return "STALE"
