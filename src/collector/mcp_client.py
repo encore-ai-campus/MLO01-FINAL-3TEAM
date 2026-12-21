@@ -1,0 +1,85 @@
+"""Ticketz access to approved tools on a remote MCP endpoint."""
+
+import json
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+
+import httpx2
+from jsonschema import ValidationError, validate
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+from referencing import Registry
+
+
+class MCPContractError(ValueError):
+    """A payload-free configuration or tool-contract error."""
+
+
+def validate_endpoint(endpoint):
+    url = urlsplit(endpoint)
+    local = url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (not url.hostname or (url.scheme != "https" and not (local and url.scheme == "http"))
+            or url.username is not None or url.password is not None or url.query or url.fragment):
+        raise MCPContractError("MCP endpoint must use HTTPS or loopback HTTP")
+
+
+@asynccontextmanager
+async def connect(endpoint, *, token=None, timeout=15.0):
+    validate_endpoint(endpoint)
+    headers = {}
+    if token is not None:
+        if urlsplit(endpoint).scheme != "https" or not token or any(char.isspace() for char in token):
+            raise MCPContractError("invalid MCP Bearer authentication configuration")
+        headers["Authorization"] = f"Bearer {token}"
+
+    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False) as http:
+        transport = streamable_http_client(endpoint, http_client=http)
+        async with Client(transport, read_timeout_seconds=timeout, cache=None) as client:
+            yield client
+
+
+async def listed_tools(client):
+    cursor = None
+    seen = set()
+    for _ in range(20):
+        page = await client.list_tools(cursor=cursor)
+        for tool in page.tools:
+            yield tool
+        cursor = page.next_cursor
+        if cursor is None:
+            return
+        if cursor in seen:
+            raise MCPContractError("MCP tool discovery cursor repeated")
+        seen.add(cursor)
+    raise MCPContractError("MCP tool discovery page limit exceeded")
+
+
+async def discover_tool(client, name):
+    async for tool in listed_tools(client):
+        if tool.name == name:
+            if tool.annotations and tool.annotations.read_only_hint is False:
+                raise MCPContractError("configured MCP tool is marked as writable")
+            return tool
+    raise MCPContractError("configured MCP tool was not found")
+
+
+async def call_tool(client, tool, arguments):
+    try:
+        validate(arguments, tool.input_schema, registry=Registry())
+    except ValidationError:
+        raise MCPContractError("MCP arguments do not match the tool input schema") from None
+
+    result = await client.call_tool(tool.name, arguments)
+    if result.is_error:
+        raise MCPContractError("MCP tool returned an error")
+    if isinstance(result.structured_content, dict):
+        return result.structured_content
+    if result.structured_content is None and len(result.content) == 1 and result.content[0].type == "text":
+        try:
+            payload = json.loads(result.content[0].text)
+        except ValueError:
+            pass
+        else:
+            if isinstance(payload, dict):
+                return payload
+    raise MCPContractError("MCP tool did not return a JSON object")

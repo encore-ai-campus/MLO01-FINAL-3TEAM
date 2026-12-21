@@ -3,6 +3,7 @@ collector/schema.sql
 collector/capture_schema.sql
 collector/standardize_queue_schema.sql
 collector/ticket_schema.sql
+collector/mcp_schema.sql
 collector/knowledge_schema.sql
 collector/training_schema.sql
 collector/retraining_schema.sql

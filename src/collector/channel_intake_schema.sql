@@ -25,7 +25,9 @@ LANGUAGE sql VOLATILE AS $$
             AND b.context_json->>'channel_id'=s.source_channel_id
             AND NOT voc.is_team_discord_room(s.source_connection_id,s.source_channel_id))
         OR (s.source_channel_type='gmail' AND b.origin='gmail_api' AND b.context_json->>'label'='VOC'
-            AND NOT ((s.source_metadata_json->'label_ids') ?| ARRAY['SENT','DRAFT','SPAM','TRASH'])));
+            AND NOT ((s.source_metadata_json->'label_ids') ?| ARRAY['SENT','DRAFT','SPAM','TRASH']))
+        OR (s.source_channel_type='mcp' AND b.origin='mcp_tool'
+            AND b.context_json->>'stream_id'=s.source_channel_id));
 $$;
 
 CREATE OR REPLACE FUNCTION voc.confirm_new_channel_intake() RETURNS trigger LANGUAGE plpgsql AS $$

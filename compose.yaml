@@ -85,6 +85,17 @@ services:
       interval: 30s
       timeout: 8s
       retries: 3
+  mcp:
+    <<: *worker
+    profiles: [mcp]
+    command: ["mcp"]
+    environment:
+      MCP_POLL_SECONDS: ${MCP_POLL_SECONDS:-60}
+    volumes:
+      - ./.local/collector/mcp:/config:ro
+      - ./.local/collector/mcp-oauth:/oauth
+    secrets: [postgres_password]
+    depends_on: *initialized
   capture-migrate:
     <<: *worker
     profiles: [setup]

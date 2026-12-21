@@ -36,10 +36,19 @@ def authorize_gmail():
 
 def main():
     parser = argparse.ArgumentParser(description="Encore VOC collection pipeline")
-    parser.add_argument("role", choices=["discord","gmail","init","publish","db","init-postgres","postgres-queue","gmail-oauth","capture-migrate","health"])
+    parser.add_argument("role", choices=["discord","gmail","mcp","mcp-probe","init","publish","db","init-postgres","postgres-queue","gmail-oauth","capture-migrate","health"])
     parser.add_argument("source", nargs="?", choices=["discord","gmail"])
+    parser.add_argument("--mcp-config", type=Path)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--connection-type", choices=["DIRECT", "CUSTOMER_MCP"], default="DIRECT")
+    parser.add_argument("--provider")
+    parser.add_argument("--endpoint")
+    parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--mock", action="store_true")
     args = parser.parse_args()
     role = args.role
+    if role == "mcp-probe" and (args.connection_type == "DIRECT" or args.mock) and not args.provider:
+        parser.error("mcp-probe requires --provider")
     if role == "health":
         if args.source is None:
             parser.error("health requires discord or gmail")
@@ -47,6 +56,16 @@ def main():
     try:
         if role == "discord":
             asyncio.run(run_discord())
+        elif role == "mcp":
+            from .mcp_source import run_mcp
+
+            asyncio.run(run_mcp(args.mcp_config, once=args.once))
+        elif role == "mcp-probe":
+            from .mcp_profiles import probe_provider
+
+            asyncio.run(probe_provider(
+                args.provider, connection_type=args.connection_type, endpoint=args.endpoint, token_file=args.token_file, mock=args.mock,
+            ))
         else:
             {"gmail": run_gmail, "gmail-oauth": authorize_gmail,
              "init": init, "init-postgres": postgres_queue.initialize, "postgres-queue": postgres_queue.run,

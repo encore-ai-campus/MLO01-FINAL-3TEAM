@@ -1,0 +1,204 @@
+"""Capture pages from configured read-only MCP tools into the PostgreSQL outbox."""
+
+import asyncio
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+
+from .events import ROOT
+from .mcp_connector import FIELDS, REQUIRED_FIELDS, connector_for, valid_path
+from .mcp_client import MCPContractError, call_tool, connect, discover_tool, validate_endpoint
+from .mcp_profiles import CUSTOMER_MCP, DIRECT, mock_settings, provider_endpoint
+from .mcp_auth import access_token
+from .spool import CaptureStore, Checkpoint, Scope
+
+
+@dataclass(frozen=True)
+class Source:
+    company: str
+    connection: str
+    stream: str
+    endpoint: str = field(repr=False)
+    tool: str
+    fields: dict
+    arguments: dict = field(default_factory=dict, repr=False)
+    token_file: str | None = field(default=None, repr=False)
+    cursor_argument: str | None = None
+    initial_cursor: str | None = field(default=None, repr=False)
+    mapping_version: str = "1"
+    provider: str | None = None
+    connection_type: str = CUSTOMER_MCP
+    oauth_file: str | None = field(default=None, repr=False)
+    mock: bool = False
+    items_path: str = "items"
+    next_cursor_path: str = "next_cursor"
+    has_more_path: str | None = "has_more"
+
+    def __post_init__(self):
+        for name in ("company", "connection", "stream", "mapping_version"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value):
+                raise MCPContractError(f"invalid MCP source setting: {name}")
+        if not isinstance(self.endpoint, str) or not isinstance(self.tool, str) or not self.tool.strip():
+            raise MCPContractError("invalid MCP endpoint or tool")
+        validate_endpoint(self.endpoint)
+        if type(self.mock) is not bool or (self.mock and self.provider is None):
+            raise MCPContractError("invalid MCP mock mode")
+        if self.provider is not None and (not isinstance(self.provider, str) or
+                                          not re.fullmatch(r"[a-z0-9_-]{1,100}", self.provider)):
+            raise MCPContractError("invalid provider")
+        provider_endpoint(self.provider, self.endpoint, mock=self.mock, connection_type=self.connection_type)
+        required = REQUIRED_FIELDS - {"sender"} if self.customer_mock else REQUIRED_FIELDS
+        if (not isinstance(self.fields, dict) or not required <= self.fields.keys() <= FIELDS
+                or not all(valid_path(path) for path in self.fields.values())):
+            raise MCPContractError("invalid MCP field mapping")
+        if not (valid_path(self.items_path) and valid_path(self.next_cursor_path)
+                and (self.has_more_path is None or valid_path(self.has_more_path))):
+            raise MCPContractError("invalid MCP response path")
+        if not isinstance(self.arguments, dict):
+            raise MCPContractError("MCP tool arguments must be a JSON object")
+        if self.customer_mock and self.arguments.get("channel") != self.provider:
+            raise MCPContractError("customer mock channel mismatch")
+        files = [value for value in (self.token_file, self.oauth_file) if value is not None]
+        if files and (self.mock or len(files) != 1 or not self.endpoint.startswith("https://")
+                      or not isinstance(files[0], str) or not Path(files[0]).is_absolute()):
+            raise MCPContractError("set exactly one absolute credential path for HTTPS only")
+        if self.cursor_argument is None and self.initial_cursor is not None:
+            raise MCPContractError("an initial cursor requires a cursor argument")
+        if self.cursor_argument is not None and (not isinstance(self.cursor_argument, str)
+                or not self.cursor_argument.strip() or self.cursor_argument in self.arguments):
+            raise MCPContractError("invalid or duplicate MCP cursor argument")
+        if self.initial_cursor is not None and (
+            not isinstance(self.initial_cursor, str) or not self.initial_cursor.strip()
+        ):
+            raise MCPContractError("invalid MCP initial cursor")
+
+    @property
+    def customer_mock(self):
+        return self.mock and self.connection_type == CUSTOMER_MCP
+
+    @property
+    def scope(self):
+        return Scope(self.company, "mcp", self.connection, self.stream)
+
+
+def configured_source(row):
+    if not isinstance(row, dict):
+        raise MCPContractError("MCP source must be a JSON object")
+    settings = dict(row)
+    provider = settings.get("provider")
+    mock = settings.get("mock", False)
+    if type(mock) is not bool or (mock and provider is None):
+        raise MCPContractError("invalid MCP mock mode")
+    # Old mock rows always referred to the customer fixture.
+    mode = settings.setdefault("connection_type", CUSTOMER_MCP if mock or provider is None else DIRECT)
+    if provider is not None and not isinstance(provider, str):
+        raise MCPContractError("invalid provider")
+    settings["endpoint"] = provider_endpoint(provider, settings.get("endpoint"),
+                                             mock=mock, connection_type=mode)
+    if mock:
+        settings = {**mock_settings(mode, provider), **settings}
+    return Source(**settings)
+
+
+async def sync_source(source, store, client):
+    state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(source.initial_cursor or ""))
+    connector = connector_for(source)
+    request = connector.status_request()
+    if request is not None:
+        name, arguments = request
+        status = await discover_tool(client, name)
+        info = await call_tool(client, status, arguments)
+        if connector.at_latest(info, state.position):
+            return
+    # Only explicitly configured tools and mappings may reach the capture pipeline.
+    tool = await discover_tool(client, source.tool)
+    print(f"MCP tool ready: {source.company}/{source.connection}/{source.stream}", flush=True)
+    seen = {state.position}
+    for _ in range(10):
+        page = await call_tool(client, tool, connector.arguments(state.position))
+        items, next_cursor, has_more = connector.parse_page(page, state.position)
+        if next_cursor is not None and next_cursor in seen:
+            # A polled stream may explicitly echo the current position when it is empty.
+            if next_cursor == state.position and not items and not has_more:
+                return
+            raise MCPContractError("MCP data cursor repeated")
+        events = [connector.event(item) for item in items]
+        advance = Checkpoint(next_cursor) if next_cursor is not None else None
+        if events or advance:
+            saved = await asyncio.to_thread(store.save_page, source.scope, state, events, advance=advance)
+            if not saved:
+                return
+            print(f"MCP page committed: {source.company}/{source.connection}/{source.stream}, "
+                  f"{len(events)} items received", flush=True)
+        if not has_more:
+            return
+        state = advance
+        seen.add(state.position)
+
+
+def read_sources(path=None):
+    path = Path(path or os.environ.get("MCP_SOURCES_FILE", "/config/mcp-sources.json"))
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list) or not rows:
+        raise MCPContractError("MCP source configuration must be a nonempty list")
+    sources = [configured_source(row) for row in rows]
+    if len({source.scope for source in sources}) != len(sources):
+        raise MCPContractError("duplicate MCP source scope")
+    groups_for(sources)
+    return sources
+
+
+def groups_for(sources):
+    groups = {}
+    for source in sources:
+        key = (source.company, source.connection)
+        group = groups.setdefault(key, [])
+        if group:
+            first = group[0]
+            if (first.connection_type != source.connection_type or first.endpoint != source.endpoint
+                    or first.token_file != source.token_file or first.oauth_file != source.oauth_file
+                    or first.mock != source.mock
+                    or (source.connection_type == DIRECT and first.provider != source.provider)):
+                raise MCPContractError("inconsistent MCP settings for one customer connection")
+        group.append(source)
+    return groups.values()
+
+
+async def sync_group(group, store, *, once):
+    first = group[0]
+    token = await access_token(first)
+    async with connect(first.endpoint, token=token) as client:
+        for source in group:
+            try:
+                await sync_source(source, store, client)
+            except Exception as error:
+                if once:
+                    raise
+                print(f"MCP stream failed: {source.company}/{source.connection}/{source.stream}, "
+                      f"{type(error).__name__}", flush=True)
+
+
+async def run_mcp(path=None, *, once=False):
+    sources = read_sources(path)
+    poll_seconds = int(os.environ.get("MCP_POLL_SECONDS", "60"))
+    if poll_seconds < 1:
+        raise MCPContractError("MCP poll interval must be positive")
+    store = CaptureStore(ROOT)
+    print(f"MCP collector ready: {len(sources)} configured streams", flush=True)
+    groups = groups_for(sources)
+    while True:
+        for group in groups:
+            source = group[0]
+            try:
+                await sync_group(group, store, once=once)
+            except Exception as error:
+                if once:
+                    raise
+                print(f"MCP connection failed: {source.company}/{source.connection}/{source.stream}, "
+                      f"{type(error).__name__}", flush=True)
+        if once:
+            return
+        await asyncio.sleep(poll_seconds)
