@@ -55,7 +55,11 @@ def refund_elapsed(turns):
     text = " ".join(body for role,body in turns if role=="customer")
     if "환불" not in text or not re.search(r"미사용|안\s*썼|사용하지\s*않",text):
         return None
-    if re.search(r"미사용\s*(?:아니|이\s*아니)|사용했|사용한|사용중|썼다가|개봉|파손|불량|교환|배송|비용|수수료",text):
+    if re.search(r"미사용\s*(?:이|은|도)?\s*(?:아니|아닙|아님|아닌|아냐)|사용했|사용한|사용중|썼다가|개봉|파손|불량|교환|배송|비용|수수료",text):
+        return None
+    # Do not turn a negated or approximate period into an exact day count.
+    if re.search(r"일\s*(?:도|이|은)?\s*(?:안\s*[됐되]|[됐되]\S{0,3}\s*않|미만|이상|이하|넘|정도|쯤|가량)"
+                 r"|어제\s*(?:샀|구매)\S*\s*(?:게|것이|건)?\s*아니",text):
         return None
     # Only an explicit correction with one replacement duration supersedes
     # a previous purchase time. Usage and exceptions still span all turns.

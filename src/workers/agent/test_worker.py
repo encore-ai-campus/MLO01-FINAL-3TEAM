@@ -103,6 +103,14 @@ class AcceptanceBoundaryTests(TestCase):
             self.assertIsNone(refund_elapsed([("customer",text+" 미사용 환불")]))
         self.assertIsNone(refund_elapsed([("agent","어제 샀고 미사용 환불?"),("customer","기간 문의")]))
 
+    def test_negated_refund_facts_are_not_exact(self):
+        from .runtime import refund_elapsed
+        for text in ("미사용 상품인데 산 지 10일 되지 않았어요. 환불되나요?",
+                     "어제 샀는데 미사용이 아닙니다. 환불되나요?",
+                     "미사용이고 산 지 7일 정도 됐어요. 환불되나요?"):
+            self.assertIsNone(refund_elapsed([("customer",text)]))
+        self.assertEqual(refund_elapsed([("customer","미사용이고 산 지 10일 됐어요. 환불되나요?")]),10)
+
     def test_budgets_include_queue_and_reject_late_result(self):
         from contextlib import nullcontext
         from unittest.mock import patch
