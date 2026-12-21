@@ -267,6 +267,14 @@ CREATE INDEX IF NOT EXISTS ticket_event_ticket_order
     ON public.ticket_event(ticket_id, created_at DESC, ticket_event_id);
 
 -- A role correction never deletes staff work. Reconfirmation reveals the original ticket.
+ALTER TABLE public.ticket
+  ADD COLUMN IF NOT EXISTS agent_state text CHECK (agent_state IN
+    ('PENDING','PROCESSING','SENDING','WAITING_CUSTOMER','ANSWERED','EXPIRED','CLOSED','HANDOFF')),
+  ADD COLUMN IF NOT EXISTS customer_message_revision bigint NOT NULL DEFAULT 0 CHECK (customer_message_revision >= 0),
+  ADD COLUMN IF NOT EXISTS agent_question_count smallint NOT NULL DEFAULT 0 CHECK (agent_question_count BETWEEN 0 AND 5),
+  ADD COLUMN IF NOT EXISTS agent_deadline_at timestamptz,
+  ADD COLUMN IF NOT EXISTS agent_closed_at timestamptz;
+
 CREATE OR REPLACE VIEW public.visible_ticket AS
 SELECT t.* FROM public.ticket t LEFT JOIN voc.silver_message s
     ON s.event_id=t.source_event_id AND s.schema_version=4
@@ -330,18 +338,24 @@ CREATE OR REPLACE TRIGGER wake_updated_ticket_embedding AFTER UPDATE ON public.t
     FOR EACH ROW WHEN (OLD.embedding_revision IS DISTINCT FROM NEW.embedding_revision)
     EXECUTE FUNCTION voc.notify_ticket_embedding_pending();
 
-CREATE OR REPLACE FUNCTION voc.ticket_embedding_text(target uuid) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT left(concat_ws(E'\n', t.title, (
+CREATE OR REPLACE FUNCTION voc.ticket_customer_text(target uuid) RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT (
         SELECT string_agg(CASE WHEN h.body_version > coalesce(m.body_version,0) OR
                                 (h.body_version=m.body_version AND h.preprocess_version>1) THEN h.model_text
-                          ELSE m.body END, E'\n' ORDER BY m.created_at,m.ticket_message_id)
-        FROM public.ticket_message m LEFT JOIN LATERAL (
+                          ELSE m.body END, E'\n' ORDER BY CASE WHEN t.agent_state='HANDOFF' THEN b.received_at END, m.created_at,m.ticket_message_id)
+        FROM public.ticket_message m LEFT JOIN voc.bronze_message b ON b.event_id=m.source_event_id LEFT JOIN LATERAL (
             SELECT model_text,body_version,preprocess_version FROM voc.model_text_history
             WHERE company_id=t.company_id AND event_id=m.source_event_id
             ORDER BY body_version DESC,preprocess_version DESC LIMIT 1
         ) h ON true
         WHERE m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
-    )),16000) FROM public.ticket t WHERE t.ticket_id=target
+    ) FROM public.ticket t WHERE t.ticket_id=target
+$$;
+
+CREATE OR REPLACE FUNCTION voc.ticket_embedding_text(target uuid) RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN agent_state='HANDOFF' THEN body ELSE left(body,16000) END
+    FROM (SELECT agent_state,concat_ws(E'\n',title,voc.ticket_customer_text(target)) AS body
+          FROM public.ticket WHERE ticket_id=target) content
 $$;
 
 CREATE OR REPLACE FUNCTION voc.invalidate_ticket_title_embedding() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -654,9 +668,11 @@ BEGIN
         IF issue IS NULL AND team_form AND capture->>'form_root'<>s.source_message_id THEN
             SELECT t.ticket_id,
                 (t.manually_closed_at IS NOT NULL OR t.inquiry_state IS NOT DISTINCT FROM 'linked'
-                 OR (t.status='답변완료' AND EXISTS (
+                 OR t.agent_state IN ('CLOSED','EXPIRED')
+                 OR s.received_at>=t.agent_deadline_at
+                 OR ((t.agent_state IS NULL OR t.agent_state='HANDOFF') AND t.status='답변완료' AND EXISTS (
                     SELECT FROM public.ticket_message m WHERE m.ticket_id=t.ticket_id
-                    AND m.message_type='reply' AND m.delivery_status='sent' AND m.linked_ticket_id IS NULL
+                    AND m.sender_type='staff' AND m.message_type='reply' AND m.delivery_status='sent' AND m.linked_ticket_id IS NULL
                     GROUP BY m.ticket_id HAVING max(m.sent_at)+interval '72 hours'<=now()
                  )))
             INTO projected_ticket_id,form_closed
@@ -681,10 +697,15 @@ BEGIN
                 ON CONFLICT(source_event_id) DO NOTHING;
                 IF FOUND THEN
                     UPDATE public.ticket SET status='미처리',recontact_pending_at=clock_timestamp(),updated_at=clock_timestamp()
-                    WHERE ticket_id=projected_ticket_id AND manually_closed_at IS NULL;
+                    WHERE ticket_id=projected_ticket_id AND manually_closed_at IS NULL AND (agent_state IS NULL OR agent_state='HANDOFF');
                 ELSE
                     UPDATE public.ticket_message SET body=s.body_text,body_version=s.body_version
                     WHERE source_event_id=source_id AND body_version<s.body_version;
+                END IF;
+                IF EXISTS (SELECT FROM public.ticket WHERE ticket_id=projected_ticket_id
+                           AND agent_state IS NOT NULL AND agent_state<>'HANDOFF') THEN
+                    DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
+                    RETURN;
                 END IF;
                 INSERT INTO voc.model_text_history(company_id,event_id,preprocess_version,body_version,silver_schema_version,model_text)
                 VALUES(destination.company_id,source_id,1,s.body_version,s.schema_version,s.body_text) ON CONFLICT DO NOTHING;
@@ -717,24 +738,29 @@ BEGIN
                 s.received_at,s.received_at,form_category,
                 CASE WHEN form_category IS NULL THEN 'pending' ELSE 'succeeded' END,form_category IS NOT NULL)
         RETURNING ticket_id INTO projected_ticket_id;
-        IF team_form THEN
-            FOR pending_reply IN
-                SELECT b.event_id FROM voc.ticket_projection_issue i JOIN voc.bronze_message b USING(event_id)
-                WHERE i.reason='discord_form_root_pending'
-                  AND (b.source_company_id,b.source_channel_type,b.source_connection_id) =
-                      (s.source_company_id,'discord',s.source_connection_id)
-                  AND (b.context_json->>'form_root',b.context_json->>'channel_id')=(s.source_message_id,s.source_channel_id)
-                ORDER BY b.received_at,b.event_id
-            LOOP
-                PERFORM voc.project_ticket(pending_reply);
-            END LOOP;
-        END IF;
     END IF;
     DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
     INSERT INTO public.ticket_message(ticket_id,source_event_id,body,body_version,sender_type,message_type,created_at)
     VALUES (projected_ticket_id,source_id,s.body_text,s.body_version,'customer','inquiry',coalesce(s.occurred_at,s.received_at))
     ON CONFLICT(source_event_id) DO UPDATE SET body=excluded.body,body_version=excluded.body_version
     WHERE ticket_message.body_version < excluded.body_version;
+    IF team_form AND capture->>'form_root'=s.source_message_id THEN
+        FOR pending_reply IN
+            SELECT b.event_id FROM voc.ticket_projection_issue i JOIN voc.bronze_message b USING(event_id)
+            WHERE i.reason='discord_form_root_pending'
+              AND (b.source_company_id,b.source_channel_type,b.source_connection_id) =
+                  (s.source_company_id,'discord',s.source_connection_id)
+              AND (b.context_json->>'form_root',b.context_json->>'channel_id')=(s.source_message_id,s.source_channel_id)
+            ORDER BY b.received_at,b.event_id
+        LOOP
+            PERFORM voc.project_ticket(pending_reply);
+        END LOOP;
+    END IF;
+    IF EXISTS (SELECT FROM public.ticket WHERE ticket_id=projected_ticket_id
+               AND agent_state IS NOT NULL AND agent_state<>'HANDOFF') THEN
+        DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
+        RETURN;
+    END IF;
     INSERT INTO voc.model_text_history(company_id,event_id,preprocess_version,body_version,silver_schema_version,model_text)
     VALUES(owner_id,source_id,1,s.body_version,s.schema_version,s.body_text) ON CONFLICT DO NOTHING;
     INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)

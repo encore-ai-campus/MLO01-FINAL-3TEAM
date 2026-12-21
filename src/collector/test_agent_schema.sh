@@ -56,7 +56,7 @@ for mode in fresh legacy; do
     test "$(psql_local -Atc 'SELECT count(*) FROM ticket')" = 5
     init_schema
     init_schema
-    for f in collector/test_agent_schema.sql collector/test_message_analysis.sql collector/test_ticket_projection.sql; do
+    for f in collector/test_agent_schema.sql collector/test_agent_intake.sql collector/test_message_analysis.sql collector/test_ticket_projection.sql; do
         psql_local < "$f"
         echo "OK $mode $f"
     done

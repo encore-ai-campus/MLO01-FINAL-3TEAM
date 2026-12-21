@@ -19,6 +19,26 @@ REVISION = "qwen3:test"
 
 
 class BatchTest(unittest.TestCase):
+    def test_long_handoff_includes_the_last_chunk(self):
+        from worker import ticket_vectors
+        encoder = Mock()
+        parts = []
+
+        def encode(key, texts, task, scopes):
+            self.assertLessEqual(len(texts), 4)
+            self.assertEqual(scopes, [("company", "ticket")] * len(texts))
+            parts.extend(texts)
+            return [[0, 1] if "끝" in t else [1, 0] for t in texts]
+
+        encoder.encode.side_effect = encode
+        text = "가" * 17000 + "끝"
+        vector, = ticket_vectors(encoder, "model", [dict(body=text, company_id="company",
+                                                       ticket_id="ticket", agent_state="HANDOFF")])
+        self.assertEqual("".join(parts), text)
+        self.assertGreater(vector[1], 0)
+        self.assertAlmostEqual(sum(x*x for x in vector), 1)
+
+
     def batcher(self, send, **kwargs):
         batch = TicketBatches(send, **kwargs)
         self.addCleanup(batch.close)

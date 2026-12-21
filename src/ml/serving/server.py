@@ -36,6 +36,7 @@ class PredictRequest(BaseModel):
     analysis_kind: Literal["sentiment", "category"]
     domain_id: str
     model_text: str | None = None
+    handoff_input: bool = False
     feature_key: str | None = None
     feature_release: str | None = None
     title: str | None = None
@@ -222,6 +223,8 @@ def create_app() -> FastAPI:
                 count.labels(kind, "unsupported").inc()
                 raise HTTPException(status_code=422, detail="Customer features are required")
             options = {"title": payload.title, "customer_features": payload.customer_features.model_dump()}
+        if payload.handoff_input:
+            options["handoff_input"] = True
         try:
             started = perf_counter()
             try:

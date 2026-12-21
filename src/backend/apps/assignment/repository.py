@@ -5,7 +5,7 @@ from config.database import fetch_rows
 
 
 # A review needs an owner to decide whether to link it or handle it separately.
-ASSIGNABLE_INQUIRY = "t.manually_closed_at IS NULL AND coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
+ASSIGNABLE_INQUIRY = "(t.agent_state IS NULL OR t.agent_state='HANDOFF') AND t.manually_closed_at IS NULL AND coalesce(t.inquiry_state,'standalone') IN ('standalone','review')"
 
 # Use company-wide capacity for classified forms and for unchanged legacy form selections.
 TEAM_FORM_ROOT = """
@@ -35,7 +35,7 @@ def read_ticket(cursor, company_id, ticket_id):
                display.sentiment_status AS displayed_sentiment_status,
                CASE WHEN t.sentiment_base_status IS NULL THEN t.sentiment ELSE t.sentiment_base END AS sentiment_base
         FROM visible_ticket t JOIN voc.ticket_display display USING(ticket_id)
-        WHERE t.company_id=%s AND t.ticket_id=%s
+        WHERE t.company_id=%s AND t.ticket_id=%s AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
     """, (company_id, ticket_id))
     return next(iter(fetch_rows(cursor)), None)
 
@@ -43,7 +43,7 @@ def read_ticket(cursor, company_id, ticket_id):
 def lock_result_ticket(cursor, company_id, event_id):
     cursor.execute(f"""
         SELECT {TICKET_FIELDS}, {TEAM_FORM_ROOT} AS team_form FROM ticket t
-        WHERE t.company_id=%s AND t.source_event_id=%s
+        WHERE t.company_id=%s AND t.source_event_id=%s AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
           AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
         FOR UPDATE OF t
     """, (company_id, event_id))
