@@ -40,6 +40,9 @@ def exercise(db, scalar, submit, runner, company, public, staff):
             payload = json.loads(data)
             assert payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse":[]}
             posts.append(payload["nonce"])
+            if result == "correct":
+                submit("7221","7222","주문 번호를 정정합니다.")
+                raise delivery.DeliveryError("failed")
             if result == "lost":
                 history.append(dict(id="81927",channel_id=url.split("/")[-2], nonce=posts[-1],
                                     author={"id":"67"},content=payload["content"],
@@ -136,7 +139,15 @@ def exercise(db, scalar, submit, runner, company, public, staff):
     assert runner.claim() is None
     assert watch(db,scalar("SELECT clock_timestamp()"))==0
     assert scalar("SELECT unavailable_since FROM voc.agent_watch") is None
+    corrected = prepare("7221")
+    for _ in range(3):
+        assert attempt("failed")=="RETRY"
+        due(corrected)
+    assert attempt("correct")=="STALE" and state(corrected)=="PENDING"
+    assert runner.claim() and runner.input.turns[-1][1]=="주문 번호를 정정합니다."
+    assert runner.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
+    print("OK I05 final rejection with concurrent correction",flush=True)
     publish(False)
-    assert scalar(retries) - baseline == 4  # one successful retry, three rejected retries
+    assert scalar(retries) - baseline == 7  # 1 successful and two sets of 3 rejected retries
     assert scalar("SELECT count(*) FROM voc.agent_metrics WHERE label='delivery:p95'")==1
     print("OK E12 F02 F03 one live, 299s recovery, 300s outage, new and stale",flush=True)

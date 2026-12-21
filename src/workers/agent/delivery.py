@@ -55,6 +55,7 @@ def dispatch(db, bot, request=delivery.request_json):
                 and source == os.environ.get("VOC_DISCORD_REPLY_SOURCE_COMPANY")
                 and parent == os.environ.get("VOC_DISCORD_REPLY_PARENT_ID") and bot):
             return fail(db, company, ticket, key, rev, "DELIVERY_FAILED")
+    delay = 0
     url = f"https://discord.com/api/v10/channels/{thread}"
     try:
         auth = "Bot " + delivery.discord_bot_token(dict(
@@ -63,7 +64,8 @@ def dispatch(db, bot, request=delivery.request_json):
         info = request(url, authorization=auth)
         ready = (info.get("id"), info.get("type"), info.get("guild_id"), info.get("parent_id")) == (
             thread, 12, guild, parent)
-    except (delivery.DeliveryError, OSError, ValueError, KeyError):
+    except (delivery.DeliveryError, OSError, ValueError, KeyError) as exc:
+        delay = getattr(exc, "retry_after", 0)
         ready = False
     with db.transaction():
         if db.execute(CANDIDATE).fetchone() != job:
@@ -81,7 +83,7 @@ def dispatch(db, bot, request=delivery.request_json):
     proof = None
     try:
         if not ready:
-            raise delivery.DeliveryError("failed")
+            raise delivery.DeliveryError("failed", retry_after=delay)
         result = request(url+"/messages", json.dumps(dict(content=body, nonce=nonce, enforce_nonce=True,
                          allowed_mentions={"parse": []})).encode(), "application/json", auth)
         proof = evidence(result)
@@ -93,6 +95,18 @@ def dispatch(db, bot, request=delivery.request_json):
                                       AND m.delivery_status='sending' AND t.agent_state='SENDING'
                                     FOR UPDATE OF t,m""", (ticket,key,attempts+1)).fetchone()
                 if not row:
+                    return "STALE"
+                # A rejection proves the old turn never reached Discord. Release it
+                # even on the last attempt so corrections and deferred handoffs win.
+                if row[0] != rev:
+                    db.execute("""UPDATE ticket_message SET delivery_status='failed',agent_error_code='STALE'
+                                  WHERE ticket_id=%s AND request_key=%s""", (ticket,key))
+                    db.execute("UPDATE ticket SET agent_state='PENDING' WHERE ticket_id=%s",(ticket,))
+                    db.execute("""UPDATE voc.agent_outbox SET delivery_due_at=NULL,active_run_id=NULL
+                                  WHERE ticket_id=%s""",(ticket,))
+                    db.execute("""SELECT voc.handoff_agent(%s,ticket_id,latest_revision,deferred_reason)
+                                  FROM voc.agent_outbox WHERE ticket_id=%s AND deferred_reason IS NOT NULL""",
+                               (company,ticket))
                     return "STALE"
                 if attempts >= 3:
                     return fail(db, company, ticket, key, row[0], "DELIVERY_FAILED")

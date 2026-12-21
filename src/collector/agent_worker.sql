@@ -39,7 +39,9 @@ BEGIN
     UPDATE voc.agent_outbox SET owner_id=worker,lease_token=token,lease_until=clock_timestamp()+interval '30 seconds',
       active_run_id=execution,pending_count=0,first_pending_at=NULL,due_at=NULL WHERE ticket_id=target;
     SELECT jsonb_agg(jsonb_build_array(m.sender_type,m.body)
-        ORDER BY coalesce(m.sent_at,b.received_at,m.created_at),m.ticket_message_id)
+        ORDER BY coalesce(m.sent_at,b.received_at,m.created_at),
+                         CASE WHEN b.source_message_id ~ '^[0-9]{1,20}$' THEN b.source_message_id::numeric END,
+                         m.created_at,m.ticket_message_id)
     INTO turns FROM public.ticket_message m LEFT JOIN voc.bronze_message b ON b.event_id=m.source_event_id
     WHERE m.ticket_id=target AND ((m.sender_type,m.message_type)=('customer','inquiry')
          OR (m.sender_type='agent' AND m.message_type='reply' AND m.delivery_status='sent'));
