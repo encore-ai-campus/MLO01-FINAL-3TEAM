@@ -97,7 +97,10 @@ def current_kind(source, record):
         if context.get("is_thread") is True and context.get("form_root") == record["source_message_id"]:
             requester = context.get("form_requester")
             title = context.get("form_title")
-            if (author.get("bot") is not True or not isinstance(requester, str)
+            signed_form = (source.get("origin") == "discord_form_bridge" and author.get("bot") is False
+                           and author.get("id") == requester and not author.get("system")
+                           and not message.get("webhook_id"))
+            if ((author.get("bot") is not True and not signed_form) or not isinstance(requester, str)
                     or not re.fullmatch(r"[0-9]{1,20}", requester)
                     or not re.fullmatch(r"[0-9]{1,20}", str(context.get("form_parent", "")))
                     or not (isinstance(context.get("form_category_id"), str)

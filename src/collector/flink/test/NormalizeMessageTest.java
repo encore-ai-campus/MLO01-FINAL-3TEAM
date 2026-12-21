@@ -114,6 +114,18 @@ public class NormalizeMessageTest {
         field(accepted(event), "message_kind", "other");
         context.put("form_parent", "11").put("form_title", "문의 제목");
         field(accepted(event), "message_kind", "customer_inquiry");
+        raw.put("content", "");
+        raw.putArray("attachments").addObject().put("id", "999");
+        check(output(event).has("error"), "missing attachment flag");
+        context.put("attachment_only", true);
+        field(accepted(event), "body_text", "[첨부파일]");
+        ((ObjectNode)raw.path("author")).put("bot", false);
+        context.put("form_root", "other");
+        field(accepted(event), "body_text", "[첨부파일]");
+        context.put("form_requester", "004");
+        check(output(event).has("error"), "wrong attachment owner");
+        raw.put("content", "text");
+        ((ObjectNode)raw.path("author")).put("bot", true);
         context.remove("form_requester");
         field(accepted(event), "message_kind", "other");
     }
