@@ -709,8 +709,12 @@ BEGIN
                 END IF;
                 INSERT INTO voc.model_text_history(company_id,event_id,preprocess_version,body_version,silver_schema_version,model_text)
                 VALUES(destination.company_id,source_id,1,s.body_version,s.schema_version,s.body_text) ON CONFLICT DO NOTHING;
-                INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)
-                VALUES(destination.company_id,source_id,1,s.body_version,'embedding') ON CONFLICT DO NOTHING;
+                -- The handoff already enqueued the root vector for its entire input set.
+                -- A later staff-side followup inserts fresh history and needs its own refresh.
+                IF FOUND OR EXISTS (SELECT FROM public.ticket WHERE ticket_id=projected_ticket_id AND agent_state IS NULL) THEN
+                    INSERT INTO voc.ticket_analysis_outbox(company_id,event_id,preprocess_version,body_version,analysis_kind)
+                    VALUES(destination.company_id,source_id,1,s.body_version,'embedding') ON CONFLICT DO NOTHING;
+                END IF;
                 DELETE FROM voc.ticket_projection_issue WHERE event_id=source_id;
                 RETURN;
             END IF;

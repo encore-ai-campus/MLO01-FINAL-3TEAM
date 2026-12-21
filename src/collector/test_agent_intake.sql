@@ -76,6 +76,8 @@ BEGIN
     PERFORM pg_temp.intake('910','915',stamp+interval '6 sec');
     ASSERT (SELECT customer_message_revision=5 AND agent_state='HANDOFF' FROM ticket WHERE ticket_id=t);
     ASSERT (SELECT body=txt FROM voc.agent_category_input WHERE source_event_id=root);
+    ASSERT EXISTS (SELECT FROM voc.ticket_analysis_outbox a JOIN voc.bronze_message b USING(event_id)
+                   WHERE b.source_company_id='discord-closure' AND b.source_message_id='915' AND a.analysis_kind='embedding');
     INSERT INTO category(domain_id,name) SELECT domain_id,'수동' FROM company WHERE company_id=owner
         RETURNING category_id INTO category;
     e:=pg_temp.intake('920','920',stamp+interval '5 hours','저녁',jsonb_build_object('form_category_id',category));
@@ -94,6 +96,10 @@ BEGIN
     ASSERT (SELECT agent_state='PENDING' FROM ticket WHERE source_event_id=e);
     PERFORM pg_temp.intake('940','941',stamp+interval '300 seconds');
     ASSERT (SELECT reason_code='AGENT_WORKER_UNAVAILABLE' FROM ticket JOIN voc.agent_handoff USING(ticket_id) WHERE source_event_id=e);
+    -- A followup that causes handoff belongs to the root embedding batch, even on replay.
+    PERFORM voc.project_ticket((SELECT event_id FROM voc.bronze_message WHERE source_company_id='discord-closure' AND source_message_id='941'));
+    ASSERT (SELECT count(*)=1 FROM voc.ticket_analysis_outbox a JOIN ticket_message m ON a.event_id=m.source_event_id
+            JOIN ticket q USING(ticket_id) WHERE q.source_event_id=e AND a.analysis_kind='embedding');
     UPDATE voc.agent_watch SET unavailable_since=NULL;
     PERFORM pg_temp.intake('950','951',stamp+interval '1 second');
     e:=pg_temp.intake('950','950',stamp);
