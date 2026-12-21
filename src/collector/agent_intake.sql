@@ -51,7 +51,9 @@ BEGIN
 
     SELECT jsonb_agg(jsonb_build_object('ticket_message_id',m.ticket_message_id,
             'source_event_id',m.source_event_id,'body_version',m.body_version,'preprocess_version',1)
-            ORDER BY s.received_at,m.source_event_id) INTO inputs
+            ORDER BY s.received_at,
+                     CASE WHEN s.source_message_id ~ '^[0-9]{1,20}$' THEN s.source_message_id::numeric END,
+                     m.created_at,m.source_event_id) INTO inputs
     FROM public.ticket_message m JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
     WHERE m.ticket_id=target AND (m.sender_type,m.message_type)=('customer','inquiry');
     INSERT INTO voc.agent_handoff(ticket_id,run_id,revision,reason_code,question_count,customer_inputs)

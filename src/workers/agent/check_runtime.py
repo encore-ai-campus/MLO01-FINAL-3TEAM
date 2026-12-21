@@ -141,6 +141,8 @@ def main(host, name):
         assert b.once()=="HANDOFF" and len(attempts)==2
         assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="MODEL_RESPONSE_TIMEOUT"
         print("OK live heartbeat, 18:00 cut-off, retry budget",flush=True)
+        from .check_delivery import exercise
+        exercise(db,scalar,submit,a,company,public,staff)
         if os.getenv("AGENT_TEST_LOCAL_GPU")=="1" and name=="fresh":
             scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,true)",company,public,staff)
             target = submit("6600","6600")

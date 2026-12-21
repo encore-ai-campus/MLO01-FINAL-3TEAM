@@ -179,9 +179,11 @@ class AssignmentTests(unittest.TestCase):
                             (self.tenant, self.guild, self.parent, self.company, channel))
 
     def discord_message(self, message, room, *, root=None, category=None, include_category=True,
-                        received=None, body="문의 본문"):
+                        received=None, body="문의 본문", attachment=False):
         event = str(uuid4())
         context = {"channel_id": room, "is_thread": bool(root)}
+        if attachment:
+            context["attachment_only"] = True
         if root:
             context.update(form_parent=self.parent, form_root=root, form_requester="42")
             if root == message:
@@ -209,6 +211,17 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("""INSERT INTO voc.agent_watch(service,enabled_at,last_checked_at)
                                VALUES('discord-agent','2025-12-22 13:00+09',now())""")
         self.addCleanup(self.cursor.execute, "DELETE FROM voc.agent_watch")
+
+    def test_attachment_reason_is_staff_page_only(self):
+        self.enable_agent_fixture()
+        event = self.discord_message("8661","86610",root="8661",received="2025-12-22 14:00+09",attachment=True)
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s",event)
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(page.text.count("첨부 파일 확인 필요"),1)
+        api = self.client.get(f"/api/tickets/{ticket}")
+        self.assertEqual(api.status_code,200)
+        self.assertNotIn("ATTACHMENT_REQUIRED",api.text)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type<>'customer'",ticket),0)
 
     def test_agent_queue_failure_and_concurrent_handoff(self):
         self.enable_agent_fixture()
@@ -264,6 +277,20 @@ class AssignmentTests(unittest.TestCase):
                 self.cursor.execute("SELECT voc.queue_ticket_embedding(%s)", (ticket,))
                 self.assertIsNone(source_text(ticket, None))
                 self.assertEqual(self.insert("SELECT count(*) FROM voc.embedding_item WHERE ticket_id=%s", ticket), 0)
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn('id="detail-self-assign"', page.text)
+        self.assertIn(self.client.post(f"/tickets/{ticket}/close/").status_code,(403,404,409))
+        from unittest.mock import patch
+        with patch("apps.tickets.delivery.request_json") as network:
+            reply = self.client.post(f"/api/tickets/{ticket}/messages", {
+                "message_type":"reply","body":"강제 답변","request_key":str(uuid4())},content_type="application/json")
+            self.assertIn(reply.status_code,(403,404,409))
+            network.assert_not_called()
+        from django.urls import reverse
+        response = self.client.post(reverse("tickets:self-assign", args=[ticket]), {"assignment_reason":"강제 인수"})
+        self.assertIn(response.status_code, (403,404,409,422))
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s",ticket))
         for i in range(5):
             self.discord_message(str(950+i), root+"0", root=root, received=f"2025-12-22 14:0{i+1}+09",
                                  body="부정" * 1800)
@@ -279,6 +306,10 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("""UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',
                                sentiment='부정',softening_state='failed' WHERE event_id=%s""", (event,))
         self.assertEqual(self.cursor.rowcount, 1)
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(page.text.count("data-agent-handoff"), 1)
+        self.assertIn("GPU_OUTSIDE_HOURS", page.text)
+        self.assertIn("<strong>Agent</strong>", page.text)
         self.assertEqual(source_text(ticket, None)[2], "\n".join(["처음"]+["부정"*1800]*5+["마지막"]))
         self.assertTrue(assign_form_tickets(self.company))
         self.assertFalse(assign_form_tickets(self.company))

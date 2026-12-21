@@ -276,6 +276,12 @@ SELECT channel, left(md5(jsonb_build_array(company_id,connection_id,scope_id)::t
        CASE WHEN phase IN ('bootstrap','active') THEN phase ELSE '미확인' END AS phase
 FROM voc.collector_checkpoint;
 
+DO $$
+BEGIN
+    IF to_regclass('voc.agent_metrics') IS NOT NULL THEN
+        CREATE OR REPLACE VIEW voc_monitor.agent_metrics AS SELECT * FROM voc.agent_metrics;
+    END IF;
+END $$;
 GRANT USAGE ON SCHEMA voc_monitor TO voc_monitor_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA voc_monitor TO voc_monitor_reader;
 COMMIT;

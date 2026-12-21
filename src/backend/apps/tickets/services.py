@@ -166,8 +166,9 @@ class TicketDesk:
         )
         if result is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        result["can_conduct"] = can_conduct
         ticket = result["ticket"]
+        can_conduct = can_conduct and ticket.get("agent_state") in (None, "HANDOFF")
+        result["can_conduct"] = can_conduct
         result["can_decide_inquiry"] = can_conduct and recontact.can_decide(self.actor, ticket)
         pending = ticket["status"] != "해결" and ticket["inquiry_state"] in ("classifying", "review")
         result["inquiry_pending"] = pending
