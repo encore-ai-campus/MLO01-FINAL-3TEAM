@@ -1,0 +1,170 @@
+"""Only run on test_agent_schema.sh's disposable database."""
+import os
+import sys
+import time
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
+
+import psycopg
+
+from .runtime import Runner
+
+
+def main(host, name):
+    assert host.startswith("/tmp/") and name in ("fresh", "legacy")
+    dsn = psycopg.conninfo.make_conninfo(host=host, dbname=name, user="postgres")
+
+    @contextmanager
+    def connect():
+        with psycopg.connect(dsn) as db:
+            db.execute("SET LOCAL ROLE voc_agent_worker")
+            yield db
+
+    with psycopg.connect(dsn, autocommit=True) as db:
+        def scalar(query, *args):
+            return db.execute(query, args).fetchone()[0]
+
+        def clock(hour):
+            assert hour in (14,18)
+            db.execute(f"""CREATE OR REPLACE FUNCTION voc.agent_now() RETURNS timestamptz LANGUAGE sql VOLATILE
+                          AS $$ SELECT '2025-12-22 {hour}:00+09'::timestamptz $$""")
+
+        from pathlib import Path
+        fixture = (Path(__file__).resolve().parents[2] / "collector/test_agent_intake.sql").read_text()
+        db.execute(fixture[fixture.index("CREATE FUNCTION pg_temp.intake"):fixture.index("DO $$")])
+        clock(14)
+        company = scalar("SELECT company_id FROM company WHERE email_domain='discord-closure.test'")
+        staff = scalar("""INSERT INTO staff_user(company_id,email,password_hash)
+                          VALUES(%s,'worker@test.invalid','unused') RETURNING staff_user_id""", company)
+        doc = scalar("INSERT INTO knowledge.document(company_id,title) VALUES(%s,'환불') RETURNING document_id",company)
+        for n, text in enumerate(("미사용 상품은 구매 후 7일 이내에 환불할 수 있습니다.", "내부전용 환불 999일"),1):
+            v = scalar("""INSERT INTO knowledge.document_version(company_id,document_id,version_no,effective_from,
+                       published_at,original_name,original_docx,file_sha256,uploaded_by,is_customer_visible)
+                       VALUES(%s,%s,%s,'2024-01-01','2024-01-01','secret.docx','',repeat('1',64),%s,%s)
+                       RETURNING version_id""",company,doc,n,staff,n==1)
+            db.execute("""INSERT INTO knowledge.section(version_id,section_order,heading_path,body_text,source_locator,source_positions)
+                          VALUES(%s,1,'환불 조건',%s,'본문',ARRAY['본문'])""",(v,text))
+            if n==1:
+                public = v
+        db.execute("INSERT INTO voc.agent_watch(service,enabled_at,last_checked_at) VALUES('discord-agent','2025-01-01',now())")
+        question = "어제 구매한 미사용 상품의 환불 규정이 궁금해요."
+
+        def submit(root, message, body=question):
+            event = scalar("SELECT pg_temp.intake(%s,%s,'2025-12-22 13:59+09',%s)",root,message,body)
+            return scalar("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s",event)
+
+        def model(payload, timeout):
+            import json
+            assert timeout<=300 and "내부전용" not in str(payload) and "secret.docx" not in str(payload)
+            if payload.get("tools"):
+                return {"name":"SEARCH","arguments":{"query":question}}, {}
+            data = json.loads(payload["messages"][-1]["content"])
+            key, = payload["structured_outputs"]["json"]["required"]
+            output = {"complete": True, "parts":[{"question":question}], "evidence":[1], "lines":[1],
+                      "claims":[{"text":"미사용 상품은 구매 후 7일 이내에 환불할 수 있습니다.","lines":[1]}]}
+            return {key:output[key]}, {}
+
+        a,b = (Runner(connect,"fixture",model=model,tick=.02) for _ in range(2))
+        locked = submit("6000","6000")
+        other = submit("6010","6010")
+        with db.transaction():
+            db.execute("SELECT 1 FROM voc.agent_outbox WHERE ticket_id=%s FOR UPDATE",(locked,))
+            with connect() as check:
+                check.execute("SET LOCAL statement_timeout='2s'")
+                item = check.execute("SELECT * FROM voc.agent_claim(%s,'fixture','test')",(a.worker,)).fetchone()
+                assert item[1]==other
+        assert b.claim().ticket==str(locked)
+        assert b.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
+        assert scalar("SELECT voc.handoff_agent(%s,%s,1,'UNRESOLVED')",company,other)
+        target = submit("6100","6100")
+        barrier = Barrier(2,timeout=5)
+
+        def race(runner):
+            barrier.wait()
+            return runner.claim()
+
+        with ThreadPoolExecutor(2) as pool:
+            jobs = list(pool.map(race,[a,b]))
+        assert jobs.count(None)==1
+        if jobs[0] is None:
+            a,b=b,a
+        db.execute("UPDATE voc.agent_outbox SET lease_until=now()-interval '1 second' WHERE ticket_id=%s",(target,))
+        assert b.claim() and a.step("ASK","오래된 답변")=="STALE"
+        submit("6100","6101","추가 발화")
+        assert b.step("ASK","예전 버전")=="STALE"
+        assert a.claim() and len(a.input.turns)==2
+        assert a.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
+        print("OK claim, lease recovery, old token, new revision",flush=True)
+
+        target = submit("6200","6200")
+        assert a.once()=="ANSWER",a.outcome
+        assert scalar("SELECT count(*) FROM voc.agent_call WHERE run_id=%s AND result_code='OK'",a.run_id)>=4
+        submit("6250","6250","환불과 교환 비용을 알려주세요.")
+        partial = Runner(connect, "partial", model=model)
+        assert partial.once()=="HANDOFF"
+        request = scalar("SELECT request_key FROM ticket_message WHERE agent_run_id=%s",a.run_id)
+        check="SELECT voc.agent_delivery_ready(%s,%s,%s)"
+        assert scalar(check,company,target,request)
+        scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,false)",company,public,staff)
+        assert not scalar(check,company,target,request)
+        assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",target)=="HANDOFF"
+        submit("6300","6300")
+        assert a.once()=="HANDOFF"
+        print("OK public evidence, citations, pre-send revocation and private-only fallback",flush=True)
+
+        target = submit("6400","6400")
+        def slow(payload, timeout):
+            time.sleep(.22)
+            return {"name":"ASK","arguments":{"question":"추가 질문"}}, {}
+        b.model=slow
+        with ThreadPoolExecutor(1) as pool:
+            task=pool.submit(b.once)
+            for _ in range(100):
+                if scalar("SELECT count(*) FROM voc.agent_call c JOIN voc.agent_run r USING(run_id) WHERE ticket_id=%s",target):
+                    break
+                time.sleep(.01)
+            initial=scalar("SELECT heartbeat_at FROM voc.agent_worker WHERE worker_id=%s",b.worker)
+            time.sleep(.09)
+            assert scalar("SELECT heartbeat_at FROM voc.agent_worker WHERE worker_id=%s",b.worker)>initial
+            clock(18)
+            assert task.result(timeout=3)=="HANDOFF"
+        assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="GPU_OUTSIDE_HOURS"
+        clock(14)
+        target = submit("6500","6500")
+        attempts=[]
+        def fail(payload, timeout):
+            attempts.append(timeout)
+            raise TimeoutError
+        b.model=fail
+        assert b.once()=="HANDOFF" and len(attempts)==2
+        assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="MODEL_RESPONSE_TIMEOUT"
+        print("OK live heartbeat, 18:00 cut-off, retry budget",flush=True)
+        if os.getenv("AGENT_TEST_LOCAL_GPU")=="1" and name=="fresh":
+            scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,true)",company,public,staff)
+            target = submit("6600","6600")
+            runner = Runner(connect,"local-gpu",compare=True)
+            result=runner.once()
+            print("GPU",result,db.execute("SELECT stage,result_code,round(extract(epoch FROM finished_at-started_at)*1000) FROM voc.agent_call WHERE run_id=%s ORDER BY ordinal",(runner.run_id,)).fetchall())
+            assert result=="ANSWER" and "7일" in scalar("SELECT body FROM ticket_message WHERE agent_run_id=%s",runner.run_id)
+            request = scalar("SELECT request_key FROM ticket_message WHERE agent_run_id=%s",runner.run_id)
+            scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,false)",company,public,staff)
+            assert not scalar(check,company,target,request)
+            scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,true)",company,public,staff)
+            submit("6700","6700","어제 샀고 미사용입니다. 환불 가능 여부와 배송비 부담을 알려 주세요.")
+            result = runner.once()
+            print("GPU Q10 revoked, Q11",result,db.execute("SELECT stage,result_code FROM voc.agent_call WHERE run_id=%s ORDER BY ordinal",(runner.run_id,)).fetchall())
+            assert result=="HANDOFF"
+            import subprocess
+            target = submit("6800","6800","사람 상담사와 직접 대화하고 싶어요.")
+            command = [sys.executable, "-m", "workers.agent.runtime", "--once", "--compare",
+                       "--build", "cli-test", "--socket",host,"--database",name]
+            output = subprocess.check_output(command,env=dict(os.environ,PGUSER="postgres"),text=True,timeout=190)
+            assert output.strip()=="HANDOFF"
+            assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="CUSTOMER_REQUEST"
+            print("OK local GPU CLI CUSTOMER_REQUEST")
+
+
+if __name__=="__main__":
+    main(*sys.argv[1:])

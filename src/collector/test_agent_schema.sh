@@ -114,4 +114,5 @@ with psycopg.connect(host=host, dbname=db, user="postgres", row_factory=dict_row
     print("OK", db, "attachment-only root + followup + replay + deletion")
 PY
     python -m workers.agent.check_recovery "$socket_dir/socket" "$database"
+    PYTHONPATH="$PWD:$PWD/backend" python -m workers.agent.check_runtime "$socket_dir/socket" "$database"
 done

@@ -17,3 +17,4 @@ workers/classification/schema.sql
 collector/embedding_schema.sql
 collector/agent_schema.sql
 collector/agent_intake.sql
+collector/agent_worker.sql

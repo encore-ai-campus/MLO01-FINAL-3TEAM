@@ -38,6 +38,7 @@
 !collector/embedding_schema.sql
 !collector/agent_schema.sql
 !collector/agent_intake.sql
+!collector/agent_worker.sql
 !collector/experiment.py
 !collector/experiment_data.py
 !collector/experiment_stages.py

@@ -20,6 +20,9 @@
       <div data-settings-refresh="policy-categories"><label for="{{ form.category.id_for_label }}">{{ form.category.label }}</label>{{ form.category }}{{ form.category.errors }}</div>
       <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}{{ form.title.errors }}</div>
       {% endif %}
+      <div><label for="{{ form.visibility.id_for_label }}">{{ form.visibility.label }}</label>{{ form.visibility }}{{ form.visibility.errors }}
+        <small>고객 공개를 선택하면 게시 후 시행 기간에만 AI가 답변 근거로 사용합니다. 원본 파일은 공유하지 않습니다.</small>
+      </div>
       <div><label for="{{ form.effective_from.id_for_label }}">{{ form.effective_from.label }}</label>{{ form.effective_from }}{{ form.effective_from.errors }}</div>
       <a class="desk-button policy-edit" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:categories' %}?back={{ list_url|urlencode:'' }}">카테고리 편집</a>
     </div>
@@ -76,6 +79,7 @@
                 <a href="{% url 'policy:preview' item.version_id %}?back={{ list_url|urlencode:'' }}">{{ item.title }}</a>
                 <small>{% if query %}검색 일치{% else %}최신{% endif %} v{{ item.version_no }} · {{ item.effective_from|date:"Y-m-d" }} 시행 · {% if item.published_at %}게시됨{% else %}초안{% endif %}</small>
               </div>
+              {% include "chat/visibility.html" %}
               <div class="policy-document-actions">
                 <a class="desk-button" href="{% url 'policy:history' item.document_id %}?back={{ list_url|urlencode:'' }}">버전 정보</a>
                 <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:document_category' item.document_id %}?back={{ list_url|urlencode:'' }}">카테고리 변경</a>

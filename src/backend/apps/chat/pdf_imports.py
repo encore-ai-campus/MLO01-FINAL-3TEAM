@@ -19,10 +19,10 @@ def enqueue(cursor, actor, target, fields, filename, content):
     meta = target or fields
     cursor.execute("""
         INSERT INTO knowledge.pdf_import_job
-          (company_id,staff_user_id,document_id,expected,title,category,effective_from,original_name,content)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING job_id
+          (company_id,staff_user_id,document_id,expected,title,category,effective_from,original_name,content,is_customer_visible)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING job_id
     """, (actor["company_id"], actor["staff_user_id"], meta.get("document_id"), fields.get("expected"),
-          meta["title"], meta["category"], fields["effective_from"], filename, content))
+          meta["title"], meta["category"], fields["effective_from"], filename, content, fields.get("visibility") == "public"))
     return cursor.fetchone()[0]
 
 
@@ -106,7 +106,7 @@ def _finish(job, content, sections):
             if not document:
                 raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
         version = repository.save_draft(cursor, job, document, job["effective_from"], job["original_name"],
-                                        content, sections, job["expected"])
+                                        content, sections, job["expected"], visible=job["is_customer_visible"])
         if not version:
             raise DocumentError("개정할 문서를 찾을 수 없습니다.")
         cursor.execute("""
