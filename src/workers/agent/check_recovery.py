@@ -72,7 +72,10 @@ def deadline_checks(dsn, tenant, ticket, root):
                          message_kind="customer_inquiry", title=None, body_text="test", body_version=1,
                          occurred_at="2026-12-24T06:00:00.000000Z",
                          received_at=(now-ms).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), source_metadata={}))
-        assert decision(now + ms) == "REPLIED"
+        assert decision(now + ms) == "KEEP"  # Silver cleared the old deadline.
+        assert db.execute("SELECT agent_state,agent_deadline_at FROM ticket WHERE ticket_id=%s",
+                          (ticket,)).fetchone() == ("PENDING", None)
+        db.execute("DELETE FROM voc.agent_outbox WHERE ticket_id=%s", (ticket,))
         print("OK D04/I03 deadline, reversed Bronze arrival, late Silver, original receipt retained")
 
 

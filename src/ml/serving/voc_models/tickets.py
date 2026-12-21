@@ -36,6 +36,29 @@ def read_domain_map(path, task_labels):
     return domains
 
 
+def handoff_scores(tokenizer, model, text, task, features):
+    """Include every token exactly once, averaging probabilities by content length."""
+    if not tokenizer.is_fast:
+        raise ValueError("Handoff requires overflow-aware tokenization")
+    windows = tokenizer(text, truncation=True, max_length=model.max_length,
+                        return_overflowing_tokens=True, return_special_tokens_mask=True,
+                        padding=True, return_tensors="pt")
+    windows.pop("overflow_to_sample_mapping")
+    special = windows.pop("special_tokens_mask")
+    total = 0
+    weighted = 0
+    for i, mask in enumerate(special):
+        size = int((mask == 0).sum())
+        if size:
+            inputs = {name: tensor[i:i+1] for name, tensor in windows.items()}
+            logits = model(**inputs, task=task, customer_features=features).logits
+            weighted += size * logits.softmax(dim=-1)[0]
+            total += size
+    if not total:
+        raise ValueError("Empty handoff input")
+    return weighted / total
+
+
 def load():
     kinds = {item.strip() for item in os.environ.get("MODEL_ANALYSIS_KINDS", "sentiment,category").split(",")}
     return load_checkpoint(os.environ["MODEL_PATH"], os.environ.get("MODEL_DOMAIN_MAP"), kinds)
@@ -69,7 +92,7 @@ def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
     domains = read_domain_map(domain_map, model.task_labels) if "category" in kinds else {}
 
     @torch.inference_mode()
-    def predict(analysis_kind, domain_id, model_text, *, title=None, customer_features=None):
+    def predict(analysis_kind, domain_id, model_text, *, title=None, customer_features=None, handoff_input=False):
         if analysis_kind == "sentiment":
             task, labels, min_score = "sentiment", SENTIMENT_CODES, 0
         else:
@@ -83,9 +106,13 @@ def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
                 raise ValueError("Customer features are required")
             model_text = join_text(title, model_text)
             customer_features = torch.tensor([numeric_vector(customer_features)])
-        inputs = tokenizer(model_text, truncation=True, max_length=model.max_length, return_tensors="pt")
-        logits = model(**inputs, task=task, customer_features=customer_features).logits
-        score, label_id = logits.softmax(dim=-1)[0].max(dim=-1)
+        if handoff_input:
+            scores = handoff_scores(tokenizer, model, model_text, task, customer_features)
+        else:
+            inputs = tokenizer(model_text, truncation=True, max_length=model.max_length, return_tensors="pt")
+            logits = model(**inputs, task=task, customer_features=customer_features).logits
+            scores = logits.softmax(dim=-1)[0]
+        score, label_id = scores.max(dim=-1)
         score = score.item()
         label = labels[model.id_to_label[task][label_id.item()]]
         return {"label": label if score >= min_score else None, "score": score}

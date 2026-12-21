@@ -40,12 +40,14 @@ def source_text(ticket, section):
     with connection.cursor() as cur:
         if ticket:
             cur.execute("""
-                SELECT t.company_id::text, t.title, coalesce((
+                SELECT t.company_id::text, t.title,
+                    CASE WHEN t.agent_state='HANDOFF' THEN voc.ticket_customer_text(t.ticket_id)
+                         ELSE coalesce((
                     SELECT m.body FROM public.ticket_message m
                     WHERE m.ticket_id=t.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry')
                     ORDER BY m.created_at,m.ticket_message_id LIMIT 1
-                ),'')
-                FROM public.visible_ticket t WHERE t.ticket_id=%s
+                ),'') END
+                FROM public.visible_ticket t WHERE t.ticket_id=%s AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
             """, (ticket,))
         else:
             cur.execute("""

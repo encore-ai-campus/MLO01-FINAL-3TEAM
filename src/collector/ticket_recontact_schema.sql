@@ -66,6 +66,7 @@ BEGIN
           AND s.source_channel_type IN ('gmail','discord') AND s.message_kind='customer_inquiry'
     ) AND EXISTS (
         SELECT FROM public.visible_ticket peer WHERE peer.company_id=NEW.company_id
+          AND (peer.agent_state IS NULL OR peer.agent_state='HANDOFF')
           AND peer.customer_id=NEW.customer_id AND peer.channel_id=NEW.channel_id
           AND peer.inquiry_state IS DISTINCT FROM 'linked'
     ) THEN
@@ -94,6 +95,7 @@ LANGUAGE sql STABLE AS $$
     JOIN public.visible_ticket peer ON peer.company_id=current_ticket.company_id
         AND peer.channel_id=current_ticket.channel_id AND peer.customer_id=current_ticket.customer_id
         AND peer.ticket_id<>current_ticket.ticket_id
+        AND (peer.agent_state IS NULL OR peer.agent_state='HANDOFF')
         AND (coalesce(peer.inquiry_state,'standalone')='standalone' OR (
             peer.inquiry_state='linked' AND EXISTS (
                 SELECT FROM public.ticket_message notice WHERE notice.ticket_id=peer.ticket_id

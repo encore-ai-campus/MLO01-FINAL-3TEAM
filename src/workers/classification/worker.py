@@ -300,7 +300,7 @@ def current_ticket(cn, job):
     message = analysis_message(cn, job)
     value, status = map(sql.Identifier, FIELDS[job["analysis_kind"]])
     ticket = cn.execute(sql.SQL("""
-        SELECT t.ticket_id,t.domain_id,t.source_event_id,
+        SELECT t.ticket_id,t.domain_id,t.source_event_id,t.agent_state,
                CASE WHEN %(analysis_kind)s='sentiment' AND t.sentiment_base_status IS NOT NULL
                     THEN t.sentiment_base ELSE t.{}::text END AS current_value,
                CASE WHEN %(analysis_kind)s='sentiment' THEN coalesce(t.sentiment_base_status,t.sentiment_status)
@@ -309,6 +309,7 @@ def current_ticket(cn, job):
         FROM public.ticket t LEFT JOIN voc.bronze_message b ON b.event_id=t.source_event_id
         WHERE t.company_id=%(company_id)s AND t.ticket_id=coalesce(%(message_ticket_id)s,
             (SELECT ticket_id FROM public.ticket WHERE source_event_id=%(event_id)s))
+          AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
           AND (%(analysis_kind)s <> 'category' OR NOT t.is_category_manual)
           AND NOT EXISTS (SELECT FROM voc.model_text_history h WHERE h.company_id=t.company_id
                 AND h.event_id=%(event_id)s AND h.body_version=%(body_version)s
@@ -479,6 +480,12 @@ def claim(cn, config):
             SELECT model_text FROM voc.model_text_history WHERE company_id=%(company_id)s AND event_id=%(event_id)s
               AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
         """, job).fetchone()
+        job["handoff_input"] = ticket.get("agent_state") == "HANDOFF"
+        if job["analysis_kind"] == "category" and job["handoff_input"]:
+            feature = cn.execute("""
+                SELECT body AS model_text FROM voc.agent_category_input
+                WHERE company_id=%(company_id)s AND source_event_id=%(event_id)s
+            """, job).fetchone()
         job.update(domain_id=str(ticket["domain_id"]), model_text=feature["model_text"],
                    message_analysis=ticket.get("message_analysis", False),
                    sentiment_title=ticket["sentiment_title"])
@@ -564,6 +571,8 @@ def predict(job, rollout=None):
     text = f"{title}\n{job['model_text']}" if title else job["model_text"]
     body = {"request_id": request_id, "analysis_kind": job["analysis_kind"],
             "model_text": text, "domain_id": job["domain_id"]}
+    if job.get("handoff_input"):
+        body["handoff_input"] = True
     requires_features = job.get("uses_customer_features", False)
     target = None
     stable = None
@@ -590,7 +599,7 @@ def predict(job, rollout=None):
             else:
                 body.update(customer_input(job.get("snapshot")))
                 job["used_feature_snapshot_id"] = job["snapshot"]["feature_snapshot_id"]
-            if message_analysis:
+            if message_analysis or job.get("handoff_input"):
                 body.update(model_text=job["model_text"], title=title)
         except PredictionError:
             if not rollout:
