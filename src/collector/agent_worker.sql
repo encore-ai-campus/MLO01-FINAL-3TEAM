@@ -74,8 +74,14 @@ BEGIN
         UPDATE voc.agent_outbox SET owner_id=NULL,lease_token=NULL,lease_until=NULL,active_run_id=NULL WHERE ticket_id=target;
         RETURN 'STALE';
     END IF;
-    stamp:=voc.agent_now();
     UPDATE voc.agent_worker SET heartbeat_at=clock_timestamp() WHERE worker_id=worker;
+    IF action='ANSWER' THEN
+        PERFORM 1 FROM knowledge.document_version WHERE company_id=tenant AND version_id=ANY(ids)
+          ORDER BY version_id FOR SHARE;
+    END IF;
+    -- A concurrent policy edit may have held the lock past lease or business hours.
+    IF item.lease_until<=clock_timestamp() THEN RETURN 'STALE'; END IF;
+    stamp:=voc.agent_now();
     IF NOT voc.agent_open_at(stamp) THEN
         action:='HANDOFF'; content:='GPU_OUTSIDE_HOURS';
     ELSIF EXISTS (SELECT FROM voc.agent_watch WHERE service='discord-agent'
@@ -87,8 +93,6 @@ BEGIN
     ELSIF action='ASK' AND item.agent_question_count>=5 THEN
         action:='HANDOFF'; content:='MAX_QUESTIONS';
     ELSIF action='ANSWER' THEN
-        PERFORM 1 FROM knowledge.document_version WHERE company_id=tenant AND version_id=ANY(ids)
-          ORDER BY version_id FOR SHARE;
         IF voc.agent_public(tenant,ids) IS NOT TRUE THEN
             action:='HANDOFF'; content:='INSUFFICIENT_EVIDENCE';
         END IF;
