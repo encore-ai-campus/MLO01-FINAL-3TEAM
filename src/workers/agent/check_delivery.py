@@ -40,6 +40,11 @@ def exercise(db, scalar, submit, runner, company, public, staff):
             payload = json.loads(data)
             assert payload["enforce_nonce"] and payload["allowed_mentions"] == {"parse":[]}
             posts.append(payload["nonce"])
+            if result == "arrives":
+                submit("7920","7921","추가 정정")
+                result_status = "sent"
+            else:
+                result_status = result
             if result == "correct":
                 submit("7221","7222","주문 번호를 정정합니다.")
                 raise delivery.DeliveryError("failed")
@@ -48,7 +53,7 @@ def exercise(db, scalar, submit, runner, company, public, staff):
                                     author={"id":"67"},content=payload["content"],
                                     timestamp=scalar("SELECT clock_timestamp()").isoformat()))
                 raise delivery.DeliveryError("unknown")
-            if result != "sent":
+            if result_status != "sent":
                 raise delivery.DeliveryError(result, retry_after=37)
             return dict(id=str(700000+len(posts)), channel_id=url.split("/")[-2], nonce=posts[-1],
                         author={"id":"67"},timestamp=scalar("SELECT clock_timestamp()").isoformat())
@@ -151,3 +156,98 @@ def exercise(db, scalar, submit, runner, company, public, staff):
     assert scalar(retries) - baseline == 7  # 1 successful and two sets of 3 rejected retries
     assert scalar("SELECT count(*) FROM voc.agent_metrics WHERE label='delivery:p95'")==1
     print("OK E12 F02 F03 one live, 299s recovery, 300s outage, new and stale",flush=True)
+
+    def intake(root, index, offset, body):
+        return scalar("""SELECT pg_temp.intake(%s,%s,'2025-12-22 13:30+09'::timestamptz
+                          + %s*interval '1 millisecond',%s)""",root,str(int(root)+index),offset,body)
+
+    def queue(event):
+        return db.execute("""SELECT o.ticket_id,o.pending_count,o.latest_revision,
+                          extract(epoch FROM o.due_at-'2025-12-22 13:30+09'::timestamptz)*1000
+                          FROM ticket t JOIN voc.agent_outbox o USING(ticket_id)
+                          WHERE t.source_event_id=%s""",(event,)).fetchone()
+
+    left=intake("7600",0,0,"가0")
+    intake("7600",1,300,"가1")
+    right=intake("7700",0,500,"나0")
+    for i in range(2,5):
+        intake("7600",i,i*300,f"가{i}")
+    assert queue(left)[1:]==(5,5,1200) and queue(right)[1:]==(1,1,2500)
+    extra=intake("7600",5,1500,"가5")
+    db.execute("SELECT voc.project_ticket(%s)",(extra,))
+    assert queue(left)[1:]==(5,6,1200)
+    for event, expected in ((left,[f"가{i}" for i in range(6)]),(right,["나0"])):
+        t=queue(event)[0]
+        assert runner.claim().ticket==str(t)
+        assert [text for _,text in runner.input.turns]==expected
+        assert runner.step("ASK","구매 시점이 언제인가요?")=="ASK" and attempt()=="sent"
+        assert state(t)=="WAITING_CUSTOMER"
+    boundary=intake("7800",0,0,"a")
+    intake("7800",1,1000,"b")
+    intake("7800",2,2000,"c")
+    assert 3999 < queue(boundary)[3] == 4000
+    intake("7800",3,9000,"d")
+    assert queue(boundary)[3]==10000
+    assert runner.claim() and runner.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
+    assert state(queue(right)[0])=="WAITING_CUSTOMER"
+    scalar("SELECT pg_temp.intake('7700','7701','2025-12-22 18:00+09','저녁 문의')")
+    assert state(queue(left)[0])=="WAITING_CUSTOMER"
+    assert scalar("SELECT agent_state FROM ticket WHERE source_event_id=%s",right)=="HANDOFF"
+    print("OK E02 D01 D02 D06 interleaved, sixth, replay and cutoff",flush=True)
+
+    active=prepare("7900")
+    # Switch off new intake only. In-flight replies must still settle.
+    db.execute("DELETE FROM voc.agent_watch")
+    existing=submit("7910","7910")
+    assert state(existing) is None and attempt()=="sent" and state(active)=="WAITING_CUSTOMER"
+    db.execute("""INSERT INTO voc.agent_watch(service,enabled_at,last_checked_at)
+                  VALUES('discord-agent','2025-01-01',now())""")
+    assert submit("7910","7911")==existing and state(existing) is None
+    assert submit("7900","7901")==active and runner.claim().ticket==str(active)
+    assert runner.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
+    print("OK E01 intake stop, active delivery, old ticket remains legacy",flush=True)
+
+    current=prepare("7920")
+    assert attempt("arrives")=="sent" and state(current)=="PENDING"
+    assert scalar(count,current)==1 and runner.claim().ticket==str(current)
+    assert runner.step("ASK","사용하셨나요?")=="ASK"
+    assert attempt("failed")=="RETRY"
+    assert submit("7920","7922","정정합니다.")==current
+    due(current)
+    assert attempt()=="CANCELLED" and runner.claim().ticket==str(current)
+    assert runner.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
+    assert scalar(count,current)==1
+    print("OK I05 new turn during success and before retry",flush=True)
+
+    db.execute("UPDATE voc.agent_watch SET unavailable_since=NULL")
+    new=submit("7930","7930")
+    scalar("""SELECT pg_temp.intake('7930','7931','2025-12-22 14:00+09','[첨부파일]',
+              '{"attachment_only":true}')""")
+    assert state(new)=="HANDOFF"
+    assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",new)=="ATTACHMENT_REQUIRED"
+    assert scalar("SELECT count(*) FROM voc.agent_run WHERE ticket_id=%s",new)==0
+    print("OK I09 attachment followup no model",flush=True)
+
+    import psycopg
+    interrupted=submit("7940","7940")
+    assert runner.claim().ticket==str(interrupted)
+    bad=psycopg.connect(db.info.dsn)
+    bad.close()
+    from contextlib import nullcontext
+    with patch.object(runner,"connect",return_value=nullcontext(bad)):
+        try:
+            runner.step("ASK","발송 금지")
+        except psycopg.OperationalError:
+            pass
+        else:
+            raise AssertionError("disconnected reservation")
+    assert scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type='agent'",interrupted)==0
+    db.execute("UPDATE voc.agent_outbox SET lease_until=now()-interval '1 second' WHERE ticket_id=%s",(interrupted,))
+    assert runner.claim().ticket==str(interrupted) and runner.step("ASK","복구 확인?")=="ASK"
+    assert attempt()=="sent" and attempt()=="IDLE" and scalar(count,interrupted)==1
+    # check_recovery repurposes legacy ticket 881, which already had a snapshot.
+    snapshots=db.execute("""SELECT b.source_message_id FROM voc.feature_snapshot f JOIN ticket t USING(ticket_id)
+                            JOIN voc.bronze_message b ON b.event_id=t.source_event_id
+                            WHERE t.agent_state IN ('EXPIRED','CLOSED','WAITING_CUSTOMER','ANSWERED')""").fetchall()
+    assert snapshots==[("881",)], snapshots
+    print("OK F06 disconnected reservation and recovery, no closed or waiting training features",flush=True)

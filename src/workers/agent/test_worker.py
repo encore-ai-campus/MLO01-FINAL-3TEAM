@@ -89,3 +89,52 @@ class WorkerTests(TestCase):
             self.load.return_value = replace(self.c, **{flag: True})
             self.assertEqual(self.invoke("ASK", question="?"), "HANDOFF")
         self.intent.assert_not_called()
+
+
+class AcceptanceBoundaryTests(TestCase):
+    def test_day_rule_requires_single_intact_clause(self):
+        from .runtime import apply_refund_window, refund_elapsed
+        quote = {"text":"미사용 상품은 구매 후 23일 이내에 환불할 수 있습니다."}
+        self.assertIn("기간입니다",apply_refund_window(23,[quote]))
+        self.assertIn("지났습니다",apply_refund_window(24,[quote]))
+        self.assertIsNone(apply_refund_window(24,[quote,quote]))
+        self.assertIsNone(apply_refund_window(24,[{"text":quote["text"]+" 단, 주문 제작 제외"}]))
+        for text in ("산 지 3일 됐는데 사용했어요", "어제 샀는데 배송비가 있나요?", "구매한 지 4일 됐고 어제 샀어요"):
+            self.assertIsNone(refund_elapsed([("customer",text+" 미사용 환불")]))
+        self.assertIsNone(refund_elapsed([("agent","어제 샀고 미사용 환불?"),("customer","기간 문의")]))
+
+    def test_budgets_include_queue_and_reject_late_result(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from .runtime import Runner
+        from . import runtime
+        for compare,elapsed,start,limit,ok in ((True,59.999,0,60,True),(True,60,0,60,False),
+                                               (True,30,150,30,False),(False,301,0,300,False)):
+            with self.subTest(elapsed=elapsed),patch.object(runtime,"time") as clock:
+                clock.monotonic.return_value=start
+                def model(payload,timeout):
+                    self.assertEqual(timeout,limit)
+                    clock.monotonic.return_value=start+elapsed
+                    return "fixture",{}
+                runner=Runner(lambda:nullcontext(Mock()),"test",compare=compare,model=model)
+                runner.job=Mock()
+                runner.deadline=180 if compare else float("inf")
+                runner.current=Mock(return_value=True)
+                runner.ordinal=0
+                runner.run_id="fixture"
+                if ok:
+                    self.assertEqual(runner.call("fixture","test",[],{}),"fixture")
+                else:
+                    with self.assertRaises(TimeoutError):
+                        runner.call("fixture","test",[],{})
+                    self.assertEqual(runner.last_error,"TIMEOUT")
+
+    def test_search_failure_never_sends_an_answer(self):
+        c=Conversation("a","ticket",1,(("customer","정책 문의"),))
+        j=Job("a","ticket",1,"lease")
+        reserve,handoff=Mock(),Mock(return_value=True)
+        ports=Ports(lambda _:c,lambda _:{"name":"SEARCH","arguments":{"query":"환불"}},
+                    Mock(side_effect=OSError("offline")),reserve,handoff,lambda _:True)
+        build_worker(ports).invoke({"job":j})
+        reserve.assert_not_called()
+        handoff.assert_called_once_with(j,Decision("HANDOFF","INSUFFICIENT_EVIDENCE"))

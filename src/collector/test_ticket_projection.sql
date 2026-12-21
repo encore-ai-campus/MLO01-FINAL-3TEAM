@@ -1,6 +1,13 @@
 -- Run on a disposable database after collector/schema.sql and collector/ticket_schema.sql.
 \set ON_ERROR_STOP on
 BEGIN;
+-- Legacy Gmail routing must remain unaffected even when new Agent intake is enabled.
+DO $$ BEGIN
+    IF to_regclass('voc.agent_watch') IS NOT NULL THEN
+        INSERT INTO voc.agent_watch(service,enabled_at,last_checked_at)
+        VALUES('discord-agent','2020-01-01',now()) ON CONFLICT DO NOTHING;
+    END IF;
+END $$;
 SET LOCAL plpgsql.check_asserts=on;
 CREATE FUNCTION pg_temp.test_mail(company text, mailbox text, source text, kind text, sender text) RETURNS uuid
 LANGUAGE plpgsql AS $$
@@ -125,5 +132,11 @@ BEGIN
     UPDATE public.ticket SET embedding='[1,0]'::vector,embedding_model='fixture'
     WHERE ticket_id=original.ticket_id AND embedding_revision=original.embedding_revision;
     ASSERT NOT FOUND;
+END $$;
+DO $$ BEGIN
+    IF to_regclass('voc.agent_watch') IS NOT NULL THEN
+        ASSERT NOT EXISTS (SELECT FROM ticket t JOIN voc.bronze_message b ON b.event_id=t.source_event_id
+                           WHERE b.source_channel_type='gmail' AND t.agent_state IS NOT NULL);
+    END IF;
 END $$;
 ROLLBACK;
