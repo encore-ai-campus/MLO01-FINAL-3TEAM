@@ -1,4 +1,4 @@
-"""Durable handoff between provider callbacks and the raw Kafka producer."""
+"""Source identity and raw payload handling for collected VoC events."""
 import hashlib
 import json
 import os
@@ -26,11 +26,14 @@ def event_id(company, channel, connection, message_id):
     return str(uuid5(NAMESPACE_URL, identity))
 
 
-def make_event(channel, connection, message_id, origin, raw, **context):
-    if channel not in {"discord", "gmail"} or not connection or not re.fullmatch(r"[0-9A-Za-z_-]+", message_id):
+def make_event(channel, connection, message_id, origin, raw, *, company=None, **context):
+    if company is None:
+        company = COMPANY
+    if (channel not in {"discord", "gmail", "mcp"} or not company or not connection
+            or not re.fullmatch(r"[0-9A-Za-z_-]+", message_id)):
         raise ValueError("invalid source identity")
-    return {"event_id": event_id(COMPANY, channel, connection, message_id),
-            "company_id": COMPANY, "channel": channel, "connection_id": connection,
+    return {"event_id": event_id(company, channel, connection, message_id),
+            "company_id": company, "channel": channel, "connection_id": connection,
             "source_message_id": message_id, "origin": origin, "received_at": now(),
             "context": context, "raw": raw}
 
@@ -63,6 +66,8 @@ def source_body_changed(channel, first, incoming):
             return message.get("content") if isinstance(message, dict) else None
         before, after = content(first), content(incoming)
         return isinstance(before, str) and isinstance(after, str) and before != after
+    if channel != "gmail":
+        return False
     before, after = first.get("payload"), incoming.get("payload")
     return (isinstance(before, dict) and isinstance(after, dict) and before.get("mimeType") and after.get("mimeType")
             and tuple(_gmail_text_parts(before)) != tuple(_gmail_text_parts(after)))

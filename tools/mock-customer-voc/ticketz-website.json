@@ -1,0 +1,11 @@
+[
+  {
+    "company": "mock-customer",
+    "connection": "customer-website",
+    "stream": "website",
+    "connection_type": "CUSTOMER_MCP",
+    "provider": "website",
+    "endpoint": "http://127.0.0.1:8787/mcp",
+    "mock": true
+  }
+]

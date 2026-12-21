@@ -66,6 +66,7 @@ public class NormalizeMessage extends ScalarFunction {
             switch (text(out, "channel")) {
                 case "discord" -> discord(out, raw, event, verifiedKind);
                 case "gmail" -> gmail(out, raw, verifiedKind);
+                case "mcp" -> mcp(out, event, verifiedKind);
                 default -> throw new InvalidMessage("unsupported channel");
             }
             if (text(out, "body_text").isBlank()) throw new InvalidMessage("empty text body");
@@ -164,6 +165,24 @@ public class NormalizeMessage extends ScalarFunction {
 
     private static boolean matchesIfPresent(JsonNode node, String key, String expected) {
         return !node.hasNonNull(key) || expected.equals(node.path(key).textValue());
+    }
+
+    private static void mcp(ObjectNode out, JsonNode event, String verifiedKind) {
+        if (!"mcp_tool".equals(text(event, "origin")) || !event.path("raw").isObject())
+            throw new InvalidMessage("invalid MCP source");
+        JsonNode context = event.path("context");
+        JsonNode mapped = context.path("mapped");
+        out.put("source_channel_id", required(context, "stream_id"));
+        out.putNull("source_channel_name");
+        optional(out, "source_conversation_id", mapped.path("conversation_id").textValue());
+        out.putNull("reply_to_message_id");
+        out.put("message_kind", verifiedKind);
+        out.put("sender_ref", required(mapped, "sender"));
+        optional(out, "sender_display_name", mapped.path("sender_name").textValue());
+        optional(out, "title", mapped.path("title").textValue());
+        out.put("body_text", required(mapped, "body"));
+        occurredAt(out, mapped, "occurred_at", false);
+        out.putObject("source_metadata");
     }
 
     private static void gmail(ObjectNode out, JsonNode raw, String verifiedKind) {

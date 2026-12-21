@@ -272,3 +272,152 @@ docker compose up -d --build
 한 건을 다시 정제할 때는 해당 `event_id`와 `target_schema_version = 4` 행의 `published_at`을 NULL로 바꾼다. 수신 경로와 고객을 확인한 뒤 같은 행의 `verified_message_kind`를 지정하면 해당 건의 정제 큐 상태를 초기화하고 다시 처리한다. 같은 버전의 동일 본문은 기존 행을 재사용하고, 같은 버전의 다른 본문은 검토 기록을 남긴다. 승인된 본문 정정에는 새 `body_version`을 사용한다.
 
 DB와 Flink는 Compose 내부 네트워크에서 접근한다. 토큰은 서비스별 읽기 전용 비밀 파일로 마운트하며 Docker 빌드 컨텍스트에는 필요한 소스 파일만 포함한다. 이 구성은 단일 DB를 사용하는 로컬 프로토타입이다.
+
+
+### MCP 공급자 연결
+
+Collector는 하나의 Python MCP SDK 전송 코드를 공유합니다. 공급자별로 연결 주소를 고르고, 고객사 연결 단위로 승인된 조회 Tool과 응답 매핑을 설정합니다.
+
+| provider | 기본 연결 | 조회 대상 |
+| --- | --- | --- |
+| gmail | https://gmailmcp.googleapis.com/mcp/v1self | 문의 메일과 스레드 |
+| discord | 설정에서 봇 기반 MCP 서버 URL 지정 | 채널·문의 스레드 |
+| notion | https://mcp.notion.com/mcp | 문의 페이지와 데이터베이스 |
+| zendesk | 설정에서 Zendesk Bridge 연결 URL 지정 | 지원 티켓 |
+| slack | https://mcp.slack.com/mcp | 채널 메시지와 답글 |
+| intercom | https://mcp.intercom.com/mcp | 고객 상담 대화. EU 워크스페이스는 https://mcp.eu.intercom.com/mcp 지정 |
+| hubspot | https://mcp.hubspot.com | CRM 지원 티켓 |
+| linear | https://mcp.linear.app/mcp | 고객 요청 이슈와 댓글 |
+
+실제 채널을 연결하기 전 공급자 계정에서 필요한 권한으로 인증을 완료하고 발급된 Bearer 토큰의 파일 경로를 지정합니다. 공급자별 최초 OAuth 승인과 운영 계정 검증은 별도입니다. HTTP는 토큰 없이 루프백에서만 허용합니다. Tool 목록만 확인하는 명령은 문의 본문이나 DB를 조회하지 않습니다.
+
+~~~powershell
+$env:PYTHONPATH = "src"
+python -m collector mcp-probe --provider notion --token-file "C:/path/to/notion-token"
+python -m collector mcp-probe --connection-type CUSTOMER_MCP --provider discord --mock
+~~~
+
+활성 연결을 .local/collector/mcp/mcp-sources.json에 등록합니다. 예를 들어 다음은 자체 MCP 서버의 공통 문의 형식을 사용하는 설정입니다. 아래 Tool과 응답 경로는 예시이며 실제 공급자 설정은 계정에서 노출된 스키마에 맞춥니다.
+
+~~~json
+[
+  {
+    "company": "example",
+    "connection": "customer-support",
+    "connection_type": "CUSTOMER_MCP",
+    "stream": "inquiries",
+    "endpoint": "https://support.example.test/mcp",
+    "tool": "list_voc",
+    "fields": {
+      "id": "external_id",
+      "body": "message",
+      "sender": "customer.id",
+      "title": "subject",
+      "occurred_at": "created_at"
+    },
+    "items_path": "data.items",
+    "next_cursor_path": "data.next_cursor",
+    "has_more_path": "data.has_more",
+    "cursor_argument": "cursor",
+    "mapping_version": "1",
+    "token_file": "/config/mcp-token"
+  }
+]
+~~~
+
+- 응답은 structuredContent의 JSON 객체 또는 하나의 JSON 텍스트 블록을 받습니다. 목록·필드·커서는 점으로 구분한 경로로 지정합니다. 응답 포맷이나 페이지 처리 계약이 다른 계정은 먼저 MCP Tool 응답을 확인합니다.
+- Tool 호출은 설정한 이름과 서버 입력 스키마로 제한합니다. 재시작 후에도 쓸 수 있는 증분 커서가 있는 Tool에만 cursor_argument를 지정합니다. 커서 없는 스냅샷은 최대 500건의 단일 응답을 사용합니다.
+- 티켓 자동 접수에는 public.channel의 mcp 채널, voc.ticket_source_connection의 회사·연결·스트림 라우트, auto_customer_start_at 설정이 필요합니다.
+
+#### Ticketz의 MCP Host 역할
+
+Ticketz 애플리케이션이 Host이고 Collector가 연결 설정, 권한 범위, Client 생성과 종료, 조회 및 저장을 담당합니다. Host는 별도로 배포하는 서버가 아닙니다. 아래 화살표는 호출 흐름과 저장 경로입니다.
+
+~~~mermaid
+flowchart LR
+    subgraph Host["Ticketz · MCP Host"]
+        H["Collector · 회사와 연결별 그룹"]
+        C1["MCP Client · 직접 연결"]
+        C2["Custom MCP Client · 고객사 연결"]
+        M["Connector · 인자와 응답 해석"]
+        V["원본 보존 및 필드 검증"]
+        H --> C1
+        H --> C2
+        C1 --> M
+        C2 --> M
+        M --> V
+    end
+    C1 <-->|DIRECT| S1["채널 MCP Server"]
+    C2 <-->|CUSTOMER_MCP| S2["Customer MCP Server"]
+    V -->|한 트랜잭션| Q[("PostgreSQL 수집 큐 + 체크포인트")]
+    Q --> W["기존 DB Worker 및 표준화 파이프라인"]
+~~~
+
+- `mcp_source.py`의 `groups_for`와 `sync_group`이 한 주기에 회사·연결별로 하나의 Client를 만들고 한 서버에 연결합니다. 같은 연결의 여러 스트림은 세션을 공유하고 커서는 각각 저장합니다. 8개 공급자 프로필은 항상 실행 중인 인스턴스 수를 뜻하지 않습니다.
+- `mcp_client.py`는 SDK 통신과 설정된 Tool 탐색·입력 검증을 담당합니다. `mcp_connector.py`의 `Connector`는 조회 인자 구성, 페이지 해석, 이벤트 변환을 담당합니다. `connector_for`에서 계약에 맞는 구현을 선택합니다. 일반 서버는 불투명 커서를 그대로 전달합니다. #311 모의 서버에만 `CustomerMockConnector`의 채널별 커서 검사와 `get_cursor` 사전 조회를 적용합니다.
+- `sync_source`는 한 페이지 전체를 검증한 후 `CaptureStore.save_page`로 큐와 커서를 함께 저장합니다. 이 단계의 성공은 티켓 생성 완료를 뜻하지 않습니다. 구독·장애 복구(#314), 실제 공급자 연결(#316), Agent는 별도 범위입니다.
+
+#### 연결 경로 선택
+
+| connection_type | 접속 대상 | 설정 |
+| --- | --- | --- |
+| DIRECT | 채널 자체 MCP 또는 운영자가 승인한 채널용 MCP | provider 필수. 기본 URL이 없으면 endpoint 지정. 외부 모의 계약은 [직접 연결 예시](mcp-direct.example.json) 참고 |
+| CUSTOMER_MCP | 고객사의 통합 MCP | 운영 연결은 endpoint 필수. Tool과 인자를 고객사 계약에 맞게 등록 |
+
+연결 설정은 운영자가 관리합니다. 같은 company와 connection을 가진 스트림은 한 폴링 주기 동안 한 세션을 공유합니다. 인증 파일과 URL이 달라지면 별도 connection을 사용합니다. 체크포인트 키는 회사·mcp·연결·스트림입니다. 연결 유형을 변경할 때 기존 체크포인트를 재사용하지 않도록 새 연결 ID를 지정하세요. 서로 다른 연결 간 중복 제거는 수행하지 않으므로 같은 원본에는 한 경로만 활성화하세요.
+
+기존 설정에서 유형이 생략되면 모의 설정 또는 provider가 없는 설정은 CUSTOMER_MCP, 나머지는 DIRECT입니다. 새 설정에는 유형을 명시하세요. 운영 DIRECT는 provider만으로 수집할 수 없으며 조회 Tool 이름, 인자, 필드와 페이지 계약이 필요합니다. 원본 레코드는 raw에 유지하고 context에 연결 유형과 매핑 결과를 기록합니다. Agent 없이 설정이 수집 계획을 결정합니다.
+
+#### 인증
+
+사전 발급된 Bearer 파일(token_file) 또는 승인 완료된 OAuth 파일(oauth_file) 중 하나를 지정합니다. 모의 환경에서는 인증 파일을 허용하지 않습니다. 운영자는 신뢰하는 HTTPS 주소만 등록하고 연결별로 인증 파일을 분리하세요. 일반 토큰은 매 주기 다시 읽습니다. 최초 로그인과 공급자별 동의 화면은 별도입니다.
+
+OAuth 갱신은 표준 refresh_token 폼과 공개 클라이언트 또는 client_secret_post를 사용하는 서버에 한정합니다. Compose에서 .local/collector/mcp-oauth를 /oauth로 마운트합니다. 저장소 밖의 보호된 전용 파일을 사용할 때는 마운트를 조정하세요. 파일별로 한 수집 프로세스만 쓰도록 하고 교체 쓰기 권한을 부여하세요. JSON 필드는 company, connection, endpoint(해당 MCP 주소와 일치), token_url, client_id, refresh_token, 선택 client_secret, access_token, expires_at(Unix 초)입니다. 만료 60초 전부터 갱신하며 응답의 Bearer 토큰과 정수 expires_in 및 회전된 refresh_token을 함께 저장합니다. 초기 승인이 취소되면 재인증이 필요합니다.
+
+#### 로컬 직접 연결 검증
+
+별도 모의 외부 채널 서버가 필요합니다. 127.0.0.1:8788에서 /gmail/mcp의 search_mail, /discord/mcp의 read_messages, /notion/mcp의 list_feedback을 호출합니다. 로컬 모의 계약이며 실제 공급자 Tool 이름과 구분합니다. 응답 필드는 mcp_profiles.py의 DIRECT_MOCKS를 참고하세요.
+
+~~~powershell
+$env:PYTHONPATH = "src"
+python -m collector mcp --mcp-config src/collector/mcp-direct.example.json --once
+~~~
+
+#### #311 고객사 모의 서버 검증
+
+[서버 실행 안내](../../tools/mock-customer-voc/README.md)에 따라 데이터를 준비하고 서버를 시작하기 전에 서버 터미널에서 `$env:MOCK_VOC_MODE = "website"` 또는 `"legacy"` 중 하나를 지정합니다. 모드 전환 시 서버를 재시작합니다. 두 모드의 주소는 동일한 `http://127.0.0.1:8787/mcp`입니다. 서버 실행에 필요한 MOCK_VOC_API_KEY는 REST 전용이며 모의 MCP에는 보내지 않습니다.
+
+| 모드 | Collector 설정 | 첫 수집과 재실행 |
+| --- | --- | --- |
+| website | [ticketz-website.json](../../tools/mock-customer-voc/ticketz-website.json) | 홈페이지 3건 → website:3 → 재실행 추가 0건 |
+| legacy | [ticketz-sources.json](../../tools/mock-customer-voc/ticketz-sources.json) | 기존 Gmail·Discord·Notion 각 50건 → 각 채널의 마지막 위치 50 |
+
+홈페이지는 CUSTOMER_MCP에서만 허용하며 `customer-website` 연결과 `website` 스트림을 사용합니다. 현재 모의 서버에서는 두 모드를 동시에 활성화할 수 없습니다. 발신자가 없는 합성 데이터는 매핑 결과에만 모의 발신자를 기록하고 원본에는 추가하지 않습니다.
+
+서버와 Collector는 같은 호스트에서 실행합니다. 별도 Collector 터미널에서 SDK가 설치된 환경과 초기화한 개발용 PostgreSQL의 DATABASE_URL을 사용하세요. 아래 두 명령 중 실행 중인 서버에 맞는 명령만 선택하세요.
+
+~~~powershell
+$env:PYTHONPATH = "src"
+# website
+python -m collector mcp --mcp-config tools/mock-customer-voc/ticketz-website.json --once
+# legacy
+python -m collector mcp --mcp-config tools/mock-customer-voc/ticketz-sources.json --once
+~~~
+
+`--once`는 스트림당 최대 10페이지를 처리합니다. 기본 페이지 크기가 2인 legacy 모드에서는 빈 큐 기준 3회 실행 시 누적 60 → 120 → 150건이며 4회째 추가 0건입니다. 홈페이지는 첫 실행 후 동일 설정으로 재실행해 건수가 유지되는지 확인합니다. 임시 모의 DB에 website-004 한 건을 추가하면 다음 실행에서 해당 한 건만 저장되고 커서는 website:4가 됩니다.
+
+~~~sql
+SELECT connection_id, count(*) FROM voc.capture_outbox
+WHERE company_id = 'mock-customer' AND channel = 'mcp'
+GROUP BY connection_id;
+
+SELECT connection_id, scope_id, position FROM voc.collector_checkpoint
+WHERE company_id = 'mock-customer' AND channel = 'mcp';
+~~~
+
+실제 운영 서버 설정을 등록한 경우 Collector/Flink 이미지와 DB 스키마가 갱신된 환경에서 명시적으로 가동합니다.
+
+~~~bash
+docker compose --profile mcp up -d --build mcp db-worker taskmanager
+docker compose logs -f mcp
+~~~

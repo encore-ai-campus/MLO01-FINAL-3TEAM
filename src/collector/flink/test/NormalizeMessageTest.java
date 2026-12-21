@@ -171,6 +171,23 @@ public class NormalizeMessageTest {
         field(accepted(event), "body_text", "line 1\nA\nB");
     }
 
+    private static void mcp() throws Exception {
+        ObjectNode event = event("mcp", "{\"ticket_id\":\"external/001\"}").put("origin", "mcp_tool");
+        var mapped = event.putObject("context").put("stream_id", "support").putObject("mapped");
+        mapped.put("body", "Ticket text").put("sender", "001:customer").put("title", "Question")
+            .put("occurred_at", "2026-11-24T17:05:00+09:00");
+        var out = accepted(event);
+        field(out, "source_channel_id", "support");
+        field(out, "message_kind", "unknown");
+        field(out, "sender_ref", "001:customer");
+        field(out, "body_text", "Ticket text");
+        field(out, "occurred_at", "2026-11-24T08:05:00.000000Z");
+        event.put("verified_message_kind", "customer_inquiry");
+        field(accepted(event), "message_kind", "customer_inquiry");
+        mapped.remove("sender");
+        field(output(event), "error", "missing sender");
+    }
+
     private static void review() throws Exception {
         ObjectNode event = event("discord", """
             {"id":"00Ab","channel_id":"02","content":"private text","timestamp":"private header"}
@@ -188,6 +205,7 @@ public class NormalizeMessageTest {
     public static void main(String[] args) throws Exception {
         discord();
         gmail();
+        mcp();
         review();
     }
 }
