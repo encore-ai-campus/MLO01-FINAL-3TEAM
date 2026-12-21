@@ -50,6 +50,40 @@ def charge_coverage(turns, evidence, answers):
                for group in CHARGES)
 
 
+def refund_elapsed(turns):
+    """Extract one unambiguous duration from customer facts, never from a generated search."""
+    text = " ".join(body for role,body in turns if role=="customer")
+    if "환불" not in text or not re.search(r"미사용|안\s*썼|사용하지\s*않",text):
+        return None
+    if re.search(r"미사용\s*(?:이|은|도)?\s*(?:아니|아닙|아님|아닌|아냐)|사용했|사용한|사용중|썼다가|개봉|파손|불량|교환|배송|비용|수수료",text):
+        return None
+    # Do not turn a negated or approximate period into an exact day count.
+    if re.search(r"일\s*(?:도|이|은)?\s*(?:안\s*[됐되]|[됐되]\S{0,3}\s*않|미만|이상|이하|넘|정도|쯤|가량)"
+                 r"|어제\s*(?:샀|구매)\S*\s*(?:게|것이|건)?\s*아니",text):
+        return None
+    # Only an explicit correction with one replacement duration supersedes
+    # a previous purchase time. Usage and exceptions still span all turns.
+    latest = turns[-1][1] if turns and turns[-1][0]=="customer" else ""
+    if re.match(r"^\s*(?:정정|수정)(?:할게요|합니다|해요|하겠습니다)[.!\s]", latest):
+        text = latest
+    days = [int(n) for n in re.findall(r"(?:구매한|산)\s*지\s*(\d{1,4})\s*일(?:\s*(?:됐|되|지났|째))",text)]
+    days.extend(1 for _ in re.finditer(r"어제\s*(?:샀|구매)",text))
+    return days[0] if len(days)==1 else None
+
+
+def apply_refund_window(elapsed, quotes):
+    """Apply only a complete, simple, inclusive day rule already cited by Policy RAG."""
+    if len(quotes)!=1:
+        return None
+    original = quotes[0]["text"].strip()
+    rule = re.fullmatch(r"미사용 상품은 구매 후 ([1-9]\d{0,3})일 이내에 환불할 수 있습니다[.]?", original)
+    if not rule:
+        return None
+    conclusion = ("말씀하신 구매일 기준으로 환불 가능 기간이 지났습니다."
+                  if elapsed>int(rule[1]) else "말씀하신 조건이라면 환불 가능한 기간입니다.")
+    return conclusion+" "+original
+
+
 class LostJob(Exception):
     pass
 
@@ -187,6 +221,10 @@ class Runner:
     def intent(self, conversation):
         messages = [{"role":"user" if role=="customer" else "assistant","content":text}
                     for role,text in conversation.turns]
+        # A plain-text continuation is never sent. On the existing single retry,
+        # present the same turns as data so the model can select a tool instead.
+        if self.ordinal and self.last_error == "FAILED":
+            messages = [{"role":"user","content":json.dumps({"대화 기록":messages},ensure_ascii=False)}]
         return self.call("intent", instructions(), messages, {"tools":TOOLS,"tool_choice":"auto"})
 
     def generate(self, path, data, schema):
@@ -203,11 +241,13 @@ class Runner:
                     raise
 
     def search(self, company, query):
+        elapsed = refund_elapsed(self.input.turns)
         plan = plan_question(query,generate=self.generate)
         if not 1 <= len(plan) <= MAX_PARTS or set(plan.values()) != {"policy"}:
             return None
         peers = comparison_peers(query)
         answers, evidence = [], []
+        facts = {}
         for part in plan:
             with self.connect() as db, db.cursor(row_factory=dict_row) as cur:
                 cur.execute(f"""SELECT s.* FROM knowledge.agent_sections s
@@ -218,17 +258,30 @@ class Runner:
                 sources = cur.fetchall()
             if not sources:
                 return None
-            result = single_answer(part,sources,peer=peers.get(part),generate=self.generate)
+            # A customer's elapsed time is not a policy number. Verify the rule
+            # independently and then check the applied conclusion against all turns.
+            simple = (elapsed is not None and len(plan)==1 and len(sources)==1
+                      and apply_refund_window(elapsed,[{"text":sources[0]["body_text"]}]) is not None)
+            question = "미사용 상품은 구매 후 며칠 이내에 환불할 수 있나요?" if simple else part
+            result = single_answer(question,sources,peer=peers.get(part),generate=self.generate)
             if not result.get("quotes") or result.get("unavailable"):
                 return None
             # Recheck every version supplied to generation, including non-quoted context.
             self.versions.update(s["version_id"] for s in sources)
-            answers.append(result["answer"])
+            applied = apply_refund_window(elapsed,result["quotes"]) if simple else result["answer"]
+            if not applied:
+                return None
+            if simple:
+                days = int(re.search(r"([0-9]+)일",result["quotes"][0]["text"])[1])
+                comparison = (f"{elapsed} > {days} 이므로 기간을 초과함." if elapsed>days else
+                              f"{elapsed} <= {days} 이므로 기간 이내임.")
+                facts["기간 계산"] = f"고객이 말한 구매 후 경과 일수 {elapsed}일, 공개 규정 기한 {days}일. "+comparison
+            answers.append(applied)
             evidence.extend(q["text"] for q in result["quotes"])
         if not charge_coverage(self.input.turns, evidence, answers):
             return None
         verdict = self.generate(Path(__file__).with_name("coverage.md"),
-                                {"대화":self.input.turns, "안내":answers, "근거":evidence},
+                                {**facts, "대화":self.input.turns, "안내":answers, "근거":evidence},
                                 {"type":"object","properties":{"complete":{"type":"boolean"}},
                                  "required":["complete"],"additionalProperties":False})
         if not verdict["complete"]:

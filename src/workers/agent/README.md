@@ -38,3 +38,27 @@ python -m workers.agent.runtime --socket "$TEST_SOCKET" --database "$TEST_DB" --
 - 이미지 voc-agent:local은 src를 빌드 문맥으로 workers/agent/Dockerfile에서 만든다. compose.local.yaml은 TEST_SOCKET, TEST_AGENT_USER, TEST_WATCH_USER를 사용한다. k3s.local.yaml은 단일 로컬 테스트 노드의 /tmp/voc-agent-test-db 소켓, agent-test-worker-db와 agent-test-watch-db Secret(PGUSER 등)을 요구한다. DB 이름은 agent_test이며 실서비스 자격 증명을 사용하지 않는다.
 - 추론 Worker 두 개는 호스트 루프백의 로컬 모델에 접근한다. 테스트 DB 계정은 voc_agent_worker로 역할 전환이 가능해야 한다. 별도 감시 계정에는 테스트 티켓 잠금·이관·종료 권한이 필요하다. 이 설정은 신규 접수를 활성화하지 않는다.
 - collector 이후 monitoring/schema.sql을 적용하면 voc_monitor.agent_metrics 집계를 읽는다. Grafana 데이터 파이프라인의 상세 분석에서 Agent Operations를 조회한다. 캐시 수치가 누락되면 0으로 간주하지 않는다.
+
+## W17 격리 실행
+
+저장소 루트에서 PYTHONPATH와 Python 환경을 위와 같이 준비한다. 각 명령은 별도의 임시 DB를 만들며, 신규 접수 전환은 해당 DB에서만 일어난다. 설정을 조합하면 시험 데이터가 섞일 수 있어 아래 명령은 따로 실행한다.
+
+```bash
+bash src/collector/test_agent_schema.sh
+AGENT_TEST_LOCAL_GPU=1 AGENT_ACCEPTANCE=1 bash src/collector/test_agent_schema.sh
+AGENT_TEST_LOCAL_GPU=1 AGENT_ACCEPTANCE=1 AGENT_FOCUS=handoff bash src/collector/test_agent_schema.sh
+AGENT_TEST_LOCAL_GPU=1 AGENT_ACCEPTANCE=1 AGENT_FOCUS=limit bash src/collector/test_agent_schema.sh
+AGENT_TEST_LOCAL_GPU=1 AGENT_ACCEPTANCE=1 AGENT_FOCUS=correction bash src/collector/test_agent_schema.sh
+python -m workers.agent.check_inference
+AGENT_LOAD_TEST=1 bash src/collector/test_agent_schema.sh
+AGENT_MONITOR_TEST=1 bash src/collector/test_agent_schema.sh
+docker build -t voc-agent:integration-322 -f src/workers/agent/Dockerfile src
+AGENT_COMPOSE_TEST=1 bash src/collector/test_agent_schema.sh
+python -m workers.agent.report "$PLAN" "$REVIEWED_JSON" "$NEW_REPORT_DIRECTORY"
+```
+
+- GPU 시험은 별도 터미널에서 serve_local.sh를 실행한 뒤 시작한다. OBS는 합성 입력과 실제 모델 응답을 기록한다. 모의 Discord가 수락한 ID와 DB 이력을 비교한다. 명령의 정상 종료만으로 의미상 정답이 보장되지 않는다.
+- 부하 시험은 한 단계 1초, 최대 8개 DB 연결로 Bronze와 Silver를 직접 기록한다. 단계가 끝나면 고정 질문을 예약하고 모의 발송으로 대기열을 비운다. 지연 시간은 예정 시점부터 Silver 저장 완료까지다.
+- 모니터링은 로컬 이미지 python:3.12-slim, prom/prometheus:v3.5.1, grafana/grafana:12.3.2를 요구한다. 외부 연결이 없는 네트워크에서 집계값을 1초 간격으로 대조한다.
+- Compose 검증은 실행별 프로젝트를 만든다. 추론 연결은 차단하고 테스트에서 시작한 Worker 한 개를 종료해 다른 Worker의 작업 회수와 감시를 확인한다. 세션 종료 뒤 전용 컨테이너를 정리한다.
+- 보고서 입력은 설계 문서 테스트케이스.md와 실행 증거를 검토한 JSON이다. results 객체는 사례 ID별 [판정, 근거]이며 summary는 설명 목록이다. load, model, acceptance는 표를 만들 행 목록이다. 빈 결과나 73건 누락은 거부하고 이전 디렉터리를 덮어쓰지 않는다. 실패 판정이 있으면 파일을 저장하고 종료 코드 1을 반환한다.

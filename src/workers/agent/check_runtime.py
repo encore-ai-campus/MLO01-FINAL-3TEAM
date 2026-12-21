@@ -143,7 +143,20 @@ def main(host, name):
         print("OK live heartbeat, 18:00 cut-off, retry budget",flush=True)
         from .check_delivery import exercise
         exercise(db,scalar,submit,a,company,public,staff)
-        if os.getenv("AGENT_TEST_LOCAL_GPU")=="1" and name=="fresh":
+        if os.getenv("AGENT_LOAD_TEST")=="1" and name=="fresh":
+            from .check_load import measure
+            measure(db)
+        if os.getenv("AGENT_COMPOSE_TEST")=="1" and name=="fresh":
+            from .check_compose import exercise as failover
+            failover(db,scalar,submit)
+        if os.getenv("AGENT_MONITOR_TEST")=="1" and name=="fresh":
+            from .check_monitor import verify
+            verify(db)
+        if (os.getenv("AGENT_FOCUS") in ("handoff","limit","correction") and os.getenv("AGENT_ACCEPTANCE")=="1"
+                and os.getenv("AGENT_TEST_LOCAL_GPU")=="1" and name=="fresh"):
+            from .acceptance import acceptance
+            acceptance(db,connect,scalar,company,public,staff)
+        elif os.getenv("AGENT_TEST_LOCAL_GPU")=="1" and name=="fresh":
             scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,true)",company,public,staff)
             target = submit("6600","6600")
             runner = Runner(connect,"local-gpu",compare=True)
@@ -166,6 +179,9 @@ def main(host, name):
             assert output.strip()=="HANDOFF"
             assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="CUSTOMER_REQUEST"
             print("OK local GPU CLI CUSTOMER_REQUEST")
+            if os.getenv("AGENT_ACCEPTANCE")=="1":
+                from .acceptance import acceptance
+                acceptance(db,connect,scalar,company,public,staff)
 
 
 if __name__=="__main__":
