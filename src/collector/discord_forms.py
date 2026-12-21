@@ -40,15 +40,17 @@ class Inquiry(discord.ui.Modal, title="문의 접수"):
             self.add_item(discord.ui.Label(text="문의 유형", component=self.category))
         self.subject = discord.ui.TextInput(custom_id="inquiry_title", required=True, max_length=50)
         self.details = discord.ui.TextInput(
-            custom_id="inquiry_body", style=discord.TextStyle.paragraph, required=True, max_length=1800,
+            custom_id="inquiry_body", style=discord.TextStyle.paragraph, required=False, max_length=1800,
             placeholder="어떤 문제가 있었고 무엇을 확인받고 싶은지 적어 주세요",
         )
         self.add_item(discord.ui.Label(text="제목", component=self.subject))
         self.add_item(discord.ui.Label(text="문의 내용", component=self.details))
+        self.files = discord.ui.FileUpload(custom_id="inquiry_files", required=False, min_values=0, max_values=10)
+        self.add_item(discord.ui.Label(text="첨부파일", component=self.files))
 
     async def on_submit(self, interaction):
         category_id = self.category.values[0] if self.category and self.category.values else None
-        await self.service.submit(interaction, self.subject.value.strip(), self.details.value.strip(), category_id)
+        await self.service.submit(interaction, self.subject.value.strip(), self.details.value.strip(), category_id, self.files.values)
 
 
 class DiscordForms:
@@ -90,9 +92,9 @@ class DiscordForms:
     def allowed(self, interaction):
         return interaction.guild_id == self.parent.guild.id and interaction.channel_id == self.parent_id
 
-    async def submit(self, interaction, title, details, category_id=None):
-        if not self.allowed(interaction) or not title or not details:
-            await interaction.response.send_message("문의접수 채널에서 제목과 내용을 입력해 주세요.", ephemeral=True)
+    async def submit(self, interaction, title, details, category_id=None, attachments=()):
+        if not self.allowed(interaction) or not title or not (details or attachments):
+            await interaction.response.send_message("문의접수 채널에서 제목과 함께 내용이나 첨부파일을 입력해 주세요.", ephemeral=True)
             return
         if (self.categories or category_id is not None) and category_id not in {value for _, value in self.categories}:
             await interaction.response.send_message("접수 가능한 유형이 변경되었습니다. 문의 양식을 다시 열어 주세요.", ephemeral=True)
@@ -103,7 +105,15 @@ class DiscordForms:
         try:
             thread = await self.parent.create_thread(name=title,
                                                      type=discord.ChannelType.private_thread, invitable=False)
-            starter = await thread.send(details, allowed_mentions=discord.AllowedMentions.none())
+            files = []
+            try:
+                for attachment in attachments:
+                    files.append(await attachment.to_file())
+                starter = await thread.send(details or None, allowed_mentions=discord.AllowedMentions.none(),
+                                            **({"files": files} if files else {}))
+            finally:
+                for file in files:
+                    file.close()
             raw = await self.client.http.get_message(thread.id, starter.id)
             owner = str(interaction.user.id)
             event = make_event("discord", self.guild_id, str(starter.id), "discord_history", raw,
@@ -111,6 +121,8 @@ class DiscordForms:
                                form_parent=str(self.parent_id), form_root=str(starter.id),
                                form_requester=owner, form_requester_name=interaction.user.display_name,
                                form_title=title)
+            if not details:
+                event["context"]["attachment_only"] = True
             if category_id:
                 event["context"]["form_category_id"] = category_id
             await asyncio.to_thread(self.store.stage_discord_form, event, str(self.parent_id), str(thread.id), owner, category_id)
@@ -136,12 +148,19 @@ class DiscordForms:
             return None
         root, owner, category_id = binding
         author = message.get("author") or {}
-        if (author.get("id") != owner or author.get("bot") or message.get("webhook_id")
-                or message.get("type", 0) not in (0, 19) or not (message.get("content") or "").strip()):
+        attachments = message.get("attachments")
+        empty = not (message.get("content") or "").strip()
+        if empty and not (isinstance(attachments, list) and attachments
+                          and all(isinstance(a, dict) and a.get("id") for a in attachments)):
+            return None
+        if (author.get("id") != owner or author.get("bot") or author.get("system") or message.get("webhook_id")
+                or message.get("type", 0) not in (0, 19)):
             return None
         event = make_event("discord", self.guild_id, message["id"], origin, raw,
                            channel_id=room, channel_name=self.parent.name, is_thread=True,
                            form_parent=str(self.parent_id), form_root=root, form_requester=owner)
+        if empty:
+            event["context"]["attachment_only"] = True
         if category_id:
             event["context"]["form_category_id"] = category_id
         return event

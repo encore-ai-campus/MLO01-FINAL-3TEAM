@@ -15,3 +15,4 @@ collector/ticket_recontact_activation.sql
 collector/followup_schema.sql
 workers/classification/schema.sql
 collector/embedding_schema.sql
+collector/agent_schema.sql
