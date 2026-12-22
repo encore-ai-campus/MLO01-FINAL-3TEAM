@@ -154,6 +154,21 @@ CREATE TABLE IF NOT EXISTS voc.agent_watch (
   last_checked_at timestamptz NOT NULL
 );
 
+-- Worker recovery and completion of the frozen handoff batch are independent.
+CREATE TABLE IF NOT EXISTS voc.agent_outage (
+  started_at timestamptz PRIMARY KEY,
+  confirmed_at timestamptz NOT NULL,
+  recovered_at timestamptz,
+  completed_at timestamptz
+);
+-- Do not take a foreign-key lock on ticket during capture: even locked rows
+-- must enter the snapshot. The draining transaction checks the live ticket.
+CREATE TABLE IF NOT EXISTS voc.agent_outage_target (
+  ticket_id uuid PRIMARY KEY,
+  started_at timestamptz NOT NULL REFERENCES voc.agent_outage(started_at)
+);
+CREATE INDEX IF NOT EXISTS agent_outage_batch ON voc.agent_outage_target(started_at,ticket_id);
+
 -- Login roles are provisioned separately, following classifier_recontact_grants.sql.
 DO $$
 BEGIN

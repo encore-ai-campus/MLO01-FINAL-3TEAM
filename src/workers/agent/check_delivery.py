@@ -139,10 +139,13 @@ def exercise(db, scalar, submit, runner, company, public, staff):
     assert watch(db,now+timedelta(seconds=300))==2
     assert state(waiting)=="WAITING_CUSTOMER" and state(follow)=="SENDING"
     assert state(pending)==state(running)=="HANDOFF" and runner.step("ASK","late")=="STALE"
-    assert state(submit("7211","7211"))=="HANDOFF"
+    during = scalar("SELECT pg_temp.intake('7211','7211',%s)",now+timedelta(seconds=300))
+    assert scalar("SELECT agent_state FROM ticket WHERE source_event_id=%s",during)=="HANDOFF"
     assert watch(db,now+timedelta(seconds=301))==0
     assert runner.claim() is None
-    assert watch(db,scalar("SELECT clock_timestamp()"))==0
+    recovered = now+timedelta(seconds=350)
+    db.execute("UPDATE voc.agent_worker SET heartbeat_at=%s",(recovered,))
+    assert watch(db,recovered)==0
     assert scalar("SELECT unavailable_since FROM voc.agent_watch") is None
     corrected = prepare("7221")
     for _ in range(3):
@@ -251,3 +254,38 @@ def exercise(db, scalar, submit, runner, company, public, staff):
                             WHERE t.agent_state IN ('EXPIRED','CLOSED','WAITING_CUSTOMER','ANSWERED')""").fetchall()
     assert snapshots==[("881",)], snapshots
     print("OK F06 disconnected reservation and recovery, no closed or waiting training features",flush=True)
+
+    # Recover between batches. A locked PROCESSING ticket must survive even a
+    # fresh watcher connection, and its old inference result must be rejected.
+    import psycopg
+    locked = submit("86000","86000")
+    assert runner.claim().ticket == str(locked)
+    targets = [locked] + [submit(str(i),str(i)) for i in range(86001,86202)]
+    start = scalar("SELECT voc.agent_now()") - timedelta(minutes=25)
+    db.execute("UPDATE voc.agent_worker SET heartbeat_at=%s",(start,))
+    left = "SELECT count(*) FROM voc.agent_outage_target WHERE started_at=%s"
+    with psycopg.connect(db.info.dsn) as blocker:
+        blocker.execute("SELECT FROM ticket WHERE ticket_id=%s FOR UPDATE",(locked,))
+        assert watch(db,start+timedelta(seconds=300)) == 200
+        assert scalar(left,start) == 2
+        recovery = start+timedelta(seconds=310)
+        db.execute("UPDATE voc.agent_worker SET heartbeat_at=%s",(recovery,))
+        with psycopg.connect(db.info.dsn,autocommit=True) as restarted:
+            assert watch(restarted,recovery) == 1
+        assert scalar(left,start) == 1
+        assert scalar("""SELECT recovered_at IS NOT NULL AND completed_at IS NULL
+                         FROM voc.agent_outage WHERE started_at=%s""",start)
+    assert runner.step("ASK","늦은 결과") == "STALE"
+    db.execute("UPDATE voc.agent_outbox SET lease_until=now()-interval '1 second' WHERE ticket_id=%s",(locked,))
+    assert runner.claim() is None
+    delayed = scalar("SELECT pg_temp.intake('86300','86300',%s)",recovery-timedelta(seconds=1))
+    assert scalar("SELECT agent_state FROM ticket WHERE source_event_id=%s",delayed) == "HANDOFF"
+    fresh = scalar("SELECT pg_temp.intake('86301','86301',%s)",recovery)
+    assert runner.claim().ticket == str(scalar("SELECT ticket_id FROM ticket WHERE source_event_id=%s",fresh))
+    assert runner.step("HANDOFF","CUSTOMER_REQUEST") == "HANDOFF"
+    assert watch(db,recovery+timedelta(seconds=1)) == 1
+    assert watch(db,recovery+timedelta(seconds=2)) == 0 and scalar(left,start) == 0
+    assert scalar("SELECT completed_at IS NOT NULL FROM voc.agent_outage WHERE started_at=%s",start)
+    assert scalar("""SELECT count(*) FROM voc.agent_handoff WHERE ticket_id=ANY(%s)
+                     AND reason_code='AGENT_WORKER_UNAVAILABLE'""",targets) == len(targets)
+    print("OK F03 202 targets, locked row, restart, recovery, stale result and delayed intake",flush=True)

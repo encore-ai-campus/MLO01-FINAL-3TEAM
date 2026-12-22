@@ -19,11 +19,13 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
     item record;
 BEGIN
+    PERFORM 1 FROM voc.agent_watch WHERE service='discord-agent' FOR SHARE;
     INSERT INTO voc.agent_worker(worker_id,pod_name) VALUES(worker,'local')
     ON CONFLICT(worker_id) DO UPDATE SET heartbeat_at=clock_timestamp();
     SELECT t.company_id,t.ticket_id,t.customer_message_revision,t.agent_question_count,o.active_run_id
     INTO item FROM public.ticket t JOIN voc.agent_outbox o USING(ticket_id)
     WHERE t.agent_state IN ('PENDING','PROCESSING') AND o.latest_revision=t.customer_message_revision
+      AND NOT EXISTS (SELECT FROM voc.agent_outage_target q WHERE q.ticket_id=t.ticket_id)
       AND (o.owner_id IS NULL OR o.lease_until<=clock_timestamp())
       AND (o.due_at<=voc.agent_now() OR (t.agent_state='PROCESSING' AND o.lease_until<=clock_timestamp()))
       AND NOT EXISTS (SELECT FROM public.ticket_message m WHERE m.ticket_id=t.ticket_id AND m.delivery_status IN ('sending','unknown'))
@@ -63,6 +65,8 @@ DECLARE
     item record;
     stamp timestamptz;
 BEGIN
+    PERFORM 1 FROM voc.agent_watch WHERE service='discord-agent' FOR SHARE;
+    IF EXISTS (SELECT FROM voc.agent_outage_target WHERE ticket_id=target) THEN RETURN 'STALE'; END IF;
     SELECT t.agent_state,t.customer_message_revision,t.agent_question_count,o.lease_until
     INTO item FROM public.ticket t JOIN voc.agent_outbox o USING(ticket_id)
     WHERE t.ticket_id=target AND t.company_id=tenant AND o.owner_id=worker

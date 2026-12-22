@@ -97,10 +97,13 @@ BEGIN
     FROM voc.silver_message s JOIN voc.bronze_message b USING(event_id)
     WHERE s.event_id=NEW.source_event_id AND s.schema_version=4 AND s.source_channel_type='discord'
       AND s.message_kind='customer_inquiry';
-    SELECT unavailable_since INTO outage FROM voc.agent_watch WHERE service='discord-agent';
+    SELECT unavailable_since INTO outage FROM voc.agent_watch WHERE service='discord-agent' FOR SHARE;
     reason := CASE WHEN attachment THEN 'ATTACHMENT_REQUIRED'
                    WHEN NOT voc.agent_open_at(stamp) THEN 'GPU_OUTSIDE_HOURS'
-                   WHEN stamp>=outage+interval '5 minutes' THEN 'AGENT_WORKER_UNAVAILABLE' END;
+                   WHEN stamp>=outage+interval '5 minutes' OR EXISTS (
+                       SELECT FROM voc.agent_outage WHERE confirmed_at<=stamp AND stamp<recovered_at
+                   ) OR EXISTS (SELECT FROM voc.agent_outage_target WHERE ticket_id=t.ticket_id)
+                   THEN 'AGENT_WORKER_UNAVAILABLE' END;
     UPDATE public.ticket SET customer_message_revision=customer_message_revision+1,
         agent_state=CASE WHEN agent_state='SENDING' THEN 'SENDING' ELSE 'PENDING' END,
         agent_deadline_at=NULL,status='미처리' WHERE ticket_id=t.ticket_id RETURNING * INTO t;

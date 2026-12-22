@@ -26,21 +26,55 @@ def deadlines(db, now):
 
 def watch(db, now):
     with db.transaction():
-        outage = db.execute("""
+        health = db.execute("""
             UPDATE voc.agent_watch w SET last_checked_at=%s,
               unavailable_since=CASE WHEN last_seen>%s-interval '30 seconds' THEN NULL
                                      ELSE greatest(w.enabled_at,last_seen,w.unavailable_since) END
             FROM (SELECT max(heartbeat_at) last_seen FROM voc.agent_worker) s
             WHERE service='discord-agent' AND enabled_at<=%s
-            RETURNING unavailable_since<=%s-interval '5 minutes'
-        """, (now,now,now,now)).fetchone()
-        if not outage or not outage[0]:
-            return 0
-        rows = db.execute("""SELECT company_id,ticket_id,customer_message_revision FROM ticket
-                             WHERE agent_state IN ('PENDING','PROCESSING')
-                             ORDER BY ticket_id LIMIT 200 FOR UPDATE SKIP LOCKED""").fetchall()
-        return sum(db.execute("SELECT voc.handoff_agent(%s,%s,%s,'AGENT_WORKER_UNAVAILABLE')",
-                              row).fetchone()[0] for row in rows)
+            RETURNING unavailable_since
+        """, (now,now,now)).fetchone()
+        if health:
+            start = health[0]
+            db.execute("""UPDATE voc.agent_outage SET recovered_at=%s
+                          WHERE recovered_at IS NULL AND started_at IS DISTINCT FROM %s""", (now,start))
+            # Freeze all eligible IDs once, including locked tickets.
+            db.execute("""
+                WITH incident AS (
+                    INSERT INTO voc.agent_outage(started_at,confirmed_at)
+                    SELECT %s::timestamptz,%s::timestamptz+interval '5 minutes'
+                    WHERE %s::timestamptz<=%s-interval '5 minutes'
+                    ON CONFLICT DO NOTHING RETURNING started_at
+                )
+                INSERT INTO voc.agent_outage_target(ticket_id,started_at)
+                SELECT t.ticket_id,i.started_at FROM incident i CROSS JOIN public.ticket t
+                WHERE t.agent_state IN ('PENDING','PROCESSING')
+                ON CONFLICT DO NOTHING
+            """, (start,start,start,now))
+
+    # Commit the obligation before doing any work that can fail or be retried.
+    with db.transaction():
+        rows = db.execute("""
+            SELECT t.company_id,t.ticket_id,t.customer_message_revision,t.agent_state
+            FROM voc.agent_outage_target q JOIN public.ticket t USING(ticket_id)
+            WHERE NOT EXISTS (SELECT FROM public.ticket_message m WHERE m.ticket_id=t.ticket_id
+                              AND m.sender_type='agent' AND m.delivery_status IN ('sending','unknown'))
+            ORDER BY q.started_at,q.ticket_id LIMIT 200 FOR UPDATE OF t,q SKIP LOCKED
+        """).fetchall()
+        moved = 0
+        for company, ticket, revision, state in rows:
+            if state != "HANDOFF":
+                if not db.execute("SELECT voc.handoff_agent(%s,%s,%s,'AGENT_WORKER_UNAVAILABLE')",
+                                  (company,ticket,revision)).fetchone()[0]:
+                    continue
+                moved += 1
+            db.execute("DELETE FROM voc.agent_outage_target WHERE ticket_id=%s", (ticket,))
+        db.execute("""DELETE FROM voc.agent_outage_target q WHERE NOT EXISTS
+                      (SELECT FROM public.ticket t WHERE t.ticket_id=q.ticket_id)""")
+        db.execute("""UPDATE voc.agent_outage a SET completed_at=%s WHERE completed_at IS NULL
+                      AND NOT EXISTS (SELECT FROM voc.agent_outage_target q WHERE q.started_at=a.started_at)""",
+                   (now,))
+        return moved
 
 
 def main():
