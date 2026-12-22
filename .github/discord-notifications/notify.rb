@@ -10,6 +10,11 @@ module DiscordNotice
   CONFIG = YAML.safe_load(File.read(File.join(__dir__, "events.yaml"))).freeze
   TARGET = "develop"
   RELEASE_WORKFLOW = ".github/workflows/develop-local.yml"
+  PUBLISH_WORKFLOW = ".github/workflows/ghcr-web-pilot.yml"
+  PUBLISH_STAGES = {
+    "gate"=>"배포 조건 검사", "publish-amd64 / publish"=>"웹 이미지 빌드·게시",
+    "publish-gateway"=>"게이트웨이 이미지 게시", "promote-web"=>"GitOps 반영"
+  }.freeze
   RESULTS = {"success"=>"성공", "failure"=>"실패", "timed_out"=>"시간 초과", "cancelled"=>"취소",
              "action_required"=>"조치 필요", "startup_failure"=>"시작 실패", "stale"=>"만료",
              "neutral"=>"중립", "skipped"=>"건너뜀"}.freeze
@@ -51,7 +56,9 @@ module DiscordNotice
     end
     # Discord normally places three inline fields on one row. Keep the
     # rollout details in pairs on desktop and readable when stacked on mobile.
-    if type == "production"
+    color = :bad if type == "production_failure"
+    color = :other if type == "production_delay"
+    if %w[production production_recovered].include?(type)
       color = :good
       fields = fields.each_slice(2).flat_map { |pair| pair + [{name: "\u200b", value: "\u200b", inline: true}] }
     end
@@ -96,7 +103,12 @@ module DiscordNotice
     when "workflow_run"
       run = e.fetch("workflow_run")
       return unless e["action"] == "completed" && run["status"] == "completed" && !run["conclusion"].to_s.empty?
-      return unless (run["path"] || e.dig("workflow","path")) == RELEASE_WORKFLOW
+      path = run["path"] || e.dig("workflow","path")
+      publishing = path == PUBLISH_WORKFLOW
+      return unless path == RELEASE_WORKFLOW || publishing
+      if publishing
+        return unless run["event"] == "push" && ERRORS.include?(run["conclusion"])
+      end
       # CI green is not a deployment receipt. Only the cluster reports success.
       return if run["conclusion"] == "success"
       linked = ci_pulls(run, repo, pulls)
@@ -107,6 +119,13 @@ module DiscordNotice
       branch = run["event"] == "pull_request" ? "#{run["head_branch"]} → #{TARGET}" : TARGET
       data = {"workflow"=>run["name"], "branch"=>branch, "commit"=>sha(run["head_sha"])[0,12],
               "trigger"=>run["event"], "attempt"=>attempt, "pr"=>prs}
+      if publishing
+        # Never echo arbitrary job names, logs or workflow inputs in deployment alerts.
+        failures = jobs && jobs.call(repo, id, attempt)
+        stages = failures.to_s.split(", ").map { |job| PUBLISH_STAGES[job] }.compact.uniq
+        data["stage"] = stages.empty? ? "GHCR 게시·GitOps 반영" : stages.join(", ")
+        return card("release_failure", repo, "#{base}/actions/runs/#{id}/attempts/#{attempt}", data, result)
+      end
       if ERRORS.include?(result) && jobs && CONFIG["events"]["ci"]["fields"].include?("failed_jobs")
         data["failed_jobs"] = jobs.call(repo, id, attempt)
       end
