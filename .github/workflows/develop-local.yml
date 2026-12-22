@@ -50,6 +50,7 @@ jobs:
           close_linked_issue 256 feature/256
           close_linked_issue 283 feature/283
           close_linked_issue 284 feature/284
+          close_linked_issue 316 feature/316
           close_linked_issue 331 feature/331
   classification:
     uses: ./.github/workflows/classification-worker.yml
@@ -101,7 +102,7 @@ jobs:
           ruby .github/discord-notifications/test_notify.rb
           pip install -r src/collector/requirements.txt numpy prometheus-client==0.22.1
           (cd src/workers/embedding && python -m unittest discover)
-          PYTHONPATH=src python -m unittest collector.test_collection infra.channel_probe.test_probe
+          PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)

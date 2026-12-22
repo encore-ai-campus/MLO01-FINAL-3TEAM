@@ -1,21 +1,226 @@
 """Offline checks for MCP connection selection and capture boundaries."""
 import json
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from .mcp_auth import access_token
+from .mcp_auth import GOOGLE_TOKEN_URL, access_token, save_gmail_oauth
 from .mcp_client import MCPContractError
 from .mcp_profiles import PROVIDERS, provider_endpoint
-from .mcp_source import configured_source, groups_for, sync_group
+from .mcp_source import configured_source, groups_for, read_sources, sync_group, sync_source
 from .mcp_connector import connector_for, mapped_event
-from .spool import Checkpoint
+from .spool import CaptureStore, Checkpoint
 
 
 def fixture(channel="gmail", mode="DIRECT", **extra):
     return configured_source(dict(company="demo", connection="test", stream=channel,
                                   provider=channel, mock=True, connection_type=mode, **extra))
+
+
+class DirectFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discord_redaction_precedes_prefix_filter(self):
+        from .discord_mcp_server import DiscordReader
+
+        reader = DiscordReader("1", "2", "fake", prefix="VOC-TEST")
+        message = {"id": "3", "author": {"id": "4"}, "content": "", "attachments": []}
+        with self.assertRaisesRegex(RuntimeError, "Empty Discord content"):
+            await reader._items(None, [message])
+        self.assertEqual(await reader._items(None, [dict(message, content="other")]), [])
+
+    async def test_notion_second_page_failure_does_not_save_first_page(self):
+        from . import mcp_notion
+
+        source, = read_sources(Path(__file__).with_name("mcp-notion.example.json"))
+        store = GmailStore()
+        before = store.state
+
+        async def pages(source, client):
+            yield [{"url": "https://www.notion.so/" + "1" * 32,
+                    "문의 제목": "example", "문의 내용": "sample", "문의자": "fixture",
+                    "생성 시각": "2026-01-01T00:00:00Z", "수정 시각": "2026-01-01T00:00:00Z"}]
+            raise MCPContractError("second page failed")
+
+        with patch.object(mcp_notion, "view_pages", pages):
+            with self.assertRaisesRegex(MCPContractError, "second page failed"):
+                await sync_source(source, store, None)
+        self.assertEqual(store.state, before)
+        self.assertFalse(store.events)
+        self.assertFalse(store.batches)
+
+
+class GmailStore:
+    """In-memory checkpoint and outbox for offline Gmail collection tests."""
+
+    def __init__(self):
+        self.state = Checkpoint("")
+        self.events = {}
+        self.batches = []
+
+    def initialize(self, scope, initial):
+        return self.state
+
+    def existing_mcp_events(self, scope, ids):
+        return self.events.keys() & set(ids)
+
+    def save_page(self, scope, expected, events, *, advance):
+        if expected != self.state:
+            return False
+        self.batches.append([e["context"]["external_id"] for e in events])
+        for event in events:
+            self.events.setdefault(event["event_id"], event)
+        if advance:
+            self.state = advance
+        return True
+
+
+class TestGmailDirect(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.source, = read_sources(Path(__file__).with_name("mcp-gmail.example.json"))
+        self.store = GmailStore()
+        self.client = Mock()
+        self.client.list_tools = AsyncMock(return_value=Mock(next_cursor=None, tools=[
+            Mock(input_schema={}, annotations=Mock(read_only_hint=True))
+            for _ in range(3)
+        ]))
+        for tool, name in zip(self.client.list_tools.return_value.tools,
+                              ("list_labels", "search_threads", "get_thread")):
+            tool.name = name
+        self.pages = {None: {"threads": [{"id": "thread"}]}}
+        self.messages = {"thread": []}
+        self.client.call_tool = AsyncMock(side_effect=self.respond)
+
+    async def respond(self, name, args):
+        if name == "search_threads":
+            data = self.pages[args.get("pageToken")]
+        elif name == "list_labels":
+            data = {"labels": [{"labelId": "label1", "name": "Optional"}]}
+        else:
+            self.assertEqual(name, "get_thread")
+            thread = args["threadId"]
+            messages = self.messages[thread]
+            data = {"id": thread, "messages": messages, "messageCount": len(messages)}
+        return Mock(is_error=False, structured_content=data)
+
+    @staticmethod
+    def mail(mid, *labels, **overrides):
+        return dict({"id": mid, "threadId": "thread", "labelIds": list(labels),
+                     "sender": "customer@example.test", "plaintextBody": "body", "subject": "title",
+                     "date": "2026-01-01T00:00:00Z", "internalDate": "1767225600000"}, **overrides)
+
+    async def test_inbound_thread_and_empty_body(self):
+        messages = self.messages["thread"]
+        messages.extend([self.mail("read", "INBOX"), self.mail("unread", "UNREAD"),
+                         self.mail("archive", "CATEGORY_PERSONAL", plaintextBody=""),
+                         self.mail("reply", plaintextBody="new\n> quoted previous text"),
+                         self.mail("blank", subject="", plaintextBody=None), self.mail("read")])
+        for label in ("SENT", "TRASH", "DRAFT", "SPAM", "CATEGORY_UPDATES", "CATEGORY_PROMOTIONS"):
+            messages.append(self.mail(label, "INBOX", label))
+        await sync_source(self.source, self.store, self.client)
+        events = {e["context"]["external_id"]: e for e in self.store.events.values()}
+        self.assertEqual(set(events), {"read", "unread", "archive", "reply", "blank"})
+        self.assertEqual(len(self.store.batches[0]), 5)
+        self.assertEqual(events["archive"]["context"]["mapped"]["body"], "title")
+        self.assertEqual(events["archive"]["raw"]["plaintextBody"], "")
+        self.assertEqual(events["blank"]["context"]["mapped"]["body"], "본문 없음")
+        self.assertEqual(events["reply"]["raw"], messages[3])
+        self.assertEqual({e["context"]["mapped"]["conversation_id"] for e in events.values()}, {"thread"})
+        self.assertNotIn("query", self.client.call_tool.await_args_list[0].args[1])
+
+    async def test_optional_label_is_checked_on_each_message(self):
+        self.messages["thread"] = [self.mail("a", "label1"), self.mail("b"), self.mail("c", "label1", "SENT")]
+        await sync_source(replace(self.source, gmail_label="Optional"), self.store, self.client)
+        self.assertEqual(self.store.batches, [["a"]])
+        with self.assertRaises(MCPContractError):
+            await sync_source(replace(self.source, gmail_label="missing"), self.store, self.client)
+
+    async def test_restart_and_new_reply(self):
+        self.pages[None]["nextPageToken"] = "temporary"
+        self.pages["temporary"] = {"threads": [{"id": "second"}]}
+        self.messages["thread"] = [self.mail("first")]
+        self.messages["second"] = [self.mail("broken", threadId="wrong")]
+        with self.assertRaises(MCPContractError):
+            await sync_source(self.source, self.store, self.client)
+        self.assertEqual(self.store.state, Checkpoint(""))
+        self.assertEqual(self.store.batches, [["first"]])
+        self.messages["second"] = [self.mail("second-mail", threadId="second")]
+        self.client.call_tool.reset_mock()
+        with patch(__package__ + ".mcp_gmail.time.time", return_value=1767225600):
+            await sync_source(self.source, self.store, self.client)
+        self.assertNotIn("pageToken", self.client.call_tool.await_args_list[0].args[1])
+        self.assertEqual(self.store.batches, [["first"], ["second-mail"]])
+        self.assertEqual(self.store.state, Checkpoint("1767225600"))
+
+        self.messages["thread"].extend([
+            self.mail("sent", "SENT"), self.mail("reply", internalDate="1767225900000"),
+            self.mail("too-old", internalDate="1767224999999"),
+            self.mail("boundary", internalDate="1767225000000"),
+        ])
+        self.client.call_tool.reset_mock()
+        with patch(__package__ + ".mcp_gmail.time.time", return_value=1767232800):
+            await sync_source(self.source, self.store, self.client)
+        self.assertEqual(self.client.call_tool.await_args_list[0].args[1]["query"], "after:1767224999")
+        self.assertEqual(self.store.batches[-2:], [["reply", "boundary"], []])
+        self.assertEqual(self.store.state, Checkpoint("1767232800"))
+        self.assertEqual(len(self.store.events), 4)
+
+    async def test_incomplete_search_never_advances(self):
+        self.store.state = Checkpoint("1767225600")
+        for page in ({"omittedContent": {"omittedReasonCounts": [{"omittedCount": 1}]}},
+                     {"threads": [], "nextPageToken": "loop"}, {"threads": "bad"}):
+            self.pages = {None: page, "loop": page}
+            with self.assertRaises(MCPContractError):
+                await sync_source(self.source, self.store, self.client)
+            self.assertEqual(self.store.state, Checkpoint("1767225600"))
+            self.assertEqual(self.store.batches, [])
+
+    async def test_empty_search_and_configurable_overlap(self):
+        self.store.state = Checkpoint("1767225600")
+        self.pages = {None: {"resultCountEstimate": 0}}
+        with patch(__package__ + ".mcp_gmail.time.time", return_value=1767225700):
+            await sync_source(replace(self.source, gmail_overlap_minutes=2), self.store, self.client)
+        self.assertEqual(self.client.call_tool.await_args.args[1]["query"], "after:1767225479")
+        self.assertEqual(self.store.state, Checkpoint("1767225700"))
+        with self.assertRaises(MCPContractError):
+            replace(self.source, gmail_overlap_minutes=-1)
+
+    async def test_duplicate_only_replay_then_one_new_reply(self):
+        self.messages["thread"] = [self.mail("m1"), self.mail("m2", "SENT")]
+        with patch(__package__ + ".mcp_gmail.time.time", return_value=1767225600):
+            await sync_source(self.source, self.store, self.client)
+            await sync_source(self.source, self.store, self.client)
+            self.messages["thread"].append(self.mail("m3", plaintextBody="reply\n> old answer"))
+            await sync_source(self.source, self.store, self.client)
+        self.assertEqual(self.store.batches, [["m1"], [], ["m3"]])
+        self.assertEqual(len(self.store.events), 2)
+
+    async def test_gmail_tool_failure_and_storage_failure(self):
+        self.store.state = Checkpoint("1767225600")
+        self.messages["thread"] = [self.mail("new")]
+        with patch.object(self.client, "call_tool", AsyncMock(return_value=Mock(is_error=True))):
+            with self.assertRaises(MCPContractError):
+                await sync_source(self.source, self.store, self.client)
+        self.assertEqual(self.store.state, Checkpoint("1767225600"))
+        with patch.object(self.store, "save_page", side_effect=ConnectionError):
+            with self.assertRaises(ConnectionError):
+                await sync_source(self.source, self.store, self.client)
+        self.assertEqual(self.store.state, Checkpoint("1767225600"))
+        self.assertFalse(self.store.events)
+
+    def test_outbox_lookup_is_scoped_without_a_database(self):
+        store = CaptureStore(Path("."))
+        with patch.object(store, "connect") as connect:
+            self.assertEqual(store.existing_mcp_events(self.source.scope, []), set())
+            connect.assert_not_called()
+            execute = connect.return_value.__enter__.return_value.execute
+            execute.return_value = [("existing",)]
+            ids = ["existing", "new"]
+            self.assertEqual(store.existing_mcp_events(self.source.scope, ids), {"existing"})
+            sql, params = execute.call_args.args
+            self.assertIn("channel='mcp'", sql)
+            self.assertEqual(params, (self.source.company, self.source.connection, ids))
 
 
 class TestMCP(unittest.IsolatedAsyncioTestCase):
@@ -141,6 +346,41 @@ class TestMCP(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(MCPContractError):
             mapped_event(source, {"id": "bad", "text": "missing sender"})
 
+    async def test_gmail_oauth_offline_and_refresh(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "token.json"
+            source = configured_source(dict(company="ticketz-test", connection="direct-gmail",
+                                            provider="gmail", stream="gmail", tool="search_threads",
+                                            oauth_file=str(path), fields=dict(id="id", body="text", sender="sender")))
+            creds = Mock(token_uri=GOOGLE_TOKEN_URL, expiry=datetime(2020, 1, 1), token="expired",
+                         refresh_token="original", client_id="demo", client_secret="fake")
+            save_gmail_oauth(path, creds, source.company, source.connection)
+            original = path.read_bytes()
+            creds.refresh_token = None
+            with self.assertRaises(MCPContractError):
+                save_gmail_oauth(path, creds, source.company, source.connection)
+            with patch(__package__ + ".mcp_auth.httpx2.AsyncClient") as http:
+                post = http.return_value.__aenter__.return_value.post
+                with self.assertRaises(MCPContractError):
+                    await access_token(replace(source, company="other"))
+                post.assert_not_awaited()
+                post.return_value = Mock(status_code=400)
+                with self.assertRaises(MCPContractError):
+                    await access_token(source)
+                self.assertEqual(path.read_bytes(), original)
+                post.return_value = Mock(status_code=200, json=lambda: dict(
+                    token_type="Bearer", access_token="renewed", expires_in=3600))
+                self.assertEqual(await access_token(source), "renewed")
+                self.assertEqual(await access_token(source), "renewed")
+                self.assertEqual(post.await_count, 2)
+                self.assertEqual(post.await_args.args[0], GOOGLE_TOKEN_URL)
+                data = json.loads(path.read_text())
+                self.assertEqual(data["refresh_token"], "original")
+                data["token_url"] = "https://example.test/token"
+                path.write_text(json.dumps(data))
+                with self.assertRaises(MCPContractError):
+                    await access_token(source)
+
     async def test_oauth_refresh_and_binding(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "credentials.json"
@@ -158,5 +398,4 @@ class TestMCP(unittest.IsolatedAsyncioTestCase):
                 post.assert_awaited_once()
                 self.assertEqual(json.loads(path.read_text())["refresh_token"], "rotated")
                 with self.assertRaises(MCPContractError):
-                    from dataclasses import replace
                     await access_token(replace(source, company="two"))

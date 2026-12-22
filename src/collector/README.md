@@ -281,7 +281,7 @@ Collector는 하나의 Python MCP SDK 전송 코드를 공유합니다. 공급�
 | provider | 기본 연결 | 조회 대상 |
 | --- | --- | --- |
 | gmail | https://gmailmcp.googleapis.com/mcp/v1self | 문의 메일과 스레드 |
-| discord | 설정에서 봇 기반 MCP 서버 URL 지정 | 채널·문의 스레드 |
+| discord | 설정에서 봇 기반 MCP 서버 URL 지정 | 일반 텍스트 채널과 답장 |
 | notion | https://mcp.notion.com/mcp | 문의 페이지와 데이터베이스 |
 | zendesk | 설정에서 Zendesk Bridge 연결 URL 지정 | 지원 티켓 |
 | slack | https://mcp.slack.com/mcp | 채널 메시지와 답글 |
@@ -296,6 +296,106 @@ $env:PYTHONPATH = "src"
 python -m collector mcp-probe --provider notion --token-file "C:/path/to/notion-token"
 python -m collector mcp-probe --connection-type CUSTOMER_MCP --provider discord --mock
 ~~~
+
+### Gmail 전용 문의 계정의 DIRECT 수집
+
+[`mcp-gmail.example.json`](mcp-gmail.example.json)은 공식 Gmail MCP 서버용 설정 예시입니다.
+활성화할 때만 해당 항목을 로컬 `.local/collector/mcp/mcp-sources.json` 배열에 추가합니다.
+기존 `gmail` 작업의 `GMAIL_LABEL`은 이 경로에서 사용하지 않습니다. 두 수집기를 같은 계정에 동시에 실행하지 마세요.
+공유 Collector 이미지에는 세 채널의 수집 모듈이 포함됩니다.
+
+- 회사와 계정마다 별도 `company`, `connection`, `oauth_file`을 사용합니다. 같은 계정의 `stream`은 고정합니다.
+  OAuth 승인 범위는 `gmail.readonly`입니다. 인증 파일은 Git에 올리지 않습니다.
+- 기본값은 특정 라벨, 발신자, 읽음, 받은편지함 여부에 제한을 두지 않습니다. 보관한 수신 메일도 포함합니다.
+  `SENT`, `DRAFT`, `TRASH`, `SPAM`, `CHAT`, `CATEGORY_PROMOTIONS`, `CATEGORY_UPDATES`는 제외합니다.
+  Gmail의 분류에 의존하므로 광고가 남거나 고객 메일이 제외될 수 있습니다.
+- 선택적으로 `"gmail_label": "고객 문의"`를 추가하면 `list_labels`로 이름을 찾아 메시지별로 적용합니다.
+  이름이 없거나 모호하면 수집을 중지합니다. 조건을 바꿔도 이미 지난 구간을 자동으로 다시 수집하지는 않습니다.
+- 최초 실행은 `search_threads`의 모든 페이지를 읽고 `get_thread`로 메시지별 라벨과 본문을 확인합니다.
+  발송 답장은 제외하고, 고객 답장에 포함된 인용문은 본문에 그대로 둡니다. 빈 본문은 제목, 제목도 없으면
+  `본문 없음`으로 매핑합니다. 원본 메시지 JSON은 변경하지 않습니다.
+- 같은 회사·연결·스트림의 Gmail Message ID로 이벤트 ID를 생성합니다. 페이지 내 중복을 제거하고
+  `voc.capture_outbox`에 있는 이벤트는 저장 요청에서 제외합니다. 동시 실행 시 기존 고유 제약도 적용됩니다.
+  Thread ID는 `conversation_id`를 거쳐 Silver의 `source_conversation_id`로 전달합니다. 티켓 병합 규칙은 변경하지 않습니다.
+- 모든 페이지가 성공하면 마지막 페이지와 함께 **해당 조회를 시작한 시각**을 초 단위로 저장합니다.
+  다음 검색은 이 시각에서 `gmail_overlap_minutes`(기본 10분)를 뺀 구간부터 시작하고
+  `internalDate`(밀리초)로 경계를 확인합니다. 예를 들어 10시에 성공한 뒤 12시에 재시작하면 09:50부터 확인합니다.
+  중간에 실패하면 기존 완료 시각에서 검색을 다시 시작합니다. `pageToken`은 실행 중에만 사용합니다.
+  겹침보다 늦게 검색되는 과거 메일은 빠질 수 있습니다. 구독 전환과 주기적 전체 대조는 이 경로에 포함되지 않습니다.
+
+### Discord DIRECT
+
+[`mcp-discord.example.json`](mcp-discord.example.json)은 일반 텍스트 채널 한 곳을 읽습니다.
+봇에 채널 보기, 메시지 기록 보기 권한과 Message Content Intent를 허용합니다.
+서버에만 `DISCORD_GUILD_ID`, `DISCORD_CHANNEL_ID`를 전달하고 봇 토큰 파일을
+`/run/secrets/discord_token`에 읽기 전용으로 연결합니다. 토큰은 MCP 인자로 받지 않습니다.
+
+- `python -m collector.discord_mcp_server`로 서버를 실행합니다. `list_voc_messages`는
+  `http://127.0.0.1:18767/mcp`에서만 제공합니다. 별도 컨테이너를 쓸 때는 수집기와 네트워크 네임스페이스를 공유합니다.
+- 기본 수집 대상은 사용자의 일반 글과 답장입니다. 봇과 웹훅은 제외합니다.
+  테스트에서만 `DISCORD_VOC_PREFIX=VOC-TEST`를 지정했습니다. 이후 접두어를 없애도 지난 메시지를 자동으로 다시 읽지 않습니다.
+- 메시지 ID 순서로 페이지를 처리하고 마지막으로 확인한 ID를 저장합니다. 같은 작성자의 답장은 같은 채널의
+  최초 글까지 따라갑니다. 원글이 삭제됐거나 작성자가 다르면 별도 대화로 처리합니다.
+  첨부파일만 있으면 본문에 ‘첨부파일만 있음’을 표시하고 원본 JSON을 보존합니다. 폼과 비공개 스레드는 제외합니다.
+  본문과 첨부파일이 모두 비면 권한 문제로 인한 누락을 막기 위해 페이지 처리를 중단합니다. 스티커만 있는 글도 해당할 수 있습니다.
+
+### Notion DIRECT
+
+[`mcp-notion.example.json`](mcp-notion.example.json)의 `<VIEW_URL>`을 승인된 데이터베이스 보기 링크로 바꾸고
+문의 제목·내용·문의자·생성 시각 및 수정 시각 속성 이름을 확인합니다.
+`notion-query-data-sources`로 보기의 모든 페이지를 읽습니다.
+
+- Page ID를 문의와 대화의 식별자로 사용하고 원본 URL을 보존합니다. 본문이 비면 제목, 둘 다 비면 ‘본문 없음’을 사용합니다.
+- 전체 조회가 성공하면 페이지별 수정 시각과 제목·본문 해시를 한 체크포인트에 저장합니다.
+  이미 수집한 행의 내용 변경과 기타 수정은 따로 집계합니다. 기존 큐 원본은 유지하고 수정본을 새 문의로 적재하지 않습니다.
+  보기에서 사라진 ID도 보존하므로 이 방식은 대규모 초기 이관용으로 검증하지 않았습니다.
+
+### 세 채널 실행과 체크포인트
+
+저장소 루트에서 `docker build -f src/collector/Dockerfile -t ticketz-collector:local src`로 빌드합니다.
+아래는 이미지 안에서 실행할 명령입니다. 기본 진입점이 `python -m collector`이므로
+`docker run`에서는 이미지 이름 뒤에 역할과 옵션만 지정합니다.
+
+1. Git에서 제외한 `.local/collector/mcp-oauth`를 `/oauth`에 쓰기 가능하게 연결합니다.
+   Gmail 데스크톱 OAuth JSON은 `/oauth/gmail/credentials.json`에 둡니다. Gmail 최초 승인 명령은 이 디렉터리의
+   `token.json`을 교체하므로 다른 계정에는 별도 마운트를 사용합니다.
+2. 아래 각 승인 명령을 별도로 실행합니다. 호스트 포트는 각각 `-p 127.0.0.1:18765:18765`,
+   `-p 127.0.0.1:18766:18766`으로 제한합니다. 같은 PC에서 승인 링크를 열고 계정과 워크스페이스를 확인합니다.
+   Notion은 `/oauth/notion/<company>/<connection>/`에 등록 정보와 토큰을 저장합니다.
+3. 세 예제 배열의 객체를 하나의 배열로 합쳐 `/config/mcp-sources.json`에 읽기 전용으로 연결합니다.
+   인증 시 사용한 회사·연결 ID를 유지합니다. `DATABASE_URL`은 수집 스키마가 준비된 테스트 Primary로 지정하고
+   Discord 서버와 같은 네트워크 네임스페이스에서 마지막 명령을 실행합니다.
+
+~~~sh
+python -m collector gmail-oauth --mcp --company ticketz-test --connection direct-gmail
+python -m collector notion-oauth --mcp --company ticketz-test --connection direct-notion-voc
+python -m collector mcp --once --mcp-config /config/mcp-sources.json
+~~~
+
+`CaptureStore`는 읽기·쓰기가 가능한 연결에서 회사·채널·연결·스트림별 체크포인트를 관리합니다.
+`save_page`는 큐 기록과 해당 체크포인트 변경을 같은 트랜잭션으로 처리합니다.
+`--once`에서 연결 하나가 실패해도 나머지 연결을 시도하고 실패 종료 코드를 반환합니다.
+
+### #316 격리 PostgreSQL 검증 결과
+
+승인된 테스트 계정에서 최초 수집 후 채널별 문의를 한 건씩 추가했습니다.
+새 프로세스에서 증분 조회를 반복하고 별도 롤백 트랜잭션에서 전체 범위를 재조회했습니다.
+
+| 채널 | 최초 | 신규 | 최종 | 재시작 중복 | 전체 재조회 중복 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gmail | 5 | 1 | 6 | 0 | 0 |
+| Discord | 4 | 1 | 5 | 0 | 0 |
+| Notion | 3 | 1 | 4 | 0 | 0 |
+| 합계 | 12 | 3 | 15 | 0 | 0 |
+
+- 15건의 원본 JSON, ID, 본문, 발신자, 대화 ID와 시각을 대조했습니다. Gmail 신규 메일은 스팸함에서 수동 이동 후 수집됐습니다.
+- 임시 Gmail 인증 파일 오류 시 다른 두 연결이 처리됐고 저장 오류 시 큐와 체크포인트가 함께 롤백됐습니다.
+  읽기 전용 세션 거부와 Notion 중간 페이지 실패도 확인했습니다.
+- 모의 CUSTOMER_MCP 서버에서 네 스트림을 두 번 조회해 큐 4건과 체크포인트 4개를 확인했습니다.
+  테스트 DB와 컨테이너는 검증 후 제거했습니다. 구독·장애 자동 복구와 Replica 전환은 검증 범위에서 제외했습니다.
+- 오프라인 회귀 테스트는 의존성이 설치된 환경의 `src`에서 `python -m unittest collector.test_collection collector.test_mcp`로 실행합니다.
+
+### 공통 수집 설정
 
 활성 연결을 .local/collector/mcp/mcp-sources.json에 등록합니다. 예를 들어 다음은 자체 MCP 서버의 공통 문의 형식을 사용하는 설정입니다. 아래 Tool과 응답 경로는 예시이며 실제 공급자 설정은 계정에서 노출된 스키마에 맞춥니다.
 

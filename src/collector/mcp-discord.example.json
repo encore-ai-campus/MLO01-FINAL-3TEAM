@@ -1,0 +1,23 @@
+[
+  {
+    "company": "ticketz-test",
+    "connection": "direct-discord",
+    "connection_type": "DIRECT",
+    "provider": "discord",
+    "stream": "general",
+    "endpoint": "http://127.0.0.1:18767/mcp",
+    "tool": "list_voc_messages",
+    "cursor_argument": "cursor",
+    "items_path": "items",
+    "next_cursor_path": "next_cursor",
+    "has_more_path": "has_more",
+    "fields": {
+      "id": "message.id",
+      "body": "body",
+      "sender": "sender_id",
+      "sender_name": "message.author.username",
+      "occurred_at": "message.timestamp",
+      "conversation_id": "conversation_id"
+    }
+  }
+]

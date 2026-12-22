@@ -1,0 +1,29 @@
+[
+  {
+    "company": "ticketz-test",
+    "connection": "direct-notion-voc",
+    "connection_type": "DIRECT",
+    "provider": "notion",
+    "stream": "voc-collection",
+    "endpoint": "https://mcp.notion.com/mcp",
+    "oauth_file": "/oauth/notion/ticketz-test/direct-notion-voc/token.json",
+    "tool": "notion-query-data-sources",
+    "arguments": {
+      "data": {
+        "mode": "view",
+        "view_url": "<VIEW_URL>",
+        "page_size": 50
+      }
+    },
+    "items_path": "results",
+    "notion_edited_path": "수정 시각",
+    "fields": {
+      "id": "url",
+      "conversation_id": "url",
+      "title": "문의 제목",
+      "body": "문의 내용",
+      "sender": "문의자",
+      "occurred_at": "생성 시각"
+    }
+  }
+]
