@@ -1,9 +1,10 @@
 from django.urls import path
 
-from . import canary, lineage, model_operations, training, views
+from . import canary, channels, lineage, model_operations, training, views
 
 app_name = "preferences"
 urlpatterns = [
+    path("settings/channels/", channels.page, name="channels"),
     path("lineage/", lineage.page, name="lineage"),
     path("canary-deployment/", canary.page, name="canary-deployment"),
     path("api/canary-deployment/status/", canary.status, name="canary-status"),

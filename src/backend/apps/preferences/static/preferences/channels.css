@@ -1,0 +1,63 @@
+.channel-page { container-type: inline-size; }
+.channel-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 22px; }
+.channel-tabs a {
+  padding: 8px 18px;
+  border: 2px solid transparent;
+  border-radius: 24px;
+  color: var(--desk-muted);
+  font-size: 16px;
+  line-height: 22px;
+  text-decoration: none;
+}
+.channel-tabs a:hover { background: var(--desk-soft); }
+.channel-tabs a[aria-current="page"] {
+  color: var(--primary);
+  border-color: #0669d5;
+  background: var(--desk-soft);
+  font-weight: 600;
+}
+@container (max-width: 400px) {
+  .channel-tabs { gap: 2px; }
+  .channel-tabs a { padding: 6px 9px; font-size: 14px; }
+}
+.channel-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 24px;
+  align-items: start;
+}
+.channel-card {
+  padding: 18px;
+  background: var(--paper);
+  border: 1px solid var(--desk-line);
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+.channel-brand { display: flex; align-items: center; gap: 10px; }
+.channel-card .channel-brand svg { width: 32px; height: 32px; }
+.channel-brand img { object-fit: contain; }
+.channel-brand img[src$="/google-icon.svg"] { padding: 3px; }
+.channel-brand img[src$="/discord-icon.svg"] { padding: 6px; background: #5865f2; border-radius: 50%; }
+.channel-brand span { padding: 4px 10px; background: var(--desk-soft); border-radius: 20px; font-size: 14px; }
+.channel-card h2 { margin: 16px 0 10px; font-size: 21px; }
+.channel-info { color: var(--desk-muted); font-size: 16px; line-height: 22px; }
+.channel-toggle:disabled {
+  width: 100%;
+  margin-top: 14px;
+  padding: 0;
+  border: 1px solid #d6d6d6;
+  border-radius: 24px;
+  background: var(--paper);
+  color: var(--desk-muted);
+  line-height: 38px;
+  font-size: 16px;
+  cursor: not-allowed;
+  opacity: 1;
+}
+@container (max-width: 860px) { .channel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 570px) { .channel-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.pipeline { margin-top: 28px; padding-top: 26px; border-top: 1px solid var(--desk-line); }
+.pipeline h2 { margin-bottom: 18px; font-size: 20px; }
+.pipeline p { padding: 20px; background: var(--paper); border-radius: 14px; text-align: center; color: var(--desk-muted); }
