@@ -142,9 +142,11 @@ def classification_ready(services, worker_image=None):
                                 for c in worker["spec"]["template"]["spec"]["containers"]):
         return False
     status = worker.get("status", {})
-    return (status.get("observedGeneration") == worker["metadata"]["generation"]
-            and status.get("updatedReplicas") == status.get("availableReplicas") == 1
-            and status.get("replicas") == 1
+    desired = worker.get("spec", {}).get("replicas", 1)
+    return (desired in (1, 2)
+            and status.get("observedGeneration") == worker["metadata"]["generation"]
+            and status.get("updatedReplicas") == status.get("availableReplicas") == desired
+            and status.get("replicas") == desired
             and all(service_ready(namespace, name) for namespace, name in services))
 
 

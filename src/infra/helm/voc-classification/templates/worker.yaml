@@ -14,7 +14,10 @@ metadata:
     {{- include "voc.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
 spec:
-  replicas: 1
+  {{- if and (gt (int .Values.worker.replicas) 1) (ne .Values.worker.schemaMode "verify-schema") }}
+  {{- fail "Multiple classification workers require worker.schemaMode=verify-schema" }}
+  {{- end }}
+  replicas: {{ .Values.worker.replicas }}
   strategy:
     {{- if $rollout.enabled }}
     type: Recreate
