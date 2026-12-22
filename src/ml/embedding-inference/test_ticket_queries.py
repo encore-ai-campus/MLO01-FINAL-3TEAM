@@ -47,6 +47,19 @@ class QueryTest(unittest.TestCase):
     def fail_engine():
         raise RuntimeError('test')
 
+    @patch.dict("os.environ", VIP_GPU_ENABLED="1")
+    def test_runpod_preferred_and_cpu_fallback(self):
+        e = Encoder('/unused')
+        e.key = 'r'
+        with patch("gpu_route.attempt", side_effect=[[[1]], None]) as gpu, \
+                patch.object(BaseEncoder, "encode", return_value=[[2]]) as cpu:
+            for _ in range(2):
+                self.assertEqual(e.encode('r', ['x'], task=Task.TICKET_QUERY), [[1]])
+            gpu.assert_called_once_with("embedding", "r", ["x"], "TICKET_QUERY")
+            cpu.assert_not_called()
+            self.assertEqual(e.encode('r', ['x'], task=Task.TICKET), [[2]])
+            cpu.assert_called_once_with("r", ["x"], task=Task.TICKET)
+
     def test_scope(self):
         e = Encoder('/unused')
         e.key = 'r'

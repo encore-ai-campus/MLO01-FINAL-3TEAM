@@ -18,7 +18,7 @@ case "$component" in
   embedding)
     context=$(mktemp -d)
     trap 'rm -rf "$context"' EXIT
-    cp src/ml/embedding-inference/{Dockerfile,requirements.txt,server.py,embedding_metrics.py} src/workers/embedding/encoder.py "$context/"
+    cp src/ml/embedding-inference/{Dockerfile,requirements.txt,server.py,embedding_metrics.py} src/workers/embedding/encoder.py src/ml/serving/gpu_route.py "$context/"
     smoke='import server, encoder, embedding_metrics; assert callable(encoder.Encoder)'
     ;;
   training)

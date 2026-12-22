@@ -41,7 +41,7 @@ def load():
     return load_checkpoint(os.environ["MODEL_PATH"], os.environ.get("MODEL_DOMAIN_MAP"), kinds)
 
 
-def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
+def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category"), *, device="cpu"):
     """Load a fine-tuned shared BERT checkpoint and return a stateless predictor."""
     import torch
     from transformers import AutoConfig, AutoTokenizer
@@ -64,7 +64,7 @@ def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
             raise ValueError("Checkpoint has no complete set of trained model weights")
     if set(model.task_labels["sentiment"]) != set(SENTIMENT_CODES):
         raise ValueError("Checkpoint must support the existing three sentiment classes")
-    model.to("cpu").eval()
+    model.to(device).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     domains = read_domain_map(domain_map, model.task_labels) if "category" in kinds else {}
 
@@ -84,6 +84,10 @@ def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
             model_text = join_text(title, model_text)
             customer_features = torch.tensor([numeric_vector(customer_features)])
         inputs = tokenizer(model_text, truncation=True, max_length=model.max_length, return_tensors="pt")
+        if device != "cpu":
+            inputs = {key: value.to(device) for key, value in inputs.items()}
+            if customer_features is not None:
+                customer_features = customer_features.to(device)
         logits = model(**inputs, task=task, customer_features=customer_features).logits
         score, label_id = logits.softmax(dim=-1)[0].max(dim=-1)
         score = score.item()
