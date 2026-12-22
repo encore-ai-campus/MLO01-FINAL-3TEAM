@@ -19,7 +19,21 @@ labels:
   gitops: GitOps 리비전
   health: Argo CD
   run: 배포 실행
+  stage: 점검 단계
+  reason: 확인 사항
 events:
+  release_failure:
+    title: 운영 배포 준비
+    fields: [stage, pr, branch, commit, attempt]
+  production_failure:
+    title: 운영 서버 배포 실패
+    fields: [stage, reason, gitops, pr, commit, run]
+  production_delay:
+    title: 운영 서버 배포 지연
+    fields: [stage, reason, gitops, pr, commit, run]
+  production_recovered:
+    title: 운영 서버 배포 복구
+    fields: [web, worker, pr, commit, completed, elapsed, digest, gitops, health, run]
   production:
     title: 운영 서버 배포 완료
     fields: [web, worker, pr, commit, completed, elapsed, digest, gitops, health, run]

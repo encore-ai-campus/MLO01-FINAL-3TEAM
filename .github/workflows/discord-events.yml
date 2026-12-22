@@ -5,7 +5,7 @@ on:
     types: [opened, closed]
   workflow_run:
     # A PR run's head branch can be feature/*. The sender checks the PR's base branch.
-    workflows: ["Develop local release"]
+    workflows: ["Develop local release", "GHCR web pilot"]
     types: [completed]
   workflow_dispatch:
 

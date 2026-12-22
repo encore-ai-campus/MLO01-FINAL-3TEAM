@@ -132,6 +132,36 @@ class DiscordNoticeTest < Minitest::Test
     end
   end
 
+  def test_publish_failure_only_for_trusted_develop_push
+    e = run_event("completed","failure")
+    run = e["workflow_run"]
+    run["path"] = ".github/workflows/ghcr-web-pilot.yml"
+    assert_nil D.event("workflow_run",e,REPO)
+    run.update("event"=>"push", "head_branch"=>"develop")
+    %w[success cancelled skipped].each do |result|
+      run["conclusion"] = result
+      assert_nil D.event("workflow_run",e,REPO)
+    end
+    run["conclusion"] = "failure"
+    D::PUBLISH_STAGES.each do |job,label|
+      jobs = lambda do |repo,id,attempt|
+        assert_equal [REPO,"99","2"], [repo,id,attempt]
+        job + ", internal-private"
+      end
+      embed = D.event("workflow_run",e,REPO,jobs)["embeds"].first
+      assert_equal "운영 배포 준비 · 실패", embed["title"]
+      assert_includes embed["fields"].map { |f| f[:value] }, label
+      refute_includes JSON.generate(embed), "internal-private"
+      assert_equal "https://github.com/team/project/actions/runs/99/attempts/2", embed["url"]
+    end
+    assert D.event("workflow_run",e,REPO,->(*) { nil })
+    run["head_branch"] = "main"
+    assert_nil D.event("workflow_run",e,REPO)
+    run["head_branch"] = "develop"
+    run["head_repository"]["full_name"] = "fork/project"
+    assert_nil D.event("workflow_run",e,REPO)
+  end
+
   def test_workflow_uses_trusted_code_and_does_not_follow_itself
     file = File.read(File.join(__dir__,"../workflows/discord-events.yml"))
     workflow = YAML.safe_load(file)
@@ -139,7 +169,7 @@ class DiscordNoticeTest < Minitest::Test
     assert_equal %w[opened closed], triggers["pull_request_target"]["types"]
     assert_equal ["develop"], triggers["pull_request_target"]["branches"]
     assert_equal ["completed"], triggers["workflow_run"]["types"]
-    assert_equal ["Develop local release"], triggers["workflow_run"]["workflows"]
+    assert_equal ["Develop local release", "GHCR web pilot"], triggers["workflow_run"]["workflows"]
     refute triggers["workflow_run"].key?("branches")
     refute_includes triggers["workflow_run"]["workflows"], workflow["name"]
     assert_equal({"contents"=>"read","actions"=>"read","pull-requests"=>"read"},workflow["permissions"])
@@ -225,5 +255,121 @@ class ProductionNoticeTest < Minitest::Test
     end
   ensure
     ENV["DISCORD_CICD_WEBHOOK_URL"] = previous
+  end
+
+  def with_monitor
+    state = {"metadata"=>{"resourceVersion"=>"3"},"data"=>{"revision"=>REV}}
+    records = {P::APP=>@app, P::DEPLOY+"web"=>@web, P::DEPLOY+"vip-aws-softening"=>@worker, P::STATE=>state}
+    sent = []
+    kube = lambda do |path, patch=nil|
+      if patch
+        assert_equal P::STATE, path
+        assert_equal "3", patch.dig("metadata","resourceVersion")
+        state["data"].merge!(patch["data"]).delete_if { |_,v| v.nil? }
+      end
+      records.fetch(path)
+    end
+    old = ENV["DISCORD_CICD_WEBHOOK_URL"]
+    ENV["DISCORD_CICD_WEBHOOK_URL"] = "fixture"
+    P.stub(:kube,kube) do
+      DiscordNotice.stub(:deliver, lambda do |_,card|
+        raise DiscordNotice::Error if @delivery_error
+        sent << card.fetch("embeds").first
+      end) do
+        yield sent, state["data"], records
+      end
+    end
+  ensure
+    ENV["DISCORD_CICD_WEBHOOK_URL"] = old
+  end
+
+  def test_failed_operation_once_per_attempt_and_recovery_same_revision
+    with_monitor do |sent, data, _|
+      op = @app["status"]["operationState"]
+      op.update("phase"=>"Failed","message"=>"private-details @everyone")
+      3.times { P.check }
+      assert_equal ["운영 서버 배포 실패"], sent.map { |e| e["title"] }
+      refute_includes JSON.generate(sent), "private-details"
+      assert_equal REV, data["revision"]
+      op.update("phase"=>"Error","startedAt"=>"2026-12-18T09:01:00Z")
+      2.times { P.check }
+      assert_equal 2, sent.size
+      op["phase"] = "Succeeded"
+      2.times { P.check }
+      assert_equal "운영 서버 배포 복구", sent.last["title"]
+      assert_equal 3, sent.size
+      assert_equal({"revision"=>REV}, data)
+    end
+  end
+
+  def test_degraded_with_no_operation_and_failed_delivery
+    with_monitor do |sent, data, _|
+      @app["status"].delete("operationState")
+      @app["status"]["health"]["status"] = "Degraded"
+      @delivery_error = true
+      assert_raises(DiscordNotice::Error) { P.check }
+      @delivery_error = false
+      refute data["alert"]
+      2.times { P.check }
+      assert_equal 1, sent.size
+      assert_equal "https://github.com/#{P::REPO}/commit/#{REV}", sent.first["url"]
+    end
+  end
+
+  def test_delayed_sync_does_not_attribute_previous_failure_to_new_revision
+    with_monitor do |sent, data, _|
+      @app["status"]["sync"].update("revision"=>"e"*40,"status"=>"OutOfSync")
+      op = @app["status"]["operationState"]
+      op["phase"] = "Failed"
+      [0,899,900,940].each { |t| P.check(Time.at(t)) }
+      assert_equal ["운영 서버 배포 지연"], sent.map { |e| e["title"] }
+      assert_equal REV, data["revision"]
+      op["syncResult"]["revision"] = "e"*40
+      2.times { P.check(Time.at(960)) }
+      assert_equal "운영 서버 배포 실패", sent.last["title"]
+      assert_equal 2, sent.size
+    end
+  end
+
+  def test_healthy_sync_with_unready_worker_and_recovery
+    with_monitor do |sent, data, _|
+      data["revision"] = "c"*40
+      @worker["status"]["readyReplicas"] = 0
+      P.check(Time.at(0))
+      P.check(Time.at(899))
+      assert_empty sent
+      P.check(Time.at(900))
+      assert_equal "운영 서버 배포 지연", sent.first["title"]
+      @worker["status"]["readyReplicas"] = 1
+      2.times { P.check }
+      assert_equal ["운영 서버 배포 지연","운영 서버 배포 복구"], sent.map { |e| e["title"] }
+    end
+  end
+
+  def test_unresolved_comparison_error_has_safe_fallback
+    with_monitor do |sent, _, _|
+      @app["status"].delete("operationState")
+      @app["status"]["sync"].delete("revision")
+      @app["status"]["conditions"] = [{"type"=>"ComparisonError","message"=>"private-details"}]
+      2.times { P.check }
+      assert_equal 1, sent.size
+      assert_equal "https://github.com/#{P::REPO}/tree/gitops-web-production", sent.first["url"]
+      refute_includes JSON.generate(sent), "private-details"
+    end
+  end
+
+  def test_brief_delay_silent_and_missing_deployment_times_out
+    with_monitor do |sent, data, records|
+      @app["status"]["health"]["status"] = "Progressing"
+      P.check(Time.at(0))
+      @app["status"]["health"]["status"] = "Healthy"
+      P.check(Time.at(20))
+      assert_empty sent
+      refute data["pending"]
+      data["revision"] = "c"*40
+      records[P::DEPLOY+"web"] = {}
+      [30,930,990].each { |n| P.check(Time.at(n)) }
+      assert_equal ["운영 서버 배포 지연"], sent.map { |e| e["title"] }
+    end
   end
 end
