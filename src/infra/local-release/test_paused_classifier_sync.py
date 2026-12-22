@@ -69,6 +69,17 @@ class PausedClassifierSyncTests(unittest.TestCase):
             release.wait_app(self.source, self.services, self.image, self.pause)
         sleep.assert_called_once_with(4)
 
+    def test_parallel_workers_must_both_be_available(self):
+        self.worker["spec"]["replicas"] = 2
+        self.assertFalse(self.accepted())
+        self.worker["status"].update(replicas=2, updatedReplicas=2, availableReplicas=1)
+        self.assertFalse(self.accepted())
+        self.worker["status"]["availableReplicas"] = 2
+        self.assertTrue(self.accepted())
+        self.worker["spec"]["replicas"] = 0
+        self.worker["status"].update(replicas=0, updatedReplicas=0, availableReplicas=0)
+        self.assertFalse(self.accepted())
+
     def test_each_active_route_and_current_worker_must_be_ready(self):
         for name in [release.SENTIMENT + "-canary", *(name for _, name in self.services)]:
             with self.subTest(name=name):

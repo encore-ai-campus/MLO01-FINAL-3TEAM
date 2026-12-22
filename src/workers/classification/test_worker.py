@@ -1,6 +1,8 @@
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Barrier
 from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
@@ -322,6 +324,33 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(worker.dispatch(self.cn, config))
         claimed = [worker.claim(self.cn, config)[1] for _ in range(2)]
         return {job["analysis_kind"]: job for job in claimed}
+
+    def test_two_workers_overlap_on_one_ticket_without_duplicate_attempts(self):
+        # Neither model may return until both independent consumers are in predict.
+        both_predicting = Barrier(2, timeout=10)
+        results = {"category": "delivery", "sentiment": "긍정"}
+
+        def predict(job):
+            both_predicting.wait()
+            return results[job["analysis_kind"]]
+
+        def consume():
+            with psycopg.connect(os.environ["VOC_CLASSIFICATION_TEST_ADMIN_DSN"],
+                                 dbname=self.cn.info.dbname, autocommit=True, row_factory=dict_row) as cn:
+                cn.execute("SET statement_timeout = '8s'")
+                return worker.process_one(cn, self.config)
+
+        with patch.object(worker, "predict", side_effect=predict) as model, ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(consume) for _ in range(2)]
+            self.assertTrue(all(f.result(timeout=20) for f in futures))
+            self.assertEqual(model.call_count, 2)
+            self.assertFalse(worker.process_one(self.cn, self.config))
+
+        jobs = self.jobs()
+        self.assertEqual([j["analysis_kind"] for j in jobs], ["category", "sentiment"])
+        self.assertTrue(all(j["attempt_count"] == 1 and j["state"] == "succeeded" and j["applied"] for j in jobs))
+        self.assertEqual(self.ticket()["category_id"], self.category)
+        self.assertEqual(self.ticket()["sentiment"], results["sentiment"])
 
     def test_two_independent_routes_idempotent_redelivery_and_tenant_isolation(self):
         self.assertFalse(worker.dispatch(self.cn, replace(self.config, company=uuid4())))

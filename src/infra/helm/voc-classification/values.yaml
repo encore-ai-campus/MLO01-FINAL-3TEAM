@@ -43,6 +43,8 @@ featureStoreSecret: ""
 
 worker:
   enabled: false
+  # Use two queue consumers only after the schema has been applied.
+  replicas: 1
   intelSentimentPercent: null
   companyUUID: ""
   schemaMode: migrate
