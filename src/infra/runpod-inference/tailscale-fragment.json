@@ -1,0 +1,23 @@
+{
+  "tagOwners": {
+    "tag:vip-inference": [
+      "autogroup:admin"
+    ],
+    "tag:vip-runpod-worker": [
+      "autogroup:admin"
+    ]
+  },
+  "grants": [
+    {
+      "src": [
+        "tag:vip-runpod-worker"
+      ],
+      "dst": [
+        "tag:vip-inference"
+      ],
+      "ip": [
+        "tcp:8443"
+      ]
+    }
+  ]
+}

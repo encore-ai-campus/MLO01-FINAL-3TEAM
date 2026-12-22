@@ -30,6 +30,25 @@ class ModelServerTests(unittest.TestCase):
             sleep(0.01)
         self.fail("The model did not become ready")
 
+    def test_optional_gpu_only_for_sentiment(self):
+        def predictor(kind, domain_id, body):
+            return {"label": "부정" if kind == "sentiment" else "delivery"}
+
+        with (
+            patch.dict(os.environ, {"MODEL_VERSION": "voc-test-v1", "VIP_GPU_ENABLED": "1",
+                                    "MODEL_ANALYSIS_KINDS": "sentiment,category"}),
+            patch("server._load_predictor", return_value=predictor),
+            patch("gpu_route.attempt", side_effect=[{"label": "긍정", "score": .99}, None]) as gpu,
+            TestClient(create_app()) as client,
+        ):
+            self.wait_ready(client)
+            self.assertEqual(client.post("/v1/predict", json=REQUEST).json()["label"], "delivery")
+            gpu.assert_not_called()
+            for expected in ("긍정", "부정"):
+                reply = client.post("/v1/predict", json={**REQUEST, "analysis_kind": "sentiment"})
+                self.assertEqual(reply.json()["label"], expected)
+                gpu.assert_called_with("sentiment", "voc-test-v1", [REQUEST["model_text"]])
+
     def test_stable_returns_one_label_and_preserves_request_identity(self):
         def predictor(kind, domain_id, body):
             self.assertEqual(domain_id, DOMAIN_ID)

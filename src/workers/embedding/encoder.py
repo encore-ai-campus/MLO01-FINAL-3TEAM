@@ -91,7 +91,7 @@ def model_files(folder):
     return tuple(sorted(files))
 
 
-def load_checkpoint(folder, files):
+def load_checkpoint(folder, files, *, device="cpu"):
     import torch
     from sentence_transformers import SentenceTransformer
 
@@ -105,7 +105,7 @@ def load_checkpoint(folder, files):
     for name, *_ in files:
         with (folder / name).open("rb") as source:
             digest.update(name.encode() + b"\0" + hashlib.file_digest(source, "sha256").digest())
-    model = SentenceTransformer(str(folder), device="cpu", local_files_only=True, trust_remote_code=False,
+    model = SentenceTransformer(str(folder), device=device, local_files_only=True, trust_remote_code=False,
                                 model_kwargs={"use_safetensors": True, "torch_dtype": torch.float32})
     if model.get_sentence_embedding_dimension() != DIMENSION:
         raise ValueError("Expected 1024-dimensional sentence embeddings")

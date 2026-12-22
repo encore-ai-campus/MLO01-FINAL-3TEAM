@@ -79,7 +79,7 @@ class Encoder(BaseEncoder):
         # model, queue and lock independent of ticket and document inference.
         self.policy = BaseEncoder(folder)
         self.queries = TicketQueries()
-        self.metrics = Stats('voc_embedding_engine', ('intel',))
+        self.metrics = Stats('voc_embedding_engine', ('intel', 'runpod'))
 
     def refresh(self):
         revision = super().refresh()
@@ -90,11 +90,26 @@ class Encoder(BaseEncoder):
     def encode(self, key, texts, *, task=Task.TICKET, query=False):
         if query:
             task = Task.TICKET_QUERY
-        encode = self.policy.encode if task is Task.POLICY_QUERY else super().encode
+        cpu = self.policy.encode if task is Task.POLICY_QUERY else super().encode
+
+        def encode(key, texts, *, task):
+            if key and key == self.key and os.getenv("VIP_GPU_ENABLED") == "1":
+                from gpu_route import attempt
+                def gpu():
+                    vectors = attempt("embedding", key, texts, task.name)
+                    if vectors is None:
+                        raise RuntimeError("GPU unavailable")
+                    return vectors
+
+                try:
+                    return self.metrics.call("runpod", task, gpu)
+                except RuntimeError:
+                    pass
+            return self.metrics.call("intel", task, cpu, key, texts, task=task)
+
         if task is Task.TICKET_QUERY and key and key == self.key and len(texts) == 1:
-            return self.metrics.call('intel', task, self.queries.get, key, texts[0],
-                                     lambda: encode(key, texts, task=task))
-        return self.metrics.call('intel', task, encode, key, texts, task=task)
+            return self.queries.get(key, texts[0], lambda: encode(key, texts, task=task))
+        return encode(key, texts, task=task)
 
 LOG = logging.getLogger("embedding-inference")
 

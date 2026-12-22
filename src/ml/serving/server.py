@@ -225,7 +225,12 @@ def create_app() -> FastAPI:
         try:
             started = perf_counter()
             try:
-                result = state.predict(kind, payload.domain_id, model_text, **options)
+                result = None
+                if kind == "sentiment" and not options and os.getenv("VIP_GPU_ENABLED") == "1":
+                    from gpu_route import attempt
+                    result = attempt(kind, state.model_version, [model_text])
+                if result is None:
+                    result = state.predict(kind, payload.domain_id, model_text, **options)
             finally:
                 elapsed = perf_counter() - started
                 latency.labels(kind).observe(elapsed)
