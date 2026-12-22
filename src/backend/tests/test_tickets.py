@@ -128,6 +128,29 @@ class TicketTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('data-emotion="부정">부정</span>', response.text)
 
+    def test_channel_catalog_is_read_only_and_restricted_to_technical_admins(self):
+        page = "/settings/channels/"
+        self.assertEqual(self.client.get(page).status_code, 302)
+        self.login()
+        set_role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.addCleanup(self.cur.execute, set_role, ("agent", self.employees[0]))
+        for role in ("super_admin", "engineer_admin", "engineer", "admin", "agent"):
+            with self.subTest(role=role):
+                self.cur.execute(set_role, (role, self.employees[0]))
+                allowed = role in ("super_admin", "engineer_admin")
+                account = self.client.get("/settings/account/")
+                self.assertEqual(account.status_code, 200)
+                self.assertEqual(f'href="{page}"' in account.text, allowed)
+                response = self.client.get(page)
+                self.assertEqual(response.status_code, 200 if allowed else 403)
+                if allowed:
+                    self.assertEqual(response.text.count('class="channel-toggle" disabled'), 10)
+                    self.assertNotIn("/api/settings/channels/", response.text)
+                    self.assertEqual(self.client.post(page).status_code, 405)
+                    for tab, count in (("mcp", 4), ("api", 4), ("custom", 2), ("unknown", 10)):
+                        html = self.client.get(page, {"tab": tab}).text
+                        self.assertEqual(html.count('class="channel-card"'), count)
+
     def test_super_admin_can_read_customer_work_pages_within_company(self):
         self.login()
         staff_id = self.employees[0]

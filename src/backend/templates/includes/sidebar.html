@@ -40,6 +40,9 @@
       {% if actor.is_company_admin %}
         <a class="desk-nav-item desk-nav-subitem" href="{% if management_section == 'policy' and request.resolver_match.url_name != 'entry' %}{% url 'policy:documents' %}{% else %}{% url 'policy:entry' %}{% endif %}"{% if management_section == 'policy' %} aria-current="page"{% endif %}>사내 규정 관리</a>
       {% endif %}
+      {% if actor.can_manage_channels %}
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:channels' %}"{% if management_section == 'channels' %} aria-current="page"{% endif %}>채널</a>
+      {% endif %}
     </div>
   </details>
 </nav>
