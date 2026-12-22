@@ -151,7 +151,7 @@ class AnalyticsPageTests(TestCase):
         response = self.client.get("/analytics/", {"scope": self.team})
         self.assertEqual(response.status_code, 200, response.content)
         metrics = {label: value for label, value, _, _ in response.context["metrics"]}
-        self.assertEqual(metrics, {"신규 접수": 3, "답변완료": "—", "해결": 0, "24시간 이상 미처리": 1,
+        self.assertEqual(metrics, {"신규 접수": 3, "답변완료": "—", "해결": 0, "미응답 만료": 0, "24시간 이상 미처리": 1,
                                   "부정 문의 비율": 100.0})
         self.assertEqual(response.context["sentiments"], [
             ("긍정", 0, 0.0), ("중립", 0, 0.0), ("부정", 2, 100.0)])
@@ -211,6 +211,28 @@ class AnalyticsPageTests(TestCase):
         self.cur.execute("UPDATE ticket SET agent_state='CLOSED', agent_closed_at=%s WHERE ticket_id=%s",
                          ("2026-11-24T11:00:00+09", target))
         self.assertEqual(resolved(), before + 1)
+
+    def test_expired_is_neither_resolved_nor_pending(self):
+        self.events()
+        self.login()
+
+        def counts():
+            page = self.client.get("/analytics/")
+            self.assertEqual(page.status_code, 200)
+            metrics = {label: value for label, value, _, _ in page.context["metrics"]}
+            self.assertIn("미응답 만료", page.text)
+            return (metrics["해결"], metrics["미응답 만료"],
+                    metrics["24시간 이상 미처리"], page.context["pending"]["total"])
+
+        resolved, expired, aged, pending = counts()
+        for state, end in (("EXPIRED", "2026-11-24"), ("CLOSED", "2026-11-24"), ("EXPIRED", "2025-10-01")):
+            ticket = self.ticket("2025-09-27T09:00:00+09", None, "답변완료" if state == "CLOSED" else "미처리")
+            self.cur.execute("""UPDATE ticket SET assigned_team_id=NULL, agent_state=%s, agent_closed_at=%s
+                                WHERE ticket_id=%s""", (state, end + "T11:00:00+09", ticket))
+        self.assertEqual(counts(), (resolved + 1, expired + 1, aged, pending))
+        handoff = self.ticket("2026-11-22T09:00:00+09", None, "미처리")
+        self.cur.execute("UPDATE ticket SET agent_state='HANDOFF' WHERE ticket_id=%s", (handoff,))
+        self.assertEqual(counts(), (resolved + 1, expired + 1, aged + 1, pending + 1))
 
     def test_counselor_history_comparison_and_scope(self):
         self.events()

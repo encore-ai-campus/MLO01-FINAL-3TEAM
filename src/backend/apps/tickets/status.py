@@ -10,12 +10,15 @@ CLOSE_AT_SQL = """
 """
 STATUS_SQL = f"CASE WHEN t.inquiry_state = 'linked' OR ({CLOSE_AT_SQL}) <= now() THEN '문의 종료' ELSE t.status END"
 
-PROCESSING_STATUSES = ("신규", "재문의", "답변완료", "해결")
+TERMINAL_STATUSES = ("해결", "미응답 만료")
+PROCESSING_STATUSES = ("신규", "재문의", "답변완료", *TERMINAL_STATUSES)
 RESOLVED_AT_SQL = f"""
-    CASE WHEN t.inquiry_state = 'linked' THEN t.inquiry_decided_at ELSE ({CLOSE_AT_SQL}) END
+    CASE WHEN t.agent_state = 'EXPIRED' THEN NULL
+         WHEN t.inquiry_state = 'linked' THEN t.inquiry_decided_at ELSE ({CLOSE_AT_SQL}) END
 """
 PROCESSING_STATUS_SQL = f"""
     CASE
+        WHEN t.agent_state = 'EXPIRED' THEN '미응답 만료'
         WHEN t.inquiry_state = 'linked' OR ({CLOSE_AT_SQL}) <= now() THEN '해결'
         WHEN t.status = '답변완료' THEN '답변완료'
         WHEN t.status = '미처리' AND t.recontact_pending_at IS NOT NULL THEN '재문의'

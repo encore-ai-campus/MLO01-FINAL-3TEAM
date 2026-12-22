@@ -19,7 +19,7 @@ SORT_LABELS = {
     "received-asc": "접수일자 오래된순",
 }
 BADGES = {
-    "신규": "red", "재문의": "amber", "답변완료": "green", "해결": "neutral",
+    "신규": "red", "재문의": "amber", "답변완료": "green", "해결": "neutral", "미응답 만료": "neutral",
     "긍정": "green", "중립": "amber", "부정": "red",
     "미배정": "neutral", "분류 대기": "neutral", "분석 중": "neutral", "분석 실패": "red",
     "분류 보류": "amber", "담당 부서 미등록": "amber",

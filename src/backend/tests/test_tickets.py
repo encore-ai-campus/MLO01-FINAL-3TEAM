@@ -611,6 +611,31 @@ class TicketTests(unittest.TestCase):
         self.assertIn('aria-current="page">연락 예정</a>', response.text)
         self.assertEqual(self.client.get("/follow-up/").status_code, 200)
 
+    def test_expired_agent_ticket_has_its_own_filter_and_read_only_detail(self):
+        self.login()
+        expired, closed = self.tickets[:2]
+        for ticket, state in ((expired, "EXPIRED"), (closed, "CLOSED")):
+            self.cur.execute("SELECT status, assigned_team_id, assignee_id FROM ticket WHERE ticket_id=%s", (ticket,))
+            self.addCleanup(self.cur.execute, """UPDATE ticket SET agent_state=NULL, agent_closed_at=NULL,
+                            status=%s, assigned_team_id=%s, assignee_id=%s WHERE ticket_id=%s""",
+                            (*self.cur.fetchone(), ticket))
+            self.cur.execute("""UPDATE ticket SET agent_state=%s, agent_closed_at=now()-interval '1 minute',
+                              status=%s, assigned_team_id=NULL, assignee_id=NULL WHERE ticket_id=%s""",
+                             (state, "미처리" if state == "EXPIRED" else "답변완료", ticket))
+        for status, target in (("미응답 만료", expired), ("해결", closed)):
+            rows = self.client.get("/api/tickets", {"status": status}).json()["items"]
+            self.assertEqual({row["ticket_uuid"] for row in rows} & {expired, closed}, {target})
+            listing = self.client.get("/tickets/", {"status": status})
+            row = listing.text.split(f"/tickets/{target}/", 1)[1].split("</tr>", 1)[0]
+            self.assertNotIn("미배정", row)
+            self.assertNotIn("미지정", row)
+            page = self.client.get(f"/tickets/{target}/")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(f'<footer class="detail-closed"><strong>{status}</strong>', page.text)
+            self.assertNotIn('id="detail-self-assign"', page.text)
+        rows = self.client.get("/api/tickets", {"team": "unassigned", "view": "all"}).json()["items"]
+        self.assertFalse({row["ticket_uuid"] for row in rows} & {expired, closed})
+
     def test_ticket_views_separate_answered_from_automatically_closed(self):
         self.login()
         answered, closed = self.tickets[:2]

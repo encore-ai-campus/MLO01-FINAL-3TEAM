@@ -23,7 +23,7 @@
     {% endif %}
     <div class="detail-history-connect">
       {% if allow_link %}<button type="button" class="desk-button desk-button-solid"
-        {% if item.status != '해결' %}aria-haspopup="dialog" data-detail-dialog="history-confirm-{{ item.ticket_id }}"{% else %}disabled{% endif %}>티켓 연결</button>{% endif %}
+        {% if item.status != '해결' and item.status != '미응답 만료' %}aria-haspopup="dialog" data-detail-dialog="history-confirm-{{ item.ticket_id }}"{% else %}disabled{% endif %}>티켓 연결</button>{% endif %}
       <a href="{% url 'tickets:detail' item.ticket_id %}{% querystring memos=None %}" class="desk-button">티켓으로 이동</a>
     </div>
   </div>

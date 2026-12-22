@@ -109,8 +109,8 @@
         <footer class="detail-closed"><strong>해결 · 다른 티켓에 연결되었습니다.</strong>
           {% if inquiry_link %}<button type="button" class="detail-ticket-reference" aria-haspopup="dialog" data-detail-dialog="history-preview-{{ inquiry_link.ticket_id }}">#{{ inquiry_link.ticket_number }}</button>{% endif %}
         </footer>
-      {% elif ticket.status == '해결' %}
-        <footer class="detail-closed"><strong>해결</strong>
+      {% elif ticket.status == '해결' or ticket.status == '미응답 만료' %}
+        <footer class="detail-closed"><strong>{{ ticket.status }}</strong>
           {% if ticket.close_at %}<time datetime="{{ ticket.close_at|timestamp }}">{{ ticket.close_at|detail_time }}에 종료되었습니다.</time>{% endif %}
         </footer>
       {% elif can_conduct %}{% include "tickets/includes/actions.html" %}{% endif %}

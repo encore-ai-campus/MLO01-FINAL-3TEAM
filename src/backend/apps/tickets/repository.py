@@ -383,7 +383,7 @@ def _id_filter(conditions, params, column, entries):
             clauses.append(column + " = ANY(%s::uuid[])")
             params.append(ids)
         if "unassigned" in entries:
-            clauses.append(column + " IS NULL")
+            clauses.append(f"({column} IS NULL AND t.agent_closed_at IS NULL)")
         conditions.append("(" + " OR ".join(clauses) + ")")
 
 
@@ -427,7 +427,7 @@ def list_tickets(cursor, company_id, assignee_id, query):
         SELECT FROM voc.ticket_message_display source
         WHERE source.ticket_message_id=display.title_message_id AND source.title IS NOT NULL
     ) AS title_softened"""
-    cursor.execute("SELECT " + TICKET_COLUMNS + ", " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
+    cursor.execute("SELECT " + TICKET_COLUMNS + ", t.agent_closed_at IS NOT NULL AS agent_ended, " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
                    + ", t.ticket_number ASC LIMIT %s OFFSET %s",
                    [*params, query.page_size, (page - 1) * query.page_size])
     return {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}
