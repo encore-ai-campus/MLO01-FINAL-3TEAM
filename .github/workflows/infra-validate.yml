@@ -1,0 +1,42 @@
+name: AWS infrastructure validation
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "infra/aws/**"
+      - ".github/workflows/infra-validate.yml"
+      - ".github/workflows/ghcr-web-pilot.yml"
+      - ".github/workflows/develop-local.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "infra/aws/**"
+      - ".github/workflows/infra-validate.yml"
+      - ".github/workflows/ghcr-web-pilot.yml"
+      - ".github/workflows/develop-local.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - name: Install pinned Gitleaks
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -o scan.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scan.tar.gz" | sha256sum -c -
+          tar xzf scan.tar.gz gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Check templates and Terraform with mock providers
+        run: bash infra/aws/ops/check.sh
