@@ -1,0 +1,41 @@
+# V.I.P AWS 인프라
+
+팀 저장소에서 AWS 인프라 정의와 검증 코드를 관리한다. 네 스택은 기존 S3 상태를 각각 사용한다. 저장소의 예시 값은 모의 테스트 전용이다.
+
+## 로컬 검증
+
+저장소 루트에서 실행한다. AWS 로그인이나 운영 설정은 필요 없다.
+
+```bash
+bash infra/aws/ops/check.sh
+```
+
+- Git, Bash, Python 3.10 이상, Ruby와 기본 YAML 라이브러리, Gitleaks, Terraform을 사용한다. CI 기준 버전은 Gitleaks 8.30.1, Terraform 1.17.3이다. AWS 공급자 버전과 체크섬은 스택별 `.terraform.lock.hcl`에 고정한다.
+- 임시 디렉터리에 공개 후보 파일과 워크플로 3개를 복사해 Gitleaks, 셸 문법, 경로 필터, 설정 생성과 초기화 보호 로직을 검사한다. 이후 형식 검사, 원격 백엔드를 끈 초기화, `validate`, 모의 공급자 기반 `test`를 실행한다.
+- 공급자 다운로드에는 네트워크가 필요하다. 로컬 미러가 있다면 `TF_CLI_CONFIG_FILE`에 미러 설정 파일 경로를 지정한다. 운영 변수와 AWS 인증 정보는 검증용 Terraform에 전달하지 않는다.
+- `develop` 대상 PR과 푸시에서 `infra/aws/**` 또는 `infra-validate.yml`, `develop-local.yml`, `ghcr-web-pilot.yml` 변경 시 인프라 검증이 실행된다. 검증 작업에는 저장소 읽기 권한만 부여한다. AWS 인증, 상태 조회, 배포 단계는 없다.
+- 위 경로만 바뀐 `develop` 푸시는 두 릴리스 워크플로를 건너뛴다. 다른 경로가 포함되면 기존 배포 검사 절차가 유지된다. 기존 PR 검사 조건도 유지한다.
+
+## 스택과 의존 관계
+
+| 스택 | 역할 | 별도 입력 및 선행 조건 |
+| --- | --- | --- |
+| [bootstrap](bootstrap/) | GitHub OIDC와 조회 전용 검증 역할 | `github_subject`에 저장소 주체를 지정한다. 신뢰 조건은 해당 주체의 `develop` 브랜치로 제한한다. |
+| [web](web/) | 서울 리전의 두 가용 영역에 VPC, ALB, SSM 관리 프록시를 구성하고 서울과 미국 동부 버지니아 북부에 ACM 인증서를 요청한다. | `domain`, `ami_id`, `vpc_cidr`, `subnet_cidrs`를 사용한다. `validation` 출력으로 외부 DNS에서 인증서를 검증한다. |
+| [edge](edge/) | CloudFront와 WAF에서 ALB로 HTTPS 요청을 전달한다. ALB는 원본 호스트와 전용 헤더가 일치해야 전달하며 기본 응답은 403이다. | `domain`과 web의 ALB, 대상 그룹, 발급 완료된 인증서 2개가 필요하다. 원본 및 서비스 DNS 연결은 외부에서 관리한다. |
+| [gpu](gpu/) | GPU 인스턴스, 암호화된 25 GiB 모델 볼륨, 평일 시작·정지 일정을 관리한다. 인스턴스와 모델 볼륨에 삭제 방지를 설정한다. | web의 `gpu_network` 출력을 `network`로 전달한다. `ami_id`, `gpu_type`, `onprem_gpu_verified`를 확인한다. |
+
+공통 입력은 `account`, `bucket`, `project`, `environment`다. 스택별 `inputs.tfvars.example`에는 가상 값만 둔다. 실제 입력, 계정 및 리소스 식별자, IP, DNS 레코드, 인증서, 키, 모델 설정, 계획 파일과 상태 출력은 접근을 제한한 저장소 밖 경로에서 관리한다. 원본 인증용 헤더가 상태에 포함되므로 상태와 계획 원문도 공개하지 않는다.
+
+## 기존 운영 환경 연결 시 확인 사항
+
+1. 담당자가 기존 계정, 버킷, 환경과 입력을 대조한다. S3 백엔드는 서울 리전, 암호화, 잠금 파일을 사용한다. 기본 워크스페이스와 기존 키 `<stack>/terraform.tfstate`, 리소스 이름 및 `for_each` 키를 보존한다.
+2. 운영자 전용 `bash infra/aws/ops/init-existing.sh <stack>`은 `TF_VAR_account`와 `TF_VAR_bucket`을 사용한다. 호출 계정, 버킷 소유자, 비어 있지 않은 기존 상태 객체를 확인하고 초기화한다. CI, 기존 로컬 상태 또는 별도 워크스페이스가 감지되면 중단한다. 실패 시 새 상태 생성이나 상태 이전을 시도하지 않는다.
+3. 운영 계획 검토는 별도 승인 후 진행한다. 예상 밖의 생성·삭제·교체, 권한 확대, 네트워크 변경이 보이면 중단한다. 로컬 테스트는 실제 운영 환경과의 일치 여부를 확인하지 않는다.
+
+## 호스트에서 별도로 준비할 항목
+
+- **프록시** 초기 구성은 `/readyz`에 200, 나머지 요청에 503을 반환한다. `python3 infra/aws/ops/render.py proxy`는 사설 `UPSTREAM_IP`로 검증용 설정을 생성한다. 신뢰 인증서와 `$vip_host`를 별도로 준비하고 내부 리스너에서 TLS와 실제 요청을 확인한다.
+- **GPU 통신** `python3 infra/aws/ops/render.py gpu`는 Tailscale의 `GPU_IP`, `NAMESPACE`, `TF_VAR_environment`로 단일 대상의 TCP 443 송신 정책을 생성한다. 두 생성 명령 모두 출력을 저장소 밖 보호된 파일로 리다이렉트한다. 생성만으로 설정이 적용되지는 않는다.
+- **GPU 서비스** 모델 볼륨과 임시 NVMe 마운트, 모델 파일, TLS 키와 인증서, `model.env`, `inference.env`를 별도로 준비한다. `serve.sh`, `scratch.sh`, `vip-gemma.service`, `vip-stop.*`은 호스트에 별도 설치한다. Docker 저장 경로를 변경하는 `scratch.sh`는 기존 데이터가 없는 전용 호스트에서만 사용한다.
+- **일정** 온프레미스 인증 추론과 재부팅 후 서비스 기동을 확인하기 전에는 `onprem_gpu_verified = false`를 유지한다. 활성화 시 평일 한국 시간 13시에 시작하고 18시에 정지한다. 호스트의 보조 정지 타이머는 별도다. 읽기 전용 `ops/gpu-status.sh`는 `TF_VAR_account`, `TF_VAR_environment`, `TF_VAR_project`, `GPU_ID`로 대상과 일정을 확인한다.

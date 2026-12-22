@@ -1,0 +1,17 @@
+[Unit]
+Description=V.I.P private L4 inference
+After=network-online.target dlami-nvme.service tailscaled.service docker.service
+Wants=network-online.target tailscaled.service docker.service dlami-nvme.service
+RequiresMountsFor=/srv/models
+StartLimitIntervalSec=1800
+StartLimitBurst=4
+[Service]
+Type=simple
+EnvironmentFile=/etc/vip-gpu/model.env
+ExecStart=/bin/bash /etc/vip-gpu/serve.sh
+ExecStop=-/usr/bin/docker stop --time 20 vip-gemma
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=50s
+[Install]
+WantedBy=multi-user.target

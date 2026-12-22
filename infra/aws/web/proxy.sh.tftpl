@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o Acquire::Retries=4 update
+apt-get -o Acquire::Retries=4 install -y nginx openssl
+openssl req -x509 -newkey rsa:2048 -nodes -days 120 -subj /CN=origin.${domain} -keyout /etc/nginx/proxy.key -out /etc/nginx/proxy.crt
+cat >/etc/nginx/sites-available/default <<'CONFIG'
+server {
+  listen 443 ssl default_server;
+  ssl_certificate /etc/nginx/proxy.crt;
+  ssl_certificate_key /etc/nginx/proxy.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  server_tokens off;
+  location = /readyz { default_type text/plain; return 200 "proxy ready\n"; }
+  location / { add_header Retry-After 600 always; default_type text/plain; return 503 "Service temporarily unavailable\n"; }
+}
+CONFIG
+nginx -t
+systemctl enable --now nginx
+systemctl reload nginx
