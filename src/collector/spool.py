@@ -11,9 +11,11 @@ from psycopg.rows import tuple_row
 from .events import archive_path, now, source_body_changed
 
 
-def connect_db(dsn=None, *, row_factory=tuple_row):
+def connect_db(dsn=None, *, row_factory=tuple_row, target_session_attrs=None):
     password_file = Path("/run/secrets/postgres_password")
     options = {"password": password_file.read_text().strip()} if password_file.is_file() else {}
+    if target_session_attrs is not None:
+        options["target_session_attrs"] = target_session_attrs
     return psycopg.connect(dsn or os.environ.get("DATABASE_URL", "postgresql://voc@postgres/voc"),
                            row_factory=row_factory, autocommit=True, connect_timeout=5, **options)
 
@@ -40,7 +42,7 @@ class CaptureStore:
 
     @contextmanager
     def connect(self):
-        with connect_db(self.dsn) as db, db.transaction():
+        with connect_db(self.dsn, target_session_attrs="read-write") as db, db.transaction():
             yield db
 
     def _insert(self, db, event):
@@ -133,6 +135,17 @@ class CaptureStore:
             db.execute("INSERT INTO voc.collector_checkpoint VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                        (*scope, *initial))
             return self._read(db, scope)
+
+    def existing_mcp_events(self, scope, ids):
+        if not ids:
+            return set()
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT event_id FROM voc.capture_outbox
+                WHERE company_id=%s AND channel='mcp' AND connection_id=%s
+                  AND event_id=ANY(%s::text[])
+            """, (scope.company, scope.connection, list(ids)))
+            return {row[0] for row in rows}
 
     def save_page(self, scope, expected, events=(), *, advance=None, issues=()):
         """Only the reader of this exact cursor may commit its page and move it."""

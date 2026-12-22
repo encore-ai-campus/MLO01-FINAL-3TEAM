@@ -13,6 +13,10 @@
 !collector/mcp_profiles.py
 !collector/mcp_source.py
 !collector/mcp_schema.sql
+!collector/mcp_gmail.py
+!collector/mcp_notion.py
+!collector/notion_oauth.py
+!collector/discord_mcp_server.py
 !collector/pipeline.py
 !collector/silver.py
 !collector/sources.py

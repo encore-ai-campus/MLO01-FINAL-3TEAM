@@ -1,0 +1,136 @@
+"""Read-only Gmail DIRECT collection through Google's MCP tools."""
+
+import asyncio
+import time
+
+from .mcp_client import MCPContractError, call_tool, discover_tool
+from .mcp_connector import connector_for
+from .mcp_profiles import PROVIDERS
+from .spool import Checkpoint
+
+
+EXCLUDED = {"SENT", "DRAFT", "SPAM", "TRASH", "CHAT", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES"}
+
+
+async def read_tool(client, name):
+    tool = await discover_tool(client, name)
+    if not tool.annotations or tool.annotations.read_only_hint is not True:
+        raise MCPContractError("Gmail tool is not declared read-only")
+    return tool
+
+
+async def resolve_label(client, name):
+    if name is None:
+        return None
+    tool = await read_tool(client, "list_labels")
+    result = await call_tool(client, tool, {})
+    matches = [row.get("labelId") for row in result.get("labels", []) if row.get("name") == name]
+    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0]:
+        raise MCPContractError("configured Gmail label was not resolved")
+    return matches[0]
+
+
+def message_event(connector, message):
+    # Keep the unmodified provider response even when a body or subject is empty.
+    normalized = dict(message)
+    subject = message.get("subject")
+    body = message.get("plaintextBody")
+    if not (isinstance(subject, str) or subject is None) or not (isinstance(body, str) or body is None):
+        raise MCPContractError("invalid Gmail content")
+    if not (subject or "").strip():
+        normalized.pop("subject", None)
+    if not (body or "").strip():
+        normalized["plaintextBody"] = normalized.get("subject") or "본문 없음"
+    event = connector.event(normalized)
+    event["raw"] = message
+    return event
+
+
+async def thread_pages(client, search, query):
+    # A pageToken belongs only to this exact search. Never persist it as a watermark.
+    args = {"view": "THREAD_VIEW_IDS_ONLY", "pageSize": 50, "includeTrash": False}
+    if query:
+        args["query"] = query
+    seen = set()
+    while True:
+        page = await call_tool(client, search, args.copy())
+        if page.get("omittedContent"):
+            raise MCPContractError("Gmail returned an incomplete search page")
+        threads = page.get("threads", [])
+        if (not isinstance(threads, list) or (not threads and page.get("resultCountEstimate"))
+                or (page and not {"threads", "resultCountEstimate", "nextPageToken"}.intersection(page))):
+            raise MCPContractError("invalid Gmail thread list")
+        token = page.get("nextPageToken")
+        if token is not None and (not isinstance(token, str) or not token.strip() or token in seen):
+            raise MCPContractError("invalid or repeated Gmail page token")
+        yield threads, token is None
+        if token is None:
+            return
+        seen.add(token)
+        args["pageToken"] = token
+
+
+async def thread_messages(client, detail, thread_id):
+    if not isinstance(thread_id, str) or not thread_id:
+        raise MCPContractError("invalid Gmail thread ID")
+    result = await call_tool(client, detail, {"threadId": thread_id, "messageFormat": "PLAIN_TEXT"})
+    messages = result.get("messages")
+    if (result.get("id") != thread_id or not isinstance(messages, list)
+            or result.get("messageCount", len(messages)) != len(messages) or result.get("omittedContent")):
+        raise MCPContractError("incomplete Gmail thread")
+    for message in messages:
+        if not isinstance(message, dict) or message.get("threadId") != thread_id:
+            raise MCPContractError("unexpected Gmail thread membership")
+    return messages
+
+
+def eligible(message, label_id, since_ms):
+    labels = message.get("labelIds", [])
+    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+        raise MCPContractError("invalid Gmail labels")
+    # Read and archived messages may have no system labels at all.
+    if EXCLUDED.intersection(labels) or (label_id is not None and label_id not in labels):
+        return False
+    received = message.get("internalDate")
+    if not isinstance(received, str) or not received.isascii() or not received.isdigit():
+        raise MCPContractError("missing Gmail receipt timestamp")
+    return int(received) >= since_ms
+
+
+async def sync_gmail(source, store, client):
+    """Commit pages independently, but advance the durable watermark only on the last page."""
+    if (source.endpoint != PROVIDERS["gmail"] or source.tool != "get_thread"
+            or source.arguments or source.cursor_argument or source.initial_cursor
+            or source.fields.get("id") != "id" or source.fields.get("conversation_id") != "threadId"):
+        raise MCPContractError("use the official Gmail DIRECT settings in mcp-gmail.example.json")
+
+    state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(""))
+    # Use scan start, never the newest Date header or the time pagination finished.
+    started = int(time.time())
+    if state.position and (not state.position.isascii() or not state.position.isdigit()
+                           or int(state.position) > started):
+        raise MCPContractError("invalid Gmail checkpoint")
+    since = max(0, int(state.position or 0) - 60 * source.gmail_overlap_minutes)
+    # Gmail after: is second-granular. Include the boundary second, then check internalDate.
+    query = f"after:{since - 1}" if since else None
+    label_id = await resolve_label(client, source.gmail_label)
+    search = await read_tool(client, "search_threads")
+    detail = await read_tool(client, source.tool)
+    connector = connector_for(source)
+    async for threads, last in thread_pages(client, search, query):
+        events = {}
+        for row in threads:
+            if not isinstance(row, dict):
+                raise MCPContractError("invalid Gmail thread summary")
+            messages = await thread_messages(client, detail, row.get("id"))
+            for message in messages:
+                if eligible(message, label_id, since * 1000):
+                    event = message_event(connector, message)
+                    events.setdefault(event["event_id"], event)
+        existing = await asyncio.to_thread(store.existing_mcp_events, source.scope, list(events))
+        pending = [event for key, event in events.items() if key not in existing]
+        if pending or last:
+            advance = Checkpoint(str(started)) if last else None
+            saved = await asyncio.to_thread(store.save_page, source.scope, state, pending, advance=advance)
+            if not saved:
+                return

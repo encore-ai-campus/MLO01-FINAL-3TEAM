@@ -35,6 +35,19 @@ class Source:
     items_path: str = "items"
     next_cursor_path: str = "next_cursor"
     has_more_path: str | None = "has_more"
+    gmail_label: str | None = None
+    gmail_overlap_minutes: int = 10
+    notion_edited_path: str | None = None
+
+    @property
+    def notion_view(self):
+        return (self.provider == "notion" and self.connection_type == DIRECT and not self.mock
+                and self.tool == "notion-query-data-sources" and isinstance(self.arguments, dict)
+                and isinstance(self.arguments.get("data"), dict) and self.arguments["data"].get("mode") == "view")
+
+    @property
+    def gmail_direct(self):
+        return self.provider == "gmail" and self.connection_type == DIRECT and not self.mock
 
     def __post_init__(self):
         for name in ("company", "connection", "stream", "mapping_version"):
@@ -50,6 +63,15 @@ class Source:
                                           not re.fullmatch(r"[a-z0-9_-]{1,100}", self.provider)):
             raise MCPContractError("invalid provider")
         provider_endpoint(self.provider, self.endpoint, mock=self.mock, connection_type=self.connection_type)
+        if self.gmail_label is not None and (not self.gmail_direct or not isinstance(self.gmail_label, str)
+                                             or not self.gmail_label.strip()):
+            raise MCPContractError("gmail_label requires a Gmail DIRECT connection and a label name")
+        if type(self.gmail_overlap_minutes) is not int or self.gmail_overlap_minutes < 0:
+            raise MCPContractError("gmail_overlap_minutes must be a nonnegative integer")
+        if self.notion_edited_path is not None and (not self.notion_view or not valid_path(self.notion_edited_path)):
+            raise MCPContractError("notion_edited_path requires a Notion DIRECT view")
+        if self.notion_view and not self.notion_edited_path:
+            raise MCPContractError("Notion views require a last-edited property")
         required = REQUIRED_FIELDS - {"sender"} if self.customer_mock else REQUIRED_FIELDS
         if (not isinstance(self.fields, dict) or not required <= self.fields.keys() <= FIELDS
                 or not all(valid_path(path) for path in self.fields.values())):
@@ -104,6 +126,14 @@ def configured_source(row):
 
 
 async def sync_source(source, store, client):
+    if source.notion_view:
+        from .mcp_notion import sync_notion
+        return await sync_notion(source, store, client)
+
+    if source.gmail_direct:
+        from .mcp_gmail import sync_gmail
+        return await sync_gmail(source, store, client)
+
     state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(source.initial_cursor or ""))
     connector = connector_for(source)
     request = connector.status_request()
@@ -190,15 +220,17 @@ async def run_mcp(path=None, *, once=False):
     print(f"MCP collector ready: {len(sources)} configured streams", flush=True)
     groups = groups_for(sources)
     while True:
+        failed = False
         for group in groups:
             source = group[0]
             try:
                 await sync_group(group, store, once=once)
             except Exception as error:
-                if once:
-                    raise
+                failed = True
                 print(f"MCP connection failed: {source.company}/{source.connection}/{source.stream}, "
                       f"{type(error).__name__}", flush=True)
         if once:
+            if failed:
+                raise MCPContractError("one or more MCP connections failed")
             return
         await asyncio.sleep(poll_seconds)
