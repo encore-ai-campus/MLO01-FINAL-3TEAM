@@ -37,23 +37,30 @@ def assign_next(company, version):
 def assign_form_tickets(company):
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute(f"""
-            SELECT 1 FROM ticket t WHERE {repo.FORM_WAITING} AND (
+            SELECT 1 FROM ticket t WHERE ({repo.UNMAPPED_WAITING}) OR ({repo.FORM_WAITING} AND (
                 (t.assigned_team_id IS NOT NULL AND t.assignee_id IS NULL) OR
                 (t.assigned_team_id IS NULL AND EXISTS (
                     SELECT FROM ticket_category_team_route r
-                    WHERE (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id))))
+                    WHERE (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id)))))
             LIMIT 1
-        """, (company,))
+        """, (company, company))
         if not cursor.fetchone():
             return False
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('ticket-recontact:' || %s,0))", (str(company),))
+        recovered = repo.route_recovered(cursor, company)
+        for ticket_id, team_id, category in recovered:
+            repo.record_event(cursor, ticket_id, "ticket_category_changed", details={
+                "category_after": category, "team_after": team_id, "source": "mapping_restored",
+            })
+        for team_id in sorted({row[1] for row in recovered}):
+            refill_team(cursor, company, team_id)
         routed = repo.route_waiting_forms(cursor, company)
         for ticket_id, team_id, category in routed:
             repo.record_event(cursor, ticket_id, "ticket_category_changed", details={
                 "category_after": category, "team_after": team_id, "source": "discord_form",
             })
         assigned = refill_team(cursor, company, None)
-        return bool(routed or assigned)
+        return bool(recovered or routed or assigned)
 
 
 class Command(BaseCommand):

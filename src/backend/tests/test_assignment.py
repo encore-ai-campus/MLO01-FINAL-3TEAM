@@ -729,7 +729,53 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.result(event, self.categories[0])["outcome"], "manual_preserved")
         self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", wait_ticket))
 
-    def test_abstention_missing_route_stale_and_completion_refill(self):
+    def test_unmapped_category_uses_enabled_company_counselor_once(self):
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s",
+                            (self.staff[1],))
+        event, ticket = self.ticket()
+        result = self.result(event, self.categories[2])
+        self.assertEqual(result["assignee_uuid"], self.staff[0])
+        self.assertIsNone(result["review_reason"])
+        self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ticket), self.teams[0])
+        self.result(event, self.categories[2])
+        self.assertFalse(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=%s AND code='assigned'""", ticket), 1)
+        waiting, pending = self.ticket()
+        self.assertEqual(self.result(waiting, self.categories[2])["review_reason"], "no_team_mapping")
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true WHERE staff_user_id=%s",
+                            (self.staff[1],))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", pending), self.staff[1])
+
+    def test_unmapped_requires_handle_permission_and_allows_staff_without_a_team(self):
+        event, ticket = self.ticket()
+        self.cursor.execute("""DELETE FROM staff_permission WHERE staff_user_id=%s
+            AND permission_id=(SELECT permission_id FROM permission WHERE code='ticket.handle')""",
+                            (self.staff[0],))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s",
+                            (self.staff[1],))
+        self.assertEqual(self.result(event, self.categories[2])["review_reason"], "no_team_mapping")
+        self.assertFalse(assign_form_tickets(self.company))
+        self.cursor.execute("UPDATE staff_user SET team_id=NULL WHERE staff_user_id=%s", (self.staff[1],))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true WHERE staff_user_id=%s",
+                            (self.staff[1],))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[1])
+        self.assertIsNone(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ticket))
+
+    def test_waiting_category_honors_new_team_mapping(self):
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        event, ticket = self.ticket()
+        self.assertEqual(self.result(event, self.categories[2])["review_reason"], "no_team_mapping")
+        self.cursor.execute("INSERT INTO ticket_category_team_route VALUES (%s,%s,%s,%s)",
+                            (self.company, self.domain, self.categories[2], self.teams[1]))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true WHERE company_id=%s", (self.company,))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[1])
+
+    def test_abstention_stale_and_completion_refill(self):
         event, ticket = self.ticket()
         self.cursor.execute("UPDATE voc.silver_message SET body_version=2 WHERE event_id=%s", (event,))
         self.assertEqual(self.result(event, self.categories[0])["outcome"], "stale_result")
@@ -740,8 +786,6 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(manual.status_code, 403, manual.content)
         self.assertEqual(self.insert("SELECT category_review_reason FROM ticket WHERE ticket_id=%s", ticket),
                          "classification_abstained")
-        other_event, _ = self.ticket()
-        self.assertEqual(self.result(other_event, self.categories[2])["review_reason"], "no_team_mapping")
 
         event, ticket = self.ticket()
         self.result(event, self.categories[0])
