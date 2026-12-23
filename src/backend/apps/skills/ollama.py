@@ -19,6 +19,11 @@ current_route = ContextVar("counselor_skill_route", default=None)
 
 class SkillRoute:
     def __init__(self):
+        # Leases are local to each process. A separate monitor cannot grant
+        # this web process a lease. generate() still rechecks before submission.
+        if (settings.VOC_SPLIT_WEB_WORKERS and runpod.configured()
+                and not runpod.readiness.available()):
+            runpod.readiness.refresh()
         self.remote = not aws_gpu.enabled() and runpod.readiness.available()
         self.gpu_notice = None
         self.model_used = None

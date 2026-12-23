@@ -18,6 +18,7 @@ def policy(kind,name,rules,ns=nil)
 end
 docs+=policy("ClusterRole","vip-web-observe",[{"apiGroups"=>["apps"],"resources"=>["deployments"],"verbs"=>%w[get list watch]}])
 targets = ["web"]
+targets.concat(%w[pdf-worker management-worker]) if ENV["VIP_SPLIT_WORKERS_AUTO_PROMOTE"] == "true"
 targets << "vip-aws-softening" if ENV["VIP_SOFTENING_AUTO_PROMOTE"] == "true"
 targets << "ticket-embeddings" if ENV["VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE"] == "true"
 docs+=policy("Role","vip-web-delivery",[{"apiGroups"=>["apps"],"resources"=>["deployments"],"resourceNames"=>targets,"verbs"=>%w[get patch]}],"voc-live")

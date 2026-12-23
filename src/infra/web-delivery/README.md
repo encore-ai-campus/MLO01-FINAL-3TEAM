@@ -2,6 +2,8 @@
 
 기본 대상은 voc-live의 web과 vip-aws-softening이다. ticket-embeddings는 아래 초기 전환 후에 관리한다. PDF 변경과 운영 승격은 따로 적용할 수 있다. 웹은 RollingUpdate로 교체하고 단일 순화 워커는 새 웹이 준비된 뒤 교체한다. Secret 본문·운영 환경변수·kubeconfig는 Git과 Actions에 올리지 않는다.
 
+웹을 두 개로 늘리는 배포는 [웹·PDF·관리 워커 전환 절차](WORKERS.md)를 따른다. 아래 단일 웹용 PDF 경로 검사는 전환 전 환경에 적용한다.
+
 ## PDF 환경
 
 기존 웹이 고정된 노드에 동일한 Docling 이미지가 있어야 한다. ImageVolume과 subPath를 지원하고 해당 런타임에서 Python과 네이티브 라이브러리 실행이 가능한지 먼저 시험한다. 기존 환경의 pdf-runtime이 /runtime에 env와 models를 복사하는 구성인지 확인하고 이 디렉터리에서 sh ops.sh pdf를 실행한다. 이미지가 바뀌면 태그를 새 버전으로 바꾸고 검증한다. 테스트는 저장소 루트에서 실행한다.

@@ -1,5 +1,6 @@
 """Publish image fields on existing Deployments via GitOps."""
 import base64
+from copy import deepcopy
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ PATH = "web/deployment.json"
 ROOT = "repos/" + REPO
 
 
-def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None, gateway=None):
+def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None, gateway=None, split=False):
     if not SHA.fullmatch(sha) or not all(DIGEST.fullmatch(x) for x in (index, amd)):
         raise ValueError("Invalid revision or digest")
     if len({index, amd}) != 2 or any(not x.isascii() or not x.isdigit() or int(x) < 1
@@ -32,9 +33,15 @@ def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None, gateway=
         ]}}}
     }
     items = [obj]
+    if split:
+        for name in ("pdf-worker", "management-worker"):
+            item = deepcopy(obj)
+            item["metadata"]["name"] = name
+            item["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] = "1"
+            item["spec"]["template"]["spec"]["containers"][0]["name"] = "worker"
+            items.append(item)
     if worker:
         # One Git commit for both consumers. Let the web startup probe pass first.
-        from copy import deepcopy
         other = deepcopy(obj)
         other["metadata"]["name"] = "vip-aws-softening"
         other["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] = "1"
@@ -62,9 +69,15 @@ def promote(env, read=api, write=subprocess.run):
         raise ValueError("No successful CI")
     url = ROOT + "/contents/" + PATH
     current = read(url, {"ref": BRANCH})
+    old = json.loads(base64.b64decode(current["content"]) or b"{}")
+    names = {item.get("metadata", {}).get("name") for item in old.get("items", [old])}
+    existing = names & {"pdf-worker", "management-worker"}
+    split = env.get("VIP_SPLIT_WORKERS_AUTO_PROMOTE") == "true"
+    if existing and (len(existing) != 2 or not split):
+        raise ValueError("Split worker promotion incomplete or disabled. Keep both current digests.")
     content = render(sha, env["INDEX_DIGEST"], env["AMD64_DIGEST"],
                      str(ci["id"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"],
-                     gateway=embedding_gateway.desired(current, env),
+                     split=split, gateway=embedding_gateway.desired(current, env),
                      pr=match.get("number"), worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     if read(ROOT + "/git/ref/heads/develop")["object"]["sha"] != sha:
         raise ValueError("Develop advanced")
