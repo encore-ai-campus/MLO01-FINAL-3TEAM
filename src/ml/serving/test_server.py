@@ -30,6 +30,54 @@ class ModelServerTests(unittest.TestCase):
             sleep(0.01)
         self.fail("The model did not become ready")
 
+    def test_trace_follows_accepted_result_without_exposing_inputs(self):
+        from category_gemma import CategoryRoute, MODEL
+        event = "11111111-1111-4111-8111-111111111111"
+        def cpu(kind, domain, text):
+            return {"label": "배송" if kind == "category" else "부정"}
+        router = CategoryRoute(cpu, {DOMAIN_ID: ["배송"]})
+        self.addCleanup(router.pool.shutdown)
+        answer = {"model": MODEL, "choices": [{"finish_reason": "stop",
+                  "message": {"content": json.dumps({"label": "배송"})}}]}
+        with (
+            patch.dict(os.environ, MODEL_VERSION="klue-v1", VIP_GPU_ENABLED="1", VIP_CATEGORY_ENABLED="1",
+                       MODEL_ANALYSIS_KINDS="sentiment,category"),
+            patch("server._load_predictor", return_value=router),
+            patch("category_gemma.window", return_value=True),
+            patch("category_gemma.request", side_effect=[answer, TimeoutError]) as gemma,
+            patch("gpu_route.attempt", side_effect=[{"label": "긍정", "score": .99}, None, None]) as gpu,
+            TestClient(create_app()) as client,
+        ):
+            self.wait_ready(client)
+            for kind in ("sentiment", "category"):
+                for backend in ("aws_gpu", "intel"):
+                    with self.assertLogs("uvicorn.error", level="INFO") as logs:
+                        response = client.post("/v1/predict", json={**REQUEST, "analysis_kind": kind},
+                                               headers={"X-VIP-Trace-ID": event})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(f"trace_id={event} kind={kind} backend={backend}", logs.output[-1])
+                    self.assertNotIn(REQUEST["model_text"], str(logs.output))
+            self.assertEqual(gpu.call_args.kwargs, {"trace_ids": (event,)})
+            self.assertEqual(gemma.call_args.args[1], event)
+            self.assertNotIn(event, str(gemma.call_args.args[0]))
+            with self.assertNoLogs("uvicorn.error", level="INFO"):
+                self.assertEqual(client.post("/v1/predict", json={**REQUEST, "analysis_kind": "sentiment"},
+                                             headers={"X-VIP-Trace-ID": "private"}).status_code, 200)
+            self.assertEqual(gpu.call_args.kwargs, {})
+
+    def test_legacy_category_does_not_report_unverified_cpu(self):
+        def legacy(kind, domain, text):
+            return {"label": "delivery"}
+        with (
+            patch.dict(os.environ, MODEL_VERSION="klue-v1", VIP_CATEGORY_ENABLED="1", MODEL_ANALYSIS_KINDS="category"),
+            patch("server._load_predictor", return_value=legacy),
+            TestClient(create_app()) as client,
+        ):
+            self.wait_ready(client)
+            with self.assertNoLogs("uvicorn.error", level="INFO"):
+                reply = client.post("/v1/predict", json=REQUEST, headers={"X-VIP-Trace-ID": DOMAIN_ID})
+            self.assertEqual(reply.status_code, 200)
+
     def test_optional_gpu_only_for_sentiment(self):
         def predictor(kind, domain_id, body):
             return {"label": "부정" if kind == "sentiment" else "delivery"}

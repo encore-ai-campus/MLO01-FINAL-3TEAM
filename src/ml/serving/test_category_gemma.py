@@ -97,7 +97,10 @@ class TransportTest(unittest.TestCase):
             conn = connect.return_value
             conn.getresponse.return_value.status = 302
             with self.assertRaises(ConnectionError):
-                gemma.request({})
+                gemma.request({}, DOMAIN)
+            headers = conn.request.call_args.args[3]
+            self.assertEqual(headers["X-VIP-Trace-ID"], DOMAIN)
+            self.assertEqual(headers["X-Request-Id"], DOMAIN)
             ctx.assert_called_once_with(cafile="/test/ca")
             self.assertEqual(conn.request.call_args.args[:2], ("POST", "/v1/chat/completions"))
             conn.close.assert_called_once()

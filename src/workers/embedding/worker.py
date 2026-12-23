@@ -67,8 +67,20 @@ def store_batch(db, encoder, key, jobs, rows):
     # An edit invalidates the vector and increments the revision during inference.
     # Only take row locks to persist a result that still matches its input.
     started = time.monotonic()
+    # Several message events may invalidate one ticket. Keep the IDs aligned
+    # with each row when TicketBatches merges it with unrelated chunk calls.
+    by_ticket = {}
+    for job in jobs:
+        if job.get("ticket_id") and job.get("event_id"):
+            try:
+                event = str(UUID(str(job["event_id"])))
+            except ValueError:
+                continue
+            by_ticket.setdefault(job["ticket_id"], []).append(event)
+    metadata = {"traces": [by_ticket.get(row["ticket_id"], ()) for row in rows]} if by_ticket else {}
     vectors = encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET,
-                             scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows]) if rows else []
+                             scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows],
+                             **metadata) if rows else []
     encoded = time.monotonic()
     with db.transaction():
         for row, vector in zip(rows, vectors, strict=True):
@@ -80,6 +92,10 @@ def store_batch(db, encoder, key, jobs, rows):
                           WHERE company_id=%(company_id)s AND event_id=%(event_id)s AND body_version=%(body_version)s
                             AND preprocess_version=%(preprocess_version)s AND analysis_kind='embedding'
                             AND published_at IS NULL""", job)
+    for row in rows:
+        for event in dict.fromkeys(by_ticket.get(row["ticket_id"], ())):
+            LOG.info("trace_id=%s stage=embedding_worker kind=embedding batch_encode_ms=%.2f",
+                     event, (encoded-started)*1000)
     LOG.info("ticket_store rows=%d oldest_wait_ms=%.2f encode_ms=%.2f pg_ms=%.2f",
              len(rows), max((job["wait_ms"] for job in jobs), default=0),
              (encoded-started)*1000, (time.monotonic()-encoded)*1000)

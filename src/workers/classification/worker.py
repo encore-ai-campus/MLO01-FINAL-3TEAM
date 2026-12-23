@@ -617,6 +617,13 @@ def predict(job, rollout=None):
         url = target.url
         job.update(assigned_route=target.route, assigned_version=target.version)
     request = Request(url + "/v1/predict", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    trace_id = None
+    if job.get("event_id"):
+        try:
+            trace_id = str(UUID(str(job["event_id"])))
+            request.add_header("X-VIP-Trace-ID", trace_id)
+        except ValueError:
+            pass  # Keep legacy jobs without a usable event ID routable.
     started = time.perf_counter()
     headers = None
     try:
@@ -658,6 +665,9 @@ def predict(job, rollout=None):
         valid = label is None or (isinstance(label, str) and bool(label.strip()) and len(label) <= 128)
     if not valid:
         raise PredictionError("invalid_label", version)
+    if trace_id:
+        logging.info("trace_id=%s stage=classification_worker kind=%s http_ms=%.2f",
+                     trace_id, job["analysis_kind"], job["http_ms"])
     return label
 
 
@@ -749,6 +759,7 @@ def process_one(cn, config):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["migrate", "verify-schema", "run", "once"])
     action = parser.parse_args().command

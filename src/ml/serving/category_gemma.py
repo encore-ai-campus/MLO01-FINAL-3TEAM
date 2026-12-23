@@ -67,7 +67,7 @@ def decode(result, labels):
     return value
 
 
-def request(body):
+def request(body, trace_id=None):
     host = os.environ["VOC_AWS_GPU_HOST"]
     key = os.environ["VOC_AWS_GPU_API_KEY"]
     ca = os.environ["VOC_AWS_GPU_CA_FILE"]
@@ -89,6 +89,8 @@ def request(body):
         conn = HTTPSConnection(host, timeout=BUDGET, context=ssl.create_default_context(cafile=ca))
     try:
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        if trace_id:
+            headers["X-VIP-Trace-ID"] = headers["X-Request-Id"] = trace_id
         conn.request("POST", "/v1/chat/completions", json.dumps(body).encode(), headers)
         response = conn.getresponse()
         if response.status != 200:
@@ -109,6 +111,8 @@ def request(body):
 
 
 class CategoryRoute:
+    supports_trace = True
+
     def __init__(self, cpu, domains):
         self.cpu = cpu
         self.requires_customer_features = getattr(cpu, "requires_customer_features", False)
@@ -118,14 +122,15 @@ class CategoryRoute:
         self.retry_at = 0
 
     @staticmethod
-    def remote(labels, text):
-        return decode(request(payload(labels, text)), labels)
+    def remote(labels, text, trace_id=None):
+        body = payload(labels, text)
+        return decode(request(body, trace_id) if trace_id else request(body), labels)
 
-    def attempt(self, labels, text):
+    def attempt(self, labels, text, trace_id=None):
         if monotonic() < self.retry_at or not self.gate.acquire(blocking=False):
             return None
         try:
-            future = self.pool.submit(self.remote, labels, text)
+            future = self.pool.submit(self.remote, labels, text, trace_id)
         except RuntimeError:
             self.gate.release()
             return None
@@ -137,17 +142,21 @@ class CategoryRoute:
             self.retry_at = monotonic() + BACKOFF
             return None
 
-    def __call__(self, analysis_kind, domain_id, model_text, **options):
+    def __call__(self, analysis_kind, domain_id, model_text, *, trace=None, **options):
         if analysis_kind != "category" or options or self.requires_customer_features:
             return self.cpu(analysis_kind, domain_id, model_text, **options)
         labels = self.domains.get(str(domain_id).lower())
         if (os.getenv("VIP_CATEGORY_ENABLED") == "1" and labels and window()
                 and isinstance(model_text, str) and 0 < len(model_text) <= 4000):
-            result = self.attempt(labels, model_text)
+            result = self.attempt(labels, model_text, trace.ids[0] if trace and trace.ids else None)
             if result is not None:
-                LOG.info("kind=category backend=aws_gpu model=%s", MODEL)
+                if trace:
+                    trace.backend = "aws_gpu"
+                else:
+                    LOG.info("kind=category backend=aws_gpu model=%s", MODEL)
                 return result
-        LOG.info("kind=category backend=intel")
+        if not trace:
+            LOG.info("kind=category backend=intel")
         return self.cpu(analysis_kind, domain_id, model_text)
 
 

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from gpu_route import InferenceTrace
 from feature_input import FeatureUnavailable, read_body
 from resource_metrics import ContainerResources
 
@@ -216,6 +217,7 @@ def create_app() -> FastAPI:
             except FeatureUnavailable:
                 count.labels(kind, "error").inc()
                 raise HTTPException(status_code=503, detail="Feature is unavailable") from None
+        trace = InferenceTrace(request.headers.get("X-VIP-Trace-ID"))
         options = {}
         if getattr(state.predict, "requires_customer_features", False):
             if payload.customer_features is None:
@@ -228,8 +230,17 @@ def create_app() -> FastAPI:
                 result = None
                 if kind == "sentiment" and not options and os.getenv("VIP_GPU_ENABLED") == "1":
                     from gpu_route import attempt
-                    result = attempt(kind, state.model_version, [model_text])
+                    metadata = {"trace_ids": trace.ids} if trace.ids else {}
+                    result = attempt(kind, state.model_version, [model_text], **metadata)
+                    if result is not None:
+                        trace.backend = "aws_gpu"
                 if result is None:
+                    if kind == "category" and trace.ids:
+                        if getattr(state.predict, "supports_trace", False) is True:
+                            options["trace"] = trace
+                        elif os.getenv("VIP_CATEGORY_ENABLED") == "1":
+                            # An older mounted Gemma route cannot confirm the backend.
+                            trace = InferenceTrace(None)
                     result = state.predict(kind, payload.domain_id, model_text, **options)
             finally:
                 elapsed = perf_counter() - started
@@ -244,6 +255,7 @@ def create_app() -> FastAPI:
             # The backend exception may contain customer data.
             LOGGER.error("VoC prediction failed for analysis kind %s", kind)
             raise HTTPException(status_code=500, detail="Prediction failed") from None
+        trace.success(logging.getLogger("uvicorn.error"), kind)
         count.labels(kind, "held" if prediction["label"] is None else "success").inc()
         if analysis:
             analysis_count.labels(state.model_version, state.replica_set, "success").inc()
