@@ -1,12 +1,15 @@
 """Private vLLM inference. Never fail over to another inference provider."""
 import json
+import os
 import re
-import ssl
+from functools import lru_cache
 from datetime import datetime
-from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import Request
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from urllib3 import HTTPSConnectionPool
+from urllib3.exceptions import HTTPError
 
 from . import runpod
 
@@ -31,6 +34,24 @@ def in_service_hours():
     return now.weekday() < 5 and 13 <= now.hour < 18
 
 
+@lru_cache(maxsize=2)
+def _pool(host, ca, identity):
+    # One pool per destination and CA revision. Never replay a POST.
+    return HTTPSConnectionPool(host, port=443, ca_certs=ca, cert_reqs="CERT_REQUIRED",
+                               maxsize=2, retries=False, timeout=45)
+
+
+def _private_completion(host, ca, key, body):
+    cert = os.stat(ca)
+    pool = _pool(host, ca, (cert.st_dev, cert.st_ino, cert.st_mtime_ns))
+    response = pool.urlopen("POST", "/v1/chat/completions", body=body,
+                            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                            redirect=False, retries=False, preload_content=True)
+    if response.status != 200:
+        raise Unavailable("gpu_unavailable")
+    return json.loads(response.data)
+
+
 def generate(messages, schema, *, max_tokens=320):
     if not enabled() or not in_service_hours():
         raise Unavailable("outside_hours")
@@ -48,17 +69,15 @@ def generate(messages, schema, *, max_tokens=320):
     req = Request(f"https://{host}/v1/chat/completions", data=json.dumps(payload).encode(),
                   headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
     try:
-        # Same no-proxy, no-redirect HTTPS transport and schema checks as the existing vLLM client.
-        client = runpod.CLIENT
         if settings.VOC_AWS_GPU_CA_FILE:
-            context = ssl.create_default_context(cafile=settings.VOC_AWS_GPU_CA_FILE)
-            client = build_opener(ProxyHandler({}), runpod.NoRedirect(), HTTPSHandler(context=context))
-        with client.open(req, timeout=45) as response:
-            result = json.load(response)
+            result = _private_completion(host, settings.VOC_AWS_GPU_CA_FILE, key, req.data)
+        else:
+            with runpod.CLIENT.open(req, timeout=45) as response:
+                result = json.load(response)
         if not isinstance(result, dict) or result.get("model") != payload["model"]:
             raise Unavailable("gpu_model_mismatch")
         return runpod.decode_completion(result, schema)
     except Unavailable:
         raise
-    except runpod.FAILURES as exc:
+    except (HTTPError, *runpod.FAILURES) as exc:
         raise Unavailable("gpu_unavailable") from exc

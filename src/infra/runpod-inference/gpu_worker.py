@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 
@@ -11,6 +12,7 @@ from tailnet import connect
 
 ROOT = Path(__file__).parent / "models"
 LIMIT = threading.BoundedSemaphore(2)
+_connections = threading.local()
 
 
 ALLOWED_GPUS = frozenset({"NVIDIA GeForce RTX 3090", "NVIDIA RTX 3090", "NVIDIA L4", "NVIDIA RTX A5000"})
@@ -88,22 +90,34 @@ def dispatch(ticket):
         return {"status": "busy"}
     try:
         # SOCKS5h keeps tailnet DNS resolution inside tailscaled.
-        with requests.Session() as session:
+        session = getattr(_connections, "session", None)
+        if session is None:
+            session = requests.Session()
             session.trust_env = False
             session.proxies = {"http": "socks5h://127.0.0.1:1055"}
             session.headers["X-VIP-Ticket-Pair"] = "1"
             session.headers["Authorization"] = "Bearer " + os.environ["VIP_CALLBACK_TOKEN"]
-            url = "http://" + os.environ["VIP_GATEWAY"] + ":8443/" + ticket
+            _connections.session = session
+        url = "http://" + os.environ["VIP_GATEWAY"] + ":8443/" + ticket
+        try:
             response = session.get(url, timeout=(0.4, 1), allow_redirects=False)
             if response.status_code == 204:
                 return {"status": "ready"}
             if response.status_code != 200:
                 return {"status": "expired"}
             task = response.json()
+            started = time.monotonic()
             result = infer_answer(MODELS, task)
-            answer = {"kind": task["kind"], "version": task["version"], "result": result}
+            elapsed = round((time.monotonic() - started) * 1000)
+            answer = {"kind": task["kind"], "version": task["version"], "result": result, "infer_ms": elapsed}
             reply = session.post(url, json=answer, timeout=(0.4, 1), allow_redirects=False)
             return {"status": "done" if reply.status_code == 204 else "expired"}
+        except Exception:
+            session.close()
+            _connections.session = None
+            raise
+        finally:
+            session.cookies.clear()
     except Exception:
         # Neither job output nor SDK errors should contain model inputs or secrets.
         return {"status": "unavailable"}
@@ -122,6 +136,10 @@ if __name__ == "__main__":
         raise RuntimeError("Expected a private MagicDNS name")
     if len(os.environ["VIP_CALLBACK_TOKEN"]) < 32:
         raise RuntimeError("Missing callback credential")
+    started = time.monotonic()
     MODELS = Models()
+    loaded = time.monotonic()
+    print("models_loaded_ms", round((loaded - started) * 1000), flush=True)
     connect("vip-runpod-worker")
+    print("tailnet_ready_ms", round((time.monotonic() - loaded) * 1000), flush=True)
     runpod.serverless.start({"handler": handler, "concurrency_modifier": lambda _: 2})

@@ -139,3 +139,26 @@ class GpuOnlyTests(SimpleTestCase):
             with self.assertRaisesRegex(aws_gpu.Unavailable, "outside_hours"):
                 ollama.run_skill(PLAN, {}, {})
         self.http.assert_called_once()
+
+class PrivateTransportTest(SimpleTestCase):
+    def setUp(self):
+        aws_gpu._pool.cache_clear()
+        self.addCleanup(aws_gpu._pool.cache_clear)
+
+    @patch.object(aws_gpu, "HTTPSConnectionPool")
+    def test_reuse_only_with_matching_ca_and_no_post_retry(self, factory):
+        pool = factory.return_value
+        pool.urlopen.return_value.status = 200
+        pool.urlopen.return_value.data = b'{"ok":true}'
+        for _ in range(2):
+            self.assertEqual(aws_gpu._private_completion("gpu.test.ts.net", __file__, "fake", b"{}"), {"ok": True})
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.kwargs["cert_reqs"], "CERT_REQUIRED")
+        self.assertFalse(pool.urlopen.call_args.kwargs["redirect"])
+        self.assertFalse(pool.urlopen.call_args.kwargs["retries"])
+        pool.urlopen.return_value.status = 307
+        with self.assertRaises(aws_gpu.Unavailable):
+            aws_gpu._private_completion("gpu.test.ts.net", __file__, "fake", b"{}")
+        self.assertEqual(pool.urlopen.call_count, 3)
+        aws_gpu._pool("gpu.test.ts.net", __file__, (1, 2, 3))
+        self.assertEqual(factory.call_count, 2)

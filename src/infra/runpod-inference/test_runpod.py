@@ -169,6 +169,20 @@ class Routing(unittest.TestCase):
         self.assertEqual(self.b.callback(first)[0], 410)
         self.assertEqual(self.b.callback(second)[0], 204)
 
+    def test_delayed_readiness_does_not_extend_inference_deadline(self):
+        self.b.clock = Mock(return_value=100)
+        self.assertIsNone(self.b.attempt(DATA))
+        probe = self.jobs.get(timeout=1)
+        self.b.clock.return_value = 220
+        self.assertEqual(self.b.callback(probe), (204, None))
+        self.assertEqual(self.b.callback(probe), (410, None))
+        self.assertEqual(self.b.ready_until, 220 + broker.LEASE)
+        self.b.clock.return_value = 270
+        self.assertIsNone(self.b.attempt(DATA))
+        expired = self.jobs.get(timeout=1)
+        self.b.clock.return_value = 270 + broker.QUEUE_TTL
+        self.assertEqual(self.b.callback(expired), (410, None))
+
     def test_rejected(self):
         for data in (dict(DATA, kind="category"), dict(DATA, version="other"), dict(EMBED, task="unknown")):
             self.assertIsNone(self.b.attempt(data))
@@ -191,6 +205,23 @@ class Routing(unittest.TestCase):
                     broker.enqueue("c"*48)
                 self.assertEqual(conn.request.call_count, 3)
                 conn.close.assert_called_once()
+
+    def test_callback_reuses_private_session_and_drops_cookies(self):
+        import gpu_worker
+        import types
+        client = Mock(headers={})
+        client.get.return_value.status_code = 204
+        requests = types.SimpleNamespace(Session=Mock(return_value=client))
+        with patch.dict(sys.modules, requests=requests), patch.dict(os.environ, VIP_GATEWAY="test.ts.net",
+                VIP_CALLBACK_TOKEN="t"*40), patch.object(gpu_worker, "_connections", threading.local()):
+            for word in ("a", "b"):
+                self.assertEqual(gpu_worker.dispatch(word*48), {"status": "ready"})
+            requests.Session.assert_called_once()
+            self.assertEqual(client.cookies.clear.call_count, 2)
+            client.get.side_effect = TimeoutError()
+            self.assertEqual(gpu_worker.dispatch("c"*48), {"status": "unavailable"})
+            client.close.assert_called_once()
+            self.assertIsNone(gpu_worker._connections.session)
 
     def test_two_lanes(self):
         self.warm()
@@ -406,4 +437,12 @@ class Routing(unittest.TestCase):
                 self.assertEqual(response.status, 204)
                 self.assertEqual(response.read(), b"")
                 self.assertEqual(future.result(), GOOD)
-                self.assertEqual(callback(ticket, callback_key, answer)[0], 410)
+                # A completed callback keeps the connection for another job.
+                # Replaying an expired job is rejected and closes it.
+                self.assertIs(conn.sock, sock)
+                conn.request("POST", "/" + ticket, json.dumps(answer), headers)
+                self.assertIs(conn.sock, sock)
+                rejected = conn.getresponse()
+                self.assertEqual(rejected.status, 410)
+                rejected.read()
+                self.assertIsNone(conn.sock)
