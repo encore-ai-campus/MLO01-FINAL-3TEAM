@@ -31,7 +31,7 @@ def save_policy(cursor, company_id, staff_uuid, policy):
 
 
 def refill_team(cursor, company_id, team_id):
-    """Fill team slots, or use company-wide slots for team Discord form tickets when team_id is None."""
+    """Fill team slots, or use company capacity for forms and unmapped classifications."""
     policies = repo.team_policies(cursor, company_id, team_id)
     total = 0
     if settings.VOC_POC_RANDOM_ASSIGNMENT:
@@ -127,8 +127,10 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
         })
         if can_assign and new_team is not None:
             refill_team(cursor, company_id, None if ticket["team_form"] else new_team)
-        outcome = "review_required" if review_reason else "applied"
-        return assignment_result(repo.read_ticket(cursor, company_id, ticket_id), outcome)
+        elif can_assign and review_reason == "no_team_mapping":
+            refill_team(cursor, company_id, None)
+        current = repo.read_ticket(cursor, company_id, ticket_id)
+        return assignment_result(current, "review_required" if current["category_review_reason"] else "applied")
 
 
 def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_id=None, reason="",

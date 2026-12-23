@@ -21,6 +21,35 @@ FORM_WAITING = f"""
     AND {TEAM_FORM_ROOT} AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
 """
 
+# No staff or team is picked by the model. Only successfully classified,
+# still-visible tickets with no explicit routing rule can use company capacity.
+UNMAPPED_WAITING = f"""
+    t.company_id=%s AND t.assigned_team_id IS NULL AND t.assignee_id IS NULL
+    AND t.status='미처리' AND t.category_id IS NOT NULL AND NOT t.is_category_manual
+    AND t.category_status='succeeded' AND t.category_review_reason='no_team_mapping'
+    AND {ASSIGNABLE_INQUIRY} AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
+"""
+HAS_ROUTE = """
+    EXISTS (SELECT FROM ticket_category_team_route r
+            WHERE (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id))
+"""
+
+
+def route_recovered(cursor, company_id):
+    cursor.execute(f"""
+        WITH waiting AS (
+            SELECT t.ticket_id, r.team_id FROM ticket t JOIN ticket_category_team_route r
+                ON (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id)
+            WHERE {UNMAPPED_WAITING}
+            ORDER BY t.created_at,t.ticket_number LIMIT 50 FOR UPDATE OF t SKIP LOCKED
+        )
+        UPDATE ticket t SET assigned_team_id=w.team_id,category_review_reason=NULL,updated_at=now()
+        FROM waiting w WHERE t.ticket_id=w.ticket_id
+        RETURNING t.ticket_id,t.assigned_team_id,t.category_id
+    """, (company_id,))
+    return cursor.fetchall()
+
+
 TICKET_FIELDS = """
     t.ticket_id, t.company_id, t.domain_id, t.ticket_number, t.status,
     t.category_id, t.assigned_team_id, t.assignee_id, t.category_status, t.sentiment, t.sentiment_status,
@@ -156,7 +185,7 @@ def team_policies(cursor, company_id, team_id):
     params = (company_id, team_id) if team_id is not None else (company_id,)
     cursor.execute("SELECT team_id FROM team WHERE company_id=%s" + team_filter
                    + " ORDER BY team_id FOR NO KEY UPDATE", params)
-    if not cursor.fetchall():
+    if not cursor.fetchall() and team_id is not None:
         return []
     cursor.execute(f"""
         SELECT s.staff_user_id, p.batch_size, p.refill_mode, work.active_count
@@ -178,23 +207,27 @@ def team_policies(cursor, company_id, team_id):
 
 def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
     if team_id is None:
-        scope = f"t.assigned_team_id IS NOT NULL AND {TEAM_FORM_ROOT}"
-        params = (company_id,)
+        scope = f"""((t.assigned_team_id IS NOT NULL AND t.category_review_reason IS NULL
+                    AND {TEAM_FORM_ROOT}) OR ({UNMAPPED_WAITING} AND NOT {HAS_ROUTE}))"""
+        params = (company_id, company_id)
     else:
-        scope = "t.assigned_team_id=%s"
+        scope = "t.assigned_team_id=%s AND t.category_review_reason IS NULL"
         params = (company_id, team_id)
     cursor.execute(f"""
         WITH waiting AS (
             SELECT t.ticket_id FROM ticket t
             WHERE t.company_id=%s AND {scope} AND t.assignee_id IS NULL
               AND t.status='미처리' AND t.category_status='succeeded' AND t.category_id IS NOT NULL
-              AND t.category_review_reason IS NULL
               AND {ASSIGNABLE_INQUIRY}
               AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
             ORDER BY t.created_at,t.ticket_number LIMIT %s FOR UPDATE OF t SKIP LOCKED
         ), assigned AS (
-            UPDATE ticket SET assignee_id=%s,updated_at=now()
-            WHERE ticket_id IN (SELECT ticket_id FROM waiting) RETURNING ticket_id,assigned_team_id
+            UPDATE ticket t SET assignee_id=s.staff_user_id,
+                assigned_team_id=coalesce(t.assigned_team_id,s.team_id),
+                category_review_reason=NULL,updated_at=now()
+            FROM staff_user s WHERE s.staff_user_id=%s AND s.company_id=t.company_id
+              AND t.ticket_id IN (SELECT ticket_id FROM waiting)
+            RETURNING t.ticket_id,t.assigned_team_id
         )
         INSERT INTO ticket_event(ticket_id,event_type_id,recipient_id,detail_json)
         SELECT ticket_id,event_type_id,%s,jsonb_build_object('team_id',assigned_team_id)
