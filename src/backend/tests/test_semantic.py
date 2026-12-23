@@ -249,6 +249,15 @@ def fixture_encoder(document_gate=None):
 
 
 class SemanticContractTests(TestCase):
+    def test_only_scoped_ticket_documents_send_event_header(self):
+        event = "29853654-919a-49f6-ab33-781534a312ed"
+        with fixture_encoder(), patch.object(client, "request", wraps=client.request) as send:
+            for kind, scope, expected in (("ticket", ("company", "ticket"), event),
+                                          ("ticket", None, None), ("policy", None, None)):
+                client.encode("document", ["배송"], kind=kind, ticket_scope=scope, trace_id=event)
+                self.assertEqual(send.call_args.kwargs["headers"].get("X-VIP-Trace-ID"), expected)
+                self.assertNotIn(event, json.dumps(send.call_args.args[2]))
+
     def test_dense_contract_reorders_ids_and_rejects_bad_outputs(self):
         with fixture_encoder():
             self.assertEqual(client.encode("document", ["중복", "일반"], kind="ticket"), [vector(0), vector(1)])

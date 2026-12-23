@@ -2996,10 +2996,10 @@ class TicketTests(unittest.TestCase):
 
         self.cur.execute("UPDATE ticket SET title='이전 요청' WHERE ticket_id=%s", (related,))
         original_encode = index.encode
-        def edit_during_inference(mode, texts, *, kind, ticket_scope):
+        def edit_during_inference(mode, texts, *, kind, ticket_scope, trace_id):
             self.assertEqual(str(ticket_scope[1]), str(related))
             self.cur.execute("UPDATE ticket SET title='보통 문의' WHERE ticket_id=%s", (related,))
-            return original_encode(mode, texts, kind=kind, ticket_scope=ticket_scope)
+            return original_encode(mode, texts, kind=kind, ticket_scope=ticket_scope, trace_id=trace_id)
 
         with patch.object(index, "encode", side_effect=edit_during_inference):
             self.assertTrue(worker.encode_next())

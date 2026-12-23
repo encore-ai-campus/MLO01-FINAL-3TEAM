@@ -31,7 +31,13 @@ def claim_item(document_type=None):
             )
             UPDATE voc.embedding_item i SET lease_id=gen_random_uuid(),available_at=now()+interval '3 minutes'
             FROM next WHERE i.item_id=next.item_id
-            RETURNING i.item_id,i.lease_id,i.ticket_id,i.section_id,i.input_hash,i.model_revision,next.wait_ms
+            RETURNING i.item_id,i.lease_id,i.ticket_id,i.section_id,i.input_hash,i.model_revision,next.wait_ms,
+                (SELECT t.source_event_id FROM public.ticket t
+                 WHERE t.ticket_id=i.ticket_id AND EXISTS (
+                     SELECT 1 FROM voc.ticket_analysis_outbox q
+                     WHERE q.company_id=t.company_id AND q.event_id=t.source_event_id
+                       AND q.analysis_kind='embedding' AND q.published_at IS NULL
+                 ))
         """)
         return cur.fetchone()
 
@@ -59,7 +65,7 @@ def encode_next(document_type=None):
     claim = claim_item(document_type)
     if claim is None:
         return False
-    item, lease, ticket, section, old_hash, old_revision, wait_ms = claim
+    item, lease, ticket, section, old_hash, old_revision, wait_ms, trace_id = claim
     started = time.monotonic()
     remote_ms = 0.
     source_kind = "ticket" if ticket is not None else "policy"
@@ -82,7 +88,8 @@ def encode_next(document_type=None):
                             return True
                     sending = time.monotonic()
                     embeddings = client.encode("document", [text for _, text in batch], kind=source_kind,
-                                               ticket_scope=(source[0], ticket) if ticket else None)
+                                               ticket_scope=(source[0], ticket) if ticket else None,
+                                               trace_id=trace_id)
                     remote_ms += (time.monotonic()-sending)*1000
                     for (bounds, _), vector in zip(batch, embeddings, strict=True):
                         spool.write(json.dumps([bounds, vector], separators=(",", ":")) + "\n")

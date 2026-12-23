@@ -23,6 +23,7 @@ x-flink: &flink
     - flink_checkpoints:/opt/flink/checkpoints
   environment:
     VOC_QUEUE_MODE: production
+    VOC_FLINK_POLL_MS: ${VOC_FLINK_POLL_MS:-250}
     FLINK_PROPERTIES: |
       jobmanager.rpc.address: jobmanager
       parallelism.default: 1
@@ -118,6 +119,7 @@ services:
     <<: *worker
     command: ["postgres-queue"]
     environment:
+      VOC_DB_POLL_MS: ${VOC_DB_POLL_MS:-500}
       VOC_COMPANY: ${VOC_COMPANY:-encore}
       DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID}
     volumes: *spool

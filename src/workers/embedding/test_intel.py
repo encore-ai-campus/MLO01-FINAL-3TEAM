@@ -74,6 +74,37 @@ class IntelTest(unittest.TestCase):
         self.body = dict(model=MODEL, revision=REVISION, mode="document", document_type="ticket",
                          ticket_scope=list(self.scope), items=[dict(id="item", text="배송")])
 
+    def test_chunk_starts_first_and_indexer_joins_the_same_traced_call(self):
+        self.gateway.key = REVISION
+        event = str(uuid4())
+        started, joined = threading.Event(), threading.Event()
+
+        def send(texts, *, trace_ids):
+            started.set()
+            self.assertTrue(joined.wait(3))
+            return [[1.] + [0.] * (DIMENSION-1)]
+
+        jobs = [dict(ticket_id=self.scope[1], event_id=event, wait_ms=1)]
+        submit = self.gateway.tickets._submit
+
+        def observe(*args):
+            future = submit(*args)
+            if self.gateway.tickets.reused:
+                joined.set()
+            return future
+
+        with (patch.object(self.gateway.tickets, "send", side_effect=send) as remote,
+              patch.object(self.gateway.tickets, "_submit", side_effect=observe),
+              ThreadPoolExecutor(1) as pool):
+            first = pool.submit(encode_request, self.gateway, Task.POLICY_DOCUMENT, self.body, trace_id=event)
+            self.assertTrue(started.wait(3))
+            store_batch(MagicMock(), self.gateway, REVISION, jobs, [self.row])
+            self.assertEqual(first.result()["items"][0]["vector"][0], 1)
+            remote.assert_called_once_with(["배송"], trace_ids=(event,))
+        self.assertEqual(self.gateway.tickets.reused, 1)
+        with self.assertRaises(ValueError):
+            encode_request(self.gateway, Task.POLICY_DOCUMENT, self.body, trace_id="bad")
+
     def test_only_ticket_query_gets_longer_intel_deadline(self):
         with patch.object(self.gateway, "_request", return_value=[1.] + [0.] * (DIMENSION-1)) as request:
             for task in (Task.TICKET_QUERY, Task.POLICY_QUERY):

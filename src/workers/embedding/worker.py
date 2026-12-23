@@ -152,7 +152,7 @@ def index_loop(encoder):
             time.sleep(5)
 
 
-def encode_request(encoder, task, data):
+def encode_request(encoder, task, data, *, trace_id=None):
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
     document = task is Task.POLICY_DOCUMENT
@@ -199,6 +199,9 @@ def encode_request(encoder, task, data):
                 or not all(isinstance(part, str) for part in scope)):
             raise ValueError("Invalid ticket scope")
         options["scopes"] = [tuple(str(UUID(part)) for part in scope)] * len(texts)
+        # Either the chunk worker or the outbox worker can win the single-flight race.
+        if trace_id is not None:
+            options["traces"] = [(str(UUID(trace_id)),)] * len(texts)
     vectors = encoder.encode(revision, texts, task=task, **options)
     return {"model": model, "revision": revision,
             "items": [{"id": ident, "vector": vec} for ident, vec in zip(ids, vectors, strict=True)]}
@@ -231,7 +234,7 @@ def query_handler(encoder):
                 if not 0 < size <= (800000 if task is Task.POLICY_DOCUMENT else 120000):
                     return self.send_error(400)
                 data = json.loads(self.rfile.read(size))
-                result = encode_request(encoder, task, data)
+                result = encode_request(encoder, task, data, trace_id=self.headers.get("X-VIP-Trace-ID"))
             except LookupError:
                 return self.send_error(409)
             except (ValueError, TypeError):
