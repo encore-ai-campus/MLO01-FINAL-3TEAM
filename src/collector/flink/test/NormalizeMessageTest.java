@@ -203,6 +203,17 @@ public class NormalizeMessageTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check(PostgresQueueJob.idleMillis(true, null) == 250, "production poll default");
+        check(PostgresQueueJob.idleMillis(false, null) == 40, "experiment poll default");
+        check(PostgresQueueJob.idleMillis(true, "100") == 100, "poll override");
+        for (String raw : new String[] {"", "-1", "99", "5001", "100ms", "1.0"}) {
+            try {
+                PostgresQueueJob.idleMillis(true, raw);
+                throw new AssertionError("invalid poll interval");
+            } catch (IllegalArgumentException expected) {
+                check(expected.getMessage().contains("VOC_FLINK_POLL_MS"), "poll validation");
+            }
+        }
         discord();
         gmail();
         mcp();

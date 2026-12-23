@@ -23,6 +23,17 @@ public final class PostgresQueueJob {
         environment.execute("VoC PostgreSQL queue standardization v4");
     }
 
+    static int idleMillis(boolean production, String raw) {
+        if (raw == null) {
+            return production ? 250 : 40;
+        }
+        int value = raw.matches("[0-9]{1,4}") ? Integer.parseInt(raw) : -1;
+        if (value < 100 || value > 5000) {
+            throw new IllegalArgumentException("VOC_FLINK_POLL_MS must be an integer from 100 to 5000");
+        }
+        return value;
+    }
+
     static final class ProcessOne extends RichMapFunction<Long, Boolean> {
         private static final String CLAIM = """
             WITH next_job AS (
@@ -58,11 +69,11 @@ public final class PostgresQueueJob {
             String password = Files.readString(Path.of("/run/secrets/postgres_password")).strip();
             Class.forName("org.postgresql.Driver");
             boolean production = "production".equals(System.getenv("VOC_QUEUE_MODE"));
+            idleMillis = idleMillis(production, System.getenv("VOC_FLINK_POLL_MS"));
             String database = production ? "voc" : "voc_queue";
             connection = DriverManager.getConnection(
                 "jdbc:postgresql://postgres:5432/" + database + "?connectTimeout=5&socketTimeout=15",
                 "voc", password);
-            idleMillis = production ? 250 : 40;
             claim = connection.prepareStatement(CLAIM.formatted(
                 production ? 30 : 5,
                 production ? ",published_at=COALESCE(published_at,clock_timestamp())" : "",

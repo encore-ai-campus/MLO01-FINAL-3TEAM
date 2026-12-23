@@ -22,6 +22,17 @@ from collector.sqlite_spool import CaptureStore, Checkpoint, Scope
 class QueueLatencyTests(unittest.TestCase):
     event_id = "fdb3bb4f-09a8-4bde-9839-7e712893c0af"
 
+    def test_idle_poll_range(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(postgres_queue.idle_seconds(), 0.5)
+            for value in ("100", "250", "5000"):
+                os.environ["VOC_DB_POLL_MS"] = value
+                self.assertEqual(postgres_queue.idle_seconds(), int(value) / 1000)
+            for value in ("", "0", "99", "-1", "5001", "100ms", "1.0"):
+                os.environ["VOC_DB_POLL_MS"] = value
+                with self.assertRaises(ValueError):
+                    postgres_queue.idle_seconds()
+
     def test_silver_replay_and_final_save_have_separate_timings(self):
         cn = MagicMock()
         row = dict(event_id=self.event_id,

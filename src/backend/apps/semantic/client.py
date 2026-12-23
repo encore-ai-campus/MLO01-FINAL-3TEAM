@@ -78,7 +78,7 @@ def dense_vector(values):
     return values
 
 
-def encode(mode, texts, *, kind, ticket_scope=None, query_timeout=6):
+def encode(mode, texts, *, kind, ticket_scope=None, trace_id=None, query_timeout=6):
     if kind not in ("ticket", "policy"):
         raise ValueError("unknown embedding source")
     if mode == "query" and len(texts) == 1:
@@ -105,6 +105,8 @@ def encode(mode, texts, *, kind, ticket_scope=None, query_timeout=6):
         body["document_type"] = kind
         if kind == "ticket" and ticket_scope:
             body["ticket_scope"] = list(map(str, ticket_scope))
+            if trace_id is not None:
+                headers["X-VIP-Trace-ID"] = str(UUID(str(trace_id)))
     result = request(url, "POST", body, headers=headers, timeout=timeout)
     if (result.get("model"), result.get("revision")) != (MODEL, revision):
         raise Unavailable("model_revision_mismatch")

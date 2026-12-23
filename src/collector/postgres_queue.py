@@ -1,5 +1,6 @@
 """Process captured VoC and Flink results without a message broker."""
 import json
+import os
 import time
 from uuid import UUID
 
@@ -129,7 +130,15 @@ def save_one(cn):
     return True
 
 
+def idle_seconds():
+    raw = os.getenv("VOC_DB_POLL_MS", "500")
+    if len(raw) > 4 or not raw.isascii() or not raw.isdecimal() or not 100 <= int(raw) <= 5000:
+        raise ValueError("VOC_DB_POLL_MS must be an integer from 100 to 5000")
+    return int(raw) / 1000
+
+
 def run():
+    idle = idle_seconds()
     next_expiry_check = 0
     with db() as cn:
         while True:
@@ -139,4 +148,4 @@ def run():
             ingested = ingest_one(cn, ROOT)
             saved = save_one(cn)
             if not ingested and not saved:
-                time.sleep(.5)
+                time.sleep(idle)
