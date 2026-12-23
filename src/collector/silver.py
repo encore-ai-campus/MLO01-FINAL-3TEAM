@@ -5,7 +5,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from .events import event_id
+from .events import TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, event_id
 
 VERSION = 4
 IDENTITY = ("company_id", "channel", "connection_id", "source_message_id")
@@ -103,7 +103,21 @@ def current_kind(source, record):
         if context.get("is_thread") is True and context.get("form_root") == record["source_message_id"]:
             requester = context.get("form_requester")
             title = context.get("form_title")
-            if (author.get("bot") is not True or not isinstance(requester, str)
+            # Signed bridge submissions preserve the customer as author. Native
+            # Discord form roots are posted by the bot on the customer's behalf.
+            if source["origin"] == "discord_form_bridge":
+                valid_author = (
+                    confirmed == "customer_inquiry"
+                    and source["connection_id"] == message.get("guild_id") == TEAM_DISCORD_GUILD
+                    and context.get("form_parent") == TEAM_DISCORD_CHANNEL
+                    and author.get("id") == requester
+                    and author.get("bot") is False
+                    and not author.get("system") and not message.get("webhook_id")
+                    and message.get("type") == 0
+                )
+            else:
+                valid_author = author.get("bot") is True
+            if (not valid_author or not isinstance(requester, str)
                     or not re.fullmatch(r"[0-9]{1,20}", requester)
                     or not re.fullmatch(r"[0-9]{1,20}", str(context.get("form_parent", "")))
                     or not (isinstance(context.get("form_category_id"), str)

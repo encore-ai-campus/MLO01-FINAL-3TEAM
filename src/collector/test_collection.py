@@ -36,6 +36,36 @@ class CollectionTests(unittest.TestCase):
         raw = {"op": 0, "t": "MESSAGE_CREATE", "d": self.message(ident)}
         return sources.discord_event(raw["d"], raw, "discord_gateway", self.scope, False)
 
+    def test_signed_bridge_form_preserves_customer_and_rejects_impersonation(self):
+        def root():
+            return dict(channel="discord", origin="discord_form_bridge", connection_id=TEAM_DISCORD_GUILD,
+                        verified_message_kind="customer_inquiry",
+                        raw=dict(self.message(1001), guild_id=TEAM_DISCORD_GUILD,
+                                 author={"id": "2002", "bot": False}),
+                        context=dict(is_thread=True, form_parent=TEAM_DISCORD_CHANNEL,
+                                     form_root="1001", form_requester="2002",
+                                     form_requester_name="테스트", form_title="배송 문의"))
+
+        record = {"source_message_id": "1001"}
+        self.assertEqual(silver.current_kind(root(), record), "customer_inquiry")
+        self.assertEqual((record["sender_ref"], record["sender_display_name"]), ("2002", "테스트"))
+        for path, invalid in [
+            ("origin", "discord_history"), ("connection_id", "123"),
+            ("verified_message_kind", None), ("context.form_parent", "321"),
+            ("raw.author.id", "3003"), ("raw.author.bot", True),
+            ("raw.author.system", True), ("raw.webhook_id", "22"), ("raw.type", 19),
+        ]:
+            with self.subTest(field=path):
+                event = target = root()
+                *keys, field = path.split(".")
+                for key in keys:
+                    target = target[key]
+                target[field] = invalid
+                with self.assertRaises(silver.SilverError):
+                    silver.current_kind(event, {"source_message_id": "1001"})
+        # Follow-ups from the original requester are normal user messages.
+        self.assertEqual(silver.current_kind(root(), {"source_message_id": "1002"}), "customer_inquiry")
+
     def test_form_category_configuration_and_followup_scope(self):
         shipping = "11111111-1111-4111-8111-111111111111"
         payment = "22222222-2222-4222-8222-222222222222"
