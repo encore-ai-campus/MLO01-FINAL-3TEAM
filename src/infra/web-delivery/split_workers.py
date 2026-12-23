@@ -13,7 +13,7 @@ import sys
 HOST = "kubernetes.io/hostname"
 NAMESPACE = "voc-live"
 IMAGE = r"ghcr\.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:[a-f0-9]{64}"
-CHECKSUMS = Path(__file__).resolve().parents[1] / "runpod-inference" / "weights.sha256"
+CHECKSUMS = Path(__file__).resolve().parents[1] / "aws-inference" / "weights.sha256"
 EMBEDDING_SHA256, = (line.split()[0] for line in CHECKSUMS.read_text().splitlines()
                      if line.split()[1:] == ["models/embedding/tokenizer.json"])
 if not re.fullmatch(r"[a-f0-9]{64}", EMBEDDING_SHA256):

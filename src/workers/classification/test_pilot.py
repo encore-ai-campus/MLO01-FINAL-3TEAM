@@ -27,6 +27,16 @@ class PilotTests(unittest.TestCase):
             intel_percent=5,
         )
 
+    def test_fixed_klue_rejects_a_mismatched_baseline_or_canary(self):
+        settings = dict(DEMO_COMPANY_UUID=str(uuid4()), VIP_FIXED_KLUE="1",
+                        STABLE_MODEL_VERSION="klue-v1", STABLE_URL="http://klue",
+                        CANARY_MODEL_VERSION="ax-v1", CANARY_URL="http://ax")
+        with patch.dict("os.environ", settings, clear=True):
+            self.assertTrue(worker.Config.load().fixed_klue)
+            for invalid in ({"STABLE_MODEL_VERSION": "ax-v1"}, {"SENTIMENT_CANARY_PERCENT": "1"}):
+                with patch.dict("os.environ", invalid), self.assertRaises(ValueError):
+                    worker.Config.load()
+
     def test_bucket_selected(self):
         with patch("worker.bucket", return_value=4):
             self.assertEqual(self.c.sentiment_dispatch_target(uuid4()), self.intel)
