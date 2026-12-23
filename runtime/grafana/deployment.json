@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "grafana",
+    "namespace": "voc-live"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-grafana@sha256:fc7624a21a01df7af25988e2935e60585a67310b4d5641788bdc34db98f84b61",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "grafana"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

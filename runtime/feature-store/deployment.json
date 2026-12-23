@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "feature-store",
+    "namespace": "voc-feature-store-prod"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-feature-store@sha256:e939e7a3fb241c13fc9f4c36a0fe7c5c9cdf4afe16075e926fd9aa4700e6832c",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "api"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

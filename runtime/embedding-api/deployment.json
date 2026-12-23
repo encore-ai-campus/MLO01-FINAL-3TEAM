@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "embedding-api",
+    "namespace": "voc-embedding"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-embedding@sha256:6458db0608e11dd3092bc9069ba845210f494fa8a58159f939c722331ce1b649",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "inference"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

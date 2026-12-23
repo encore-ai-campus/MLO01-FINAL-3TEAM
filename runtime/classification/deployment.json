@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "voc-live-classification-worker",
+    "namespace": "voc-live-ml"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-classification@sha256:82a074ea61e05411299aff758e104c8da8142801eb5b9ce950748f62653efcff",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "worker"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "policy",
+    "namespace": "voc-live"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:6521c5257082a51ea57affe6fb668a06394c017573162a71f07871abbac6abf7",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "policy"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

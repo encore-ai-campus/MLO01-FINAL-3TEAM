@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "voc-live-classification-klue-v1",
+    "namespace": "voc-live-ml"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-inference@sha256:c758df21df450a0583adda40adb87ea6cb9e8981763c0c65fd00eebf78432819",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "klue"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

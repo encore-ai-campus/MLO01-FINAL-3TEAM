@@ -1,0 +1,33 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "ticket-embeddings",
+    "namespace": "voc-live"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "env": [
+              {
+                "name": "REMOTE_EMBEDDING_BASE_URL",
+                "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"
+              }
+            ],
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-gateway@sha256:b1a7a51e924c07ade5a666a17c729cbab484d666652c6b853bca59d6c6811d9e",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "ticket-embeddings",
+            "workingDir": "/opt/vip-gateway"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}
