@@ -26,7 +26,7 @@ sentimentRollout:
   trafficEnabled: false
   model: stable
   includeReplays: false
-  traefikURL: http://voc-sentiment-traefik.voc-traffic.svc
+  traefikURL: http://voc-sentiment-traefik.voc-traffic.svc.cluster.local.
   prometheusAddress: ""
   policy:
     steps:

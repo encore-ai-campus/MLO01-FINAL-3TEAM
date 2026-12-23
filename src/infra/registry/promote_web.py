@@ -47,6 +47,9 @@ def render(sha, index, amd, ci, run, attempt, *, worker=False, pr=None, gateway=
         other["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] = "1"
         other["spec"]["template"]["spec"]["containers"][0]["name"] = "worker"
         items.append(other)
+    if split:
+        # Apply after copying the web manifest so workers retain their own budgets.
+        obj["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "750m"}}
     if gateway:
         items.append(gateway)
     if len(items) > 1:

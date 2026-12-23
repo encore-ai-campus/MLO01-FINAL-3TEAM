@@ -57,6 +57,18 @@ class GatewayTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gateway.desired(old, self.env)
 
+    def test_upgrade_existing_service_dns_and_refuse_other_hosts(self):
+        target = self.item["spec"]["template"]["spec"]["containers"][0]
+        original = target.pop("env")
+        migrated = gateway.desired(current(self.item), self.env)
+        self.assertEqual(migrated["spec"]["template"]["spec"]["containers"][0]["env"], [
+            {"name": "REMOTE_EMBEDDING_BASE_URL", "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"}
+        ])
+        target["env"] = original
+        target["env"][0]["value"] = "http://elsewhere.invalid"
+        with self.assertRaises(ValueError):
+            gateway.previous(current(self.item))
+
     def test_refuse_drift_duplicates_and_mutable_tags(self):
         for old, overrides in [
             (current(self.item, self.item), {}),
