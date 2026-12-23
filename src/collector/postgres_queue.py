@@ -1,6 +1,7 @@
 """Process captured VoC and Flink results without a message broker."""
 import json
 import time
+from uuid import UUID
 
 import psycopg
 
@@ -15,15 +16,35 @@ def initialize():
     print("PostgreSQL capture and standardization queues ready", flush=True)
 
 
+def _trace(row, stage, outcome, started):
+    # Never log an unvalidated capture identifier or the envelope/result.
+    elapsed = (time.perf_counter() - started) * 1000
+    try:
+        trace_id = str(UUID(str(row["event_id"])))
+    except ValueError:
+        trace_id = "invalid"
+    fields = [f"pipeline trace_id={trace_id} stage={stage} outcome={outcome}"]
+    for key in ("flink_claim_ms", "flink_work_ms", "wait_ms"):
+        if row.get(key) is not None:
+            fields.append(f"{key}={row[key]:.3f}")
+    try:
+        print(*fields, f"process_ms={elapsed:.3f}", flush=True)
+    except OSError:
+        # The queue transaction has already committed.
+        pass
+
+
 def ingest_one(cn, root):
     with cn.transaction():
         row = cn.execute("""
-            SELECT event_id,envelope FROM voc.capture_outbox
+            SELECT event_id,envelope,1000*extract(epoch FROM clock_timestamp()-captured_at) AS wait_ms
+            FROM voc.capture_outbox
             WHERE published_at IS NULL AND failed_at IS NULL
             ORDER BY captured_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
         """).fetchone()
         if row is None:
             return False
+        started = time.perf_counter()
         try:
             with cn.transaction():
                 event = json.loads(row["envelope"])
@@ -34,12 +55,15 @@ def ingest_one(cn, root):
                 cn.execute("""
                     UPDATE voc.capture_outbox SET published_at=clock_timestamp(), envelope=NULL WHERE event_id=%s
                 """, (row["event_id"],))
+            outcome = "stored"
         except (ValueError, KeyError, TypeError, psycopg.DataError, psycopg.IntegrityError):
+            outcome = "invalid"
             cn.execute("""
                 UPDATE voc.capture_outbox SET failed_at=clock_timestamp(), failure_code='capture_invalid'
                 WHERE event_id=%s
             """, (row["event_id"],))
-        return True
+    _trace(row, "bronze", outcome, started)
+    return True
 
 
 def expire_claims(cn):
@@ -54,7 +78,11 @@ def expire_claims(cn):
 def save_one(cn):
     with cn.transaction():
         row = cn.execute("""
-            SELECT event_id, queue_result FROM voc.standardize_outbox
+            SELECT event_id, queue_result,
+                   1000*extract(epoch FROM queue_claimed_at-queued_at) AS flink_claim_ms,
+                   1000*extract(epoch FROM queue_result_at-queue_claimed_at) AS flink_work_ms,
+                   1000*extract(epoch FROM clock_timestamp()-queue_result_at) AS wait_ms
+            FROM voc.standardize_outbox
             WHERE queue_result IS NOT NULL AND queue_completed_at IS NULL AND queue_error IS NULL
               AND (queue_until IS NULL OR queue_until<=clock_timestamp())
             ORDER BY queue_result_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -62,6 +90,7 @@ def save_one(cn):
         if row is None:
             return False
         event_id, record = row["event_id"], row["queue_result"]
+        started = time.perf_counter()
         try:
             with cn.transaction():
                 if not isinstance(record, dict) or record.get("event_id") != str(event_id):
@@ -78,12 +107,17 @@ def save_one(cn):
                     """, (str(event_id), reason, VERSION))
                 else:
                     store_silver(cn, record)
-                cn.execute("""
+                completed = cn.execute("""
                     UPDATE voc.standardize_outbox SET queue_completed_at=clock_timestamp(),queue_result=NULL,
                         queue_until=NULL
                     WHERE event_id=%s AND target_schema_version=%s AND queue_result IS NOT NULL
                 """, (event_id, VERSION))
+                # The automatic intake trigger can reset queue_result during store_silver.
+                outcome = "review" if "error" in record else "stored"
+                if not completed.rowcount:
+                    outcome = "requeued"
         except (ValueError, KeyError, TypeError, psycopg.DataError, psycopg.IntegrityError):
+            outcome = "save_failed"
             cn.execute("""
                 UPDATE voc.standardize_outbox SET queue_save_failures=queue_save_failures+1,
                     queue_until=clock_timestamp()+interval '2 seconds',
@@ -91,7 +125,8 @@ def save_one(cn):
                     queue_failed_at=CASE WHEN queue_save_failures>=2 THEN clock_timestamp() END
                 WHERE event_id=%s AND target_schema_version=%s
             """, (event_id, VERSION))
-        return True
+    _trace(row, "silver", outcome, started)
+    return True
 
 
 def run():
