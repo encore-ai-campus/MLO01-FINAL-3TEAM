@@ -13,7 +13,12 @@ if client.getresponse().status != 200:
     raise SystemExit("Login unavailable")
 with connection.cursor() as cur:
     cur.execute("SELECT 1 FROM public.ticket LIMIT 1")
-root = Path(os.environ["VOC_POLICY_PDF_RUNTIME"])
-if not os.access(root / "env/bin/python", os.X_OK) or not any((root / "models").iterdir()):
-    raise SystemExit("PDF runtime missing")
-print("Login, ticket query and PDF paths OK")
+if settings.VOC_SPLIT_WEB_WORKERS:
+    if not Path(settings.EMBEDDING_TOKENIZER_FILE).is_file():
+        raise SystemExit("Tokenizer missing")
+    print("Login, ticket query and tokenizer path OK")
+else:
+    root = Path(os.environ["VOC_POLICY_PDF_RUNTIME"])
+    if not os.access(root / "env/bin/python", os.X_OK) or not any((root / "models").iterdir()):
+        raise SystemExit("PDF runtime missing")
+    print("Login, ticket query and PDF paths OK")

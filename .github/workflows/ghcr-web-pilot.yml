@@ -7,7 +7,13 @@ on:
       - ".github/workflows/ghcr-web-platform.yml"
       - "src/infra/registry/**"
       - "src/workers/embedding/**"
-      - "src/infra/web-delivery/core.rb"
+      - "src/infra/web-delivery/**"
+      - "src/backend/config/asgi.py"
+      - "src/backend/config/monitors.py"
+      - "src/backend/apps/chat/pdf_imports.py"
+      - "src/backend/apps/skills/ollama.py"
+      - "src/backend/apps/tickets/management/commands/run_platform_worker.py"
+      - "src/backend/tests/test_platform_workers.py"
       - "src/backend/apps/tickets/softening.py"
       - "src/backend/apps/tickets/summary.py"
       - "src/backend/apps/tickets/services.py"
@@ -145,6 +151,7 @@ jobs:
       - name: Promote verified web digest to GitOps
         env:
           GH_TOKEN: ${{ github.token }}
+          VIP_SPLIT_WORKERS_AUTO_PROMOTE: ${{ vars.VIP_SPLIT_WORKERS_AUTO_PROMOTE }}
           VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
           VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE: ${{ vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE }}
           GATEWAY_DIGEST: ${{ needs.publish-gateway.outputs.digest }}

@@ -79,6 +79,7 @@ if not 1 <= EMBEDDING_DOCUMENT_BATCH <= 4 or EMBEDDING_TICKET_QUERY_FORMAT not i
 VOC_TRAINING_MODEL_NAME = os.getenv("VOC_TRAINING_MODEL_NAME", "voc-bert")
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
 ROOT_URLCONF = "config.urls"
+VOC_SPLIT_WEB_WORKERS = os.getenv("VOC_SPLIT_WEB_WORKERS") == "1"
 ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {"default": database_config(os.getenv("DATABASE_URL", "dbname=voc"))}
 if os.getenv("VOC_WEB_DB_RECYCLE") == "1":

@@ -1,4 +1,4 @@
-"""Durable policy PDF imports. The web server runs one consumer per ASGI process."""
+"""Durable policy PDF imports. Run in a dedicated worker or the legacy ASGI process."""
 import asyncio
 import logging
 from threading import Event
@@ -162,7 +162,7 @@ def run_one(stop=None):
     return True
 
 
-def _consume(stop):
+def consume(stop, *, drain=False):
     # Reuse a single thread-local DB connection between idle polls.
     cleanup_at = 0
     try:
@@ -172,7 +172,7 @@ def _consume(stop):
                     with connection.cursor() as cursor:
                         _cleanup(cursor)
                     cleanup_at = monotonic() + 60
-                if not run_one(stop):
+                if not run_one(None if drain else stop):
                     stop.wait(2)
             except Exception as error:
                 logger.warning("PDF queue unavailable (%s)", type(error).__name__)
@@ -185,6 +185,6 @@ def _consume(stop):
 async def monitor():
     stop = Event()
     try:
-        await asyncio.to_thread(_consume, stop)
+        await asyncio.to_thread(consume, stop)
     finally:
         stop.set()
