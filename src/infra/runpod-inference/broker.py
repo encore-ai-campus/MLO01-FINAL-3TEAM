@@ -15,6 +15,7 @@ from schedule import endpoint, window
 WAIT = 1.5
 LEASE = 45
 BACKOFF = 30
+QUEUE_TTL = 300
 
 
 _local = threading.local()
@@ -30,7 +31,7 @@ def enqueue(ticket):
         conn = http.client.HTTPSConnection("api.runpod.ai", timeout=2)
         _local.conn = conn
     _local.last = now
-    payload = {"input": {"ticket": ticket}, "policy": {"ttl": 300000, "executionTimeout": 30000}}
+    payload = {"input": {"ticket": ticket}, "policy": {"ttl": QUEUE_TTL * 1000, "executionTimeout": 30000}}
     try:
         conn.request("POST", "/v2/" + endpoint() + "/run", json.dumps(payload),
                      {"Authorization": "Bearer " + os.environ["RUNPOD_INFERENCE_KEY"],
@@ -54,6 +55,7 @@ class Broker:
         self.ready_until = self.next_probe = 0
         self.blocked = {}
         self.probe = None
+        self.probe_started = 0
         self.pair_supported = False
 
     def send(self, ticket):
@@ -89,7 +91,8 @@ class Broker:
             if self.ready_until <= now:
                 if now >= self.next_probe:
                     self.probe = ticket
-                    self.next_probe = now + 30
+                    self.probe_started = now
+                    self.next_probe = now + BACKOFF
                     self.executor.submit(self.send, ticket)
                 print("route", kind, "cold", flush=True)
                 return None
@@ -143,7 +146,10 @@ class Broker:
             now = self.clock()
             if not self.active():
                 return 410, None
-            if self.probe == ticket and reply is None and now < self.next_probe:
+            # A readiness probe has no ticket content. Only the latest nonce
+            # is valid, even if its callback arrives after the retry interval.
+            if self.probe == ticket and reply is None and now < self.probe_started + QUEUE_TTL:
+                print("worker_ready_ms", round((now - self.probe_started) * 1000), flush=True)
                 self.probe = None
                 self.pair_supported = supports_pair
                 self.ready_until = self.next_probe = now + LEASE

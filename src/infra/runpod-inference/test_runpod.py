@@ -169,6 +169,20 @@ class Routing(unittest.TestCase):
         self.assertEqual(self.b.callback(first)[0], 410)
         self.assertEqual(self.b.callback(second)[0], 204)
 
+    def test_delayed_readiness_does_not_extend_inference_deadline(self):
+        self.b.clock = Mock(return_value=100)
+        self.assertIsNone(self.b.attempt(DATA))
+        probe = self.jobs.get(timeout=1)
+        self.b.clock.return_value = 220
+        self.assertEqual(self.b.callback(probe), (204, None))
+        self.assertEqual(self.b.callback(probe), (410, None))
+        self.assertEqual(self.b.ready_until, 220 + broker.LEASE)
+        self.b.clock.return_value = 270
+        self.assertIsNone(self.b.attempt(DATA))
+        expired = self.jobs.get(timeout=1)
+        self.b.clock.return_value = 270 + broker.QUEUE_TTL
+        self.assertEqual(self.b.callback(expired), (410, None))
+
     def test_rejected(self):
         for data in (dict(DATA, kind="category"), dict(DATA, version="other"), dict(EMBED, task="unknown")):
             self.assertIsNone(self.b.attempt(data))

@@ -136,6 +136,10 @@ if __name__ == "__main__":
         raise RuntimeError("Expected a private MagicDNS name")
     if len(os.environ["VIP_CALLBACK_TOKEN"]) < 32:
         raise RuntimeError("Missing callback credential")
+    started = time.monotonic()
     MODELS = Models()
+    loaded = time.monotonic()
+    print("models_loaded_ms", round((loaded - started) * 1000), flush=True)
     connect("vip-runpod-worker")
+    print("tailnet_ready_ms", round((time.monotonic() - loaded) * 1000), flush=True)
     runpod.serverless.start({"handler": handler, "concurrency_modifier": lambda _: 2})
