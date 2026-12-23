@@ -1,154 +1,100 @@
-import hashlib
-import json
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from promote_workers import publish
-from worker_delivery import BRANCH, ROOT, TARGETS, bootstrap, render
+from promote_workers import BRANCH, RETIRED, commit_tree, retirements
+from runtime_delivery import SERVICES, bootstrap
+from runtime_cleanup import cleanup_patch, inventory
+from runtime_delivery import render
+
+SHA = "a" * 40
+HEAD = {"object": {"sha": SHA}}
+BASE = {"tree": {"sha": "base"}}
+FILES = [{"path": f"runtime/{key}/deployment.json"} for key in SERVICES] + [{"path": "runtime/images.json"}]
+OLD = {"tree": [dict(path=p, mode="100644", type="blob", sha=v) for p, v in RETIRED.items()]}
 
 
-class WorkerDeliveryTests(unittest.TestCase):
-    def test_mounts_match_bytes_and_only_expected_fields(self):
-        expected = {
-            "assign": ("voc-live", "assign", "assign", {"/app/backend/apps/assignment/services.py"}),
-            "classification": ("voc-live-ml", "voc-live-classification-worker", "worker",
-                               {"/app/worker.py"}),
-            "inference": ("voc-live-ml", "voc-live-classification-klue-v1", "klue",
-                          {"/app/server.py", "/app/category_gemma.py", "/app/gpu_route.py"}),
-        }
-        self.assertEqual(set(TARGETS), set(expected))
-        for key, (ns, name, container, paths) in expected.items():
-            obj = render(key)
-            self.assertEqual(obj["metadata"], {"namespace": ns, "name": name})
-            self.assertEqual(set(obj["spec"]), {"template"})
-            template = obj["spec"]["template"]
-            self.assertEqual(set(template["spec"]), {"containers", "volumes"})
-            volume, = template["spec"]["volumes"]
-            actual, = template["spec"]["containers"]
-            self.assertEqual(set(actual), {"name", "volumeMounts"})
-            self.assertEqual(actual["name"], container)
-            self.assertEqual({m["mountPath"] for m in actual["volumeMounts"]}, paths)
-            annotations = template["metadata"]["annotations"]
-            items = {item["path"]: item["fieldRef"]["fieldPath"]
-                     for item in volume["downwardAPI"]["items"]}
-            for mount in actual["volumeMounts"]:
-                self.assertTrue(mount["readOnly"])
-                self.assertEqual(mount["name"], volume["name"])
-                path = mount["subPath"]
-                field = items[path].split("'")[1]
-                raw = (ROOT / TARGETS[key][3] / path).read_bytes()
-                self.assertEqual(annotations[field].encode(), raw)
-                self.assertEqual(annotations[field.removesuffix("source") + "sha256"],
-                                 hashlib.sha256(raw).hexdigest())
-
-    def test_scope(self):
-        for key, (ns, name, *_) in TARGETS.items():
-            role, binding, project, app = bootstrap(key)["items"]
-            self.assertEqual(role["rules"], [{"apiGroups": ["apps"], "resources": ["deployments"],
-                                              "resourceNames": [name], "verbs": ["get", "patch"]}])
-            self.assertEqual(binding["roleRef"]["name"], role["metadata"]["name"])
-            self.assertEqual(project["spec"]["destinations"], [app["spec"]["destination"]])
-            self.assertEqual(app["spec"]["destination"]["namespace"], ns)
-            self.assertEqual(app["spec"]["source"]["path"], "workers/" + key)
-            self.assertFalse(app["spec"]["syncPolicy"]["automated"]["prune"])
-
-    def test_invalid_module(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / TARGETS["assign"][3] / "services.py"
-            path.parent.mkdir(parents=True)
-            for text in ("", "x =", "#" * 131073):
-                path.write_text(text)
-                with self.assertRaises((ValueError, SyntaxError)):
-                    render("assign", Path(tmp))
-            path.unlink()
-            path.symlink_to(Path(__file__).resolve())
-            with self.assertRaises(ValueError):
-                render("assign", Path(tmp))
-
-    def test_publish_scope_and_non_force(self):
-        read = Mock(side_effect=[{"object": {"sha": "base"}}, {"tree": {"sha": "old"}},
-                                 {"object": {"sha": "a"*40}}])
+class PublicationTests(unittest.TestCase):
+    def test_preserve_web_and_remove_only_old_files(self):
+        snapshot = {"tree": OLD["tree"] + [{"path": "web/deployment.json"}]}
+        read = Mock(side_effect=[HEAD, BASE, snapshot, HEAD])
         send = Mock(side_effect=[{"sha": "updated"}, {"sha": "commit"}, {}])
-        publish("a"*40, read, send)
-        tree = send.call_args_list[0].args[2]
-        self.assertEqual(tree["base_tree"], "old")
-        self.assertEqual({item["path"] for item in tree["tree"]},
-                         {f"workers/{key}/deployment.json" for key in TARGETS})
-        for item in tree["tree"]:
-            self.assertEqual(json.loads(item["content"]), render(item["path"].split("/")[1]))
-        self.assertEqual(send.call_args_list[1].args[2]["parents"], ["base"])
-        method, path, data = send.call_args.args
-        self.assertEqual(method, "PATCH")
-        self.assertTrue(path.endswith("/refs/heads/" + BRANCH))
-        self.assertEqual(data, {"sha": "commit", "force": False})
+        commit_tree(SHA, FILES, read, send)
+        entries = send.call_args_list[0].args[2]["tree"]
+        self.assertEqual(entries[:len(FILES)], FILES)
+        deleted = entries[len(FILES):]
+        self.assertEqual({e["path"] for e in deleted}, set(RETIRED))
+        self.assertTrue(all(e["sha"] is None for e in deleted))
+        send.assert_called_with("PATCH", f"repos/encore-ai-campus/MLO01-FINAL-3TEAM/git/refs/heads/{BRANCH}",
+                                {"sha": "commit", "force": False})
+
+    def test_reject_drift_or_partial_tree(self):
+        with self.assertRaises(ValueError):
+            retirements({"tree": [dict(OLD["tree"][0], sha=SHA)]})
+        with self.assertRaises(ValueError):
+            retirements(dict(OLD, truncated=True))
+        with self.assertRaises(ValueError):
+            commit_tree(SHA, FILES[:-1], Mock(), Mock())
 
     def test_unchanged(self):
-        read = Mock(side_effect=[{"object": {"sha": "base"}}, {"tree": {"sha": "same"}}])
-        send = Mock(return_value={"sha": "same"})
-        publish("a"*40, read, send)
+        send = Mock(return_value={"sha": "base"})
+        commit_tree(SHA, FILES, Mock(side_effect=[HEAD, BASE, {"tree": []}]), send)
         self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[2]["tree"], FILES)
 
     def test_stale(self):
-        read = Mock(side_effect=[{"object": {"sha": "base"}}, {"tree": {"sha": "old"}},
-                                 {"object": {"sha": "b"*40}}])
         send = Mock(side_effect=[{"sha": "updated"}, {"sha": "commit"}])
         with self.assertRaises(ValueError):
-            publish("a"*40, read, send)
+            commit_tree(SHA, FILES, Mock(side_effect=[HEAD, BASE, OLD, {"object": {"sha": "b"*40}}]), send)
         self.assertFalse(any(c.args[0] == "PATCH" for c in send.call_args_list))
 
     @patch("promote_workers.time.sleep")
     def test_concurrent_release_preserved(self, sleep):
-        head = {"object": {"sha": "a"*40}}
         other = {"object": {"sha": "concurrent"}}
-        read = Mock(side_effect=[{"object": {"sha": "base"}}, {"tree": {"sha": "old"}},
-                                 head, other, other, {"tree": {"sha": "other-tree"}}, head])
+        read = Mock(side_effect=[HEAD, BASE, OLD, HEAD, other, other,
+                                 {"tree": {"sha": "other-tree"}}, {"tree": []}, HEAD])
         send = Mock(side_effect=[{"sha": "t1"}, {"sha": "c1"}, RuntimeError("not fast-forward"),
                                  {"sha": "t2"}, {"sha": "c2"}, {}])
-        publish("a"*40, read, send)
-        self.assertEqual(send.call_args_list[3].args[2]["base_tree"], "other-tree")
+        commit_tree(SHA, FILES, read, send)
+        self.assertEqual(send.call_args_list[3].args[2], {"base_tree": "other-tree", "tree": FILES})
         self.assertEqual(send.call_args_list[4].args[2]["parents"], ["concurrent"])
 
-
-class VerificationTests(unittest.TestCase):
-    def test_every_replica_is_checked(self):
-        from verify_workers import verify
-
-        live = render("classification")
-        live["metadata"]["generation"] = 3
-        live["spec"].update(replicas=2, selector={"matchLabels": {"app": "example"}})
-        live["status"] = dict(readyReplicas=2, updatedReplicas=2, availableReplicas=2, observedGeneration=3)
-        pods = {"items": [{"metadata": {"name": p}} for p in ["first", "second"]]}
-        digest = live["spec"]["template"]["metadata"]["annotations"]["delivery.vip/worker-sha256"]
-        good = {"/app/worker.py": digest}
-        for last in [good, {}]:
-            run = Mock(side_effect=[json.dumps(x) for x in [live, pods, good, last]])
-            if last:
-                verify("classification", run=run)
-            else:
-                with self.assertRaisesRegex(RuntimeError, "second"):
-                    verify("classification", run=run)
-            self.assertEqual(run.call_count, 4)
+    def test_notifier_role_is_separate(self):
+        role, binding, _, app = bootstrap("discord")["items"]
+        self.assertEqual(app["metadata"]["name"], "vip-discord")
+        self.assertEqual(role["metadata"]["name"], "vip-collector-discord")
+        self.assertEqual(binding["roleRef"]["name"], role["metadata"]["name"])
 
 
-class TransitionTests(unittest.TestCase):
-    def test_guarded_cutover_and_rollback(self):
-        from worker_transition import patches
+class CleanupTests(unittest.TestCase):
+    def test_protect_references_and_receipts(self):
+        ns = "voc-live"
+        maps = [{"metadata": dict(namespace=ns, name=n, uid="u", resourceVersion="1")}
+                for n in ("vip-db-queue", "vip-discord-receipt", "vip-grafana", "unknown")]
+        row, = inventory(ns, maps, [])
+        self.assertTrue(row["review"])
+        for kind in ("Pod", "ReplicaSet", "CronJob", "Rollout"):
+            obj = {"kind": kind, "spec": {"replicas": 0, "configMapKeyRef": {"name": "vip-db-queue"}}}
+            row, = inventory(ns, maps, [obj])
+            self.assertFalse(row["review"])
 
-        for key in TARGETS:
-            obj = render(key)
-            obj["metadata"].update(uid="original", generation=42)
-            template = obj["spec"]["template"]
-            template["metadata"] = {"annotations": {"other": "preserved"}}
-            template["spec"]["volumes"] = [{"name": "original", "configMap": {"name": "previous"}}]
-            for entry in template["spec"]["containers"][0]["volumeMounts"]:
-                entry["name"] = "original"
-            forward, rollback = patches(key, obj)
-            self.assertEqual(forward[2], {"op": "test", "path": "/metadata/generation", "value": 42})
-            self.assertEqual(rollback[-1], {"op": "remove", "path": "/spec/template/spec/volumes/1"})
-            self.assertEqual([op["value"] for op in rollback if op["op"] == "replace"],
-                             ["original"] * len(TARGETS[key][-1]))
-            template["spec"]["volumes"][0] = {"name": "original", "secret": {"secretName": "no"}}
-            with self.assertRaises(ValueError):
-                patches(key, obj)
+    def test_only_remove_unused_projections(self):
+        from copy import deepcopy
+        desired = render("db-worker", {"collector": "sha256:" + "b"*64})
+        d = deepcopy(desired)
+        d["metadata"].update(uid="x", generation=3)
+        d["status"] = dict(observedGeneration=3, replicas=1, updatedReplicas=1, availableReplicas=1, readyReplicas=1)
+        d["spec"]["replicas"] = 1
+        t = d["spec"]["template"]
+        t["metadata"] = {"annotations": {"delivery.vip/queue-source": "old", "other": "keep"}}
+        s = t["spec"]
+        s["volumes"] = [{"name": "pass"}, {"name": "queue-source", "downwardAPI": {}}]
+        ops = cleanup_patch("db-worker", d, desired)
+        self.assertEqual([o["op"] for o in ops], ["test", "test", "remove", "remove"])
+        self.assertEqual(ops[2]["path"], "/spec/template/spec/volumes/1")
+        self.assertTrue(ops[3]["path"].endswith("delivery.vip~1queue-source"))
+        s["initContainers"] = [{"volumeMounts": [{"name": "queue-source"}]}]
+        with self.assertRaises(ValueError):
+            cleanup_patch("db-worker", d, desired)
+        d["status"]["readyReplicas"] = 0
+        with self.assertRaises(ValueError):
+            cleanup_patch("db-worker", d, desired)
