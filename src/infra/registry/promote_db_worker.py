@@ -11,23 +11,29 @@ from ghcr_pilot import REPO, SHA, api, gate
 
 BRANCH = "gitops-web-production"
 URL = f"repos/{REPO}/contents/db-worker/desired.json"
-CONFIG = "vip-db-queue"
+CONFIG = "queue-source"
 MODULE = Path(__file__).resolve().parents[2] / "collector/postgres_queue.py"
 
 
 def render(source):
     compile(source, "postgres_queue.py", "exec")
     digest = hashlib.sha256(source.encode()).hexdigest()
-    cm = {"apiVersion": "v1", "kind": "ConfigMap",
-          "metadata": {"name": CONFIG, "namespace": "voc-live",
-                       "annotations": {"argocd.argoproj.io/sync-wave": "-1"}},
-          "data": {"postgres_queue.py": source}}
-    template = {"metadata": {"annotations": {"delivery.vip/queue-sha256": digest}},
-                "spec": {"volumes": [{"name": "trace-code", "configMap": {"name": CONFIG}}]}}
+    if len(source.encode()) > 128 * 1024:
+        raise ValueError("Queue module exceeds annotation budget")
+    # The cluster watches Deployments only. Mount the versioned module atomically.
+    annotations = {"delivery.vip/queue-sha256": digest, "delivery.vip/queue-source": source}
+    item = {"path": "postgres_queue.py", "fieldRef": {"apiVersion": "v1",
+            "fieldPath": "metadata.annotations['delivery.vip/queue-source']"}}
+    volume = {"name": CONFIG, "downwardAPI": {"defaultMode": 420, "items": [item]}}
+    mount = {"name": CONFIG, "mountPath": "/app/src/collector/postgres_queue.py",
+             "subPath": "postgres_queue.py", "readOnly": True}
+    template = {"metadata": {"annotations": annotations},
+                "spec": {"volumes": [volume], "containers": [
+                    {"name": "db-worker", "volumeMounts": [mount]}]}}
     deployment = {"apiVersion": "apps/v1", "kind": "Deployment",
                   "metadata": {"name": "db-worker", "namespace": "voc-live"},
                   "spec": {"template": template}}
-    return json.dumps({"apiVersion": "v1", "kind": "List", "items": [cm, deployment]},
+    return json.dumps(deployment,
                       ensure_ascii=False, indent=2) + "\n"
 
 

@@ -10,12 +10,18 @@ from promote_db_worker import MODULE, publish, render
 class Delivery(unittest.TestCase):
     def test_scope_and_hash(self):
         source = MODULE.read_text()
-        cm, deploy = json.loads(render(source))["items"]
-        self.assertEqual(cm["data"], {"postgres_queue.py": source})
+        deploy = json.loads(render(source))
+        self.assertEqual(deploy["kind"], "Deployment")
         self.assertEqual(deploy["metadata"]["name"], "db-worker")
         template = deploy["spec"]["template"]
-        self.assertEqual(template["spec"], {"volumes": [{"name": "trace-code",
-                         "configMap": {"name": cm["metadata"]["name"]}}]})
+        self.assertEqual(template["metadata"]["annotations"]["delivery.vip/queue-source"], source)
+        mount = template["spec"]["containers"][0]["volumeMounts"][0]
+        volume, = template["spec"]["volumes"]
+        self.assertEqual(mount["name"], volume["name"])
+        self.assertEqual(mount["subPath"], volume["downwardAPI"]["items"][0]["path"])
+        self.assertTrue(mount["readOnly"])
+        with self.assertRaises(ValueError):
+            render("#" * 131073)
         self.assertEqual(template["metadata"]["annotations"]["delivery.vip/queue-sha256"],
                          hashlib.sha256(source.encode()).hexdigest())
 
