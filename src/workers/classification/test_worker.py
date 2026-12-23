@@ -18,6 +18,18 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_poll_interval(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(worker.idle_seconds(), 0.5)
+            for ms in ("100", "500", "5000"):
+                os.environ["VOC_CLASSIFICATION_POLL_MS"] = ms
+                self.assertEqual(worker.idle_seconds(), int(ms) / 1000)
+            for ms in ("99", "5001", "-1", "nan"):
+                os.environ["VOC_CLASSIFICATION_POLL_MS"] = ms
+                with self.assertRaises(ValueError):
+                    worker.idle_seconds()
+
+
     def test_event_id_is_separate_from_request_identity(self):
         event = uuid4()
         for kind, label in (("category", "delivery"), ("sentiment", "중립")):
