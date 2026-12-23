@@ -1,0 +1,37 @@
+# Load once in http {}, alongside the existing vip_host map.
+upstream vip_onprem {
+    server __UPSTREAM_IP__:443;
+    keepalive 16;
+    keepalive_requests 500;
+    keepalive_timeout 120s;
+}
+map $uri $vip_route {
+    default other;
+    /readyz ready;
+    /login/ login;
+    ~^/static/ static;
+}
+# WhiteNoise must explicitly opt in. Never cache user responses or errors.
+map "$uri:$upstream_http_cache_control" $vip_immutable {
+    default 0;
+    "~^/static/(accounts/login[.][0-9a-f]{12}[.](css|js)|shared/legacy[.][0-9a-f]{12}[.]js|shared/vip-logo[.][0-9a-f]{12}[.]webp):max-age=[1-9][0-9]*, *public, *immutable$" 1;
+}
+map $upstream_http_cache_control $vip_public {
+    default 0;
+    "~*^(max-age=[1-9][0-9]*, *public|public, *max-age=[1-9][0-9]*)$" 1;
+}
+map "$vip_immutable:$request_method:$vip_route:$status:$vip_public:$upstream_http_set_cookie:$upstream_http_content_type" $vip_cache {
+    default "private, no-store";
+    "~^1:(GET|HEAD):static:200:0::(text/(css|javascript)|application/javascript|image/webp)(;|$)" "public, max-age=31536000, immutable";
+    "~^0:(GET|HEAD):static:200:1::(text/(css|javascript)|application/javascript|image/(webp|png|jpeg|svg\\+xml|gif|avif|x-icon)|font/woff2?)(;|$)" "public, max-age=60, s-maxage=300";
+}
+map $vip_route $vip_log {
+    ready 0;
+    default 1;
+}
+log_format vip_timing escape=json
+    '{"ts":"$time_iso8601","route":"$vip_route","status":$status,'
+    '"request_s":"$request_time","connect_s":"$upstream_connect_time",'
+    '"header_s":"$upstream_header_time","upstream_s":"$upstream_response_time",'
+    '"app_ms":"$upstream_http_x_vip_app_ms","cf_id":"$http_x_amz_cf_id"}';
+access_log /var/log/nginx/vip-timing.log vip_timing if=$vip_log;

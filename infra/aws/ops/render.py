@@ -22,12 +22,13 @@ def render(kind, env):
         return (text.replace("__GPU_IP__", str(ip))
                     .replace("__NAMESPACE__", namespace)
                     .replace("__ENVIRONMENT__", environment))
-    if kind == "proxy":
+    if kind in ("proxy", "proxy-http"):
         ip = IPv4Address(env["UPSTREAM_IP"])
         if not any(ip in IPv4Network(net) for net in (
                 "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")):
             raise ValueError
-        return (ROOT / "web/internal.conf.template").read_text().replace("__UPSTREAM_IP__", str(ip))
+        name = "http" if kind == "proxy-http" else "internal"
+        return (ROOT / f"web/{name}.conf.template").read_text().replace("__UPSTREAM_IP__", str(ip))
     raise ValueError
 
 
@@ -37,4 +38,4 @@ if __name__ == "__main__":
             raise ValueError
         sys.stdout.write(render(sys.argv[1], os.environ))
     except (KeyError, ValueError):
-        sys.exit("Expected gpu or proxy, approved private inputs and redirected stdout.")
+        sys.exit("Expected gpu, proxy-http or proxy, approved private inputs and redirected stdout.")

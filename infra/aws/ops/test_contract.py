@@ -30,10 +30,18 @@ class ConfigTest(unittest.TestCase):
 
     def test_proxy_tls(self):
         text = render("proxy", {"UPSTREAM_IP": "10.222.1.2"})
-        for expected in ("proxy_pass https://10.222.1.2;", "proxy_ssl_name 10.222.1.2;",
+        for expected in ("proxy_pass https://vip_onprem;", "proxy_ssl_name 10.222.1.2;",
                          "proxy_ssl_verify on;", 'proxy_set_header X-Vip-Origin "";'):
             self.assertIn(expected, text)
         self.assertNotIn("__", text)
+
+    def test_pool(self):
+        http = render("proxy-http", {"UPSTREAM_IP": "10.222.1.2"})
+        self.assertIn("server 10.222.1.2:443;", http)
+        self.assertIn("keepalive 16;", http)
+        self.assertIn('default "private, no-store";', http)
+        self.assertNotIn("$request_uri", http)
+        self.assertNotIn("__", http)
 
     def test_trust(self):
         policy = (ROOT / "bootstrap/main.tf").read_text()

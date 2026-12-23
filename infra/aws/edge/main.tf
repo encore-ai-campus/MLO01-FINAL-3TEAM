@@ -119,6 +119,22 @@ resource "aws_cloudfront_distribution" "vip" {
       origin_ssl_protocols   = ["TLSv1.2"]
     }
   }
+  dynamic "ordered_cache_behavior" {
+    for_each = local.login_assets
+    content {
+      path_pattern           = ordered_cache_behavior.value
+      target_origin_id       = "vip-web"
+      viewer_protocol_policy = "redirect-to-https"
+      allowed_methods        = ["GET", "HEAD"]
+      cached_methods         = ["GET", "HEAD"]
+      compress               = true
+      cache_policy_id        = local.caching_optimized
+      function_association {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.viewer.arn
+      }
+    }
+  }
   default_cache_behavior {
     function_association {
       event_type   = "viewer-request"

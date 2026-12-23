@@ -26,7 +26,7 @@ LOGGING = {
     "handlers": {"model_console": {"class": "logging.StreamHandler"}},
     "loggers": {
         name: {"handlers": ["model_console"], "level": "INFO", "propagate": False}
-        for name in ("apps.tickets.softening", "apps.skills.ollama", "apps.skills.runpod")
+        for name in ("config.timing", "apps.tickets.softening", "apps.skills.ollama", "apps.skills.runpod")
     },
 }
 VOC_TICKET_EMBEDDING_URL = os.getenv("VOC_TICKET_EMBEDDING_URL", "http://ticket-embeddings:8080")
@@ -119,6 +119,12 @@ CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 USE_TZ = True
 TIME_ZONE = "Asia/Seoul"
 LANGUAGE_CODE = "ko"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "config.assets.LoginStorage"},
+}
+# Enable hashed URLs only after every web replica can serve the same manifest.
+VIP_HASHED_LOGIN_ASSETS = os.getenv("VIP_HASHED_LOGIN_ASSETS") == "1"
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "static"]

@@ -1,10 +1,10 @@
-# This file is included only by the private validation listener until cutover.
+# Include in the VIP server after loading http.conf.template.
 client_max_body_size 64m;
 location = /readyz { default_type text/plain; return 200 "proxy ready\n"; }
 location ^~ /operator-console/ { return 404; }
 location = /operator-console { return 404; }
 location / {
-    proxy_pass https://__UPSTREAM_IP__;
+    proxy_pass https://vip_onprem;
     proxy_ssl_name __UPSTREAM_IP__;
     proxy_ssl_trusted_certificate /etc/nginx/vip-onprem.crt;
     proxy_ssl_verify on;
@@ -25,5 +25,6 @@ location / {
     proxy_buffering off;
     proxy_redirect off;
     proxy_hide_header Cache-Control;
-    add_header Cache-Control "private, no-store" always;
+    proxy_hide_header X-Vip-App-Ms;
+    add_header Cache-Control $vip_cache always;
 }
