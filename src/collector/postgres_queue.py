@@ -76,10 +76,63 @@ def expire_claims(cn):
     """)
 
 
+def finish_auto_confirmation(cn, row):
+    """Reuse the validated first Discord result while the outbox row is still locked."""
+    record = row["queue_result"]
+    if (os.getenv("VOC_DISCORD_SINGLE_PASS", "1") != "1"
+            or record.get("channel") != "discord" or record.get("message_kind") != "unknown"
+            or record.get("body_version") != 1 or row["body_version"] != 1
+            or row["verified_message_kind"] is not None or row["auto_customer_confirmed_at"] is not None
+            or row["queue_attempts"] != 1 or row["queue_save_failures"] != 0
+            or any(row[k] is None for k in ("published_at", "queue_claimed_at", "queue_result_at"))):
+        return False
+
+    # Only the AFTER INSERT trigger can make this transition under our lock.
+    # Keep its requeued state if projection fails or no original ticket is linked.
+    try:
+        with cn.transaction():
+            promoted = cn.execute("""
+                UPDATE voc.silver_message s SET message_kind='customer_inquiry'
+                FROM voc.standardize_outbox o
+                WHERE (s.event_id,s.schema_version,s.body_version)=(%(event_id)s,4,1)
+                  AND (o.event_id,o.target_schema_version,o.body_version)=(s.event_id,4,1)
+                  AND s.source_channel_type='discord' AND s.message_kind='unknown'
+                  AND s.standardized_at=transaction_timestamp()
+                  AND s.body_text=%(body_text)s AND s.source_conversation_id IS NOT DISTINCT FROM %(root)s
+                  AND o.verified_message_kind='customer_inquiry' AND o.auto_customer_confirmed_at IS NOT NULL
+                  AND o.published_at IS NULL AND o.queue_result IS NULL AND o.queue_completed_at IS NULL
+                  AND o.queue_token IS NULL AND o.queue_until IS NULL AND o.queue_attempts=0
+                  AND o.queue_error IS NULL AND o.queue_failed_at IS NULL
+                RETURNING o.auto_customer_confirmed_at
+            """, dict(event_id=row["event_id"], body_text=record["body_text"],
+                      root=record["source_conversation_id"])).fetchone()
+            if not promoted:
+                return False
+            saved = cn.execute("""
+                UPDATE voc.standardize_outbox o SET queue_completed_at=clock_timestamp(),
+                    queued_at=%(queued_at)s,published_at=%(published_at)s,queue_attempts=1,
+                    queue_claimed_at=%(queue_claimed_at)s,queue_result_at=%(queue_result_at)s
+                WHERE o.event_id=%(event_id)s AND o.target_schema_version=4 AND o.body_version=1
+                  AND o.auto_customer_confirmed_at=%(confirmed)s AND o.verified_message_kind='customer_inquiry'
+                  AND o.published_at IS NULL AND o.queue_completed_at IS NULL AND o.queue_attempts=0
+                  AND o.queue_token IS NULL AND o.queue_until IS NULL AND o.queue_result IS NULL
+                  AND o.queue_error IS NULL AND o.queue_failed_at IS NULL AND o.queue_save_failures=0
+                  AND EXISTS (SELECT 1 FROM public.ticket t JOIN public.ticket_message m USING(ticket_id)
+                              WHERE t.source_event_id=o.event_id AND m.source_event_id=o.event_id
+                                AND m.sender_type='customer' AND m.message_type='inquiry')
+            """, {**row, "confirmed": promoted["auto_customer_confirmed_at"]})
+            if saved.rowcount != 1:
+                raise SilverError("automatic intake requires replay")
+    except (SilverError, psycopg.DataError, psycopg.IntegrityError):
+        return False
+    return True
+
+
 def save_one(cn):
     with cn.transaction():
         row = cn.execute("""
-            SELECT event_id, queue_result,
+            SELECT event_id, queue_result, body_version, verified_message_kind, auto_customer_confirmed_at,
+                   queued_at, published_at, queue_claimed_at, queue_result_at, queue_attempts, queue_save_failures,
                    1000*extract(epoch FROM queue_claimed_at-queued_at) AS flink_claim_ms,
                    1000*extract(epoch FROM queue_result_at-queue_claimed_at) AS flink_work_ms,
                    1000*extract(epoch FROM clock_timestamp()-queue_result_at) AS wait_ms
@@ -116,7 +169,7 @@ def save_one(cn):
                 # The automatic intake trigger can reset queue_result during store_silver.
                 outcome = "review" if "error" in record else "stored"
                 if not completed.rowcount:
-                    outcome = "requeued"
+                    outcome = "auto_confirmed" if finish_auto_confirmation(cn, row) else "requeued"
         except (ValueError, KeyError, TypeError, psycopg.DataError, psycopg.IntegrityError):
             outcome = "save_failed"
             cn.execute("""

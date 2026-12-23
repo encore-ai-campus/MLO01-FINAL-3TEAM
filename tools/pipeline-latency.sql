@@ -33,6 +33,10 @@ WITH params AS (
         WHEN result IS NULL OR completed IS NULL OR claimed IS NULL THEN 'incomplete'
         WHEN kinds<>3 OR first_queue<>last_queue THEN 'different_analysis_set'
         WHEN queue_attempts<>1 OR queue_save_failures<>0 THEN 'retry'
+        WHEN origin IN ('discord_history','discord_gateway') AND first_queue=first_save
+            AND received_at<=bronze_mark AND bronze_mark<=claimed AND claimed<=result
+            AND result<=first_save AND first_save<=confirmed AND confirmed<=completed
+            THEN 'auto_single_pass'
         WHEN first_save IS NULL OR replay_start IS DISTINCT FROM first_save
             OR NOT (received_at<=bronze_mark AND bronze_mark<=first_save AND first_save<=confirmed
                     AND confirmed<=claimed AND claimed<=result AND result<=first_queue AND first_queue<=completed)
@@ -61,7 +65,19 @@ CROSS JOIN LATERAL (
         ('09_capture_to_save_mark', completed-received_at)
     ) steps(stage,duration)
     WHERE path='auto_replay'
-    UNION ALL SELECT 'excluded', NULL::numeric WHERE path<>'auto_replay'
+    UNION ALL
+    SELECT stage, 1000*extract(epoch FROM duration) AS ms
+    FROM (VALUES
+        ('01_capture_to_bronze_mark', bronze_mark-received_at),
+        ('02_bronze_to_claim', claimed-bronze_mark),
+        ('03_first_flink', result-claimed),
+        ('04_result_to_first_save', first_save-result),
+        ('05_first_save_to_confirm', confirmed-first_save),
+        ('06_confirm_to_save_mark', completed-confirmed),
+        ('09_capture_to_save_mark', completed-received_at)
+    ) single_steps(stage,duration)
+    WHERE path='auto_single_pass'
+    UNION ALL SELECT 'excluded', NULL::numeric WHERE path NOT IN ('auto_replay','auto_single_pass')
 ) elapsed
 GROUP BY origin, path, stage ORDER BY origin, path, stage;
 ROLLBACK;
