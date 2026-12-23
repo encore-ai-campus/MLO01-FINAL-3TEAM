@@ -11,12 +11,68 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-from collector import pipeline, silver, sources
+from collector import pipeline, postgres_queue, silver, sources
 from collector.discord_forms import Inquiry
 from collector.events import (
     COMPANY, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, archive_path, atomic_json, make_event,
 )
 from collector.sqlite_spool import CaptureStore, Checkpoint, Scope
+
+
+class QueueLatencyTests(unittest.TestCase):
+    event_id = "fdb3bb4f-09a8-4bde-9839-7e712893c0af"
+
+    def test_silver_replay_and_final_save_have_separate_timings(self):
+        cn = MagicMock()
+        row = dict(event_id=self.event_id,
+                   queue_result={"event_id": self.event_id, "body": "sensitive"},
+                   flink_claim_ms=100, flink_work_ms=12.3, wait_ms=402)
+        cn.execute.return_value.fetchone.return_value = row
+        for changed, outcome in [(0, "requeued"), (1, "stored")]:
+            cn.execute.return_value.rowcount = changed
+            with (patch.object(postgres_queue, "store_silver"),
+                  patch.object(postgres_queue.time, "perf_counter", side_effect=[10, 10.125]),
+                  patch("builtins.print") as log):
+                self.assertTrue(postgres_queue.save_one(cn))
+                log.assert_called_once_with(
+                    f"pipeline trace_id={self.event_id} stage=silver outcome={outcome}",
+                    "flink_claim_ms=100.000", "flink_work_ms=12.300", "wait_ms=402.000",
+                    "process_ms=125.000", flush=True)
+
+    def test_bronze_normalizes_trace_id_without_dumping_payload(self):
+        cn = MagicMock()
+        event = {"event_id": self.event_id.upper(), "raw": "sensitive"}
+        cn.execute.return_value.fetchone.return_value = dict(
+            event_id=event["event_id"], envelope=json.dumps(event), wait_ms=110)
+        with (patch.object(postgres_queue, "record_bronze"),
+              patch.object(postgres_queue, "archive_path"),
+              patch.object(postgres_queue, "atomic_json"),
+              patch("builtins.print") as log):
+            self.assertTrue(postgres_queue.ingest_one(cn, None))
+            self.assertEqual(log.call_args.args[0], f"pipeline trace_id={self.event_id} stage=bronze outcome=stored")
+            self.assertNotIn("sensitive", str(log.call_args))
+
+    def test_invalid_capture_cannot_inject_log_message(self):
+        cn = MagicMock()
+        cn.execute.return_value.fetchone.return_value = dict(
+            event_id="sensitive", envelope="malformed", wait_ms=11)
+        with patch("builtins.print") as log:
+            self.assertTrue(postgres_queue.ingest_one(cn, None))
+            self.assertEqual(log.call_args.args[0], "pipeline trace_id=invalid stage=bronze outcome=invalid")
+            self.assertNotIn("sensitive", str(log.call_args))
+
+    def test_idle_polls_and_uncommitted_work_are_silent(self):
+        cn = MagicMock()
+        cn.execute.return_value.fetchone.return_value = None
+        with patch("builtins.print") as log:
+            self.assertFalse(postgres_queue.ingest_one(cn, None))
+            self.assertFalse(postgres_queue.save_one(cn))
+            cn.execute.return_value.fetchone.return_value = dict(
+                event_id=self.event_id, queue_result={"event_id": self.event_id})
+            with patch.object(postgres_queue, "store_silver", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    postgres_queue.save_one(cn)
+            log.assert_not_called()
 
 
 class CollectionTests(unittest.TestCase):

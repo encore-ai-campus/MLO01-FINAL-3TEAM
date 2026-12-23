@@ -39,6 +39,7 @@ def render(role, current):
         if role == "klue":
             if env["MODEL_VERSION"]["value"] != "klue-v1" or env["MODEL_BACKEND"]["value"] != "category_gemma:load":
                 raise ValueError("Expected the shared KLUE checkpoint and Gemma backend")
+            files["category_gemma.py"] = (ROOT / "ml/serving/category_gemma.py").read_text()
             values.update(MODEL_ANALYSIS_KINDS="sentiment,category", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
         values.update(VIP_GPU_ENABLED="1", VIP_TICKET_GPU_CA="/etc/ticket-gpu/ca.crt")
         for key in ("VIP_CLIENT_TOKEN", "VIP_TICKET_GPU_IP"):
@@ -50,8 +51,12 @@ def render(role, current):
     code = "vip-ticket-" + role + "-" + digest
     cm = {"apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
           "metadata": {"name": code, "namespace": ns}, "data": files}
-    volumes = [v for v in spec.get("volumes", []) if v["name"] not in ("ticket-code", "ticket-ca")]
-    mounts = [v for v in c.get("volumeMounts", []) if v["name"] not in ("ticket-code", "ticket-ca")]
+    replaced = {"ticket-code", "ticket-ca"}
+    if role == "klue":
+        # Supersede the earlier standalone /app/category_gemma.py overlay.
+        replaced.add("category-code")
+    volumes = [v for v in spec.get("volumes", []) if v["name"] not in replaced]
+    mounts = [v for v in c.get("volumeMounts", []) if v["name"] not in replaced]
     volumes.append({"name": "ticket-code", "configMap": {"name": code}})
     for key in files:
         mounts.append({"name": "ticket-code", "mountPath": "/app/" + key, "subPath": key, "readOnly": True})

@@ -3,6 +3,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import ssl
@@ -85,6 +86,13 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(dict(kind=kind, version=version, result=result, infer_ms=ms),
                               allow_nan=False).encode()
             print("gpu", kind, "infer_ms", ms, flush=True)
+            raw = self.headers.get("X-VIP-Trace-ID", "")
+            if 0 < len(raw) <= (36 if kind == "sentiment" else 16 * 37 - 1):
+                ids = raw.split(",")
+                if all(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", v) for v in ids):
+                    for event in dict.fromkeys(ids):
+                        # A late result can be discarded by the calling API.
+                        print(f"trace_id={event} stage=t4 kind={kind} infer_ms={ms}", flush=True)
         except Exception:
             return self.send_error(503)
         finally:
