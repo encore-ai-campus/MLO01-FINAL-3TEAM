@@ -25,6 +25,13 @@ def publish(sha, read=api, send=write):
              "content": json.dumps(render(key), ensure_ascii=False, indent=2) + "\n"}
             for key in TARGETS]
 
+    commit_tree(sha, tree, read, send)
+
+
+def commit_tree(sha, tree, read=api, send=write):
+    if not SHA.fullmatch(sha) or not tree:
+        raise ValueError("Invalid release")
+
     def head(branch):
         return read(f"{GIT}/ref/heads/{branch}")["object"]["sha"]
 
@@ -36,7 +43,7 @@ def publish(sha, read=api, send=write):
             print("Worker files unchanged")
             return
         commit = send("POST", GIT + "/commits", {
-            "message": "운영 워커 실행 파일 갱신 " + sha[:12], "tree": current,
+            "message": "운영 배포 파일 갱신 " + sha[:12], "tree": current,
             "parents": [parent]})["sha"]
         if head("develop") != sha:
             raise ValueError("Develop advanced during worker publication")

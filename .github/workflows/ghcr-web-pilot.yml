@@ -29,12 +29,6 @@ on:
       - "src/backend/tests/test_skill_routing.py"
   push:
     branches: [develop]
-    # Keep the two release gates in sync, including the first IaC merge.
-    paths-ignore:
-      - "infra/aws/**"
-      - ".github/workflows/infra-validate.yml"
-      - ".github/workflows/ghcr-web-pilot.yml"
-      - ".github/workflows/develop-local.yml"
 
 permissions:
   contents: read

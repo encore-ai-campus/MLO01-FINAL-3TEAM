@@ -2,11 +2,6 @@ name: Worker module GitOps
 on:
   push:
     branches: [develop]
-    paths-ignore:
-      - "infra/aws/**"
-      - ".github/workflows/infra-validate.yml"
-      - ".github/workflows/ghcr-web-pilot.yml"
-      - ".github/workflows/develop-local.yml"
 permissions:
   contents: write
   actions: read
