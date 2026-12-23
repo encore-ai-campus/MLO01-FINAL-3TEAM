@@ -758,6 +758,14 @@ def process_one(cn, config):
     return queued or feature_activity or claimed or resolved
 
 
+def idle_seconds():
+    """Read once at startup. Preserve the previous interval if unset."""
+    ms = int(os.getenv("VOC_CLASSIFICATION_POLL_MS", "500"))
+    if not 100 <= ms <= 5000:
+        raise ValueError("VOC_CLASSIFICATION_POLL_MS must be between 100 and 5000")
+    return ms / 1000
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -774,6 +782,7 @@ def main():
                 cn.execute(Path(__file__).with_name(script).read_text())
             return
         config = Config.load()
+        poll = idle_seconds()
         stopping = False
 
         def drain(signum, frame):
@@ -789,7 +798,7 @@ def main():
             if not READY.exists():
                 READY.touch()
             if not worked:
-                time.sleep(0.5)
+                time.sleep(poll)
 
 
 if __name__ == "__main__":
