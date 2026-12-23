@@ -1,0 +1,4 @@
+**
+!grafana/dashboards/*.json
+!grafana/liquid/index.html
+!grafana/provisioning/dashboards/voc.yml

@@ -51,6 +51,10 @@ def render(target, root=ROOT):
 def bootstrap(target):
     ns, deployment, *_ = TARGETS[target]
     name = "vip-worker-" + target
+    return scoped_app(ns, deployment, name, "workers/" + target)
+
+
+def scoped_app(ns, deployment, name, path):
     server = "https://kubernetes.default.svc"
     dest = {"namespace": ns, "server": server}
     url = f"https://github.com/{REPO}.git"
@@ -72,7 +76,7 @@ def bootstrap(target):
         "namespaceResourceWhitelist": [{"group": "apps", "kind": "Deployment"}]})
     app = obj("argoproj.io/v1alpha1", "Application", "argocd", spec={
         "project": name, "destination": dest,
-        "source": {"repoURL": url, "targetRevision": BRANCH, "path": "workers/" + target,
+        "source": {"repoURL": url, "targetRevision": BRANCH, "path": path,
                    "directory": {"include": "deployment.json"}},
         "syncPolicy": {"automated": {"enabled": True, "prune": False, "selfHeal": False},
                        "syncOptions": ["ServerSideApply=true", "Validate=false",

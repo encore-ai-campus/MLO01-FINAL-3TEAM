@@ -1,0 +1,2 @@
+FROM prom/prometheus:v3.5.1
+COPY --chmod=0644 production/prometheus.yml production/vip44.rules.yml /etc/prometheus/

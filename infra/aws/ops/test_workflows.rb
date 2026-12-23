@@ -21,29 +21,13 @@ files = %w[
   .github/workflows/ghcr-web-pilot.yml
   .github/workflows/develop-local.yml
 ]
-app = "src/backend/apps/tickets/services.py"
-cases = [
-  [files, false],
-  [[files.first], false],
-  [[files.last], false],
-  [[app], true],
-  [[app, *files], true],
-  [["src/infra/registry/ghcr_pilot.py"], true],
-  [["infra/aws-other/main.tf"], true]
-]
-
 %w[develop-local ghcr-web-pilot].each do |name|
   events = workflow(name)
   push = events.fetch("push")
   raise "Unexpected branch or path allowlist" unless push["branches"] == ["develop"] && !push.key?("paths")
   raise "PR checks must remain enabled" if events.fetch("pull_request").key?("paths-ignore")
 
-  ignored = push.fetch("paths-ignore")
-  raise "Unexpected exclusion in #{name}" unless ignored.sort == [*files.drop(2), "infra/aws/**"].sort
-  cases.each do |paths, expected|
-    runs = paths.any? { |file| ignored.none? { |pattern| matches?(pattern, file) } }
-    raise "Unexpected #{name} push trigger for #{paths}" unless runs == expected
-  end
+  raise "Every develop merge must run" if push.key?("paths-ignore")
 end
 
 events = workflow("infra-validate")
