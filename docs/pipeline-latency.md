@@ -27,9 +27,17 @@ psql -X -v ON_ERROR_STOP=1 -f tools/pipeline-latency.sql
 
 `auto_replay`는 Silver v4, 동일 본문 버전, 전처리 v1의 감성·카테고리·임베딩 세 종류가 동시에 등록되고 2차 시도 1회, 저장 실패 0회인 경우다. 이외 경로는 첫 제외 사유별로 건수만 반환한다. `incomplete`에는 과거 이관으로 선점 시각이 없는 행도 포함될 수 있다.
 
+## Discord 자동 확인 시 한 번만 표준화하는 경우
+
+DB 워커는 최초 Discord 문의의 Silver 저장 직후 같은 트랜잭션에서 자동 확인된 경우에 한해 검증된 본문을 재사용한다. DB의 기존 채널·발신자 규칙과 고객 문의 트리거가 그대로 적용된다. 자동 확인 전에 이미 정정됐거나 본문 버전이 바뀐 요청, 재시도, Gmail, MCP는 기존 경로를 따른다.
+
+- 성공한 이벤트는 `stage=silver outcome=auto_confirmed`로 기록한다. SQL의 `auto_single_pass`는 원래 Flink 선점과 결과 기록 시각을 유지하며, 분석 큐 등록과 첫 저장이 같은 트랜잭션에서 이뤄진다. 비교할 때는 두 경로 모두 `09_capture_to_save_mark`를 사용한다.
+- 티켓과 최초 고객 메시지 연결이 확인되지 않으면 저장점까지 되돌리고 표준화 요청을 남긴다. 이 경우 `outcome=requeued`와 후속 저장을 확인한다. 수동 변경이나 기존 채널의 사후 활성화도 정상 재등록할 수 있다.
+- 배포 후 기존 처리로 복귀하려면 DB 워커에서 `VOC_DISCORD_SINGLE_PASS=0`으로 지정해 재시작한다. 기본값은 1이다. 폴링 주기는 별도로 유지된다.
+
 ## 배포 후 대기와 처리 구분
 
-[db-worker](../src/collector/postgres_queue.py)는 처리 트랜잭션 종료 후 `trace_id`에 원천 이벤트 UUID를 기록한다. 검증용 UUID를 기준으로 `stage=bronze`, `stage=silver outcome=requeued`, `stage=silver outcome=stored` 순서를 확인한다. 원본, 본문, 고객 식별자와 오류 내용은 남기지 않는다. UUID가 유효하지 않으면 `invalid`로 대체한다.
+[db-worker](../src/collector/postgres_queue.py)는 처리 트랜잭션 종료 후 `trace_id`에 원천 이벤트 UUID를 기록한다. 다시 표준화한 경우 검증용 UUID를 기준으로 `stage=bronze`, `stage=silver outcome=requeued`, `stage=silver outcome=stored` 순서를 확인한다. 원본, 본문, 고객 식별자와 오류 내용은 남기지 않는다. UUID가 유효하지 않으면 `invalid`로 대체한다.
 
 - `wait_ms`는 수집 시각 또는 Flink 결과 기록부터 DB의 조회 시각까지다. 가시성 지연, 폴링과 앞선 작업 대기를 포함한다.
 - `process_ms`는 조회 결과를 받은 직후부터 트랜잭션 종료까지 단조 시계로 측정한다. SELECT 응답 전송 시간은 빠진다.

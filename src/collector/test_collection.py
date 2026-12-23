@@ -22,6 +22,39 @@ from collector.sqlite_spool import CaptureStore, Checkpoint, Scope
 class QueueLatencyTests(unittest.TestCase):
     event_id = "fdb3bb4f-09a8-4bde-9839-7e712893c0af"
 
+    def auto_row(self):
+        return dict(event_id=self.event_id, body_version=1, queue_attempts=1, queue_save_failures=0,
+                    verified_message_kind=None, auto_customer_confirmed_at=None,
+                    published_at="1", queue_claimed_at="2", queue_result_at="3",
+                    queue_result=dict(channel="discord", message_kind="unknown", body_version=1,
+                                      body_text="문의", source_conversation_id="root"))
+
+    def test_automatic_confirmation_requires_new_unmodified_discord_request(self):
+        cn = MagicMock()
+        for changes in (dict(body_version=2), dict(queue_attempts=2), dict(queue_save_failures=1),
+                        dict(verified_message_kind="other"), dict(auto_customer_confirmed_at="previous"),
+                        dict(queue_result_at=None), dict(published_at=None)):
+            self.assertFalse(postgres_queue.finish_auto_confirmation(cn, {**self.auto_row(), **changes}))
+        for changes in (dict(channel="gmail"), dict(channel="mcp"), dict(message_kind="staff_reply"),
+                        dict(message_kind="other"), dict(body_version=2)):
+            row = self.auto_row()
+            row["queue_result"].update(changes)
+            self.assertFalse(postgres_queue.finish_auto_confirmation(cn, row))
+        with patch.dict(os.environ, VOC_DISCORD_SINGLE_PASS="0"):
+            self.assertFalse(postgres_queue.finish_auto_confirmation(cn, self.auto_row()))
+        cn.execute.assert_not_called()
+
+    @patch.dict(os.environ, VOC_DISCORD_SINGLE_PASS="1")
+    def test_single_pass_reverts_partial_projection_at_savepoint(self):
+        for count in (0, 1):
+            cn = MagicMock()
+            promoted = Mock()
+            promoted.fetchone.return_value = {"auto_customer_confirmed_at": "now"}
+            cn.execute.side_effect = [promoted, Mock(rowcount=count)]
+            self.assertEqual(postgres_queue.finish_auto_confirmation(cn, self.auto_row()), bool(count))
+            exc = cn.transaction.return_value.__exit__.call_args.args[0]
+            self.assertIs(exc, None if count else silver.SilverError)
+
     def test_idle_poll_range(self):
         with patch.dict(os.environ, clear=True):
             self.assertEqual(postgres_queue.idle_seconds(), 0.5)
