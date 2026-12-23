@@ -1,11 +1,10 @@
-"""Commit worker manifests together, retaining concurrent web/DB publications."""
+"""Publish a complete runtime snapshot while retaining concurrent web releases."""
 import json
-import os
 import subprocess
 import time
 
-from ghcr_pilot import REPO, SHA, api, gate
-from worker_delivery import BRANCH, TARGETS, render
+from ghcr_pilot import REPO, SHA, api
+from worker_delivery import BRANCH
 
 GIT = f"repos/{REPO}/git"
 
@@ -18,19 +17,37 @@ def write(method, path, data):
     return json.loads(result.stdout)
 
 
-def publish(sha, read=api, send=write):
-    if not SHA.fullmatch(sha):
-        raise ValueError("Invalid develop revision")
-    tree = [{"path": f"workers/{key}/deployment.json", "type": "blob", "mode": "100644",
-             "content": json.dumps(render(key), ensure_ascii=False, indent=2) + "\n"}
-            for key in TARGETS]
+# Only remove the exact, retired blobs verified at the #367 cutover.
+RETIRED = {
+    "db-worker/desired.json": "72083bd191a693b26cd2ac839435e825c1df43cb",
+    "workers/assign/deployment.json": "17db7e7e28ca89bd9f49746aa666c23791ff377a",
+    "workers/classification/deployment.json": "ee3583287d0ba4f371901bc5b610c193fbdafee2",
+    "workers/inference/deployment.json": "830e8155b2dca1e39acd8cbe2487ffb59cc11ddf",
+}
 
-    commit_tree(sha, tree, read, send)
+
+def retirements(snapshot):
+    if snapshot.get("truncated"):
+        raise ValueError("Incomplete GitOps tree")
+    deletes = []
+    for entry in snapshot["tree"]:
+        path = entry["path"]
+        if path not in RETIRED:
+            continue
+        if (entry["type"], entry["mode"], entry["sha"]) != ("blob", "100644", RETIRED[path]):
+            raise ValueError("Retired path changed: " + path)
+        deletes.append({"path": path, "type": "blob", "mode": "100644", "sha": None})
+    return deletes
 
 
 def commit_tree(sha, tree, read=api, send=write):
     if not SHA.fullmatch(sha) or not tree:
         raise ValueError("Invalid release")
+
+    from runtime_delivery import SERVICES
+    expected = {"runtime/images.json", *(f"runtime/{key}/deployment.json" for key in SERVICES)}
+    if len(tree) != len(expected) or {item["path"] for item in tree} != expected:
+        raise ValueError("Incomplete runtime publication")
 
     def head(branch):
         return read(f"{GIT}/ref/heads/{branch}")["object"]["sha"]
@@ -38,9 +55,10 @@ def commit_tree(sha, tree, read=api, send=write):
     for attempt in range(4):
         parent = head(BRANCH)
         base = read(f"{GIT}/commits/{parent}")["tree"]["sha"]
-        current = send("POST", GIT + "/trees", {"base_tree": base, "tree": tree})["sha"]
+        changes = tree + retirements(read(f"{GIT}/trees/{base}?recursive=1"))
+        current = send("POST", GIT + "/trees", {"base_tree": base, "tree": changes})["sha"]
         if current == base:
-            print("Worker files unchanged")
+            print("Runtime files unchanged")
             return
         commit = send("POST", GIT + "/commits", {
             "message": "운영 배포 파일 갱신 " + sha[:12], "tree": current,
@@ -54,10 +72,5 @@ def commit_tree(sha, tree, read=api, send=write):
                 raise
             time.sleep(1 + attempt)
         else:
-            print("Worker GitOps commit", commit)
+            print("Runtime GitOps commit", commit)
             return
-
-
-if __name__ == "__main__":
-    gate()
-    publish(os.environ["GITHUB_SHA"])

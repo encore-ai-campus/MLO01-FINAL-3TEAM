@@ -31,7 +31,7 @@ gitops-web-production 브랜치의 runtime 아래 파일을 한 커밋으로 게
    새 패키지에 접근할 수 없으면 전환을 중단한다. 게이트웨이는 vip-web에 중복 등록하지 않는다.
 2. 기존 vip-db-worker, vip-worker-assign, vip-worker-classification, vip-worker-inference의
    자동 동기화를 잠시 중지한다. 동일 이름의 Application 경로만 전환한다.
-   기존 모듈 배포는 전환 전까지 유지된다. 이전 경로에 대한 추가 Application을 만들지 않는다.
+   이전 모듈 게시 경로는 폐기했다. 복구 시 전환 전 커밋에서 기존 파일을 복원한다.
 3. 저장소 루트에서 아래와 같이 서비스별 매니페스트를 생성한다. KEY, NS, DEPLOYMENT는
    runtime_delivery.SERVICES의 값, SNAPSHOT은 GitOps 체크아웃 경로다.
 
@@ -52,7 +52,7 @@ kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file patch.j
    이전 소스 마운트가 제거되고 다른 볼륨과 환경 설정이 보존됐는지 확인한다.
    Argo CD에서 Synced/Healthy, 전체 Pod의 실제 imageID와 원하는 digest 일치,
    수집·분류·배정·임베딩·로컬 대체 추론 및 모니터링을 확인한다.
-   이후 배포 시에는 새 digest으로 자동 교체된다.
+   이후 배포 시에는 새 digest로 자동 교체된다.
 
 ## 복구와 경계
 
@@ -60,3 +60,32 @@ kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file patch.j
 최초 전환이면 백업한 Pod template, ConfigMap, Application 경로를 함께 복원한 뒤 상태를 확인한다.
 실패 원인을 develop에서 수정하고 최신 실행 결과 확인 후 동기화를 재개한다.
 데이터베이스 DDL, 모델 가중치 승격, AWS GPU 인스턴스 수명 주기, 외부 비밀값은 이 워크플로에서 변경하지 않는다.
+
+## 이미지 전환 후 잔여 리소스 정리
+
+Runtime GitOps가 16개 매니페스트와 이미지 목록을 한 번에 게시한다. DB 워커와 배정·분류·추론의
+이전 파일 4개는 전환 당시의 Git blob과 일치할 때만 같은 커밋에서 제거한다. 변경된 파일이 있으면
+게시를 중단한다. 이미 삭제된 경로는 건너뛴다. 복구 기준은 gitops-web-production의 c525ca9다.
+
+클러스터 정리 도구는 조회와 계획 생성만 수행한다. 먼저 병합 SHA의 CI와 이미지 게시 성공,
+17개 Application의 동기화, 대상 Pod의 imageID를 확인한다. 변경되지 않은 이미지의 revision은
+이전 값일 수 있다. 운영에서 사용하는 kubectl 컨텍스트와 현재 GitOps 체크아웃을 확인한다.
+
+```bash
+umask 077
+python3 src/infra/registry/runtime_cleanup.py > inventory.json
+python3 src/infra/registry/runtime_cleanup.py --patch "$KEY" \
+  --snapshot "$SNAPSHOT/runtime/$KEY/deployment.json" > cleanup.json
+kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file cleanup.json --dry-run=server -o name
+```
+
+- review가 true인 항목은 참조가 확인되지 않은 검토 후보다. 외부 프로그램의 API 직접 조회,
+  별도 컨트롤러, 복구 계획을 추가 확인한다. Discord 알림 상태와 Grafana 데이터소스는 제외한다.
+- patch는 이전 소스 볼륨과 관련 주석이 남은 대상에만 생성한다. 빈 배열이면 건너뛴다.
+  Pod 템플릿을 변경하면 재시작되므로 백업 후 서비스별로 적용하고 준비 상태를 확인한다.
+  특히 Flink는 큐와 체크포인트를 확인한 후 두 구성 요소를 함께 관리한다.
+- 마운트가 남아 있거나 Deployment, Pod, 이전 ReplicaSet 등에서 참조하는 ConfigMap은 보존한다.
+  롤백 이력을 강제로 지우지 않는다. 정리 후 인벤토리를 재조회한다.
+- 삭제 직전에 대상 ConfigMap을 접근이 제한된 저장소에 백업하고 UID와 resourceVersion을 다시 비교한다.
+  개별 Kubernetes DELETE 요청의 DeleteOptions.preconditions에 인벤토리의 preconditions를 그대로 넣는다.
+  값이 달라지거나 참조가 생기면 중단한다. 복구할 때는 ConfigMap을 먼저 복원한 후 Pod 템플릿을 복원한다.
