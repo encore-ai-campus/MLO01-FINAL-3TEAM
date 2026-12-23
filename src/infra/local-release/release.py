@@ -476,7 +476,8 @@ def release_models(previous, sha, changed, undo):
         worker["image"] = {"repository": tag.split(":")[0], "tag": tag.split(":")[1]}
     worker["schemaMode"] = "verify-schema"
     serving_changed = changed("src/ml/serving/Dockerfile", "src/ml/serving/.dockerignore",
-                              "src/ml/serving/server.py", "src/ml/serving/resource_metrics.py", "src/ml/serving/requirements.txt", "src/ml/serving/voc_models")
+                              "src/ml/serving/server.py", "src/ml/serving/category_gemma.py",
+                              "src/ml/serving/resource_metrics.py", "src/ml/serving/requirements.txt", "src/ml/serving/voc_models")
     build_serving = registry_enabled and (first or serving_changed or not model_init.get("servingImage"))
     build_baked = serving_changed or changed("src/infra/canary-demo/klue/Dockerfile")
     baked = {lane for lane, model in effective.items() if not model.get("modelUri")} if build_baked else set()

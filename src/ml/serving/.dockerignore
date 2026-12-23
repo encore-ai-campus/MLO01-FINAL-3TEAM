@@ -1,6 +1,7 @@
 **
 !requirements.txt
 !server.py
+!category_gemma.py
 !gpu_route.py
 !feature_input.py
 !resource_metrics.py
