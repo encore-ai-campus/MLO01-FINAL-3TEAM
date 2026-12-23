@@ -10,6 +10,10 @@ from config.http import DeskError
 from . import repository as repo
 
 
+# Existing integer policies remain readable by older web replicas.
+UNLIMITED = 2_147_483_647
+
+
 def get_policy(cursor, company_id, staff_uuid):
     """Task 10 can read the policy with its assignment transaction cursor."""
     cursor.execute("""
@@ -35,25 +39,36 @@ def refill_team(cursor, company_id, team_id):
     policies = repo.team_policies(cursor, company_id, team_id)
     total = 0
     if settings.VOC_POC_RANDOM_ASSIGNMENT:
-        eligible = [p for p in policies if p["active_count"] < p["batch_size"]
+        eligible = [p for p in policies if (p["batch_size"] == UNLIMITED or p["active_count"] < p["batch_size"])
                     and (p["refill_mode"] == "immediate" or not p["active_count"])]
-        while eligible:
+        while eligible and (total < 50 or all(p["batch_size"] != UNLIMITED for p in eligible)):
             policy = random.choice(eligible)
             assigned = repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], 1)
             if not assigned:
                 break
             total += assigned
             policy["active_count"] += 1
-            if policy["active_count"] == policy["batch_size"]:
+            if policy["batch_size"] != UNLIMITED and policy["active_count"] == policy["batch_size"]:
                 eligible.remove(policy)
         return total
+    unlimited = []
     for policy in policies:
         active = policy["active_count"]
         if policy["refill_mode"] == "after_all" and active:
             continue
+        if policy["batch_size"] == UNLIMITED:
+            unlimited.append(policy)
+            continue
         slots = policy["batch_size"] - active
         if slots > 0:
             total += repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], slots)
+    # Keep a single transaction bounded even if new tickets arrive continuously.
+    for _ in range(50 if unlimited else 0):
+        policy = min(unlimited, key=lambda p: p["active_count"])
+        if not repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], 1):
+            break
+        policy["active_count"] += 1
+        total += 1
     return total
 
 
