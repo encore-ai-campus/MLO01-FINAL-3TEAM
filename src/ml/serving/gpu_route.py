@@ -9,11 +9,32 @@ import logging
 import math
 import os
 import threading
+from uuid import UUID
 
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 CAPACITY = threading.BoundedSemaphore(2)
 LOG = logging.getLogger("vip.gpu")
 KST = timezone(timedelta(hours=9))
+
+
+class InferenceTrace:
+    """One HTTP request. Only the caller can record an accepted GPU result."""
+
+    def __init__(self, raw, limit=1):
+        self.ids = ()
+        self.backend = "intel"
+        if not raw or len(raw) > limit * 37 - 1:
+            return
+        values = raw.split(",")
+        try:
+            if len(values) <= limit and all(str(UUID(v)) == v for v in values):
+                self.ids = tuple(dict.fromkeys(values))
+        except ValueError:
+            pass  # Invalid metadata must not change routing or enter the logs.
+
+    def success(self, logger, kind):
+        for event in self.ids:
+            logger.info("trace_id=%s kind=%s backend=%s", event, kind, self.backend)
 
 
 def active(now=None):
@@ -26,7 +47,7 @@ def _budget(task):
     return .45 if task == "POLICY_QUERY" else 1.7
 
 
-def _post(payload, token):
+def _post(payload, token, trace_ids=()):
     host = os.environ["VIP_TICKET_GPU_IP"]
     if ipaddress.ip_address(host) not in ipaddress.ip_network("100.64.0.0/10"):
         raise ValueError("Expected the ticket GPU's private Tailscale address")
@@ -35,8 +56,10 @@ def _post(payload, token):
     try:
         conn.connect()
         conn.sock.settimeout(_budget(payload.get("task")))
-        conn.request("POST", "/try", json.dumps(payload, ensure_ascii=False).encode(),
-                     {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        if trace_ids:
+            headers["X-VIP-Trace-ID"] = ",".join(trace_ids)
+        conn.request("POST", "/try", json.dumps(payload, ensure_ascii=False).encode(), headers)
         reply = conn.getresponse()
         if reply.status == 200:
             answer = json.loads(reply.read(256000))
@@ -56,14 +79,14 @@ def valid(kind, result, count):
                     and math.isclose(sum(x*x for x in v), 1, abs_tol=.0002) for v in result))
 
 
-def attempt(kind, version, texts, task=None):
+def attempt(kind, version, texts, task=None, *, trace_ids=()):
     token = os.getenv("VIP_CLIENT_TOKEN", "")
     if (not active() or os.getenv("VIP_GPU_ENABLED") != "1" or len(token) < 32 or not version
             or kind not in ("embedding", "sentiment") or not CAPACITY.acquire(blocking=False)):
         return None
     payload = {"kind": kind, "version": version, "texts": texts, "task": task}
     try:
-        future = POOL.submit(_post, payload, token)
+        future = POOL.submit(_post, payload, token, trace_ids)
     except RuntimeError:
         CAPACITY.release()
         return None
@@ -72,10 +95,12 @@ def attempt(kind, version, texts, task=None):
         # Online policy search has a shorter existing HTTP budget (3.5 seconds).
         result = future.result(timeout=_budget(task))
         if valid(kind, result, len(texts)):
-            LOG.info("backend=aws_gpu kind=%s", kind)
+            if not trace_ids:
+                LOG.info("backend=aws_gpu kind=%s", kind)
             return result
     except Exception:
         # Never log a request, vector, raw exception or bearer token.
         pass
-    LOG.info("backend=intel kind=%s", kind)
+    if not trace_ids:
+        LOG.info("backend=intel kind=%s", kind)
     return None

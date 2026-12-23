@@ -16,3 +16,17 @@
 ## 로컬 검증
 
 이 디렉터리에서 `python3 -B -m unittest test_ticket_gpu`를 실행한다. Terraform은 저장소 루트의 `bash infra/aws/ops/check.sh`로 검증한다. 실제 자격 증명, 운영 DB 또는 GPU를 요구하지 않는다.
+
+## 티켓별 추론 경로 확인
+
+분류·임베딩 워커가 `voc.ticket_analysis_outbox.event_id`의 소문자 표준 UUID를 `X-VIP-Trace-ID` 헤더로 보낸다. 분류 요청의 기존 `request_id`는 그대로 유지한다. 감성·임베딩은 T4의 `/try`로, 카테고리는 Gemma의 `/v1/chat/completions`로 전달한다. Gemma 요청은 같은 값을 `X-Request-Id`에도 넣는다. vLLM 자체의 로그 출력 여부는 수신 측 설정에 달려 있다.
+
+- 분류는 ID 1개, 임베딩은 티켓 4건과 각 티켓의 원천 이벤트 최대 4건을 고려해 쉼표로 구분한 ID 최대 16개를 받는다. 누락되거나 잘못된 헤더는 무시하고 기존 추론을 계속한다. ID는 프롬프트, 벡터, 응답 본문, Prometheus 레이블에 넣지 않는다.
+- 채택한 결과는 분류·임베딩 **API 성공 로그**의 `trace_id=<UUID> kind=<sentiment|category|embedding> backend=<aws_gpu|intel>` 한 줄로 확인한다. 배치 요청도 ID마다 한 줄을 남긴다. T4의 `stage=t4`는 연산 완료만 의미한다. 시간 초과 뒤 도착한 결과가 버려지고 CPU가 처리할 수 있다. 집계 시 재시도와 중복 ID를 확인한다.
+- 워커의 `stage=classification_worker`에는 HTTP 소요 시간, `stage=embedding_worker`에는 배치 인코딩 시간이 남는다. `reuse=cache`와 `reuse=pending`은 기존 결과 또는 진행 중인 연산 공유를 뜻한다. API 로그가 없는 항목이나 구버전 경로를 CPU 처리로 간주하지 않는다. 원본 ID는 내부 로그 대조에만 사용하고 보고서에는 집계값만 남긴다.
+
+### 배포와 검증 순서
+
+1. 기존 설치 절차로 T4 번들을 갱신한다. `render.py`의 `klue`와 `embedding`으로 API를 먼저 교체한다. KLUE는 `server.py`, `gpu_route.py`, `category_gemma.py`를 같은 불변 ConfigMap에서 마운트한다. 이전 `category-code` 마운트가 중복되지 않는지 확인한다.
+2. 두 API의 준비 상태를 확인한 후 `render.py`의 `worker`와 `src/infra/registry/embedding_gateway.py`로 빌드한 `ticket-embeddings` 이미지를 배포한다. 혼합 버전에서는 추론은 유지되지만 일부 추적 로그가 없을 수 있다. 롤백은 워커부터 역순으로 한다. DB 변경이나 재색인은 없다.
+3. 테스트 티켓 한 건의 같은 ID가 세 종류의 API 로그에 남는지 확인한다. 근무시간 외 또는 격리 테스트의 GPU 실패 시에는 `backend=intel`이 기록되는지 대조한다. 고객 본문, 토큰, 벡터가 추적 로그에 없어야 한다.

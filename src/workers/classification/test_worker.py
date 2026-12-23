@@ -18,6 +18,20 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_event_id_is_separate_from_request_identity(self):
+        event = uuid4()
+        for kind, label in (("category", "delivery"), ("sentiment", "중립")):
+            job = dict(event_id=event, model_url="http://fixture", request_id=uuid4(), model_version="v1",
+                       domain_id=str(uuid4()), analysis_kind=kind, model_text="private")
+            body = dict(request_id=str(job["request_id"]), model_version="v1", label=label, analysis_kind=kind)
+            with patch.object(worker, "urlopen", return_value=BytesIO(worker.json.dumps(body).encode())) as post:
+                with self.assertLogs(level="INFO") as logs:
+                    self.assertEqual(worker.predict(job), label)
+                req = post.call_args.args[0]
+                self.assertEqual(req.get_header("X-vip-trace-id"), str(event))
+                self.assertNotIn(str(event).encode(), req.data)
+                self.assertNotIn("private", str(logs.output))
+
     def test_tc_d03_discord_message_inputs(self):
         features = {"unresolved_count": 2, "avg_first_reply_7d_seconds": 60}
         for title, with_features, has_snapshot in (

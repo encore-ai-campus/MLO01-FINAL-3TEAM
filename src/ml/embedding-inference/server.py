@@ -87,7 +87,7 @@ class Encoder(BaseEncoder):
             raise RuntimeError("Ticket and policy checkpoints must match")
         return revision
 
-    def encode(self, key, texts, *, task=Task.TICKET, query=False):
+    def encode(self, key, texts, *, task=Task.TICKET, query=False, trace=None):
         if query:
             task = Task.TICKET_QUERY
         cpu = self.policy.encode if task is Task.POLICY_QUERY else super().encode
@@ -96,13 +96,17 @@ class Encoder(BaseEncoder):
             if key and key == self.key and os.getenv("VIP_GPU_ENABLED") == "1":
                 from gpu_route import attempt
                 def gpu():
-                    vectors = attempt("embedding", key, texts, task.name)
+                    metadata = {"trace_ids": trace.ids} if trace and trace.ids else {}
+                    vectors = attempt("embedding", key, texts, task.name, **metadata)
                     if vectors is None:
                         raise RuntimeError("GPU unavailable")
                     return vectors
 
                 try:
-                    return self.metrics.call("aws_gpu", task, gpu)
+                    result = self.metrics.call("aws_gpu", task, gpu)
+                    if trace:
+                        trace.backend = "aws_gpu"
+                    return result
                 except RuntimeError:
                     pass
             return self.metrics.call("intel", task, cpu, key, texts, task=task)
@@ -118,7 +122,7 @@ ROUTES = {"/query": Task.TICKET_QUERY, "/v1/query/policy": Task.POLICY_QUERY,
 
 MODEL_IDS = {"qwen3": "Qwen/Qwen3-Embedding-0.6B", "kure-v1": "nlpai-lab/KURE-v1"}
 
-def encode_request(encoder, task, data):
+def encode_request(encoder, task, data, trace=None):
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
     document = task is Task.POLICY_DOCUMENT
@@ -131,11 +135,12 @@ def encode_request(encoder, task, data):
     elif "document_type" in data:
         raise ValueError("document_type is only valid for documents")
 
+    metadata = {"trace": trace} if trace and trace.ids and task is Task.TICKET else {}
     if not any(field in data for field in ("items", "revision", "mode")):
         text = data.get("text")
         if not isinstance(text, str) or len(text) > 16000:
             raise ValueError("Invalid text")
-        return encoder.encode(data.get("model"), [text], task=task)[0]
+        return encoder.encode(data.get("model"), [text], task=task, **metadata)[0]
 
     mode = "document" if document else "query"
     items = data.get("items")
@@ -158,7 +163,7 @@ def encode_request(encoder, task, data):
         raise ValueError("Expected model and revision")
     if MODEL_IDS.get(revision.partition(":")[0]) != model:
         raise LookupError("Model and revision do not match")
-    vectors = encoder.encode(revision, texts, task=task)
+    vectors = encoder.encode(revision, texts, task=task, **metadata)
     return {"model": model, "revision": revision,
             "items": [{"id": ident, "vector": vec} for ident, vec in zip(ids, vectors, strict=True)]}
 
@@ -189,7 +194,12 @@ def query_handler(encoder):
                 if not 0 < size <= (800000 if task is Task.POLICY_DOCUMENT else 120000):
                     return self.send_error(400)
                 data = json.loads(self.rfile.read(size))
-                result = encode_request(encoder, task, data)
+                trace = None
+                if (task is Task.POLICY_DOCUMENT and isinstance(data, dict)
+                        and data.get("document_type") == "ticket" and "X-VIP-Trace-ID" in self.headers):
+                    from gpu_route import InferenceTrace
+                    trace = InferenceTrace(self.headers.get("X-VIP-Trace-ID"), limit=16)
+                result = encode_request(encoder, task, data, trace)
             except LookupError:
                 return self.send_error(409)
             except (ValueError, TypeError):
@@ -198,6 +208,8 @@ def query_handler(encoder):
                 LOG.exception("Embedding inference failed")
                 return self.send_error(503)
             body = json.dumps(result, allow_nan=False).encode()
+            if trace:
+                trace.success(LOG, "embedding")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
