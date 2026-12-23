@@ -6,13 +6,13 @@
       "kind": "Deployment",
       "metadata": {
         "annotations": {
-          "delivery.vip/amd64": "sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+          "delivery.vip/amd64": "sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
           "delivery.vip/attempt": "1",
-          "delivery.vip/ci": "51270240461",
-          "delivery.vip/commit": "0d277b773240d7b5cc8c084a5d34b06929bc72c4",
-          "delivery.vip/index": "sha256:397e0c0fc0cb655add80be39a8f24aa9e5bf9dd42393846f8a1f441b2163ba29",
-          "delivery.vip/pr": "352",
-          "delivery.vip/run": "51270240504"
+          "delivery.vip/ci": "51277518828",
+          "delivery.vip/commit": "46dafff0417c787623a2acd46cad136321ffaab9",
+          "delivery.vip/index": "sha256:9b76e1335c01eb27f13257163ef9940b7daa330aeaa233df78a41afa22a08382",
+          "delivery.vip/pr": "354",
+          "delivery.vip/run": "51277518935"
         },
         "name": "web",
         "namespace": "voc-live"
@@ -22,7 +22,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
                 "name": "web",
                 "resources": {
                   "requests": {
@@ -41,13 +41,13 @@
       "metadata": {
         "annotations": {
           "argocd.argoproj.io/sync-wave": "1",
-          "delivery.vip/amd64": "sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+          "delivery.vip/amd64": "sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
           "delivery.vip/attempt": "1",
-          "delivery.vip/ci": "51270240461",
-          "delivery.vip/commit": "0d277b773240d7b5cc8c084a5d34b06929bc72c4",
-          "delivery.vip/index": "sha256:397e0c0fc0cb655add80be39a8f24aa9e5bf9dd42393846f8a1f441b2163ba29",
-          "delivery.vip/pr": "352",
-          "delivery.vip/run": "51270240504"
+          "delivery.vip/ci": "51277518828",
+          "delivery.vip/commit": "46dafff0417c787623a2acd46cad136321ffaab9",
+          "delivery.vip/index": "sha256:9b76e1335c01eb27f13257163ef9940b7daa330aeaa233df78a41afa22a08382",
+          "delivery.vip/pr": "354",
+          "delivery.vip/run": "51277518935"
         },
         "name": "pdf-worker",
         "namespace": "voc-live"
@@ -57,7 +57,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
                 "name": "worker"
               }
             ]
@@ -71,13 +71,13 @@
       "metadata": {
         "annotations": {
           "argocd.argoproj.io/sync-wave": "1",
-          "delivery.vip/amd64": "sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+          "delivery.vip/amd64": "sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
           "delivery.vip/attempt": "1",
-          "delivery.vip/ci": "51270240461",
-          "delivery.vip/commit": "0d277b773240d7b5cc8c084a5d34b06929bc72c4",
-          "delivery.vip/index": "sha256:397e0c0fc0cb655add80be39a8f24aa9e5bf9dd42393846f8a1f441b2163ba29",
-          "delivery.vip/pr": "352",
-          "delivery.vip/run": "51270240504"
+          "delivery.vip/ci": "51277518828",
+          "delivery.vip/commit": "46dafff0417c787623a2acd46cad136321ffaab9",
+          "delivery.vip/index": "sha256:9b76e1335c01eb27f13257163ef9940b7daa330aeaa233df78a41afa22a08382",
+          "delivery.vip/pr": "354",
+          "delivery.vip/run": "51277518935"
         },
         "name": "management-worker",
         "namespace": "voc-live"
@@ -87,7 +87,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
                 "name": "worker"
               }
             ]
@@ -101,13 +101,13 @@
       "metadata": {
         "annotations": {
           "argocd.argoproj.io/sync-wave": "1",
-          "delivery.vip/amd64": "sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+          "delivery.vip/amd64": "sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
           "delivery.vip/attempt": "1",
-          "delivery.vip/ci": "51270240461",
-          "delivery.vip/commit": "0d277b773240d7b5cc8c084a5d34b06929bc72c4",
-          "delivery.vip/index": "sha256:397e0c0fc0cb655add80be39a8f24aa9e5bf9dd42393846f8a1f441b2163ba29",
-          "delivery.vip/pr": "352",
-          "delivery.vip/run": "51270240504"
+          "delivery.vip/ci": "51277518828",
+          "delivery.vip/commit": "46dafff0417c787623a2acd46cad136321ffaab9",
+          "delivery.vip/index": "sha256:9b76e1335c01eb27f13257163ef9940b7daa330aeaa233df78a41afa22a08382",
+          "delivery.vip/pr": "354",
+          "delivery.vip/run": "51277518935"
         },
         "name": "vip-aws-softening",
         "namespace": "voc-live"
@@ -117,7 +117,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:7c8d10018e25ed605c673cbf5f2d16f45553049693d9b74231ffabefb568ba2e",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:bde7105ab143f7882f57272d08334f2e0db507746547abc20711bf7e4aa74e37",
                 "name": "worker"
               }
             ]
