@@ -59,6 +59,10 @@ class Broker:
     def send(self, ticket):
         try:
             self.submit(ticket)
+            with self.lock:
+                slot = self.pending.get(ticket)
+                if slot:
+                    slot["submit_ms"] = round((self.clock() - slot["start"]) * 1000)
         except Exception:
             # Wake the waiting caller immediately. The failed external submission
             # may still reach a worker, so it must not receive expired input.
@@ -124,7 +128,8 @@ class Broker:
                 self.blocked[kind] = self.clock() + BACKOFF
             status = "ok" if result is not None else ("error" if slot["done"].is_set() else "timeout")
             print("route", kind, status, "total_ms", round((self.clock()-now)*1000),
-                  "fetch_ms", slot.get("fetch_ms", -1), "paired", len(slot["kinds"]) == 2, flush=True)
+                  "submit_ms", slot.get("submit_ms", -1), "fetch_ms", slot.get("fetch_ms", -1),
+                  "infer_ms", slot.get("infer_ms", -1), "paired", len(slot["kinds"]) == 2, flush=True)
             return result
 
     @staticmethod
@@ -159,6 +164,9 @@ class Broker:
                 return 200, slot["data"]
             if not slot["taken"] or any(reply.get(k) != slot["data"][k] for k in ("kind", "version")):
                 return 409, None
+            duration = reply.get("infer_ms")
+            if type(duration) is int and 0 <= duration <= 30000:
+                slot["infer_ms"] = duration
             value = reply.get("result")
             if len(slot["kinds"]) == 2:
                 if not isinstance(value, dict) or not value.keys() <= slot["kinds"]:
@@ -177,6 +185,8 @@ def handler(broker, token, private):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # The worker waits for a small JSON body immediately after the headers.
+        disable_nagle_algorithm = True
         timeout = 3
 
         def log_message(self, *args):
@@ -216,7 +226,7 @@ def handler(broker, token, private):
             self.send_header("Content-Type", "application/json")
             if code != 204:
                 self.send_header("Content-Length", str(len(body)))
-            if code >= 400 or not private or self.command != "GET" or code != 200:
+            if not private or code not in (200, 204):
                 self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)

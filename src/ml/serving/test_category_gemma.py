@@ -91,7 +91,8 @@ class TransportTest(unittest.TestCase):
 
     @patch.dict(os.environ, VOC_AWS_GPU_HOST="gpu.team.ts.net", VOC_AWS_GPU_CA_FILE="/test/ca",
                 VOC_AWS_GPU_API_KEY="test-only")
-    def test_tls_and_no_redirect(self):
+    @patch.object(gemma.os, "stat", return_value=Mock(st_dev=1, st_ino=1, st_mtime_ns=1))
+    def test_tls_and_no_redirect(self, _stat):
         with patch.object(gemma, "HTTPSConnection") as connect, patch.object(gemma.ssl, "create_default_context") as ctx:
             conn = connect.return_value
             conn.getresponse.return_value.status = 302
@@ -104,3 +105,27 @@ class TransportTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gemma.request({})
             connect.assert_called_once()
+
+    @patch.dict(os.environ, VOC_AWS_GPU_HOST="gpu.team.ts.net", VOC_AWS_GPU_CA_FILE="/test/ca",
+                VOC_AWS_GPU_API_KEY="test-only")
+    @patch.object(gemma, "_transport", gemma.local())
+    @patch.object(gemma.os, "stat", return_value=Mock(st_dev=1, st_ino=1, st_mtime_ns=1))
+    def test_reuse_and_rotation_without_replay(self, stat):
+        with patch.object(gemma, "HTTPSConnection") as connect, patch.object(gemma.ssl, "create_default_context"), \
+                patch.object(gemma.select, "select", return_value=([], [], [])):
+            first, second = Mock(), Mock()
+            first.getresponse.return_value = Mock(status=200, will_close=False)
+            first.getresponse.return_value.read.return_value = b"{}"
+            second.request.side_effect = TimeoutError
+            connect.side_effect = [first, second]
+            for _ in range(2):
+                self.assertEqual(gemma.request({}), {})
+            self.assertEqual(first.request.call_count, 2)
+            connect.assert_called_once()
+            stat.return_value.st_ino += 1
+            with self.assertRaises(TimeoutError):
+                gemma.request({})
+            first.close.assert_called_once()
+            second.request.assert_called_once()
+            second.close.assert_called_once()
+            self.assertIsNone(gemma._transport.last)

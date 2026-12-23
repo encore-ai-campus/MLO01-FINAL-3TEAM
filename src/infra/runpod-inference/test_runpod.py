@@ -192,6 +192,23 @@ class Routing(unittest.TestCase):
                 self.assertEqual(conn.request.call_count, 3)
                 conn.close.assert_called_once()
 
+    def test_callback_reuses_private_session_and_drops_cookies(self):
+        import gpu_worker
+        import types
+        client = Mock(headers={})
+        client.get.return_value.status_code = 204
+        requests = types.SimpleNamespace(Session=Mock(return_value=client))
+        with patch.dict(sys.modules, requests=requests), patch.dict(os.environ, VIP_GATEWAY="test.ts.net",
+                VIP_CALLBACK_TOKEN="t"*40), patch.object(gpu_worker, "_connections", threading.local()):
+            for word in ("a", "b"):
+                self.assertEqual(gpu_worker.dispatch(word*48), {"status": "ready"})
+            requests.Session.assert_called_once()
+            self.assertEqual(client.cookies.clear.call_count, 2)
+            client.get.side_effect = TimeoutError()
+            self.assertEqual(gpu_worker.dispatch("c"*48), {"status": "unavailable"})
+            client.close.assert_called_once()
+            self.assertIsNone(gpu_worker._connections.session)
+
     def test_two_lanes(self):
         self.warm()
         with ThreadPoolExecutor(2) as pool:
@@ -406,4 +423,12 @@ class Routing(unittest.TestCase):
                 self.assertEqual(response.status, 204)
                 self.assertEqual(response.read(), b"")
                 self.assertEqual(future.result(), GOOD)
-                self.assertEqual(callback(ticket, callback_key, answer)[0], 410)
+                # A completed callback keeps the connection for another job.
+                # Replaying an expired job is rejected and closes it.
+                self.assertIs(conn.sock, sock)
+                conn.request("POST", "/" + ticket, json.dumps(answer), headers)
+                self.assertIs(conn.sock, sock)
+                rejected = conn.getresponse()
+                self.assertEqual(rejected.status, 410)
+                rejected.read()
+                self.assertIsNone(conn.sock)
