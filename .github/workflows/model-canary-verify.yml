@@ -24,6 +24,8 @@ jobs:
       - name: Validate remote inference manifests and identity gates
         run: |
           python -m unittest discover -s src/infra/intel-inference
+          python -m unittest discover -s src/infra/aws-inference
+          python -m unittest discover -s infra/onprem
           python src/infra/intel-inference/analysis_template.py --prometheus-url http://prometheus:9090 >/dev/null
           chart=src/infra/helm/intel-inference
           values=(--set-string stable.image=fixture:stable,stable.version=fixture-v1,canary.image=fixture:canary,canary.modelUri=models:/fixture/2,modelInit.image=fixture:loader,modelInit.artifactSecret=fixture)
