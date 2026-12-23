@@ -1,0 +1,80 @@
+"""Per-request measurements. Never record SQL, parameters, URLs or session data."""
+from contextvars import ContextVar
+from dataclasses import dataclass
+import json
+import logging
+import os
+import re
+from time import perf_counter
+
+from django.db.backends.signals import connection_created
+from django.dispatch import receiver
+
+logger = logging.getLogger(__name__)
+current = ContextVar("web_timing", default=None)
+
+
+@dataclass
+class Queries:
+    count: int = 0
+    total: float = 0
+    longest: float = 0
+
+
+def measure_query(execute, sql, params, many, context):
+    metrics = current.get()
+    if metrics is None:
+        return execute(sql, params, many, context)
+    start = perf_counter()
+    try:
+        return execute(sql, params, many, context)
+    finally:
+        elapsed = 1000 * (perf_counter() - start)
+        metrics.count += 1
+        metrics.total += elapsed
+        metrics.longest = max(elapsed, metrics.longest)
+
+
+@receiver(connection_created, dispatch_uid="vip.web.query_timer")
+def install_timer(sender, connection, **kwargs):
+    # Django may reconnect on the same thread-local wrapper.
+    if measure_query not in connection.execute_wrappers:
+        connection.execute_wrappers.append(measure_query)
+
+
+def request_id(scope):
+    for key, value in scope.get("headers", ()):
+        if key == b"x-amz-cf-id" and re.fullmatch(rb"[a-zA-Z0-9_=+-]{16,128}", value):
+            return value.decode("ascii")
+    return None
+
+
+async def timed_http(app, scope, receive, send):
+    started = perf_counter()
+    queries = Queries()
+    token = current.set(queries)
+    status, app_ms = None, None
+
+    async def transmit(message):
+        nonlocal status, app_ms
+        if message["type"] == "http.response.start":
+            status = message["status"]
+            app_ms = round(1000 * (perf_counter() - started), 2)
+            headers = [(k, v) for k, v in message.get("headers", ()) if k.lower() != b"x-vip-app-ms"]
+            headers.append((b"x-vip-app-ms", str(app_ms).encode("ascii")))
+            message = {**message, "headers": headers}
+        await send(message)
+
+    try:
+        return await app(scope, receive, transmit)
+    finally:
+        current.reset(token)
+        path = scope.get("path", "")
+        route = "login" if path == "/login/" else "static" if path.startswith("/static/") else "other"
+        logger.info(json.dumps({
+            "event": "web_timing", "pod": os.getenv("HOSTNAME"), "cf_id": request_id(scope),
+            "route": route, "status": status, "app_ms": app_ms,
+            "total_ms": round(1000 * (perf_counter() - started), 2),
+            "db_count": queries.count, "db_ms": round(queries.total, 2),
+            "db_max_ms": round(queries.longest, 2),
+        }, separators=(",", ":")))

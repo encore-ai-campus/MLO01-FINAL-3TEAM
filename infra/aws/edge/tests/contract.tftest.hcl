@@ -29,3 +29,21 @@ override_data {
   target = data.aws_acm_certificate.edge
   values = { arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000" }
 }
+
+run "static_only" {
+  command = plan
+  assert {
+    condition = (
+      length(aws_cloudfront_distribution.vip.ordered_cache_behavior) == 4 &&
+      alltrue([for b in aws_cloudfront_distribution.vip.ordered_cache_behavior :
+        contains(["/static/accounts/login.????????????.css", "/static/accounts/login.????????????.js", "/static/shared/legacy.????????????.js", "/static/shared/vip-logo.????????????.webp"], b.path_pattern) &&
+        toset(b.allowed_methods) == toset(["GET", "HEAD"]) &&
+        length(b.function_association) == 1 &&
+        b.origin_request_policy_id == null &&
+        b.cache_policy_id == "658327ea-f89d-4fab-a63d-7e88639e58f6"
+      ]) &&
+      aws_cloudfront_distribution.vip.default_cache_behavior[0].cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+    )
+    error_message = "Cache only the four anonymous login assets and keep the viewer host check."
+  }
+}
