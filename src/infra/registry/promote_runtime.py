@@ -18,16 +18,16 @@ from runtime_delivery import FAMILIES, SERVICES, image, render
 from worker_delivery import BRANCH
 
 INPUTS = {
-    "grafana": ["monitoring/Dockerfile.grafana", "monitoring/grafana/dashboards",
+    "grafana": ["monitoring/Dockerfile.grafana", "monitoring/Dockerfile.grafana.dockerignore", "monitoring/grafana/dashboards",
                 "monitoring/grafana/liquid/index.html", "monitoring/grafana/provisioning/dashboards/voc.yml"],
-    "prometheus": ["monitoring/Dockerfile.prometheus", "monitoring/production"],
+    "prometheus": ["monitoring/Dockerfile.prometheus", "monitoring/Dockerfile.prometheus.dockerignore", "monitoring/production"],
     "collector": ["collector", "infra/channel_probe", "workers/classification/schema.sql"],
     "flink": ["collector/flink"],
     "gateway": ["workers/embedding"],
     "embedding": ["ml/embedding-inference", "workers/embedding/encoder.py", "ml/serving/gpu_route.py"],
     "classification": ["workers/classification"],
     "inference": ["ml/serving"],
-    "metrics": ["monitoring/Dockerfile", "monitoring/exporter.py", "monitoring/runtime_snapshot.py"],
+    "metrics": ["monitoring/Dockerfile", "monitoring/.dockerignore", "monitoring/exporter.py", "monitoring/runtime_snapshot.py"],
     "feature-store": ["feature_store"],
 }
 SMOKE = {

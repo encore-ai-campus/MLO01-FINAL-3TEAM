@@ -54,6 +54,19 @@ class RuntimeTests(unittest.TestCase):
         grafana = (ROOT / "monitoring/Dockerfile.grafana").read_text()
         self.assertNotIn("datasources", grafana)
 
+    def test_monitor_contexts_include_all_copy_inputs(self):
+        from worker_delivery import ROOT
+        for family in ("grafana", "prometheus"):
+            dockerfile = ROOT / pr.INPUTS[family][0]
+            ignore = dockerfile.name + ".dockerignore"
+            self.assertIn("monitoring/" + ignore, pr.INPUTS[family])
+            patterns = (dockerfile.parent / ignore).read_text().splitlines()
+            inputs = {path for line in dockerfile.read_text().splitlines() if line.startswith("COPY ")
+                      for path in line.split()[1:-1] if not path.startswith("--")}
+            self.assertEqual(set(patterns), {"**", *("!" + path for path in inputs)})
+            for path in inputs:
+                self.assertTrue(list(dockerfile.parent.glob(path)), path)
+
     def test_transition(self):
         obj = render("db-worker", {"collector": DIGEST})
         obj["metadata"].update(uid="id", generation=2)
