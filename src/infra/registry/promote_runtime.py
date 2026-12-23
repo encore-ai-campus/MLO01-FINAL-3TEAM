@@ -14,10 +14,13 @@ import ghcr_pilot as gh
 from classifier_publish import private
 from embedding_gateway import build as gateway_build
 from promote_workers import commit_tree
-from runtime_delivery import FAMILIES, MONITOR, SERVICES, image, render
+from runtime_delivery import FAMILIES, SERVICES, image, render
 from worker_delivery import BRANCH
 
 INPUTS = {
+    "grafana": ["monitoring/Dockerfile.grafana", "monitoring/grafana/dashboards",
+                "monitoring/grafana/liquid/index.html", "monitoring/grafana/provisioning/dashboards/voc.yml"],
+    "prometheus": ["monitoring/Dockerfile.prometheus", "monitoring/production"],
     "collector": ["collector", "infra/channel_probe", "workers/classification/schema.sql"],
     "flink": ["collector/flink"],
     "gateway": ["workers/embedding"],
@@ -54,16 +57,21 @@ def build(family, sha, ref):
         gateway_build(ref, sha)
         return
     folder = Path("src") / INPUTS[family][0]
-    if family == "metrics":
-        folder = folder.parent
+    dockerfile = folder if folder.is_file() else folder / "Dockerfile"
+    folder = dockerfile.parent
     context = Path("src") if family == "collector" else folder
     run("docker", "buildx", "build", "--platform", "linux/amd64", "--load",
         "--provenance=false", "--sbom=false", "--label", "org.opencontainers.image.revision=" + sha,
         "--label", "org.opencontainers.image.source=https://github.com/" + gh.REPO,
-        "-f", str(folder / "Dockerfile"), "-t", ref, str(context))
+        "-f", str(dockerfile), "-t", ref, str(context))
     cmd = ["docker", "run", "--rm", "--network=none", "--read-only", "--tmpfs", "/tmp",
            "--cap-drop=ALL", "--security-opt=no-new-privileges"]
-    if family == "flink":
+    if family == "prometheus":
+        run(*cmd, "--entrypoint", "/bin/promtool", ref, "check", "config", "/etc/prometheus/prometheus.yml")
+    elif family == "grafana":
+        run(*cmd, "--entrypoint", "/bin/sh", ref, "-ec",
+            "test -s /etc/grafana/dashboards/overview.json && test -s /etc/grafana/provisioning/dashboards/voc.yml")
+    elif family == "flink":
         run(*cmd, "--entrypoint", "test", ref, "-s", "/opt/flink/usrlib/voc-standardizer.jar")
     else:
         run(*cmd, "--entrypoint", "python", ref, "-B", "-c", SMOKE[family])
@@ -122,7 +130,7 @@ def tree(state, web):
     digests = {k: state[k]["digest"] for k in FAMILIES}
     digests["web"] = web
     files = {f"runtime/{key}/deployment.json": render(key, digests)
-             for key in [*SERVICES, *MONITOR]}
+             for key in SERVICES}
     files["runtime/images.json"] = state
     return [{"path": path, "type": "blob", "mode": "100644",
              "content": json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=2) + "\n"}

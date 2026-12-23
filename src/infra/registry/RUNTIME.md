@@ -42,7 +42,7 @@ kubectl -n "$NS" get deployment "$DEPLOYMENT" -o json |
 kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file patch.json --dry-run=server -o name
 ```
 
-4. Grafana와 Prometheus에는 app.json만 생성한다. 기존 데이터소스와 비밀값은 관리하지 않는다.
+4. Grafana와 Prometheus 설정도 이미지로 전달한다. 기존 데이터소스와 비밀값은 관리하지 않는다.
    운영 대시보드와 Git 차이를 확인한다. Prometheus 로컬 Compose 설정과 운영용 production 설정을 구분한다.
    SSA에서 기존 다른 필드가 삭제되지 않는지 확인하고 필요한 필드를 별도 baseline 관리자로 보존한다.
    추론은 기존 로컬 KLUE 이미지가 스케줄 가능한 노드에 있어야 한다. initContainer가 모델과 도메인 파일만
@@ -52,7 +52,7 @@ kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file patch.j
    이전 소스 마운트가 제거되고 다른 볼륨과 환경 설정이 보존됐는지 확인한다.
    Argo CD에서 Synced/Healthy, 전체 Pod의 실제 imageID와 원하는 digest 일치,
    수집·분류·배정·임베딩·로컬 대체 추론 및 모니터링을 확인한다.
-   이후 배포 시에는 새 digest 또는 설정 체크섬으로 자동 교체된다.
+   이후 배포 시에는 새 digest으로 자동 교체된다.
 
 ## 복구와 경계
 

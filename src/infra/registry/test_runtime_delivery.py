@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import promote_runtime as pr
-from runtime_delivery import FAMILIES, SERVICES, MONITOR, bootstrap, render
+from runtime_delivery import FAMILIES, SERVICES, bootstrap, render
 from runtime_transition import transition
 
 SHA = "a" * 40
@@ -32,7 +32,7 @@ class RuntimeTests(unittest.TestCase):
             pr.tree(state, "latest")
 
     def test_ownership(self):
-        for key in [*SERVICES, *MONITOR]:
+        for key in SERVICES:
             role, _, project, app = bootstrap(key)["items"]
             self.assertEqual(app["spec"]["source"]["path"], "runtime/" + key)
             self.assertEqual(app["spec"]["destination"], project["spec"]["destinations"][0])
@@ -45,12 +45,14 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(bootstrap(key)["items"][-1]["metadata"]["name"], expected)
 
     def test_monitor(self):
-        for key in MONITOR:
-            *maps, dep = render(key, {})["items"]
-            self.assertEqual(len(dep["spec"]["template"]["metadata"]["annotations"]["delivery.vip/config"]), 64)
-            for cm in maps:
-                self.assertNotIn("datasources.yml", cm["data"])
-                self.assertEqual(cm["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-1")
+        from worker_delivery import ROOT
+        for key in ("grafana", "prometheus"):
+            self.assertEqual(render(key, {key: DIGEST})["kind"], "Deployment")
+            self.assertEqual(len(bootstrap(key)["items"][0]["rules"]), 1)
+        for path in (ROOT / "monitoring/grafana/dashboards").glob("*.json"):
+            json.loads(path.read_text(encoding="utf8"))
+        grafana = (ROOT / "monitoring/Dockerfile.grafana").read_text()
+        self.assertNotIn("datasources", grafana)
 
     def test_transition(self):
         obj = render("db-worker", {"collector": DIGEST})

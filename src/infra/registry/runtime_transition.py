@@ -52,6 +52,16 @@ def transition(key, live, desired):
             raise ValueError("Unexpected code mounts")
         for i in reversed(indexes):
             patch.append({"op": "remove", "path": f"{prefix}/volumeMounts/{i}"})
+    if key in ("grafana", "prometheus"):
+        expected = ({"v1": "/etc/grafana/dashboards", "v2": "/usr/share/grafana/public/views/index.html",
+                     "v4": "/etc/grafana/provisioning/dashboards/voc.yml"}
+                    if key == "grafana" else {"v0": "/etc/prometheus"})
+        mounts = c["volumeMounts"]
+        indexes = [i for i, v in enumerate(mounts) if v["name"] in expected]
+        if len(indexes) != len(expected) or {mounts[i]["name"]: mounts[i]["mountPath"] for i in indexes} != expected:
+            raise ValueError("Unexpected monitoring mounts")
+        for i in reversed(indexes):
+            patch.append({"op": "remove", "path": f"{prefix}/volumeMounts/{i}"})
     for field in ("image", "imagePullPolicy", "workingDir"):
         if field in new:
             patch.append({"op": "add", "path": prefix + "/" + field, "value": new[field]})
