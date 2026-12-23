@@ -32,6 +32,8 @@ class PromotionTest(unittest.TestCase):
         items = json.loads(base64.b64decode(self.old["content"]))["items"]
         self.assertEqual([x["metadata"]["name"] for x in items],
                          ["web", "pdf-worker", "management-worker", "vip-aws-softening"])
+        web = items[0]["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(web["resources"], {"requests": {"cpu": "750m"}})
         for item in items[1:]:
             self.assertEqual(item["spec"], {"template": {"spec": {"containers": [
                 {"name": "worker", "image": p.IMAGE + "@" + self.env["AMD64_DIGEST"]}]}}})
@@ -100,6 +102,8 @@ class PromotionTest(unittest.TestCase):
             "imagePullSecrets": [{"name": "vip-web-registry"}],
             "containers": [{"name": "ticket-embeddings", "imagePullPolicy": "IfNotPresent",
                             "workingDir": "/opt/vip-gateway",
+                            "env": [{"name": "REMOTE_EMBEDDING_BASE_URL",
+                                     "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"}],
                             "image": p.embedding_gateway.IMAGE + "@" + self.env["GATEWAY_DIGEST"]}]
         }}})
         self.promote()

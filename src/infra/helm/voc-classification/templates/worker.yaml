@@ -46,6 +46,17 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if gt (int .Values.worker.replicas) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              {{- include "voc.labels" . | nindent 14 }}
+              app.kubernetes.io/component: worker
+      {{- end }}
       initContainers:
         - name: prepare-schema
           image: {{ include "voc.image" .Values.worker.image | quote }}

@@ -1,5 +1,7 @@
 # 운영 웹 배포
 
+독립 배정 워커, 분류 모듈, 클러스터 DNS의 [운영 설정 복원 절차](SERVING.md)를 참고한다.
+
 기본 대상은 voc-live의 web과 vip-aws-softening이다. ticket-embeddings는 아래 초기 전환 후에 관리한다. PDF 변경과 운영 승격은 따로 적용할 수 있다. 웹은 RollingUpdate로 교체하고 단일 순화 워커는 새 웹이 준비된 뒤 교체한다. Secret 본문·운영 환경변수·kubeconfig는 Git과 Actions에 올리지 않는다.
 
 웹을 두 개로 늘리는 배포는 [웹·PDF·관리 워커 전환 절차](WORKERS.md)를 따른다. 아래 단일 웹용 PDF 경로 검사는 전환 전 환경에 적용한다.
