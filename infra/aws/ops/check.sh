@@ -26,7 +26,7 @@ for workflow in develop-local ghcr-web-pilot infra-validate; do
 done
 cd "$tmp/infra/aws"
 gitleaks dir --no-banner --redact=100 "$tmp"
-for script in ops/*.sh gpu/*.sh web/proxy.sh.tftpl; do bash -n "$script"; done
+for script in ops/*.sh gpu/*.sh ticket-gpu/runtime/*.sh web/proxy.sh.tftpl; do bash -n "$script"; done
 ruby ops/test_workflows.rb
 python3 -B ops/test_contract.py
 
@@ -37,7 +37,7 @@ offline_terraform() {
     TF_CLI_CONFIG_FILE="${TF_CLI_CONFIG_FILE:-/dev/null}" terraform "$@"
 }
 offline_terraform fmt -check -recursive
-for stack in bootstrap web edge gpu; do
+for stack in bootstrap web edge gpu ticket-gpu; do
   offline_terraform fmt -check - < "$stack/inputs.tfvars.example"
   offline_terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly -no-color
   offline_terraform -chdir="$stack" validate -no-color

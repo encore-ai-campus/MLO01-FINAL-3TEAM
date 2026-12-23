@@ -79,7 +79,7 @@ class Encoder(BaseEncoder):
         # model, queue and lock independent of ticket and document inference.
         self.policy = BaseEncoder(folder)
         self.queries = TicketQueries()
-        self.metrics = Stats('voc_embedding_engine', ('intel', 'runpod'))
+        self.metrics = Stats('voc_embedding_engine', ('intel', 'aws_gpu'))
 
     def refresh(self):
         revision = super().refresh()
@@ -102,7 +102,7 @@ class Encoder(BaseEncoder):
                     return vectors
 
                 try:
-                    return self.metrics.call("runpod", task, gpu)
+                    return self.metrics.call("aws_gpu", task, gpu)
                 except RuntimeError:
                     pass
             return self.metrics.call("intel", task, cpu, key, texts, task=task)

@@ -1,0 +1,8 @@
+# Synthetic inputs for offline validation only. Never target existing state with these.
+account             = "000000000000"
+bucket              = "example-state-bucket"
+project             = "example"
+environment         = "demo"
+ami_id              = "ami-00000000000000000"
+network             = { subnet = "subnet-00000000000000000", sg = "sg-00000000000000000", profile = "vip-demo-gpu-ssm" }
+onprem_gpu_verified = false

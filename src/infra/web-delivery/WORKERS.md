@@ -14,7 +14,7 @@
 
 - 이 PR을 병합해 새 이미지가 기존 단일 웹에 배포되고 Argo CD가 Synced/Healthy인 상태에서 시작한다. 최초 전환 동안 다른 이미지 승격을 일시 정지한다. `VIP_SPLIT_WORKERS_AUTO_PROMOTE`는 아직 켜지 않는다.
 - 새 이미지에 들어 있는 `python manage.py help run_platform_worker`를 확인한다. 기존 PDF 작업이 끝난 뒤 신규 PDF 발행을 잠시 멈춘다. 미처리 항목은 기존 테이블에 남는다. DB 마이그레이션은 없다.
-- 두 웹 노드 모두 기존 웹의 tokenizer 호스트 경로에 동일한 tokenizer.json을 읽기 전용으로 준비한다. 원본과 두 사본의 SHA-256을 `src/infra/runpod-inference/weights.sha256`의 models/embedding/tokenizer.json과 대조한다. 다른 버전은 덮어쓰지 않는다. 기존 웹 노드에는 PDF 전용 이미지가 남아 있어야 한다.
+- 두 웹 노드 모두 기존 웹의 tokenizer 호스트 경로에 동일한 tokenizer.json을 읽기 전용으로 준비한다. 원본과 두 사본의 SHA-256을 `src/infra/aws-inference/weights.sha256`의 models/embedding/tokenizer.json과 대조한다. 다른 버전은 덮어쓰지 않는다. 기존 웹 노드에는 PDF 전용 이미지가 남아 있어야 한다.
 - 내부 DB, 추론 서버, 외부 회신 및 레지스트리 접근을 두 웹 노드에서 확인한다. 워커는 기존 웹의 비밀정보 중 역할별 허용 목록만 참조한다. 관리 워커는 Canary API, 토큰, Argo 애플리케이션 또는 RunPod 설정이 있을 때만 해당 점검을 시작한다. AWS GPU 전용이며 Canary 설정도 없을 때에는 대기한다. RunPod 전환 시 관리 워커에도 기존 웹과 동등한 최소 HTTPS 송신 규칙을 별도로 확인한다. 웹은 프로세스마다 필요한 시점에 RunPod 가용성을 재확인한다.
 - 새 배포에는 기존 웹 이미지의 digest를 사용한다. web Pod에는 `VOC_SPLIT_WEB_WORKERS=1`을 지정해 웹 기동 시 백그라운드 처리를 시작하지 않는다. 기존 단일 프로세스 환경은 값을 지정하지 않는다.
 

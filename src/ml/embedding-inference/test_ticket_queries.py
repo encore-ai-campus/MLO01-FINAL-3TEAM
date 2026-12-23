@@ -48,7 +48,7 @@ class QueryTest(unittest.TestCase):
         raise RuntimeError('test')
 
     @patch.dict("os.environ", VIP_GPU_ENABLED="1")
-    def test_runpod_preferred_and_cpu_fallback(self):
+    def test_aws_gpu_preferred_and_cpu_fallback(self):
         e = Encoder('/unused')
         e.key = 'r'
         with patch("gpu_route.attempt", side_effect=[[[1]], None]) as gpu, \
