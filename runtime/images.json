@@ -35,9 +35,9 @@
     "source": "9802a7845a06df1c4e9ad5a1bc8ae53d7ce2b69f8b8b82a6fd50cd2b6025f371"
   },
   "inference": {
-    "digest": "sha256:c758df21df450a0583adda40adb87ea6cb9e8981763c0c65fd00eebf78432819",
-    "revision": "3748a04def11407a35dcc2fb35c2aba5d31aabd4",
-    "source": "6b90b5f863d089e6bad0b7bfd9acdd8be2231f75bfbc02ba9fe998a842d3141c"
+    "digest": "sha256:34f7109ed684704b28adfaeda3b5966e6a084b99742812259ef9ceef6e6974cd",
+    "revision": "cb4e48ca41fa27862f02eef6721725df563b9511",
+    "source": "c119147dc249b5fe9b773659374eecbd775239520bcc7ede394171e49f82ca39"
   },
   "metrics": {
     "digest": "sha256:9d9ed7cc1db0b028e0c1fc5489fda717f7c001e71b6554905f580ec49c92460f",
