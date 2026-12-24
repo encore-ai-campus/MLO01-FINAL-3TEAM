@@ -44,11 +44,16 @@ class ModelServerTests(unittest.TestCase):
                        MODEL_ANALYSIS_KINDS="sentiment,category"),
             patch("server._load_predictor", return_value=router),
             patch("category_gemma.window", return_value=True),
-            patch("category_gemma.request", side_effect=[answer, TimeoutError]) as gemma,
+            patch("category_gemma.request", side_effect=[answer, answer, TimeoutError]) as gemma,
             patch("gpu_route.attempt", side_effect=[{"label": "긍정", "score": .99}, None, None]) as gpu,
             TestClient(create_app()) as client,
         ):
             self.wait_ready(client)
+            deadline = monotonic() + 3
+            while router.ready_day is None and monotonic() < deadline:
+                sleep(.01)
+            self.assertIsNotNone(router.ready_day)
+            self.assertEqual(gemma.call_args_list[0].kwargs, {"warmup": True})
             for kind in ("sentiment", "category"):
                 for backend in ("aws_gpu", "intel"):
                     with self.assertLogs("uvicorn.error", level="INFO") as logs:
@@ -58,6 +63,11 @@ class ModelServerTests(unittest.TestCase):
                     self.assertIn(f"trace_id={event} kind={kind} backend={backend}", logs.output[-1])
                     self.assertNotIn(REQUEST["model_text"], str(logs.output))
             self.assertEqual(gpu.call_args.kwargs, {"trace_ids": (event,)})
+            metrics = client.get("/metrics").text
+            for operation, reason in (("warmup", "success"), ("route", "timeout"), ("route", "success")):
+                self.assertIn('voc_category_route_seconds_count{operation="%s",reason="%s"} 1.0'
+                              % (operation, reason), metrics)
+            self.assertNotIn(event, metrics)
             self.assertEqual(gemma.call_args.args[1], event)
             self.assertNotIn(event, str(gemma.call_args.args[0]))
             with self.assertNoLogs("uvicorn.error", level="INFO"):

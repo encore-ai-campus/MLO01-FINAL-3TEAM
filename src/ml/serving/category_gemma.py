@@ -9,7 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
-from threading import BoundedSemaphore, local
+from threading import BoundedSemaphore, Event, Thread, local
 from time import monotonic
 from uuid import UUID
 
@@ -17,7 +17,9 @@ LOG = logging.getLogger("uvicorn.error")
 KST = timezone(timedelta(hours=9))
 MODEL = "google/gemma-4-E4B-it-qat-w4a16-ct"
 BUDGET = 1.7
-BACKOFF = 30
+BACKOFF = (2, 4, 8, 16, 30)
+WARMUP_TIMEOUT = 12
+WARMUP_TEXT = "주문한 상품의 배송 예정일이 궁금합니다."
 KEEPALIVE_SECONDS = 8
 _transport = local()
 INSTRUCTIONS = (
@@ -68,14 +70,22 @@ def decode(result, labels):
     return value
 
 
-def request(body, trace_id=None):
-    host = os.environ["VOC_AWS_GPU_HOST"]
-    key = os.environ["VOC_AWS_GPU_API_KEY"]
-    ca = os.environ["VOC_AWS_GPU_CA_FILE"]
+class ConfigurationError(ValueError):
+    pass
+
+
+class EndpointError(ConnectionError):
+    pass
+
+
+def request(body, trace_id=None, *, warmup=False):
+    host = os.getenv("VOC_AWS_GPU_HOST", "")
+    key = os.getenv("VOC_AWS_GPU_API_KEY")
+    ca = os.getenv("VOC_AWS_GPU_CA_FILE")
     if not key or not ca or not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
-        raise ValueError("invalid GPU configuration")
+        raise ConfigurationError("invalid GPU configuration")
     cert = os.stat(ca)
-    identity = host, ca, cert.st_dev, cert.st_ino, cert.st_mtime_ns
+    identity = host, ca, cert.st_dev, cert.st_ino, cert.st_mtime_ns, warmup
     cached = getattr(_transport, "last", None)
     _transport.last = None
     conn = None
@@ -87,7 +97,7 @@ def request(body, trace_id=None):
         else:
             candidate.close()
     if conn is None:
-        conn = HTTPSConnection(host, timeout=BUDGET, context=ssl.create_default_context(cafile=ca))
+        conn = HTTPSConnection(host, timeout=WARMUP_TIMEOUT if warmup else BUDGET, context=ssl.create_default_context(cafile=ca))
     try:
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         if trace_id:
@@ -95,7 +105,7 @@ def request(body, trace_id=None):
         conn.request("POST", "/v1/chat/completions", json.dumps(body).encode(), headers)
         response = conn.getresponse()
         if response.status != 200:
-            raise ConnectionError("endpoint unavailable")
+            raise EndpointError(response.status)
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError("oversized response")
@@ -111,8 +121,25 @@ def request(body, trace_id=None):
     return result
 
 
+def failure_reason(exc):
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, EndpointError):
+        return "http_error"
+    if isinstance(exc, ssl.SSLError):
+        return "tls"
+    if isinstance(exc, (ConfigurationError, FileNotFoundError, PermissionError)):
+        return "configuration"
+    if isinstance(exc, OSError):
+        return "connection"
+    if isinstance(exc, (ValueError, KeyError, TypeError, IndexError, AttributeError)):
+        return "invalid_response"
+    return "internal"
+
+
 class CategoryRoute:
     supports_trace = True
+    supports_warmup = True
 
     def __init__(self, cpu, domains):
         self.cpu = cpu
@@ -121,6 +148,73 @@ class CategoryRoute:
         self.gate = BoundedSemaphore(1)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.retry_at = 0
+        self.failures = 0
+        self.ready_day = None
+        self.metrics = None
+        self.stop = Event()
+        self.thread = None
+
+    def start(self, metrics):
+        self.metrics = metrics
+        self.thread = Thread(target=self._monitor, name="category-warmup", daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+    def _monitor(self):
+        while not self.stop.is_set():
+            self.warmup(datetime.now(KST))
+            self.stop.wait(1)
+
+    def _failure(self):
+        wait = BACKOFF[min(self.failures, len(BACKOFF) - 1)]
+        self.failures += 1
+        self.retry_at = monotonic() + wait
+        self.ready_day = None
+
+    def _success(self):
+        self.retry_at = 0
+        self.failures = 0
+
+    def _record(self, operation, reason, started, trace_id=None):
+        elapsed = monotonic() - started
+        if self.metrics is not None:
+            self.metrics.labels(operation, reason).observe(elapsed)
+        LOG.info("stage=category_%s reason=%s elapsed_ms=%.2f retry_ms=%.0f trace_id=%s",
+                 operation, reason, elapsed * 1000, max(0, self.retry_at - monotonic()) * 1000,
+                 trace_id or "-")
+
+    def warmup(self, now):
+        if (not window(now) or os.getenv("VIP_CATEGORY_ENABLED") != "1"
+                or self.requires_customer_features or not self.domains):
+            self.ready_day = None
+            return
+        if self.ready_day == now.date() or monotonic() < self.retry_at:
+            return
+        if not self.gate.acquire(blocking=False):
+            return
+        try:
+            if monotonic() < self.retry_at:
+                return
+            started = monotonic()
+            try:
+                # Compile each distinct constrained decoding schema without sending customer data.
+                for labels in sorted({tuple(v) for v in self.domains.values() if v}):
+                    if self.stop.is_set() or not window():
+                        return
+                    result = request(payload(labels, WARMUP_TEXT), warmup=True)
+                    decode(result, labels)
+            except Exception as exc:
+                self._failure()
+                self._record("warmup", failure_reason(exc), started)
+            else:
+                self._success()
+                self.ready_day = now.date()
+                self._record("warmup", "success", started)
+        finally:
+            self.gate.release()
 
     @staticmethod
     def remote(labels, text, trace_id=None):
@@ -128,37 +222,55 @@ class CategoryRoute:
         return decode(request(body, trace_id) if trace_id else request(body), labels)
 
     def attempt(self, labels, text, trace_id=None):
-        if monotonic() < self.retry_at or not self.gate.acquire(blocking=False):
-            return None
+        # Hold the gate until policy state is updated, even if a timed-out POST finishes late.
+        if not self.gate.acquire(blocking=False):
+            return None, "busy"
+        future = None
         try:
+            if monotonic() < self.retry_at:
+                return None, "backoff"
+            if self.thread is not None and self.ready_day != datetime.now(KST).date():
+                return None, "warming"
             future = self.pool.submit(self.remote, labels, text, trace_id)
-        except RuntimeError:
-            self.gate.release()
-            return None
-        future.add_done_callback(lambda _: self.gate.release())
-        try:
-            return future.result(timeout=BUDGET)
-        except Exception:
-            # Drop late completions. Never log a provider response, prompt or key.
-            self.retry_at = monotonic() + BACKOFF
-            return None
+            result = future.result(timeout=BUDGET)
+            self._success()
+            return result, "success"
+        except Exception as exc:
+            self._failure()
+            return None, failure_reason(exc)
+        finally:
+            if future is None:
+                self.gate.release()
+            else:
+                future.add_done_callback(lambda _: self.gate.release())
 
     def __call__(self, analysis_kind, domain_id, model_text, *, trace=None, **options):
-        if analysis_kind != "category" or options or self.requires_customer_features:
+        if analysis_kind != "category":
             return self.cpu(analysis_kind, domain_id, model_text, **options)
+        started = monotonic()
+        trace_id = trace.ids[0] if trace and trace.ids else None
         labels = self.domains.get(str(domain_id).lower())
-        if (os.getenv("VIP_CATEGORY_ENABLED") == "1" and labels and window()
-                and isinstance(model_text, str) and 0 < len(model_text) <= 4000):
-            result = self.attempt(labels, model_text, trace.ids[0] if trace and trace.ids else None)
+        if options or self.requires_customer_features or not labels:
+            reason = "unsupported"
+        elif os.getenv("VIP_CATEGORY_ENABLED") != "1":
+            reason = "disabled"
+        elif not window():
+            reason = "outside_window"
+        elif not isinstance(model_text, str) or not 0 < len(model_text) <= 4000:
+            reason = "invalid_input"
+        else:
+            result, reason = self.attempt(labels, model_text, trace_id)
             if result is not None:
                 if trace:
                     trace.backend = "aws_gpu"
                 else:
                     LOG.info("kind=category backend=aws_gpu model=%s", MODEL)
+                self._record("route", reason, started, trace_id)
                 return result
+        self._record("route", reason, started, trace_id)
         if not trace:
             LOG.info("kind=category backend=intel")
-        return self.cpu(analysis_kind, domain_id, model_text)
+        return self.cpu(analysis_kind, domain_id, model_text, **options)
 
 
 def load():
