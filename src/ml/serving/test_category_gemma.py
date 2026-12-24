@@ -82,6 +82,114 @@ class CategoryTest(unittest.TestCase):
             finally:
                 release.set()
 
+    def test_warmup_once_per_day_and_distinct_schema(self):
+        first = datetime(2026, 12, 21, 13, tzinfo=gemma.KST)
+        self.route.domains = {DOMAIN: LABELS, "other": LABELS, "extra": ["delivery"]}
+        with patch.object(gemma, "request", return_value=reply("delivery")) as req:
+            self.route.warmup(first)
+            self.route.warmup(first)
+            self.assertEqual(req.call_count, 2)
+            for call in req.call_args_list:
+                self.assertEqual(call.kwargs, {"warmup": True})
+                self.assertNotIn(DOMAIN, str(call))
+                self.assertIn(gemma.WARMUP_TEXT, str(call))
+            self.route.warmup(first.replace(day=22))
+            self.assertEqual(req.call_count, 4)
+            with patch.object(gemma, "window", return_value=False):
+                self.route.warmup(first)
+            self.assertIsNone(self.route.ready_day)
+            self.assertEqual(req.call_count, 4)
+        self.cpu.assert_not_called()
+
+    def test_backoff_is_bounded_and_warmup_recovers_without_a_ticket(self):
+        now = datetime.now(gemma.KST)
+        with patch.object(gemma, "monotonic") as clock, patch.object(
+            gemma, "request", side_effect=[TimeoutError()] * 6 + [reply("delivery")]
+        ) as req:
+            at = 100
+            for i, delay in enumerate([2, 4, 8, 16, 30, 30]):
+                clock.return_value = at
+                self.route.warmup(now)
+                self.assertIsNone(self.route.ready_day)
+                self.assertEqual(self.route.retry_at, at + delay)
+                clock.return_value = at + delay - .1
+                self.route.warmup(now)
+                self.assertEqual(req.call_count, i + 1)
+                at += delay
+            clock.return_value = at
+            self.route.warmup(now)
+            self.assertEqual(self.route.ready_day, now.date())
+            self.assertEqual(self.route.retry_at, 0)
+            self.assertEqual(self.route.failures, 0)
+
+    def test_cpu_during_warmup_and_on_invalid_response(self):
+        self.route.thread = Mock()
+        with patch.object(gemma, "request", side_effect=[reply("unknown")]) as req:
+            self.assertEqual(self.route.attempt(LABELS, "question"), (None, "warming"))
+            self.assertEqual(self.classify(), self.cpu.return_value)
+            req.assert_not_called()
+            self.route.warmup(datetime.now(gemma.KST))
+            self.assertEqual(self.route.attempt(LABELS, "question"), (None, "backoff"))
+            self.assertIsNone(self.route.ready_day)
+            req.assert_called_once()
+
+    def test_warmup_does_not_block_customer_or_replay_ticket(self):
+        started, release = Event(), Event()
+
+        def warm(body, *, warmup):
+            self.assertTrue(warmup)
+            started.set()
+            release.wait(3)
+            return reply("delivery")
+
+        with patch.object(gemma, "request", side_effect=warm) as req:
+            self.route.start(None)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.classify(), self.cpu.return_value)
+                self.cpu.assert_called_once()
+                req.assert_called_once()
+                self.assertNotIn("시스템 지시", str(req.call_args))
+            finally:
+                self.route.close()
+                release.set()
+                self.route.thread.join(3)
+            self.assertFalse(self.route.thread.is_alive())
+
+    def test_ticket_timeout_recovers_via_synthetic_probe(self):
+        now = datetime.now(gemma.KST)
+        self.route.thread = Mock()
+        self.route.ready_day = now.date()
+        with patch.object(gemma, "monotonic", return_value=10) as clock, patch.object(
+            gemma, "request", side_effect=[TimeoutError(), reply("delivery"), reply("delivery")]
+        ) as req:
+            self.assertEqual(self.classify(), self.cpu.return_value)
+            self.assertEqual(self.route.retry_at, 12)
+            self.assertEqual(self.classify(), self.cpu.return_value)
+            clock.return_value = 12
+            self.route.warmup(now)
+            self.assertTrue(req.call_args.kwargs["warmup"])
+            self.assertEqual(self.classify(), {"label": "delivery"})
+            self.assertEqual(req.call_count, 3)
+            self.assertEqual(self.route.failures, 0)
+
+    def test_exception_and_input_not_in_diagnostics(self):
+        with patch.object(gemma, "request", side_effect=TimeoutError("secret value")), \
+                self.assertLogs("uvicorn.error", level="INFO") as output:
+            self.classify()
+            self.classify()
+        text = str(output.output)
+        self.assertIn("reason=timeout", text)
+        self.assertIn("reason=backoff", text)
+        self.assertNotIn("배송 지연", text)
+        self.assertNotIn("secret value", text)
+
+    def test_distinguish_invalid_output_from_transport(self):
+        for err, reason in [(KeyError("choices"), "invalid_response"), (TimeoutError(), "timeout"),
+                            (gemma.EndpointError(503), "http_error"), (gemma.ssl.SSLError(), "tls"),
+                            (ConnectionError(), "connection"), (FileNotFoundError(), "configuration")]:
+            self.assertEqual(gemma.failure_reason(err), reason)
+
 
 class TransportTest(unittest.TestCase):
     def test_window(self):

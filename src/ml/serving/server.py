@@ -109,6 +109,10 @@ def create_app() -> FastAPI:
     registry = CollectorRegistry()
     if revision := os.getenv("MODEL_REPLICA_SET"):
         registry.register(ContainerResources(revision))
+    category_route = Histogram(
+        "voc_category_route_seconds", "Gemma warmup or routing latency before CPU fallback",
+        ("operation", "reason"), registry=registry,
+    )
     ready = Gauge("voc_model_ready", "Whether model loading completed", registry=registry)
     load_duration = Gauge("voc_model_load_seconds", "Last model load duration", registry=registry)
     count = Counter(
@@ -146,6 +150,8 @@ def create_app() -> FastAPI:
         except Exception:
             LOGGER.exception("Unable to load the VoC model")
         else:
+            if "category" in kinds and getattr(predict, "supports_warmup", False) is True:
+                predict.start(category_route)
             app.state.kinds = kinds
             app.state.predict = predict
             ready.set(1)
@@ -163,6 +169,8 @@ def create_app() -> FastAPI:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if getattr(app.state.predict, "supports_warmup", False) is True:
+                app.state.predict.close()
             app.state.predict = None
             ready.set(0)
 
