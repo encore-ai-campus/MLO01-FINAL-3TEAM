@@ -96,7 +96,7 @@ jobs:
           ruby .github/discord-notifications/test_notify.rb
           pip install -r src/collector/requirements.txt numpy prometheus-client==0.22.1
           (cd src/workers/embedding && python -m unittest discover)
-          PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp infra.channel_probe.test_probe
+          PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_recovery infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)

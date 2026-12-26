@@ -7,6 +7,8 @@
 !infra/channel_probe/requirements.txt
 !collector/__main__.py
 !collector/events.py
+!collector/mcp_runtime.py
+!collector/mcp_webhook.py
 !collector/mcp_auth.py
 !collector/mcp_client.py
 !collector/mcp_connector.py

@@ -120,3 +120,13 @@ curl.exe -fsS -H "X-API-Key: local-voc-demo-key" "http://127.0.0.1:8787/rest/voc
 ```powershell
 & .\tools\mock-customer-voc\.venv\Scripts\python.exe -m unittest discover -s tools/mock-customer-voc -v
 ```
+
+## #314 선택 구독 모드
+
+기존 기본 실행과 requirements.txt는 MCP 1.x 모의 시연용입니다. 구독 시연에는 수집기와 같은
+mcp==2.3.0 및 uvicorn이 있는 별도 실행 환경을 사용합니다. 두 버전을 한 환경에 덮어쓰지 않습니다.
+기존 DB 준비, MOCK_VOC_MODE 및 MOCK_VOC_API_KEY 설정을 유지하고 서버 실행 전에
+`$env:MOCK_MCP_SUBSCRIPTIONS = '1'`을 지정합니다. 기존 uvicorn 명령을 그대로 사용합니다.
+단일 프로세스에서 1초마다 모의 저장소의 채널별 건수 변화를 확인해 voc://customer/<채널> 리소스
+변경을 발행합니다. 추가 전용 합성 데이터 시연이며 기존 행 수정은 감지하지 않습니다.
+수집기에서 --once를 빼고 subscribed, changed, sync_complete 순서로 확인합니다.

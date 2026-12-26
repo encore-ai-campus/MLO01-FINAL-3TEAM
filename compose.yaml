@@ -92,6 +92,14 @@ services:
     command: ["mcp"]
     environment:
       MCP_POLL_SECONDS: ${MCP_POLL_SECONDS:-60}
+      MCP_GMAIL_SECONDS: ${MCP_GMAIL_SECONDS:-10}
+      MCP_HEARTBEAT_SECONDS: ${MCP_HEARTBEAT_SECONDS:-10}
+      MCP_HEARTBEAT_TIMEOUT: ${MCP_HEARTBEAT_TIMEOUT:-8}
+      MCP_RECONCILE_SECONDS: ${MCP_RECONCILE_SECONDS:-300}
+      MCP_GMAIL_REPAIR_MINUTES: ${MCP_GMAIL_REPAIR_MINUTES:-60}
+      MCP_CONCURRENCY: ${MCP_CONCURRENCY:-8}
+      MCP_NOTION_HOOKS: ${MCP_NOTION_HOOKS:-}
+      MCP_HOOK_BIND: ${MCP_HOOK_BIND:-127.0.0.1}
     volumes:
       - ./.local/collector/mcp:/config:ro
       - ./.local/collector/mcp-oauth:/oauth

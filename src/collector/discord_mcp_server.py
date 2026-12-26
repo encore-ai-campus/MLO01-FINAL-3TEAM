@@ -132,8 +132,15 @@ class DiscordReader:
                     "has_more": len(rows) == limit}
 
 
-def create_server(reader: DiscordReader) -> MCPServer:
-    server = MCPServer("Ticketz Discord")
+CHANGE_URI = "voc://discord/messages"
+
+
+def create_server(reader: DiscordReader, bus=None) -> MCPServer:
+    server = MCPServer("Ticketz Discord", subscriptions=bus or False)
+    if bus is not None:
+        @server.resource(CHANGE_URI)
+        def messages() -> str:
+            return "Use list_voc_messages to retrieve changes."
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=True)
     async def list_voc_messages(cursor: str | None = None, limit: int = 100) -> dict[str, Any]:
@@ -143,16 +150,77 @@ def create_server(reader: DiscordReader) -> MCPServer:
     return server
 
 
+async def fallback_signals(bus, ready):
+    """Keep REST collection moving while Discord reconnects or resumes."""
+    from mcp.server.subscriptions import ResourceUpdated
+    while True:
+        await asyncio.sleep(10)
+        if not ready.is_set():
+            await bus.publish(ResourceUpdated(CHANGE_URI))
+
+
+async def serve(reader, token):
+    from mcp.server.subscriptions import InMemorySubscriptionBus, ResourceUpdated
+
+    enabled = os.getenv("DISCORD_MCP_GATEWAY") == "1"
+    bus = InMemorySubscriptionBus() if enabled else None
+    server = create_server(reader, bus)
+
+    ready = asyncio.Event()
+
+    async def gateway():
+        import discord
+        intents = discord.Intents.none()
+        intents.guilds = intents.guild_messages = True
+        async with discord.Client(intents=intents) as bot:
+            @bot.event
+            async def on_message(message):
+                if (str(message.channel.id) == reader.channel_id and message.guild
+                        and str(message.guild.id) == reader.guild_id and not message.author.bot):
+                    await bus.publish(ResourceUpdated(CHANGE_URI))
+
+            @bot.event
+            async def on_disconnect():
+                ready.clear()
+
+            @bot.event
+            async def on_ready():
+                ready.set()
+                await bus.publish(ResourceUpdated(CHANGE_URI))
+
+            @bot.event
+            async def on_resumed():
+                ready.set()
+                await bus.publish(ResourceUpdated(CHANGE_URI))
+
+            try:
+                await bot.start(token, reconnect=True)
+            except discord.DiscordException as error:
+                print(f"Discord Gateway unavailable: {type(error).__name__}", flush=True)
+            finally:
+                ready.clear()
+
+    async with asyncio.TaskGroup() as tasks:
+        listeners = []
+        if enabled:
+            listeners = [tasks.create_task(gateway()), tasks.create_task(fallback_signals(bus, ready))]
+        try:
+            await server.run_streamable_http_async(
+                host="127.0.0.1", port=18767, stateless_http=True, json_response=not enabled,
+            )
+        finally:
+            for listener in listeners:
+                listener.cancel()
+
+
 def main():
+    token = Path("/run/secrets/discord_token").read_text(encoding="utf-8").strip()
     reader = DiscordReader(
         os.environ["DISCORD_GUILD_ID"], os.environ["DISCORD_CHANNEL_ID"],
-        Path("/run/secrets/discord_token").read_text(encoding="utf-8").strip(),
+        token,
         os.environ.get("DISCORD_VOC_PREFIX", ""),
     )
-    server = create_server(reader)
-    asyncio.run(server.run_streamable_http_async(
-        host="127.0.0.1", port=18767, stateless_http=True, json_response=True,
-    ))
+    asyncio.run(serve(reader, token))
 
 
 if __name__ == "__main__":

@@ -129,7 +129,7 @@ def decode_snapshot(position):
     return rows
 
 
-async def sync_notion(source, store, client):
+async def sync_notion(source, store, client, *, reconcile=False):
     """Commit a complete view and its revision baseline together, never a page cursor."""
     if not {"conversation_id", "occurred_at"} <= source.fields.keys():
         raise MCPContractError("Notion view requires page identity and creation time")
@@ -147,6 +147,8 @@ async def sync_notion(source, store, client):
                 continue
             current[ident] = revision
             old = previous.get(ident)
+            if reconcile and old is not None:
+                result.events.append(event)
             if old is None:
                 result.events.append(event)
             elif old[1] != revision[1]:

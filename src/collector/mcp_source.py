@@ -37,6 +37,9 @@ class Source:
     has_more_path: str | None = "has_more"
     gmail_label: str | None = None
     gmail_overlap_minutes: int = 10
+    change_uri: str | None = None
+    poll_seconds: int | None = None
+    reconcile_seconds: int | None = None
     notion_edited_path: str | None = None
 
     @property
@@ -57,6 +60,12 @@ class Source:
         if not isinstance(self.endpoint, str) or not isinstance(self.tool, str) or not self.tool.strip():
             raise MCPContractError("invalid MCP endpoint or tool")
         validate_endpoint(self.endpoint)
+        for period in (self.poll_seconds, self.reconcile_seconds):
+            if period is not None and (type(period) is not int or period < 1):
+                raise MCPContractError("invalid collection interval")
+        if self.change_uri is not None and (not isinstance(self.change_uri, str)
+                or not self.change_uri.strip() or self.gmail_direct):
+            raise MCPContractError("invalid change resource")
         if type(self.mock) is not bool or (self.mock and self.provider is None):
             raise MCPContractError("invalid MCP mock mode")
         if self.provider is not None and (not isinstance(self.provider, str) or
@@ -142,31 +151,52 @@ async def sync_source(source, store, client):
         status = await discover_tool(client, name)
         info = await call_tool(client, status, arguments)
         if connector.at_latest(info, state.position):
-            return
+            return 0
     # Only explicitly configured tools and mappings may reach the capture pipeline.
     tool = await discover_tool(client, source.tool)
     print(f"MCP tool ready: {source.company}/{source.connection}/{source.stream}", flush=True)
-    seen = {state.position}
-    for _ in range(10):
-        page = await call_tool(client, tool, connector.arguments(state.position))
-        items, next_cursor, has_more = connector.parse_page(page, state.position)
+    return await collect_pages(source, store, client, connector, tool, state)
+
+
+async def repair_pages(source, store, client, start):
+    state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(source.initial_cursor or ""))
+    tool = await discover_tool(client, source.tool)
+    return await collect_pages(source, store, client, connector_for(source), tool, state, repair=start)
+
+
+async def collect_pages(source, store, client, connector, tool, state, *, repair=None):
+    position = state.position if repair is None else repair
+    seen = {position}
+    total = 0
+    for _ in range(1000):
+        page = await call_tool(client, tool, connector.arguments(position))
+        items, next_cursor, has_more = connector.parse_page(page, position)
         if next_cursor is not None and next_cursor in seen:
             # A polled stream may explicitly echo the current position when it is empty.
-            if next_cursor == state.position and not items and not has_more:
-                return
+            if next_cursor == position and not items and not has_more:
+                return total
             raise MCPContractError("MCP data cursor repeated")
         events = [connector.event(item) for item in items]
         advance = Checkpoint(next_cursor) if next_cursor is not None else None
+        if repair is not None:
+            known = await asyncio.to_thread(store.existing_mcp_events, source.scope,
+                                            [e["event_id"] for e in events])
+            events = [e for e in events if e["event_id"] not in known]
+            advance = None
         if events or advance:
             saved = await asyncio.to_thread(store.save_page, source.scope, state, events, advance=advance)
             if not saved:
-                return
+                raise MCPContractError("concurrent checkpoint change")
+            total += len(events)
             print(f"MCP page committed: {source.company}/{source.connection}/{source.stream}, "
                   f"{len(events)} items received", flush=True)
         if not has_more:
-            return
-        state = advance
-        seen.add(state.position)
+            return total
+        if advance:
+            state = advance
+        position = next_cursor
+        seen.add(position)
+    raise MCPContractError("page budget exceeded")
 
 
 def read_sources(path=None):
@@ -201,36 +231,28 @@ async def sync_group(group, store, *, once):
     first = group[0]
     token = await access_token(first)
     async with connect(first.endpoint, token=token) as client:
-        for source in group:
-            try:
-                await sync_source(source, store, client)
-            except Exception as error:
+        results = await asyncio.gather(*(sync_source(s, store, client) for s in group),
+                                       return_exceptions=True)
+        for source, result in zip(group, results):
+            if isinstance(result, BaseException):
                 if once:
-                    raise
+                    raise result
                 print(f"MCP stream failed: {source.company}/{source.connection}/{source.stream}, "
-                      f"{type(error).__name__}", flush=True)
+                      f"{type(result).__name__}", flush=True)
 
 
 async def run_mcp(path=None, *, once=False):
     sources = read_sources(path)
-    poll_seconds = int(os.environ.get("MCP_POLL_SECONDS", "60"))
-    if poll_seconds < 1:
-        raise MCPContractError("MCP poll interval must be positive")
     store = CaptureStore(ROOT)
-    print(f"MCP collector ready: {len(sources)} configured streams", flush=True)
-    groups = groups_for(sources)
-    while True:
-        failed = False
-        for group in groups:
-            source = group[0]
-            try:
-                await sync_group(group, store, once=once)
-            except Exception as error:
-                failed = True
-                print(f"MCP connection failed: {source.company}/{source.connection}/{source.stream}, "
-                      f"{type(error).__name__}", flush=True)
-        if once:
-            if failed:
-                raise MCPContractError("one or more MCP connections failed")
-            return
-        await asyncio.sleep(poll_seconds)
+    groups = list(groups_for(sources))
+    if not once:
+        from .mcp_runtime import run_hybrid
+        return await run_hybrid(groups, store)
+    results = await asyncio.gather(*(sync_group(group, store, once=True) for group in groups),
+                                   return_exceptions=True)
+    for group, result in zip(groups, results):
+        if isinstance(result, BaseException):
+            print(f"MCP connection failed: {group[0].company}/{group[0].connection} "
+                  f"{type(result).__name__}", flush=True)
+    if any(isinstance(result, BaseException) for result in results):
+        raise MCPContractError("one or more MCP connections failed")
