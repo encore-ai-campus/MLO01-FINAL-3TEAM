@@ -56,6 +56,10 @@ class Inbox:
                 added[channel] = count
             return added
 
+    def count(self, channel):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT count(*) FROM voc WHERE channel=?", (channel,)).fetchone()[0]
+
     def records(self, channel):
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row

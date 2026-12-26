@@ -521,3 +521,79 @@ WHERE company_id = 'mock-customer' AND channel = 'mcp';
 docker compose --profile mcp up -d --build mcp db-worker taskmanager
 docker compose logs -f mcp
 ~~~
+
+## #314 하이브리드 수집 운영
+
+기존 `python -m collector mcp --mcp-config /config/mcp-sources.json`을 사용합니다.
+`--once`는 최초 조회만 수행합니다. 동일한 원본은 DIRECT와 CUSTOMER_MCP 중 한 경로에만 지정합니다.
+한 스트림의 실행 주체는 한 프로세스로 제한합니다. 여러 수집기를 동시에 띄우면 조회가 중복될 수 있습니다.
+
+- 연결별 Client와 스트림별 직렬 실행 작업을 둡니다. 알림은 조회를 깨우며 본문과 커서를 전달하지 않습니다.
+  구독 승인 후 첫 조회를 수행하고, 조회 중 여러 알림이 도착하면 한 번 더 확인합니다.
+- `MCP_CONCURRENCY=8`은 상시 수집의 동시 Tool 요청 수입니다. 페이지 사이와 DB 저장 중에는 자리를 반환합니다.
+  한 연결의 전송 장애는 해당 세션 전체의 재접속을 유발할 수 있습니다.
+- `MCP_GMAIL_SECONDS=10`은 DIRECT Gmail의 조회 완료 후 다음 조회까지의 대기 시간입니다.
+  기존 중첩 조회를 유지하고 `MCP_GMAIL_REPAIR_MINUTES=60` 범위를 별도로 대조합니다. Pub/Sub를 사용하지 않습니다.
+- `MCP_POLL_SECONDS=60`은 나머지 구독 불가 스트림의 기본값입니다. `MCP_RECONCILE_SECONDS=300`마다
+  과거 누락을 대조합니다. 첫 검사는 주기의 50~100% 사이로 분산합니다. 소스 JSON에 양의 정수
+  `poll_seconds`, `reconcile_seconds`를 지정하여 개별 조정할 수 있습니다.
+- `MCP_HEARTBEAT_SECONDS=10`, `MCP_HEARTBEAT_TIMEOUT=8`. 구독·장주기 연결은 tools/list로 통신을
+  확인합니다. 단주기 수집은 조회 결과를 활용합니다. OAuth 갱신 시 재접속합니다.
+  통신 성공이 구독 전달이나 DB 저장 성공을 보장하지 않습니다.
+- MCP 2026-07-28의 subscriptions/listen과 Resource 목록, 승인 URI를 확인합니다.
+  고객사에서 문의 리소스를 제공한다면 해당 스트림의 `change_uri`를 지정합니다. 모의 고객사와
+  Ticketz Discord는 URI가 내장되어 있습니다. 구독 미지원 또는 해제 시 Polling으로 보완합니다.
+- 통신 실패 시 1·2·4·8·16·32·60초 상한과 0~20% 무작위 단축을 적용합니다.
+  HTTP 429 응답에 숫자 Retry-After가 노출되면 해당 값을 따릅니다. 401·403이나 재인증 요구는
+  권한을 점검합니다. DB 오류 시 쓰기 연결을 복구하고 마지막 커밋을 다시 읽습니다.
+- 운영 로그에서 company/connection/stream별 subscribed, changed, heartbeat_ok(6회 중 1회),
+  subscription_fallback, disconnected, sync_failed, sync_complete, reconciled, audit_failed를 확인합니다.
+  tool_requests는 도구 탐색과 호출 횟수입니다. count는 조회 처리 건수이며 최종 티켓 수와 다릅니다.
+  contract_or_cursor 오류는 원본 보존 기간, 커서와 응답 형식을 확인합니다. 체크포인트를 임의로 삭제하지 않습니다.
+- Discord 최근 1시간, 모의 고객사 최근 100개 위치, Gmail 설정 구간, Notion 승인 보기만 대조합니다.
+  기존 capture_outbox 이벤트 ID와 비교하며 과거 보정이 정상 커서를 되돌리지 않습니다.
+  Notion 기존 페이지 수정은 계속 집계만 합니다. 원본 삭제, 보존 기간 초과, 필터 이탈 또는
+  historical_range_unavailable인 임의 커서에서는 해당 범위의 완전성을 보장할 수 없습니다.
+
+### Discord Gateway 사용
+
+기존 Discord DIRECT의 봇과 일반 채널을 사용합니다. View Channel, Read Message History 및 본문 접근
+권한(Message Content Intent)을 확인합니다. 봇을 추가로 생성할 필요는 없습니다.
+Discord MCP 서버 프로세스에만 `DISCORD_MCP_GATEWAY=1`을 설정한 후 기존 서버 실행 명령을 사용합니다.
+수집기가 서버와 같은 네트워크 네임스페이스에서 127.0.0.1:18767에 접근해야 합니다. Gateway가
+끊기면 10초마다 조회 신호를 보냅니다. 임시 연결 장애는 discord.py가 재접속합니다.
+봇 토큰 오류나 장기 중단은 서버 로그 확인 후 원인을 고치고 재시작합니다.
+환경 변수를 제거하고 서버와 수집기를 재시작하면 기존 조회 방식으로 복귀합니다.
+
+### Notion Webhook 선택 설정
+
+기본은 비활성이고 공개 포트가 없습니다. 설정 파일 오류나 바인딩 실패 시 notion_hook_disabled를 기록하고 폴링으로 수집합니다. 공개 수신 금지 환경에서는 이 단계를 생략하고 Snapshot 조회를 유지합니다.
+Webhook은 Notion의 별도 연결 설정과 접근 권한이 필요합니다. 기존 MCP OAuth만으로 등록되지는 않습니다.
+
+1. 사내 승인된 TLS 프록시에서 정확한 POST /hooks/notion/<route> 하나만 18768로 전달합니다.
+   route는 무작위 영숫자 32자 이상으로 생성합니다. 접근 로그에서 경로·서명·본문을 제외하고 요청 빈도,
+   시간과 본문(64 KiB)을 제한합니다. 원문 바이트와 X-Notion-Signature를 보존합니다.
+   기본 바인딩은 127.0.0.1이며 Compose에서 포트를 게시하지 않습니다. 별도 프록시 컨테이너를 쓴다면
+   격리 네트워크에서만 MCP_HOOK_BIND를 변경합니다. 수집기나 DB를 직접 공개하지 않습니다.
+2. .local/collector/mcp/hooks.json에 아래 형식으로 저장합니다. secret_file은 다른 OAuth 파일과 분리하고
+   부모 디렉터리에 수집기와 관리자만 접근하도록 설정합니다. Compose에서 MCP_NOTION_HOOKS=/config/hooks.json
+   으로 시작합니다. 기존 소스의 company, connection, stream 값을 일치시킵니다.
+
+```json
+[{
+  "company": "ticketz-test", "connection": "direct-notion-voc", "stream": "voc-collection",
+  "route": "REPLACEWITHRANDOMALPHANUMERICROUTE",
+  "enrollment": true,
+  "secret_file": "/oauth/notion-webhook-key",
+  "workspace_id": "<workspace ID>", "subscription_id": "<subscription ID>"
+}]
+```
+
+3. 등록 모드는 시작 후 10분 동안만 최초 확인 토큰을 secret_file.pending에 저장합니다.
+   Notion 연결의 Webhooks에서 HTTPS 주소를 등록하고 관리자만 해당 파일을 읽어 Notion의 Verify 절차를 진행합니다.
+   검증 실패 시 파일을 승인하지 않습니다. 검증 후 실제 workspace_id와 subscription_id를 확인하고
+   pending 파일을 secret_file로 옮겨 권한을 제한합니다. enrollment를 false로 바꾸고 재시작합니다.
+4. page.created, page.properties_updated, page.content_updated 등 필요한 이벤트만 선택합니다.
+   HMAC-SHA256, 워크스페이스 및 구독 ID가 일치하는 알림만 승인된 보기를 다시 읽습니다.
+   최근 이벤트 ID 4096개를 메모리에서 중복 제거합니다. 재시작 후에는 DB 중복 방지가 적용됩니다.
+   비활성화하려면 프록시 경로와 Notion 구독을 해제하고 MCP_NOTION_HOOKS를 비워 재시작합니다.

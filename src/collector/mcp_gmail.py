@@ -97,7 +97,7 @@ def eligible(message, label_id, since_ms):
     return int(received) >= since_ms
 
 
-async def sync_gmail(source, store, client):
+async def sync_gmail(source, store, client, *, repair_minutes=None):
     """Commit pages independently, but advance the durable watermark only on the last page."""
     if (source.endpoint != PROVIDERS["gmail"] or source.tool != "get_thread"
             or source.arguments or source.cursor_argument or source.initial_cursor
@@ -110,13 +110,14 @@ async def sync_gmail(source, store, client):
     if state.position and (not state.position.isascii() or not state.position.isdigit()
                            or int(state.position) > started):
         raise MCPContractError("invalid Gmail checkpoint")
-    since = max(0, int(state.position or 0) - 60 * source.gmail_overlap_minutes)
+    since = max(0, int(state.position or 0) - 60 * (repair_minutes or source.gmail_overlap_minutes))
     # Gmail after: is second-granular. Include the boundary second, then check internalDate.
     query = f"after:{since - 1}" if since else None
     label_id = await resolve_label(client, source.gmail_label)
     search = await read_tool(client, "search_threads")
     detail = await read_tool(client, source.tool)
     connector = connector_for(source)
+    count = 0
     async for threads, last in thread_pages(client, search, query):
         events = {}
         for row in threads:
@@ -130,7 +131,9 @@ async def sync_gmail(source, store, client):
         existing = await asyncio.to_thread(store.existing_mcp_events, source.scope, list(events))
         pending = [event for key, event in events.items() if key not in existing]
         if pending or last:
-            advance = Checkpoint(str(started)) if last else None
+            advance = Checkpoint(str(started)) if last and not repair_minutes else None
             saved = await asyncio.to_thread(store.save_page, source.scope, state, pending, advance=advance)
             if not saved:
-                return
+                raise MCPContractError("concurrent Gmail checkpoint change")
+            count += len(pending)
+    return count
