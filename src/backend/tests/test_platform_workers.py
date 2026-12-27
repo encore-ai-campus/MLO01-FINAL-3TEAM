@@ -15,7 +15,8 @@ class PlatformWorkers(SimpleTestCase):
     @override_settings(VOC_SPLIT_WEB_WORKERS=True, CANARY_KUBE_API_URL="configured",
                        CANARY_KUBE_TOKEN="configured", ARGO_CD_APPLICATION="configured")
     async def test_two_web_lifespans_have_no_consumers(self):
-        with (patch.object(asgi, "monitor_skill_worker") as skill,
+        with (patch.object(asgi, "check_schema") as preflight,
+              patch.object(asgi, "monitor_skill_worker") as skill,
               patch.object(asgi, "record_canary_promotions") as promotion,
               patch.object(runpod, "configured", return_value=True),
               patch.object(pdf_imports, "monitor") as pdf):
@@ -25,6 +26,7 @@ class PlatformWorkers(SimpleTestCase):
                 await asgi.application({"type": "lifespan"}, receive, send)
                 self.assertEqual([call.args[0]["type"] for call in send.await_args_list],
                                  ["lifespan.startup.complete", "lifespan.shutdown.complete"])
+            self.assertEqual(preflight.call_count, 2)
             for job in (skill, promotion, pdf):
                 job.assert_not_called()
 

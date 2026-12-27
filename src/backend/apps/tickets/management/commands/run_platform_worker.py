@@ -7,10 +7,10 @@ from threading import Event
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection
 
 from apps.chat import pdf_imports
 from apps.skills import runpod
+from config.schema_preflight import SchemaError, check_schema
 from config.monitors import monitor_skill_worker, record_canary_promotions
 
 READY = Path("/tmp/platform-worker-ready")
@@ -21,8 +21,10 @@ def check_pdf():
     if not (root.is_absolute() and os.access(root / "env/bin/python", os.X_OK)
             and (root / "models").is_dir() and any((root / "models").iterdir())):
         raise CommandError("PDF runtime or models missing")
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT job_id FROM knowledge.pdf_import_job LIMIT 0")
+    try:
+        check_schema()
+    except SchemaError as exc:
+        raise CommandError(str(exc)) from None
 
 
 def consume_pdf(stop):

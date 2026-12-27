@@ -9,6 +9,8 @@ on:
       - "src/workers/embedding/**"
       - "src/infra/web-delivery/**"
       - "src/backend/config/asgi.py"
+      - "src/backend/config/schema_preflight.py"
+      - "src/backend/tests/test_schema_preflight.py"
       - "src/backend/config/assets.py"
       - "src/backend/config/timing.py"
       - "src/backend/config/settings.py"

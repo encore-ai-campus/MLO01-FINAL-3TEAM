@@ -81,3 +81,27 @@ kubectl -n voc-live exec deploy/ticket-embeddings -- python -B -c 'import intel_
 최초 전환 실패 시에는 해당 항목을 제거하고 동기화한 뒤, prune이 꺼져 있으므로 기존 Deployment의
 이전 리비전으로 직접 복구한다. /app 마운트와 로컬 이미지, 준비 상태를 다시 확인한다.
 게이트웨이 변수만 끄면 마지막 GitOps 항목이 유지되므로 자동 롤백되지 않는다.
+
+## 지식 문서 DB 사전 검사
+
+`Develop local release`의 platform 작업은 `schema-order.txt`를 테스트 DB에 적용하고
+`src/backend`에서 `python -m config.schema_preflight`를 실행한다. 실패하면 해당 커밋의
+CI 성공을 요구하는 GHCR 승격이 진행되지 않는다. GitHub에 운영 DB 접속 정보를 넣지 않는다.
+
+운영에서는 이미지 승격 후 새 웹 프로세스가 시작을 완료하기 전에 같은 검사를 실행한다.
+분리 모드(`VOC_SPLIT_WEB_WORKERS=1`)에서 검사 실패 시 Uvicorn 시작을 거부한다.
+Argo CD는 웹이 정상화돼야 다음 동기화 단계(wave 1)의 PDF 워커를 교체한다.
+PDF 워커도 준비 파일을 만들거나 큐를 읽기 전에 직접 검사한다.
+기존 웹의 롤링 업데이트 설정에 따라 실패 중 가용 복제본 수는 줄어들 수 있다.
+GitHub Actions의 성공만으로 운영 배포 성공을 판단하지 않는다.
+
+- 별도의 읽기 전용 연결에서 지식 문서 6개 테이블의 필수 컬럼과 조회 권한, 문서함 구분 컬럼의 타입·기본값·필수 여부·CHECK, 문서함별 UNIQUE와 기존 키 제거를 점검한다.
+- 앱이 새 DB 구조에 의존하게 되면 같은 PR에서 `config/schema_preflight.py`의 요구사항과 실패 테스트를 갱신한다. 모든 SQL 변경을 자동 추론하지 않는다. 고객 공개 승인 기능이 미설치된 동안에는 고객 검색을 차단하고 기존 내부 문서 관리는 허용한다.
+- 연결과 쿼리는 각각 5초, 잠금 대기는 2초로 제한한다. 자동 DDL이나 데이터 수정은 수행하지 않는다.
+
+### 실패 시 복구 순서
+
+1. Argo CD의 vip-web 동기화 상태와 새 Pod의 로그를 확인한다. 재시작 중이면 `kubectl -n voc-live logs <새-Pod> --previous`에서 `DB schema preflight`를 찾는다.
+2. `unavailable`이면 DB 연결·인증·접근 권한을 점검한다. 누락 또는 불일치라면 해당 배포의 SQL과 대조하고 백업 후 승인된 마이그레이션만 적용한다. 변경이 불가능하면 직전 호환 이미지로 GitOps를 복구한다.
+3. 새 이미지가 실행 중이면 해당 Pod에서 `python -m config.schema_preflight`로 재검사한다. 기동 실패 시 kubelet의 재시작 결과를 확인하고 Argo CD가 재시도를 소진했을 때 동일 리비전을 다시 동기화한다.
+4. vip-web의 Healthy·Synced 상태, 웹 및 PDF 워커의 준비 상태, 지식 문서 관리 양쪽 문서함 조회를 확인한다.
