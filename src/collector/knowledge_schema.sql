@@ -16,9 +16,33 @@ CREATE TABLE IF NOT EXISTS knowledge.document (
     company_id uuid NOT NULL REFERENCES public.company(company_id),
     title text NOT NULL CHECK (btrim(title) <> ''),
     category text CHECK (btrim(category) <> ''),
-    UNIQUE (company_id, category, title),
     UNIQUE (company_id, document_id)
 );
+
+-- Registration purpose is not publication permission. Existing documents stay internal.
+-- A shared category can contain independently versioned internal and customer documents.
+DO $$
+DECLARE
+    previous_key name;
+BEGIN
+    ALTER TABLE knowledge.document ADD COLUMN IF NOT EXISTS document_kind text
+        NOT NULL DEFAULT 'internal' CHECK (document_kind IN ('internal','customer'));
+    -- Identify the legacy key by its columns, including installations that renamed it.
+    FOR previous_key IN
+        SELECT conname FROM pg_constraint c
+        WHERE c.conrelid = 'knowledge.document'::regclass AND c.contype = 'u'
+          AND ARRAY(SELECT a.attname::text FROM pg_attribute a
+                    WHERE a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+                    ORDER BY a.attname) = ARRAY['category','company_id','title']
+    LOOP
+        EXECUTE format('ALTER TABLE knowledge.document DROP CONSTRAINT %I', previous_key);
+    END LOOP;
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='knowledge.document'::regclass
+                   AND conname='document_company_kind_category_title_key') THEN
+        ALTER TABLE knowledge.document ADD CONSTRAINT document_company_kind_category_title_key
+            UNIQUE (company_id, document_kind, category, title);
+    END IF;
+END $$;
 
 -- Only successfully parsed uploads enter the draft/published life cycle.
 CREATE TABLE IF NOT EXISTS knowledge.document_version (
@@ -85,6 +109,8 @@ CREATE TABLE IF NOT EXISTS knowledge.pdf_import_job (
     CHECK ((state = 'completed') = (version_id IS NOT NULL)),
     CHECK ((state = 'failed') = (error IS NOT NULL))
 );
+ALTER TABLE knowledge.pdf_import_job ADD COLUMN IF NOT EXISTS document_kind text
+    NOT NULL DEFAULT 'internal' CHECK (document_kind IN ('internal','customer'));
 CREATE INDEX IF NOT EXISTS knowledge_pdf_import_queue ON knowledge.pdf_import_job (created_at)
     WHERE state IN ('queued', 'processing');
 CREATE INDEX IF NOT EXISTS knowledge_pdf_import_owner ON knowledge.pdf_import_job (company_id, staff_user_id, created_at DESC);

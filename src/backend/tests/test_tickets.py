@@ -1475,6 +1475,53 @@ class TicketTests(unittest.TestCase):
         pdf_imports._cleanup(self.cur)
         self.assertFalse(pdf_imports.jobs(self.cur, actor, identifier))
 
+    def test_policy_document_kind_upgrade_preserves_existing_documents_and_queued_pdfs(self):
+        from apps.chat import repository
+
+        schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
+        with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
+            # Recreate the old key with a non-default name. Everything rolls back on close.
+            cursor.execute("""
+                ALTER TABLE knowledge.pdf_import_job DROP COLUMN document_kind;
+                ALTER TABLE knowledge.document DROP COLUMN document_kind,
+                    ADD CONSTRAINT old_topic_title UNIQUE (company_id, category, title);
+            """)
+            cursor.execute("SELECT company_id FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
+            company = cursor.fetchone()[0]
+            cursor.execute("""
+                INSERT INTO knowledge.document(company_id,category,title)
+                VALUES (%s,'약관','반품') RETURNING document_id
+            """, (company,))
+            original = cursor.fetchone()[0]
+            cursor.execute("""
+                INSERT INTO knowledge.pdf_import_job
+                    (company_id,staff_user_id,title,category,effective_from,original_name,content)
+                VALUES (%s,%s,'반품','약관',CURRENT_DATE,'반품.pdf',%s) RETURNING job_id
+            """, (company, self.employees[0], b"legacy"))
+            job = cursor.fetchone()[0]
+            cursor.execute(schema)
+            self.assertEqual(repository.upload_target(cursor, company, "반품", "약관"), original)
+            customer = repository.upload_target(cursor, company, "반품", "약관", document_kind="customer")
+            self.assertNotEqual(customer, original)
+            cursor.execute(schema)
+            self.assertEqual(repository.upload_target(cursor, company, "반품", "약관", document_kind="customer"),
+                             customer)
+            cursor.execute("SELECT document_kind,content FROM knowledge.pdf_import_job WHERE job_id=%s", (job,))
+            kind, content = cursor.fetchone()
+            self.assertEqual((kind, bytes(content)), ("internal", b"legacy"))
+            actor = {"company_id": company, "staff_user_id": self.employees[0]}
+            self.assertIsNone(repository.save_draft(cursor, actor, customer, "2026-01-01", "내부.docx", b"", []))
+            self.assertIn(job, [item["job_id"] for item in pdf_imports.jobs(cursor, actor)])
+            self.assertNotIn(job, [item["job_id"] for item in pdf_imports.jobs(cursor, actor, document_kind="customer")])
+            # Moving two same-title documents to a shared topic retains distinct revision chains.
+            self.assertTrue(repository.add_category(cursor, company, "반품 정책"))
+            for document, purpose in ((customer, "customer"), (original, "internal")):
+                self.assertTrue(repository.change_document_category(cursor, company, document, "약관", "반품 정책"))
+                self.assertEqual(repository.upload_target(cursor, company, "반품", "반품 정책", document_kind=purpose),
+                                 document)
+            with self.assertRaises(psycopg2.errors.CheckViolation):
+                cursor.execute("UPDATE knowledge.document SET document_kind='unknown' WHERE document_id=%s", (original,))
+
     def test_policy_format_check_upgrades_an_existing_database(self):
         schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
         with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
