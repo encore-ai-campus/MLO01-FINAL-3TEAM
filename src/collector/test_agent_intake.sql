@@ -45,7 +45,7 @@ BEGIN
             ASSERT (SELECT due_at=stamp+interval '3 sec' FROM voc.agent_outbox WHERE ticket_id=t);
         END IF;
     END LOOP;
-    ASSERT (SELECT pending_count=5 AND latest_revision=5 AND due_at=stamp+interval '4 sec'
+    ASSERT (SELECT pending_count=5 AND latest_revision=5 AND due_at=stamp+interval '6 sec'
             FROM voc.agent_outbox WHERE ticket_id=t);
     PERFORM voc.queue_ticket_embedding(t);
     ASSERT NOT EXISTS(SELECT FROM voc.embedding_item WHERE ticket_id=t);

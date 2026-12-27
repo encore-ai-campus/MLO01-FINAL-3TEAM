@@ -97,7 +97,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_one_reply_per_run ON public.ticket_messa
 CREATE TABLE IF NOT EXISTS voc.agent_outbox (
   ticket_id uuid PRIMARY KEY REFERENCES public.ticket ON DELETE CASCADE,
   latest_revision bigint NOT NULL CHECK (latest_revision > 0),
-  pending_count smallint NOT NULL CHECK (pending_count BETWEEN 0 AND 5),
+  pending_count smallint NOT NULL CONSTRAINT agent_pending_count_15 CHECK (pending_count BETWEEN 0 AND 15),
   first_pending_at timestamptz,
   due_at timestamptz,
   owner_id uuid,
@@ -111,6 +111,15 @@ CREATE TABLE IF NOT EXISTS voc.agent_outbox (
   CHECK ((pending_count=0 AND first_pending_at IS NULL AND due_at IS NULL)
       OR (pending_count>0 AND first_pending_at IS NOT NULL AND due_at IS NOT NULL))
 );
+-- Upgrade the original five-message check once on existing installations.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='voc.agent_outbox'::regclass
+             AND conname='agent_outbox_pending_count_check') THEN
+    ALTER TABLE voc.agent_outbox DROP CONSTRAINT agent_outbox_pending_count_check,
+      ADD CONSTRAINT agent_pending_count_15 CHECK (pending_count BETWEEN 0 AND 15);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS agent_ready ON voc.agent_outbox(due_at,ticket_id) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agent_recover ON voc.agent_outbox(lease_until) WHERE owner_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agent_send_due ON voc.agent_outbox(delivery_due_at) WHERE delivery_due_at IS NOT NULL;

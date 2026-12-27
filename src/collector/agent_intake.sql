@@ -114,10 +114,10 @@ BEGIN
     VALUES(t.ticket_id,t.customer_message_revision,1,stamp,stamp+interval '2 seconds',reason)
     ON CONFLICT(ticket_id) DO UPDATE SET
         latest_revision=excluded.latest_revision,
-        pending_count=least(5,o.pending_count+1),
+        pending_count=least(15,o.pending_count+1),
         first_pending_at=least(o.first_pending_at,stamp),
         deferred_reason=coalesce(o.deferred_reason,excluded.deferred_reason),
-        due_at=CASE WHEN o.pending_count>=4 THEN least(o.due_at,stamp)
+        due_at=CASE WHEN o.pending_count>=14 THEN least(o.due_at,stamp)
                     ELSE least(least(o.first_pending_at,stamp)+interval '10 seconds',
                                greatest(o.due_at,excluded.due_at)) END;
     RETURN NEW;

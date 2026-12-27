@@ -171,15 +171,17 @@ def exercise(db, scalar, submit, runner, company, public, staff):
                           WHERE t.source_event_id=%s""",(event,)).fetchone()
 
     left=intake("7600",0,0,"가0")
-    intake("7600",1,300,"가1")
+    intake("7600",1,100,"가1")
     right=intake("7700",0,500,"나0")
-    for i in range(2,5):
-        intake("7600",i,i*300,f"가{i}")
-    assert queue(left)[1:]==(5,5,1200) and queue(right)[1:]==(1,1,2500)
-    extra=intake("7600",5,1500,"가5")
+    for i in range(2,14):
+        intake("7600",i,i*100,f"가{i}")
+    assert queue(left)[1:]==(14,14,3300)
+    intake("7600",14,1400,"가14")
+    assert queue(left)[1:]==(15,15,1400) and queue(right)[1:]==(1,1,2500)
+    extra=intake("7600",15,1500,"가15")
     db.execute("SELECT voc.project_ticket(%s)",(extra,))
-    assert queue(left)[1:]==(5,6,1200)
-    for event, expected in ((left,[f"가{i}" for i in range(6)]),(right,["나0"])):
+    assert queue(left)[1:]==(15,16,1400)
+    for event, expected in ((left,[f"가{i}" for i in range(16)]),(right,["나0"])):
         t=queue(event)[0]
         assert runner.claim().ticket==str(t)
         assert [text for _,text in runner.input.turns]==expected
@@ -189,14 +191,15 @@ def exercise(db, scalar, submit, runner, company, public, staff):
     intake("7800",1,1000,"b")
     intake("7800",2,2000,"c")
     assert 3999 < queue(boundary)[3] == 4000
-    intake("7800",3,9000,"d")
+    for i in range(3,10):
+        intake("7800",i,i*1000,f"d{i}")
     assert queue(boundary)[3]==10000
     assert runner.claim() and runner.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
     assert state(queue(right)[0])=="WAITING_CUSTOMER"
     scalar("SELECT pg_temp.intake('7700','7701','2025-12-22 18:00+09','저녁 문의')")
     assert state(queue(left)[0])=="WAITING_CUSTOMER"
     assert scalar("SELECT agent_state FROM ticket WHERE source_event_id=%s",right)=="HANDOFF"
-    print("OK E02 D01 D02 D06 interleaved, sixth, replay and cutoff",flush=True)
+    print("OK E02 D01 D02 D06 interleaved, sixteenth, replay and cutoff",flush=True)
 
     active=prepare("7900")
     # Switch off new intake only. In-flight replies must still settle.
