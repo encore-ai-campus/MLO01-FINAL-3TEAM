@@ -1069,6 +1069,43 @@ class TicketTests(unittest.TestCase):
                                         "current_password": "SamplePass1!"})
         self.assertEqual(result.status_code, 302, result.text)
 
+    def test_customer_preview_uses_session_company_and_never_exposes_unapproved_evidence(self):
+        from apps.chat import customer_policy
+        from apps.semantic import Unavailable
+
+        self.login()
+        url = reverse("policy:customer_preview")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s RETURNING company_id",
+                         (self.employees[0],))
+        company, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.unlock_policy()
+        payload = {"question": "교환", "company_id": str(uuid4()), "document_kind": "internal",
+                   "versions": [str(uuid4())], "role": "staff"}
+        with patch.object(customer_policy, "available", return_value=False), patch.object(customer_policy, "search") as search:
+            self.assertContainsHTML(self.client.post(url, payload), "고객 공개 승인 기능이 아직 연결되지 않아")
+            search.assert_not_called()
+        evidence = [{"title": "고객 안내", "heading_path": "교환", "body_text": "수령 후 교환 신청",
+                     "original_name": "private.docx"}]
+        with (patch.object(customer_policy, "available", return_value=True),
+              patch.object(customer_policy, "search", return_value=evidence) as search,
+              patch.object(customer_policy, "still_allowed", return_value=True) as check):
+            page = self.client.post(url, payload)
+            self.assertContainsHTML(page, "수령 후 교환 신청")
+            self.assertIn("no-store", page["Cache-Control"])
+            self.assertNotIn("private.docx", page.text)
+            self.assertEqual(str(search.call_args.args[0]), str(company))
+            self.assertEqual(search.call_args.args[1:], ("교환",))
+            check.assert_called_once_with(search.call_args.args[0], evidence)
+            check.return_value = False
+            changed = self.client.post(url, payload)
+            self.assertContainsHTML(changed, "공개 상태가 변경")
+            self.assertNotIn("수령 후 교환 신청", changed.text)
+            search.side_effect = Unavailable("test")
+            self.assertEqual(self.client.post(url, payload).status_code, 503)
+
     def test_policy_progress_precedes_work_and_requires_counselor_access(self):
         self.login()
         endpoint = reverse("policy:answer_question")
@@ -1475,6 +1512,53 @@ class TicketTests(unittest.TestCase):
         pdf_imports._cleanup(self.cur)
         self.assertFalse(pdf_imports.jobs(self.cur, actor, identifier))
 
+    def test_policy_document_kind_upgrade_preserves_existing_documents_and_queued_pdfs(self):
+        from apps.chat import repository
+
+        schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
+        with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
+            # Recreate the old key with a non-default name. Everything rolls back on close.
+            cursor.execute("""
+                ALTER TABLE knowledge.pdf_import_job DROP COLUMN document_kind;
+                ALTER TABLE knowledge.document DROP COLUMN document_kind,
+                    ADD CONSTRAINT old_topic_title UNIQUE (company_id, category, title);
+            """)
+            cursor.execute("SELECT company_id FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
+            company = cursor.fetchone()[0]
+            cursor.execute("""
+                INSERT INTO knowledge.document(company_id,category,title)
+                VALUES (%s,'약관','반품') RETURNING document_id
+            """, (company,))
+            original = cursor.fetchone()[0]
+            cursor.execute("""
+                INSERT INTO knowledge.pdf_import_job
+                    (company_id,staff_user_id,title,category,effective_from,original_name,content)
+                VALUES (%s,%s,'반품','약관',CURRENT_DATE,'반품.pdf',%s) RETURNING job_id
+            """, (company, self.employees[0], b"legacy"))
+            job = cursor.fetchone()[0]
+            cursor.execute(schema)
+            self.assertEqual(repository.upload_target(cursor, company, "반품", "약관"), original)
+            customer = repository.upload_target(cursor, company, "반품", "약관", document_kind="customer")
+            self.assertNotEqual(customer, original)
+            cursor.execute(schema)
+            self.assertEqual(repository.upload_target(cursor, company, "반품", "약관", document_kind="customer"),
+                             customer)
+            cursor.execute("SELECT document_kind,content FROM knowledge.pdf_import_job WHERE job_id=%s", (job,))
+            kind, content = cursor.fetchone()
+            self.assertEqual((kind, bytes(content)), ("internal", b"legacy"))
+            actor = {"company_id": company, "staff_user_id": self.employees[0]}
+            self.assertIsNone(repository.save_draft(cursor, actor, customer, "2026-01-01", "내부.docx", b"", []))
+            self.assertIn(job, [item["job_id"] for item in pdf_imports.jobs(cursor, actor)])
+            self.assertNotIn(job, [item["job_id"] for item in pdf_imports.jobs(cursor, actor, document_kind="customer")])
+            # Moving two same-title documents to a shared topic retains distinct revision chains.
+            self.assertTrue(repository.add_category(cursor, company, "반품 정책"))
+            for document, purpose in ((customer, "customer"), (original, "internal")):
+                self.assertTrue(repository.change_document_category(cursor, company, document, "약관", "반품 정책"))
+                self.assertEqual(repository.upload_target(cursor, company, "반품", "반품 정책", document_kind=purpose),
+                                 document)
+            with self.assertRaises(psycopg2.errors.CheckViolation):
+                cursor.execute("UPDATE knowledge.document SET document_kind='unknown' WHERE document_id=%s", (original,))
+
     def test_policy_format_check_upgrades_an_existing_database(self):
         schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
         with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cursor:
@@ -1543,6 +1627,61 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(dict(cursor.fetchall()), expected)
             cursor.execute("SELECT count(*) FROM knowledge.category WHERE name='미분류'")
             self.assertEqual(cursor.fetchone()[0], 0)
+
+    def test_policy_registration_tabs_and_revision_kind(self):
+        self.login()
+        library = reverse("policy:documents")
+        customer = library + "?document_kind=customer"
+        self.assertEqual(self.client.get(customer).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.get(self.client.get(customer).url).context["next"], customer)
+        self.unlock_policy()
+        self.assertEqual(self.client.get(library).context["document_kind"], "internal")
+        self.assertContainsHTML(self.client.get(customer), "버전별 공개 승인이 필요합니다.")
+        self.assertEqual(self.client.get(library, {"document_kind": "all"}).status_code, 400)
+        self.assertEqual(self.client.post(customer, {"document_kind": "internal"}).status_code, 400)
+        category = "등록 대상 검증"
+        catalog = reverse("policy:categories")
+        self.client.post(catalog, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
+        docs = {}
+        for kind in ("internal", "customer"):
+            response = self.client.post(library, {
+                "document_kind": kind, "category": category, "title": "동일한 환불 안내", "effective_from": "2024-01-01",
+                "document": SimpleUploadedFile(kind + ".docx", policy_file(kind)),
+            }, follow=True)
+            item = response.context["item"]
+            docs[kind] = item["document_id"]
+            self.addCleanup(self.delete_test_policy, item["document_id"])
+            self.assertEqual(item["document_kind"], kind)
+            self.assertEqual(response.context["back_url"], customer if kind == "customer" else library)
+            path = reverse("policy:publish", args=[item["version_id"]])
+            published = self.client.post(path, follow=True)
+            self.assertEqual(published.context["document_kind"], kind)
+        self.assertNotEqual(docs["internal"], docs["customer"])
+        for kind, document in docs.items():
+            with self.subTest(kind=kind):
+                rows = self.client.get(library, {"document_kind": kind, "q": category}).context["items"]
+                self.assertEqual([row["document_id"] for row in rows], [document])
+        revise = reverse("policy:revise", args=[docs["customer"]])
+        self.assertEqual(self.client.get(revise).context["document_kind"], "customer")
+        self.assertEqual(self.client.post(revise, {"document_kind": "internal"}).status_code, 400)
+        self.assertEqual(self.client.get(catalog, {"back": customer}).context["back_url"], customer)
+        pdf = self.client.post(customer, {
+            "title": "고객 PDF", "category": category, "effective_from": "2024-01-01",
+            "document": SimpleUploadedFile("고객.pdf", b"%PDF-1.7"),
+        })
+        self.assertEqual(self.client.get(pdf.url).context["library_url"], customer)
+        self.assertNotIn("고객 PDF", self.client.get(library).text)
+        self.assertContainsHTML(self.client.get(customer), "고객 PDF")
+        sections = [{"heading": "안내", "body": "고객 안내", "locator": "1쪽", "positions": ["1쪽"]}]
+        with patch.object(pdf_imports, "parse_pdf", return_value=sections):
+            self.assertTrue(pdf_imports.run_one())
+        preview = self.client.get(pdf.url, follow=True)
+        self.addCleanup(self.delete_test_policy, preview.context["item"]["document_id"])
+        self.assertEqual(preview.context["item"]["document_kind"], "customer")
+        self.assertEqual(preview.context["back_url"], customer)
 
     def test_policy_library_finds_prior_revisions_and_scopes_history(self):
         self.login()

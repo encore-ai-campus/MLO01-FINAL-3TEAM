@@ -19,21 +19,24 @@ def enqueue(cursor, actor, target, fields, filename, content):
     meta = target or fields
     cursor.execute("""
         INSERT INTO knowledge.pdf_import_job
-          (company_id,staff_user_id,document_id,expected,title,category,effective_from,original_name,content)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING job_id
+          (company_id,staff_user_id,document_id,expected,document_kind,title,category,effective_from,original_name,content)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING job_id
     """, (actor["company_id"], actor["staff_user_id"], meta.get("document_id"), fields.get("expected"),
-          meta["title"], meta["category"], fields["effective_from"], filename, content))
+          meta.get("document_kind", "internal"), meta["title"], meta["category"], fields["effective_from"],
+          filename, content))
     return cursor.fetchone()[0]
 
 
-def jobs(cursor, actor, job_id=None):
+def jobs(cursor, actor, job_id=None, *, document_kind="internal"):
     # Do not load binary uploads or expose other administrators' jobs.
     cursor.execute("""
-        SELECT job_id, document_id, title, original_name, state, processed_pages, total_pages, version_id, error, created_at
+        SELECT job_id, document_id, document_kind, title, original_name, state, processed_pages, total_pages,
+               version_id, error, created_at
         FROM knowledge.pdf_import_job
-        WHERE company_id=%s AND staff_user_id=%s AND (%s::uuid IS NULL OR job_id=%s)
+        WHERE company_id=%s AND staff_user_id=%s
+          AND CASE WHEN %s::uuid IS NULL THEN document_kind=%s ELSE job_id=%s END
         ORDER BY (state IN ('queued','processing')) DESC, created_at DESC LIMIT 10
-    """, (actor["company_id"], actor["staff_user_id"], job_id, job_id))
+    """, (actor["company_id"], actor["staff_user_id"], job_id, document_kind, job_id))
     rows = fetch_rows(cursor)
     for row in rows:
         done, total = row["processed_pages"], row["total_pages"]
@@ -102,11 +105,12 @@ def _finish(job, content, sections):
             current = cursor.fetchone()
             if not current:
                 raise LostLease
-            document = repository.upload_target(cursor, job["company_id"], job["title"], current[0])
+            document = repository.upload_target(cursor, job["company_id"], job["title"], current[0],
+                                                document_kind=job["document_kind"])
             if not document:
                 raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
         version = repository.save_draft(cursor, job, document, job["effective_from"], job["original_name"],
-                                        content, sections, job["expected"])
+                                        content, sections, job["expected"], document_kind=job["document_kind"])
         if not version:
             raise DocumentError("개정할 문서를 찾을 수 없습니다.")
         cursor.execute("""

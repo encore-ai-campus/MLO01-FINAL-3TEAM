@@ -1,4 +1,5 @@
 """Run native PDF rendering and OCR outside the threaded Django process."""
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -6,7 +7,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 
 from .document import DocumentError
@@ -23,20 +24,27 @@ def validate_pdf(content):
         raise DocumentError(INVALID)
 
 
-def _communicate(worker, content, timeout, progress, path):
+@contextmanager
+def _pdf_input(content, scratch):
+    # A slow OCR import can outlast the first progress poll. Retrying communicate()
+    # without input can strand the tail of a pipe write, so hand off complete stdin.
+    with TemporaryFile(dir=scratch) as source:
+        source.write(content)
+        source.seek(0)
+        yield source
+
+
+def _communicate(worker, timeout, progress, path):
     if progress is None:
-        return worker.communicate(content, timeout=timeout)[0]
-    # communicate() resumes draining stdout and writing stdin after a timeout.
-    # Never resend input. Progress is a separate, atomically replaced snapshot.
+        return worker.communicate(timeout=timeout)[0]
     deadline = monotonic() + timeout
     output = None
     while output is None:
         try:
-            output, _ = worker.communicate(content, timeout=min(0.5, deadline - monotonic()))
+            output, _ = worker.communicate(timeout=min(0.5, deadline - monotonic()))
         except subprocess.TimeoutExpired:
             if monotonic() >= deadline:
                 raise
-            content = None
         progress(*(json.loads(path.read_text()) if path.exists() else (0, 0)))
     return output
 
@@ -60,14 +68,14 @@ def parse_pdf(content, *, progress=None):
         env["HF_HUB_OFFLINE"] = "1"
         env.setdefault("OMP_NUM_THREADS", "1")
         env.setdefault("OPENBLAS_NUM_THREADS", "1")
-    with TemporaryDirectory(prefix="policy-pdf-") as scratch, subprocess.Popen(
+    with TemporaryDirectory(prefix="policy-pdf-") as scratch, _pdf_input(content, scratch) as source, subprocess.Popen(
         [python, "-m", "apps.skills.policy.scripts.pdf_worker"],
         cwd=Path(__file__).resolve().parents[4], start_new_session=True,
         env={**env, "TMPDIR": scratch, "VOC_PDF_PROGRESS": str(Path(scratch) / "progress") if progress else ""},
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as worker:
         try:
-            output = _communicate(worker, content, timeout, progress, Path(scratch) / "progress")
+            output = _communicate(worker, timeout, progress, Path(scratch) / "progress")
         except subprocess.TimeoutExpired:
             logger.warning("Policy PDF parsing exceeded %s seconds (input_bytes=%d)", timeout, len(content))
             raise DocumentError(f"PDF 처리 시간이 {timeout}초를 넘었습니다. 문서를 분할해 등록해 주세요.") from None

@@ -8,11 +8,12 @@ from config.database import fetch_rows
 
 # Keep the display label searchable without using it as an upload destination.
 DOCUMENTS = """(
-    SELECT company_id, document_id, title, category AS assigned_category, coalesce(category, '미분류') AS category
+    SELECT company_id, document_id, document_kind, title, category AS assigned_category,
+           coalesce(category, '미분류') AS category
     FROM knowledge.document
 )"""
 VERSION = f"""
-    SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
+    SELECT d.document_id, d.document_kind, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
            v.effective_from, v.effective_to, v.published_at
     FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
 """
@@ -73,7 +74,7 @@ def remove_category(cursor, company, name):
 
 def document_info(cursor, company, document):
     cursor.execute(f"""
-        SELECT d.document_id,d.title,d.category,d.assigned_category,v.version_no AS latest,
+        SELECT d.document_id,d.document_kind,d.title,d.category,d.assigned_category,v.version_no AS latest,
                (SELECT left(s.body_text,140) FROM knowledge.section s
                 WHERE s.version_id=v.version_id ORDER BY s.section_order LIMIT 1) AS excerpt
         FROM {DOCUMENTS} d JOIN knowledge.document_version v USING(company_id,document_id)
@@ -123,15 +124,17 @@ def lock_category(cursor, company, category):
     return cursor.fetchone() is not None
 
 
-def upload_target(cursor, company, title, category):
+def upload_target(cursor, company, title, category, *, document_kind="internal"):
     if not lock_category(cursor, company, category):
         return None
     cursor.execute("""
-        INSERT INTO knowledge.document(company_id, title, category) VALUES (%s,%s,%s)
-        ON CONFLICT (company_id, category, title) DO NOTHING
-    """, (company, title, category))
-    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s FOR UPDATE",
-                   (company, title, category))
+        INSERT INTO knowledge.document(company_id, document_kind, title, category) VALUES (%s,%s,%s,%s)
+        ON CONFLICT (company_id, document_kind, category, title) DO NOTHING
+    """, (company, document_kind, title, category))
+    cursor.execute("""
+        SELECT document_id FROM knowledge.document
+        WHERE company_id=%s AND document_kind=%s AND title=%s AND category=%s FOR UPDATE
+    """, (company, document_kind, title, category))
     row = cursor.fetchone()
     return row[0] if row else None
 
@@ -140,10 +143,13 @@ class RevisionConflict(ValueError):
     pass
 
 
-def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None):
+def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None, *,
+               document_kind="internal"):
     company = actor["company_id"]
-    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
-                   (company, document_id))
+    cursor.execute("""
+        SELECT document_id FROM knowledge.document
+        WHERE company_id=%s AND document_kind=%s AND document_id=%s FOR UPDATE
+    """, (company, document_kind, document_id))
     if not cursor.fetchone():
         return None
     digest = hashlib.sha256(content).hexdigest()
@@ -175,7 +181,7 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
     return version_id
 
 
-def document_list(cursor, company, query, limit, offset):
+def document_list(cursor, company, query, limit, offset, *, document_kind="internal"):
     # Pick one version per document, including an older revision when only it matches.
     match = """
         AND (strpos(lower(d.title), lower(%(q)s)) > 0 OR strpos(lower(d.category), lower(%(q)s)) > 0
@@ -185,7 +191,7 @@ def document_list(cursor, company, query, limit, offset):
                       OR strpos(lower(s.body_text), lower(%(q)s)) > 0)))
     """ if query else ""
     cursor.execute(f"""
-        SELECT d.document_id, d.category, d.title, selected.*
+        SELECT d.document_id, d.document_kind, d.category, d.title, selected.*
         FROM {DOCUMENTS} d
         CROSS JOIN LATERAL (
             SELECT v.version_id, v.version_no, v.effective_from, v.published_at
@@ -193,15 +199,17 @@ def document_list(cursor, company, query, limit, offset):
         """ + match + """
             ORDER BY v.version_no DESC LIMIT 1
         ) selected
-        WHERE d.company_id=%(company)s ORDER BY d.category, d.title, d.document_id
+        WHERE d.company_id=%(company)s AND d.document_kind=%(document_kind)s
+        ORDER BY d.category, d.title, d.document_id
         LIMIT %(limit)s OFFSET %(offset)s
-    """, {"q": query, "company": company, "limit": limit, "offset": offset})
+    """, {"q": query, "company": company, "document_kind": document_kind, "limit": limit, "offset": offset})
     return fetch_rows(cursor)
 
 
 def version_history(cursor, company, document, limit, offset):
     cursor.execute(f"""
-        SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader,
+        SELECT d.title, d.document_kind, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at,
+               u.name AS uploader,
                v.effective_from, v.effective_to, v.published_at
         FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
         JOIN public.staff_user u ON u.company_id=v.company_id AND u.staff_user_id=v.uploaded_by
@@ -225,7 +233,8 @@ def preview(cursor, company, version):
 
 def publish(cursor, company, version):
     cursor.execute("""
-        SELECT d.document_id FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        SELECT d.document_id, d.document_kind
+        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
         WHERE d.company_id=%s AND v.version_id=%s FOR UPDATE OF d
     """, (company, version))
     row = cursor.fetchone()
@@ -242,14 +251,57 @@ def publish(cursor, company, version):
             )
             UPDATE knowledge.document_version v SET effective_to=p.end_date
             FROM periods p WHERE v.version_id=p.version_id AND v.effective_to IS DISTINCT FROM p.end_date
-        """, row)
-    return True
+        """, (row[0],))
+    return row[1]
 
 
-def search(cursor, company, question, today):
+# Only existing counselor calls omit customer_versions. Neither None nor
+# an empty customer allowlist is a request for all documents.
+_STAFF = object()
+_CUSTOMER = " AND d.document_kind='customer' AND v.is_customer_visible IS TRUE "
+
+
+def customer_policy_available(cursor):
+    # #320 owns the approval column. Older deployments must never interpret
+    # a customer's upload destination as an approval to disclose its content.
+    cursor.execute("""
+        SELECT EXISTS (
+            SELECT FROM pg_attribute WHERE attrelid=to_regclass('knowledge.document')
+            AND attname='document_kind' AND NOT attisdropped
+        ) AND EXISTS (
+            SELECT FROM pg_attribute WHERE attrelid=to_regclass('knowledge.document_version')
+            AND attname='is_customer_visible' AND atttypid='boolean'::regtype AND NOT attisdropped
+        )
+    """)
+    return cursor.fetchone()[0]
+
+
+def customer_versions(cursor, company, today):
+    if not customer_policy_available(cursor):
+        return []
+    cursor.execute("""
+        SELECT v.version_id FROM knowledge.document_version v
+        JOIN knowledge.document d USING(company_id, document_id)
+        WHERE v.company_id=%s
+    """ + ACTIVE + _CUSTOMER, (company, today, today))
+    return [row[0] for row in cursor]
+
+
+def _eligible(today, customer_versions):
+    if customer_versions is _STAFF:
+        return ACTIVE, (today, today)
+    if not customer_versions:
+        return " AND FALSE ", ()
+    # Intersect the original list from before the vector request with current
+    # approvals. Neither newly approved documents nor stale index hits can join.
+    return ACTIVE + _CUSTOMER + " AND v.version_id=ANY(%s::uuid[]) ", (today, today, list(customer_versions))
+
+
+def search(cursor, company, question, today, *, customer_versions=_STAFF):
     terms = keywords(question)
     if not terms:
         return []
+    eligible, params = _eligible(today, customer_versions)
     cursor.execute(f"""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from, s.heading_path, s.source_locator,
                left(s.body_text, 140) AS excerpt
@@ -261,12 +313,13 @@ def search(cursor, company, question, today):
           FROM unnest(%s::text[]) AS terms(term)
         ) matches
         WHERE d.company_id=%s AND matches.score>0
-    """ + ACTIVE + " ORDER BY matches.score DESC,d.title,d.document_id,s.section_order LIMIT 12",
-                   (terms, company, today, today))
+    """ + eligible + " ORDER BY matches.score DESC,d.title,d.document_id,s.section_order LIMIT 12",
+                   (terms, company, *params))
     return fetch_rows(cursor)
 
 
-def active_sections(cursor, company, sections, today):
+def active_sections(cursor, company, sections, today, *, customer_versions=_STAFF):
+    eligible, params = _eligible(today, customer_versions)
     cursor.execute(f"""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from,
                v.version_id, v.original_name, v.source_format, s.heading_path, s.source_locator, s.body_text, s.source_positions
@@ -274,21 +327,23 @@ def active_sections(cursor, company, sections, today):
         JOIN knowledge.section s ON s.section_id=hit.id
         JOIN knowledge.document_version v USING(version_id)
         JOIN {DOCUMENTS} d USING(company_id,document_id) WHERE d.company_id=%s
-    """ + ACTIVE + " ORDER BY hit.rank", (sections, company, today, today))
+    """ + eligible + " ORDER BY hit.rank", (sections, company, *params))
     return fetch_rows(cursor)
 
 
-def active_section(cursor, company, section, today):
-    return next(iter(active_sections(cursor, company, [section], today)), None)
+def active_section(cursor, company, section, today, *, customer_versions=_STAFF):
+    rows = active_sections(cursor, company, [section], today, customer_versions=customer_versions)
+    return next(iter(rows), None)
 
 
-def active_titles(cursor, company, today):
+def active_titles(cursor, company, today, *, customer_versions=_STAFF):
+    eligible, params = _eligible(today, customer_versions)
     cursor.execute("""
         SELECT d.title FROM knowledge.document d
         WHERE d.company_id=%s AND EXISTS (
             SELECT 1 FROM knowledge.document_version v
             WHERE v.company_id=d.company_id AND v.document_id=d.document_id
-    """ + ACTIVE + ") ORDER BY d.title, d.document_id", (company, today, today))
+    """ + eligible + ") ORDER BY d.title, d.document_id", (company, *params))
     return [row[0] for row in cursor]
 
 
@@ -304,48 +359,55 @@ ACTIVE_CHUNKS = f"""
     JOIN knowledge.document_version v USING(version_id)
     JOIN {DOCUMENTS} d USING(company_id,document_id)
     WHERE d.company_id=%s AND i.encoded_generation=i.generation AND c.model_name=%s AND c.model_revision=%s
-""" + ACTIVE
+"""
 
 
-def lexical_chunks(cursor, company, question, today, model, revision, limit):
+def lexical_chunks(cursor, company, question, today, model, revision, limit, *, customer_versions=_STAFF):
+    eligible, params = _eligible(today, customer_versions)
     cursor.execute("""
         SELECT c.chunk_id::text,s.section_id,
                concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
         FROM voc.embedding_chunk c
-    """ + ACTIVE_CHUNKS, (company, model, revision, today, today))
+    """ + ACTIVE_CHUNKS + eligible, (company, model, revision, *params))
     return bm25_chunks(question, cursor, limit)
 
 
-def matched_chunks(cursor, company, hits, today, model, revision, limit=6):
+def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF):
+    eligible, params = _eligible(today, customer_versions)
     cursor.execute("""
         SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
                ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span,
                c.chunk_id, substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS chunk_text
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
         JOIN voc.embedding_chunk c ON c.chunk_id=hit.id
-    """ + ACTIVE_CHUNKS + " ORDER BY hit.rank LIMIT %s", (hits, company, model, revision, today, today, limit))
+    """ + ACTIVE_CHUNKS + eligible + " ORDER BY hit.rank LIMIT %s",
+                   (hits, company, model, revision, *params, limit))
     return fetch_rows(cursor)
 
 
-def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *, audit=None):
-    dense = matched_chunks(cursor, company, hits, today, model, revision, limit) if hits else []
+def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
+                      audit=None, customer_versions=_STAFF):
+    dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
+                           customer_versions=customer_versions) if hits else []
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
     lexical = []
     if dense:
-        lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit)
-        lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit) if lexical_hits else []
+        lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
+                                      customer_versions=customer_versions)
+        lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
+                                 customer_versions=customer_versions) if lexical_hits else []
         ranked = hybrid_candidates(dense, lexical) if lexical else dense[:6]
         for match in dense + lexical:
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
         items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
         method = "hybrid" if lexical else "semantic"
     else:
-        items = search(cursor, company, question, today)
+        items = search(cursor, company, question, today, customer_versions=customer_versions)
         method = "keyword"
     # A matching chunk can end before the condition or exception in the same clause.
     ids = [item["section_id"] for item in items[:6]]
-    sources = active_sections(cursor, company, ids, today) if ids else []
+    sources = active_sections(cursor, company, ids, today, customer_versions=customer_versions) if ids else []
     for source in sources:
         source["hit_spans"] = sorted(spans.get(source["section_id"], ()))
         hit = dense_ranks.get(source["section_id"])
@@ -358,7 +420,9 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
                 source["dense_passage"] = (rank, location)
     if audit is not None:
         parsed_ids = list(dict.fromkeys(row["section_id"] for row in [*items, *dense, *lexical]))
-        audit["parsed"] = active_sections(cursor, company, parsed_ids, today) if parsed_ids else []
+        audit["parsed"] = active_sections(
+            cursor, company, parsed_ids, today, customer_versions=customer_versions
+        ) if parsed_ids else []
         audit["search"] = (
             [{"kind": kind, "rank": rank, **row} for kind, rows in (("semantic", dense), ("bm25", lexical))
              for rank, row in enumerate(rows, 1)]
@@ -367,9 +431,11 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     return items, sources, method
 
 
-def active_ids(cursor, company, ids, today):
+def active_ids(cursor, company, ids, today, *, customer_versions=_STAFF):
+    eligible, params = _eligible(today, customer_versions)
     cursor.execute("""
         SELECT s.section_id FROM knowledge.section s JOIN knowledge.document_version v USING(version_id)
+        JOIN knowledge.document d USING(company_id, document_id)
         WHERE v.company_id=%s AND s.section_id=ANY(%s::uuid[])
-    """ + ACTIVE, (company, ids, today, today))
+    """ + eligible, (company, ids, *params))
     return {str(row[0]) for row in cursor}
