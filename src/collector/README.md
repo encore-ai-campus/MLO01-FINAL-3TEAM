@@ -665,3 +665,71 @@ Webhook은 Notion의 별도 연결 설정과 접근 권한이 필요합니다. �
    HMAC-SHA256, 워크스페이스 및 구독 ID가 일치하는 알림만 승인된 보기를 다시 읽습니다.
    최근 이벤트 ID 4096개를 메모리에서 중복 제거합니다. 재시작 후에는 DB 중복 방지가 적용됩니다.
    비활성화하려면 프록시 경로와 Notion 구독을 해제하고 MCP_NOTION_HOOKS를 비워 재시작합니다.
+
+## MCP 매핑 제안 사전 검증 (#324)
+
+최초 연결 또는 응답 형식 변경 때 [매핑 예시](mcp-mapping.example.json)와 같은 JSON 한 건을 검사합니다.
+Ticketz 운영자가 승인한 조회 Tool 하나와 기존 Source 하나를 묶어 `ToolPolicy`를 만듭니다.
+후보마다 별도 정책을 사용합니다. Tool 이름이 같아도 회사, 연결, 서버, 스트림 또는 설정이 다르면 거부합니다.
+설명은 후보 선정용이며 읽기 힌트나 설명만으로 권한을 부여하지 않습니다.
+승인 Schema와 현재 Schema는 Ticketz가 확보한 사본을 사용합니다. 제안자가 정책, Schema, 정답을 공급하면 안 됩니다.
+
+`src`에서 합성 예시를 실행합니다. `website()`는 테스트용 기존 설정과 승인 정책, 제안 JSON,
+[합성 응답 및 정답](fixtures/mcp_mapping/)을 읽습니다. 운영 인증 파일을 읽지 않습니다.
+
+```python
+from collector.mcp_mapping import dry_run
+from collector.test_mcp_mapping import website
+
+source, policy, proposal, sample, expected = website()
+result = dry_run(source, policy, proposal, sample, schema=policy.input_schema, expected=expected)
+print(result.status, result.reason, result.count)  # VALID matched 1
+```
+
+- 입력은 UTF-8 기준 최대 32 KiB, 깊이 12 이하입니다. 중복 키와 미등록 설정은 거부합니다.
+  허용 키는 tool, arguments, fields, items_path, next_cursor_path, has_more_path, cursor_argument입니다.
+  경로는 점으로 분리한 속성명만 읽습니다. 배열 인덱스와 표현식 실행은 지원하지 않습니다.
+  기존 Connector와 같이 점이 포함된 실제 키가 중첩 경로보다 우선합니다.
+- arguments는 중첩 값까지 고정합니다. 일반 계약에서 운영자가 max_limit을 지정한 경우에만
+  정수 limit을 1부터 해당 상한까지 제안할 수 있습니다. 현재 Schema와 다음 호출의 커서 인자도 검사합니다.
+  변경된 Schema는 새 승인 전까지 거부합니다. Schema 검사는 오프라인에서 수행합니다.
+- VALID는 합성 페이지와 정답의 원본 ID, 발신자, mapped 전체가 일치한 상태입니다.
+  result.candidate로 복사된 Source를 얻습니다. 기존 설정을 덮어쓰거나 자동 실행하지 않습니다.
+  INVALID는 계약 위반 또는 정답 불일치입니다. REVIEW_REQUIRED는 정답 부재 또는 식별자·페이지 경로
+  변경입니다. 두 경우 모두 후보를 반환하지 않습니다. 로그에는 상태, 사유, 건수만 남깁니다.
+- 한 페이지에 1~500건을 사용하며 각 매핑 경로가 적어도 한 번 나타나야 합니다.
+  한 페이지의 결과만으로 모든 업무 의미, 페이지 간 누락, 실서버 권한이나 DB 라우팅을 보장할 수 없습니다.
+  실제 사용 전 승인된 설정과 현재 Schema를 다시 확인합니다. 버전은 Ticketz가 관리하며
+  mapping_version만 바꿔도 기존 event_id가 변경되거나 Bronze·Silver가 자동 재처리되지는 않습니다.
+- Gmail 스레드, Discord, Notion View, 모의 고객사 계약은 고정합니다. Gmail의 상세 응답과
+  Notion의 View 응답은 기존 파서로 검사합니다. Gmail 검색과 필터링, Notion 전체 Snapshot,
+  #314 복구는 기존 수집기가 담당합니다. #374의 gmail_legacy_mailbox 및 Discord 문의 폼은
+  일반 매핑 적용을 차단하고 기존 gmail 및 discord 이벤트 경로를 유지합니다.
+
+### 회귀 및 격리 DB 검증
+
+저장소 루트에서 다음 명령을 사용합니다. 통합 테스트에는 Docker Compose와 현재 소스로 빌드한
+수집기 및 Flink 이미지, pgvector/pgvector:pg16이 필요합니다. 별도 이미지 태그를 쓰면
+MAPPING_WORKER_IMAGE와 MAPPING_FLINK_IMAGE로 지정합니다.
+
+```sh
+docker build -f src/collector/Dockerfile -t encore-voc-collector:local src
+docker build -t encore-voc-flink:local src/collector/flink
+cd src
+python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
+python collector/test_mcp_mapping_integration.py
+```
+
+통합 테스트는 임시 암호와 외부 포트가 없는 내부 네트워크를 사용합니다. 새 DB에 기존 SQL을 적용하고
+합성 홈페이지 라우트를 등록합니다. MCP 응답만 모의 객체로 공급하며 기존 sync_source, CaptureStore,
+DB Worker, Flink PostgresQueueJob, Silver v4와 티켓 생성 트리거를 실행합니다.
+테스트 종료 시 해당 Compose 프로젝트와 볼륨을 정리합니다.
+
+| 합성 입력 | Bronze | Silver | 고객 | 티켓 | 문의 메시지 | 생성 오류 |
+|---|---:|---:|---:|---:|---:|---:|
+| Dry Run | 0 | 0 | 0 | 0 | 0 | 0 |
+| VOC-001 최초 | 1 | 1 | 1 | 1 | 1 | 0 |
+| VOC-001 재수집 | 1 | 1 | 1 | 1 | 1 | 0 |
+| VOC-002 추가 | 2 | 2 | 1 | 2 | 2 | 0 |
+
+위 수치는 합성 홈페이지 통합 검증 결과입니다. 실제 모델 성능이나 실채널 적재 결과로 해석하지 않습니다.

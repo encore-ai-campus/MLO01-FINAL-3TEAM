@@ -93,6 +93,10 @@ async def thread_messages(client, detail, thread_id):
     if not isinstance(thread_id, str) or not thread_id:
         raise MCPContractError("invalid Gmail thread ID")
     result = await call_tool(client, detail, {"threadId": thread_id, "messageFormat": "PLAIN_TEXT"})
+    return parse_thread(result, thread_id)
+
+
+def parse_thread(result, thread_id):
     messages = result.get("messages")
     if (result.get("id") != thread_id or not isinstance(messages, list)
             or result.get("messageCount", len(messages)) != len(messages) or result.get("omittedContent")):
@@ -117,13 +121,16 @@ def eligible(message, label_id, since_ms, *, legacy=False):
     return int(received) >= since_ms
 
 
-async def sync_gmail(source, store, client, *, repair_minutes=None):
-    """Commit pages independently, but advance the durable watermark only on the last page."""
+def validate_gmail(source):
     if (source.endpoint != PROVIDERS["gmail"] or source.tool != "get_thread"
             or source.arguments or source.cursor_argument or source.initial_cursor
             or source.fields.get("id") != "id" or source.fields.get("conversation_id") != "threadId"):
         raise MCPContractError("use the official Gmail DIRECT settings in mcp-gmail.example.json")
 
+
+async def sync_gmail(source, store, client, *, repair_minutes=None):
+    """Commit pages independently, but advance the durable watermark only on the last page."""
+    validate_gmail(source)
     state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(""))
     # Use scan start, never the newest Date header or the time pagination finished.
     started = int(time.time())

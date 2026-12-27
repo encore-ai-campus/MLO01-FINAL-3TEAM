@@ -1,0 +1,12 @@
+{
+  "tool": "list_customer_inquiries",
+  "arguments": {"limit": 100},
+  "items_path": "data.items",
+  "cursor_argument": "cursor",
+  "next_cursor_path": "data.next_cursor",
+  "has_more_path": "data.has_more",
+  "fields": {
+    "id": "inquiry_no", "body": "description", "sender": "customer.email",
+    "title": "subject", "occurred_at": "created_at", "conversation_id": "thread_id"
+  }
+}

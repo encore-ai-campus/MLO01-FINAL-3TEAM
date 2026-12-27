@@ -55,13 +55,32 @@ def utc_time(value):
     raise MCPContractError("Invalid Notion timestamp")
 
 
-async def view_pages(source, client):
+def view_settings(source):
     data = dict(source.arguments["data"])
     notion_url(data.get("view_url"))
     size = data.get("page_size", 50)
     if (source.endpoint != PROVIDERS["notion"] or source.cursor_argument or "start_cursor" in data
             or type(size) is not int or not 1 <= size <= 100):
         raise MCPContractError("Invalid Notion view configuration")
+    return data, size
+
+
+def parse_view_page(source, page, size, seen):
+    rows = response_value(page, source.items_path)
+    more = response_value(page, source.has_more_path) if source.has_more_path else None
+    cursor = response_value(page, source.next_cursor_path)
+    if not isinstance(rows, list) or len(rows) > size or type(more) is not bool:
+        raise MCPContractError("Invalid Notion view result")
+    if more:
+        if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+            raise MCPContractError("Notion page cursor missing or repeated")
+    elif cursor:
+        raise MCPContractError("Inconsistent Notion pagination")
+    return rows, cursor, more
+
+
+async def view_pages(source, client):
+    data, size = view_settings(source)
     tool = await discover_tool(client, source.tool)
     if not tool.annotations or tool.annotations.read_only_hint is not True:
         raise MCPContractError("Notion query tool must be read-only")
@@ -69,18 +88,10 @@ async def view_pages(source, client):
     while True:
         args = {**source.arguments, "data": data.copy()}
         page = await call_tool(client, tool, args)
-        rows = response_value(page, source.items_path)
-        more = response_value(page, source.has_more_path) if source.has_more_path else None
-        cursor = response_value(page, source.next_cursor_path)
-        if not isinstance(rows, list) or len(rows) > size or type(more) is not bool:
-            raise MCPContractError("Invalid Notion view result")
+        rows, cursor, more = parse_view_page(source, page, size, seen)
         if more:
-            if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
-                raise MCPContractError("Notion page cursor missing or repeated")
             seen.add(cursor)
             data["start_cursor"] = cursor
-        elif cursor:
-            raise MCPContractError("Inconsistent Notion pagination")
         yield rows
         if not more:
             return
