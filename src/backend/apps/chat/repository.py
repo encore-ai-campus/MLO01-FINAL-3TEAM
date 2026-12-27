@@ -8,11 +8,12 @@ from config.database import fetch_rows
 
 # Keep the display label searchable without using it as an upload destination.
 DOCUMENTS = """(
-    SELECT company_id, document_id, title, category AS assigned_category, coalesce(category, '미분류') AS category
+    SELECT company_id, document_id, document_kind, title, category AS assigned_category,
+           coalesce(category, '미분류') AS category
     FROM knowledge.document
 )"""
 VERSION = f"""
-    SELECT d.document_id, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
+    SELECT d.document_id, d.document_kind, d.title, d.category, v.version_id, v.version_no, v.original_name, v.source_format,
            v.effective_from, v.effective_to, v.published_at
     FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
 """
@@ -73,7 +74,7 @@ def remove_category(cursor, company, name):
 
 def document_info(cursor, company, document):
     cursor.execute(f"""
-        SELECT d.document_id,d.title,d.category,d.assigned_category,v.version_no AS latest,
+        SELECT d.document_id,d.document_kind,d.title,d.category,d.assigned_category,v.version_no AS latest,
                (SELECT left(s.body_text,140) FROM knowledge.section s
                 WHERE s.version_id=v.version_id ORDER BY s.section_order LIMIT 1) AS excerpt
         FROM {DOCUMENTS} d JOIN knowledge.document_version v USING(company_id,document_id)
@@ -123,15 +124,17 @@ def lock_category(cursor, company, category):
     return cursor.fetchone() is not None
 
 
-def upload_target(cursor, company, title, category):
+def upload_target(cursor, company, title, category, *, document_kind="internal"):
     if not lock_category(cursor, company, category):
         return None
     cursor.execute("""
-        INSERT INTO knowledge.document(company_id, title, category) VALUES (%s,%s,%s)
-        ON CONFLICT (company_id, category, title) DO NOTHING
-    """, (company, title, category))
-    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND title=%s AND category=%s FOR UPDATE",
-                   (company, title, category))
+        INSERT INTO knowledge.document(company_id, document_kind, title, category) VALUES (%s,%s,%s,%s)
+        ON CONFLICT (company_id, document_kind, category, title) DO NOTHING
+    """, (company, document_kind, title, category))
+    cursor.execute("""
+        SELECT document_id FROM knowledge.document
+        WHERE company_id=%s AND document_kind=%s AND title=%s AND category=%s FOR UPDATE
+    """, (company, document_kind, title, category))
     row = cursor.fetchone()
     return row[0] if row else None
 
@@ -140,10 +143,13 @@ class RevisionConflict(ValueError):
     pass
 
 
-def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None):
+def save_draft(cursor, actor, document_id, start, filename, content, sections, expected=None, *,
+               document_kind="internal"):
     company = actor["company_id"]
-    cursor.execute("SELECT document_id FROM knowledge.document WHERE company_id=%s AND document_id=%s FOR UPDATE",
-                   (company, document_id))
+    cursor.execute("""
+        SELECT document_id FROM knowledge.document
+        WHERE company_id=%s AND document_kind=%s AND document_id=%s FOR UPDATE
+    """, (company, document_kind, document_id))
     if not cursor.fetchone():
         return None
     digest = hashlib.sha256(content).hexdigest()
@@ -175,7 +181,7 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
     return version_id
 
 
-def document_list(cursor, company, query, limit, offset):
+def document_list(cursor, company, query, limit, offset, *, document_kind="internal"):
     # Pick one version per document, including an older revision when only it matches.
     match = """
         AND (strpos(lower(d.title), lower(%(q)s)) > 0 OR strpos(lower(d.category), lower(%(q)s)) > 0
@@ -185,7 +191,7 @@ def document_list(cursor, company, query, limit, offset):
                       OR strpos(lower(s.body_text), lower(%(q)s)) > 0)))
     """ if query else ""
     cursor.execute(f"""
-        SELECT d.document_id, d.category, d.title, selected.*
+        SELECT d.document_id, d.document_kind, d.category, d.title, selected.*
         FROM {DOCUMENTS} d
         CROSS JOIN LATERAL (
             SELECT v.version_id, v.version_no, v.effective_from, v.published_at
@@ -193,15 +199,17 @@ def document_list(cursor, company, query, limit, offset):
         """ + match + """
             ORDER BY v.version_no DESC LIMIT 1
         ) selected
-        WHERE d.company_id=%(company)s ORDER BY d.category, d.title, d.document_id
+        WHERE d.company_id=%(company)s AND d.document_kind=%(document_kind)s
+        ORDER BY d.category, d.title, d.document_id
         LIMIT %(limit)s OFFSET %(offset)s
-    """, {"q": query, "company": company, "limit": limit, "offset": offset})
+    """, {"q": query, "company": company, "document_kind": document_kind, "limit": limit, "offset": offset})
     return fetch_rows(cursor)
 
 
 def version_history(cursor, company, document, limit, offset):
     cursor.execute(f"""
-        SELECT d.title, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at, u.name AS uploader,
+        SELECT d.title, d.document_kind, d.category, v.version_id, v.version_no, v.original_name, v.uploaded_at,
+               u.name AS uploader,
                v.effective_from, v.effective_to, v.published_at
         FROM {DOCUMENTS} d JOIN knowledge.document_version v USING (company_id, document_id)
         JOIN public.staff_user u ON u.company_id=v.company_id AND u.staff_user_id=v.uploaded_by
@@ -225,7 +233,8 @@ def preview(cursor, company, version):
 
 def publish(cursor, company, version):
     cursor.execute("""
-        SELECT d.document_id FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
+        SELECT d.document_id, d.document_kind
+        FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
         WHERE d.company_id=%s AND v.version_id=%s FOR UPDATE OF d
     """, (company, version))
     row = cursor.fetchone()
@@ -242,8 +251,8 @@ def publish(cursor, company, version):
             )
             UPDATE knowledge.document_version v SET effective_to=p.end_date
             FROM periods p WHERE v.version_id=p.version_id AND v.effective_to IS DISTINCT FROM p.end_date
-        """, row)
-    return True
+        """, (row[0],))
+    return row[1]
 
 
 def search(cursor, company, question, today):
