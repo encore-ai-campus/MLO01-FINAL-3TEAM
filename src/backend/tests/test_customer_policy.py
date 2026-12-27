@@ -1,4 +1,4 @@
-"""Customer searches against a disposable Postgres DB, no live index or LLM."""
+"""Customer searches against a disposable Postgres DB, optional isolated Qdrant and no LLM."""
 import os
 import unittest
 from contextlib import closing
@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import psycopg2
 from django.db import connection
+from django.test import override_settings
 from django.utils import timezone
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
@@ -46,7 +47,6 @@ class CustomerPolicyTests(unittest.TestCase):
         self.company, self.other = str(uuid4()), str(uuid4())
         self.cursor = self.enterContext(connection.cursor())
         self.cursor.execute("""
-            ALTER TABLE knowledge.document ADD COLUMN IF NOT EXISTS document_kind text DEFAULT 'internal';
             ALTER TABLE knowledge.document_version ADD COLUMN IF NOT EXISTS is_customer_visible boolean DEFAULT FALSE;
         """)
         for company in (self.company, self.other):
@@ -158,3 +158,30 @@ class CustomerPolicyTests(unittest.TestCase):
         with patch.object(semantic, "search", side_effect=change_visibility):
             self.assertEqual(customer_policy.search(self.company, "환불"), [])
         self.assertEqual(customer_policy.titles(self.company), ["미승인"])
+
+    @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for isolated Qdrant")
+    def test_real_index_customer_filter_rejects_higher_ranked_internal_and_other_tenant(self):
+        self.enterContext(patch.object(semantic, "COLLECTION", "customer_policy_" + uuid4().hex))
+        self.enterContext(override_settings(EMBEDDING_INDEX_URL=os.environ["VOC_TEST_INDEX_URL"]))
+        semantic.prepare_index()
+        self.addCleanup(semantic.index_request, "DELETE", allow_missing=True)
+        query = [1.0] + [0.0] * (semantic.DIMENSION - 1)
+        points = []
+        for row in (self.internal, self.private, self.other_entry, self.approved):
+            version, section, chunk = row
+            points.append({
+                "id": chunk,
+                "vector": [0.8, 0.6] + query[2:] if row == self.approved else query,
+                "payload": {"company": self.other if row == self.other_entry else self.company,
+                            "kind": "policy", "model": semantic.MODEL, "revision": "test",
+                            "source": section, "version": version},
+            })
+        semantic.index_request("PUT", "/points?wait=true", {"points": points})
+        with (patch.object(semantic, "enabled", return_value=True),
+              patch.object(semantic, "query_text", return_value="환불"),
+              patch.object(semantic, "cached_query", return_value=query),
+              patch.object(semantic, "search_index", wraps=semantic.search_index) as index_search):
+            result = customer_policy.search(self.company, "환불")
+        index_search.assert_called_once()
+        self.assertEqual([str(s["section_id"]) for s in result], [self.approved[1]])
+        self.assertTrue(result[0]["hit_spans"])  # A keyword fallback would have no vector hit.

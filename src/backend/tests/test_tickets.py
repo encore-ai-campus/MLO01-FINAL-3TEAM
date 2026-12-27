@@ -1069,6 +1069,43 @@ class TicketTests(unittest.TestCase):
                                         "current_password": "SamplePass1!"})
         self.assertEqual(result.status_code, 302, result.text)
 
+    def test_customer_preview_uses_session_company_and_never_exposes_unapproved_evidence(self):
+        from apps.chat import customer_policy
+        from apps.semantic import Unavailable
+
+        self.login()
+        url = reverse("policy:customer_preview")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s RETURNING company_id",
+                         (self.employees[0],))
+        company, = self.cur.fetchone()
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.unlock_policy()
+        payload = {"question": "교환", "company_id": str(uuid4()), "document_kind": "internal",
+                   "versions": [str(uuid4())], "role": "staff"}
+        with patch.object(customer_policy, "available", return_value=False), patch.object(customer_policy, "search") as search:
+            self.assertContainsHTML(self.client.post(url, payload), "고객 공개 승인 기능이 아직 연결되지 않아")
+            search.assert_not_called()
+        evidence = [{"title": "고객 안내", "heading_path": "교환", "body_text": "수령 후 교환 신청",
+                     "original_name": "private.docx"}]
+        with (patch.object(customer_policy, "available", return_value=True),
+              patch.object(customer_policy, "search", return_value=evidence) as search,
+              patch.object(customer_policy, "still_allowed", return_value=True) as check):
+            page = self.client.post(url, payload)
+            self.assertContainsHTML(page, "수령 후 교환 신청")
+            self.assertIn("no-store", page["Cache-Control"])
+            self.assertNotIn("private.docx", page.text)
+            self.assertEqual(str(search.call_args.args[0]), str(company))
+            self.assertEqual(search.call_args.args[1:], ("교환",))
+            check.assert_called_once_with(search.call_args.args[0], evidence)
+            check.return_value = False
+            changed = self.client.post(url, payload)
+            self.assertContainsHTML(changed, "공개 상태가 변경")
+            self.assertNotIn("수령 후 교환 신청", changed.text)
+            search.side_effect = Unavailable("test")
+            self.assertEqual(self.client.post(url, payload).status_code, 503)
+
     def test_policy_progress_precedes_work_and_requires_counselor_access(self):
         self.login()
         endpoint = reverse("policy:answer_question")

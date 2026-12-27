@@ -2,6 +2,11 @@
 {% load static %}
 {% block title %}{{ kind_label }} · 지식 문서 관리{% endblock %}
 {% block settings_page_class %} policy-documents-page{% endblock %}
+{% block policy_heading_actions %}
+  {% if document_kind == "customer" and not target %}
+    <a class="desk-button" href="{% url 'policy:customer_preview' %}">고객 답변 근거 미리보기</a>
+  {% endif %}
+{% endblock %}
 {% block policy_content %}
   <nav class="policy-libraries" aria-label="지식 문서함">
     <a href="{% url 'policy:documents' %}?document_kind=customer"{% if document_kind == "customer" %} aria-current="page"{% endif %}>
