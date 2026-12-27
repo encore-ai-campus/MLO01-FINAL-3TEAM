@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:242caf958dc9bde5e11b98797dc073b32e9489b605f267d71d0f813e0e7a79fc",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:50aa49c552f25d59b71790c761087058d34d055306005e056e5edd834aa40bc6",
             "imagePullPolicy": "IfNotPresent",
             "name": "embed"
           }
