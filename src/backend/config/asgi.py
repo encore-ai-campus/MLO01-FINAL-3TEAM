@@ -10,6 +10,7 @@ from django.urls import resolve
 
 from apps.skills import runpod
 from config.timing import timed_http
+from config.schema_preflight import SchemaError, check_schema
 from config.monitors import monitor_skill_worker, record_canary_promotions
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -31,6 +32,13 @@ async def application(scope, receive, send):
     await receive()
     await asyncio.to_thread(warm_login)
     if settings.VOC_SPLIT_WEB_WORKERS:
+        try:
+            await asyncio.to_thread(check_schema)
+        except Exception as exc:
+            # Uvicorn "auto" may treat an unhandled lifespan error as unsupported.
+            message = str(exc) if isinstance(exc, SchemaError) else "DB schema preflight failed"
+            await send({"type": "lifespan.startup.failed", "message": message})
+            return
         await send({"type": "lifespan.startup.complete"})
         await receive()
         await send({"type": "lifespan.shutdown.complete"})
