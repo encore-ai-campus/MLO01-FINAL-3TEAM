@@ -1,5 +1,7 @@
 from io import BytesIO
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,7 +12,7 @@ from PIL import Image, ImageDraw
 
 from apps.skills.policy.scripts import pdf_amounts, pdf_columns, pdf_layout, pdf_worker
 from apps.skills.policy.scripts.document import DocumentError
-from apps.skills.policy.scripts.parse_pdf import MAX_PAGES
+from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, parse_pdf
 from apps.skills.policy.scripts.parse_policy import parse_policy
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -450,6 +452,22 @@ class PolicyPdfTests(TestCase):
             blank.save(stream)
             with self.assertRaisesRegex(DocumentError, str(MAX_PAGES)):
                 parse_policy("긴.pdf", stream.getvalue())
+
+    def test_progress_poll_does_not_truncate_large_input_for_slow_worker(self):
+        payload = b"%PDF-1.7\n" + b"x" * (2 * 1024 * 1024)
+        polls = []
+        launch = subprocess.Popen
+
+        def slow_worker(command, **kwargs):
+            script = ("import json, sys, time; time.sleep(0.8); "
+                      "print(json.dumps({'sections': [len(sys.stdin.buffer.read())]}))")
+            return launch([sys.executable, "-c", script], **kwargs)
+
+        with (patch("apps.skills.policy.scripts.parse_pdf.subprocess.Popen", side_effect=slow_worker),
+              patch("apps.skills.policy.scripts.parse_pdf.IMPORT_TIMEOUT", 6)):
+            result = parse_pdf(payload, progress=lambda done, total: polls.append((done, total)))
+        self.assertEqual(result, [len(payload)])
+        self.assertGreaterEqual(len(polls), 2)
 
     def test_timeout_and_missing_engine_report_form_errors(self):
         raw = sample_page(1)
