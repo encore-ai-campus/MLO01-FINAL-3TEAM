@@ -63,12 +63,15 @@ async def discover_tool(client, name):
     raise MCPContractError("configured MCP tool was not found")
 
 
-async def call_tool(client, tool, arguments):
+def validate_arguments(schema, arguments):
     try:
-        validate(arguments, tool.input_schema, registry=Registry())
+        validate(arguments, schema, registry=Registry())
     except ValidationError:
         raise MCPContractError("MCP arguments do not match the tool input schema") from None
 
+
+async def call_tool(client, tool, arguments):
+    validate_arguments(tool.input_schema, arguments)
     result = await client.call_tool(tool.name, arguments)
     if result.is_error:
         raise MCPContractError("MCP tool returned an error")

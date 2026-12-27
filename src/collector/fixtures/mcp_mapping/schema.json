@@ -1,0 +1,4 @@
+{
+  "type":"object", "required":["limit"], "additionalProperties":false,
+  "properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":{"type":"string"}}
+}
