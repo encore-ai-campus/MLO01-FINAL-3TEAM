@@ -42,7 +42,7 @@ class FileForm(forms.Form):
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
     document = forms.FileField(
-        label="문서 파일", help_text="지원 형식  " + ", ".join("." + fmt for fmt in FORMATS),
+        label="문서 파일",
         widget=forms.FileInput(attrs={
             "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "문서 파일",
             "data-size-error": FILE_SIZE_ERROR, "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
@@ -160,11 +160,9 @@ def documents(request, actor, document=None):
         """)
         constraint = cursor.fetchone()
         images_ready = bool(constraint and all(f"'{ext}'" in constraint[0] for ext in IMAGE_FORMATS))
-        if not images_ready:
-            field = form.fields["document"]
-            allowed = ["." + fmt for fmt in FORMATS if fmt not in IMAGE_FORMATS]
-            field.widget.attrs["accept"] = ",".join(allowed)
-            field.help_text = "지원 형식  " + ", ".join(allowed)
+        document_formats = ["." + fmt for fmt in FORMATS if fmt not in IMAGE_FORMATS]
+        image_formats = ["." + fmt for fmt in IMAGE_FORMATS] if images_ready else []
+        form.fields["document"].widget.attrs["accept"] = ",".join(document_formats + image_formats)
     if request.method == "POST" and form.is_valid():
         fields = {**form.cleaned_data, "document_kind": kind}
         upload = fields["document"]
@@ -223,6 +221,7 @@ def documents(request, actor, document=None):
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
                   "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
+                  "document_formats": document_formats, "image_formats": image_formats,
                   "query": query, "list_url": list_url, "target": target, "imports": imports,
                   "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)

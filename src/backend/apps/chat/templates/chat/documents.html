@@ -49,7 +49,14 @@
       </label>
       <div class="policy-file-choice">
         {{ form.document }}
-        <small id="policy-file-help">{{ form.document.help_text }}</small>
+        <div class="policy-format-guide" id="policy-file-help">
+          <strong>지원하는 파일 형식</strong>
+          <dl>
+            <dt>문서</dt><dd>{{ document_formats|join:", " }}</dd>
+            {% if image_formats %}<dt>이미지</dt><dd>{{ image_formats|join:", " }}</dd>{% endif %}
+          </dl>
+          {% if image_formats %}<small>정지 이미지 한 장 · 최대 1,200만 화소 · 한 변 12,000px 이하</small>{% endif %}
+        </div>
       </div>
       <span id="policy-file-status" role="status" aria-live="polite"></span>
     </div>
