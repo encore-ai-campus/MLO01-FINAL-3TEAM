@@ -7,6 +7,7 @@ from pathlib import Path
 from asgiref.sync import sync_to_async
 
 from django import forms
+from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import DatabaseError, IntegrityError, connection, transaction
@@ -31,7 +32,7 @@ from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.agent import REVIEW_MESSAGE, combine_answers, needs_review, safe_answer
 from apps.skills.policy.scripts.document import FILE_SIZE_ERROR, MAX_FILE, MAX_FILE_MIB, DocumentError
 from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
-from apps.skills.policy.scripts.parse_policy import FORMATS, UNSUPPORTED_FORMAT, parse_policy
+from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
 from . import access, navigation, pdf_imports, repository, trace
@@ -41,7 +42,7 @@ class FileForm(forms.Form):
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
     document = forms.FileField(
-        label="문서 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
+        label="문서 파일", help_text="지원 형식  " + ", ".join("." + fmt for fmt in FORMATS),
         widget=forms.FileInput(attrs={
             "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "문서 파일",
             "data-size-error": FILE_SIZE_ERROR, "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
@@ -61,7 +62,8 @@ class RevisionForm(FileForm):
 
 
 class CategoryForm(forms.Form):
-    name = forms.CharField(max_length=80, label="카테고리명")
+    name = forms.CharField(max_length=80, label="카테고리명", widget=forms.TextInput(
+        attrs={"placeholder": "카테고리 이름 입력", "autocomplete": "off"}))
 
 
 class DocumentCategoryForm(forms.Form):
@@ -125,6 +127,17 @@ def page_context(rows, page):
     return {"items": rows[:PAGE_SIZE], "page": page, "has_next": len(rows) > PAGE_SIZE}
 
 
+def registration_redirect(request, destination, key):
+    response = redirect(destination)
+    response.set_signed_cookie("policy_registration", str(key), max_age=3600, path=reverse("policy:entry"),
+                               secure=request.is_secure(), httponly=True, samesite="Lax")
+    return response
+
+
+def just_registered(request, key):
+    return request.get_signed_cookie("policy_registration", default="", max_age=3600) == str(key)
+
+
 @require_http_methods(["GET", "POST"])
 @access.management
 def documents(request, actor, document=None):
@@ -140,6 +153,18 @@ def documents(request, actor, document=None):
         else:
             form = UploadForm(*data)
             form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in repository.categories(cursor, company))]
+        cursor.execute("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conrelid = 'knowledge.document_version'::regclass
+              AND conname = 'document_version_format_pdf_check' AND convalidated
+        """)
+        constraint = cursor.fetchone()
+        images_ready = bool(constraint and all(f"'{ext}'" in constraint[0] for ext in IMAGE_FORMATS))
+        if not images_ready:
+            field = form.fields["document"]
+            allowed = ["." + fmt for fmt in FORMATS if fmt not in IMAGE_FORMATS]
+            field.widget.attrs["accept"] = ",".join(allowed)
+            field.help_text = "지원 형식  " + ", ".join(allowed)
     if request.method == "POST" and form.is_valid():
         fields = {**form.cleaned_data, "document_kind": kind}
         upload = fields["document"]
@@ -149,14 +174,22 @@ def documents(request, actor, document=None):
             if upload.size > MAX_FILE:
                 raise DocumentError(FILE_SIZE_ERROR)
             content = upload.read()
-            if Path(upload.name).suffix.lower() == ".pdf":
+            fmt = Path(upload.name).suffix.lower()[1:]
+            if fmt not in FORMATS:
+                raise DocumentError(UNSUPPORTED_FORMAT)
+            if fmt in IMAGE_FORMATS:
+                if not images_ready:
+                    raise DocumentError("이미지 등록 준비 중입니다. 관리자에게 문의해 주세요.")
+                validate_image_header(fmt, content)
+            if fmt == "pdf":
                 validate_pdf(content)
+            if fmt == "pdf" or fmt in IMAGE_FORMATS or settings.VOC_SPLIT_WEB_WORKERS:
                 with transaction.atomic(), connection.cursor() as cursor:
                     actor, _, _ = access.verified_identity(request, cursor, lock=True)
                     if not target and not repository.lock_category(cursor, actor["company_id"], fields["category"]):
                         raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
                     job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content)
-                return redirect("policy:pdf_import", job_id=job)
+                return registration_redirect(request, reverse("policy:pdf_import", args=[job]), job)
             sections = parse_policy(upload.name, content)
         except DocumentError as error:
             form.add_error("document", str(error))
@@ -178,7 +211,8 @@ def documents(request, actor, document=None):
                         raise missing()
                     previous = (request.path if document and request.POST.get("return_to_form")
                                 else navigation.library(kind))
-                    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), previous))
+                    destination = navigation.with_parent(reverse("policy:preview", args=[version]), previous)
+                    return registration_redirect(request, destination, version)
     query = request.GET.get("q", "").strip()[:200]
     page = page_number(request)
     with connection.cursor() as cursor:
@@ -208,7 +242,10 @@ def pdf_import(request, actor, job_id):
     revision = reverse("policy:revise", args=[job["document_id"]]) if job["document_id"] else None
     library = navigation.library(job["document_kind"])
     if job["state"] == "completed":
-        return redirect(navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision or library))
+        destination = navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision or library)
+        if just_registered(request, job_id):
+            return registration_redirect(request, destination, job["version_id"])
+        return redirect(destination)
     return render(request, "chat/pdf_import.html", {
         "job": job, "retry_url": revision or library, "library_url": library,
         "actor": actor, "active": "settings", "management_section": "policy",
@@ -259,7 +296,7 @@ def categories(request, actor):
             if not form.errors:
                 result = {"delete": "deleted", "rename": "updated", "add": "saved"}[action]
                 url = back if request.headers.get("X-Settings-Dialog") == "1" else navigation.with_parent(reverse("policy:categories"), back)
-                return redirect(url + ("&" if "?" in url else "?") + f"{result}=1")
+                return redirect(url + ("&" if "?" in url else "?") + f"{result}=1&category_action={action}")
         names = repository.categories(cursor, company)
         if request.method == "GET" and editing and editing not in names:
             raise missing()
@@ -347,10 +384,16 @@ def preview(request, actor, version):
         item = repository.preview(cursor, actor["company_id"], version)
     if not item:
         raise missing()
-    return render(request, "chat/preview.html", {
+    registered = just_registered(request, version)
+    response = render(request, "chat/preview.html", {
+        "registered": registered,
         "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS, document_kind=item["document_kind"]),
         "item": item, "actor": actor, "active": "settings", "management_section": "policy",
+        "is_image": item["source_format"] in IMAGE_FORMATS,
     })
+    if registered:
+        response.delete_cookie("policy_registration", path=reverse("policy:entry"))
+    return response
 
 
 @require_POST

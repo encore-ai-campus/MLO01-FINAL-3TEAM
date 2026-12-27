@@ -1,6 +1,7 @@
-"""Durable policy PDF imports. Run in a dedicated worker or the legacy ASGI process."""
+"""Durable document imports using the existing PDF queue and worker command."""
 import asyncio
 import logging
+from pathlib import Path
 from threading import Event
 from time import monotonic
 
@@ -8,7 +9,7 @@ from django.db import connection, transaction
 
 from apps.accounts.roles import SUPER_ADMIN, VOC_ADMIN
 from apps.skills.policy.scripts.document import DocumentError
-from apps.skills.policy.scripts.parse_pdf import parse_pdf
+from apps.skills.policy.scripts.parse_pdf import parse_pdf, parse_queued_file
 from config.database import fetch_rows
 from . import repository
 
@@ -48,7 +49,7 @@ def jobs(cursor, actor, job_id=None, *, document_kind="internal"):
         elif row["state"] == "queued":
             row["label"] = "처리 대기 중"
         elif not total:
-            row["label"] = "PDF 확인 중"
+            row["label"] = "문서 분석 중"
         else:
             row["label"] = "초안 저장 중" if done == total else "본문 추출 중"
     return rows
@@ -72,7 +73,7 @@ def _claim(cursor):
 def _cleanup(cursor):
     cursor.execute("""
         UPDATE knowledge.pdf_import_job SET state='failed', content=NULL, updated_at=now(),
-            error='PDF 처리가 중단됐습니다. 다시 등록해 주세요.'
+            error='문서 처리가 중단됐습니다. 다시 등록해 주세요.'
         WHERE state='processing' AND attempt=2 AND updated_at < now()-interval '90 seconds'
     """)
     cursor.execute("""
@@ -146,7 +147,9 @@ def run_one(stop=None):
 
     try:
         content = bytes(job.pop("content"))
-        sections = parse_pdf(content, progress=progress)
+        extension = Path(job["original_name"]).suffix.lower()[1:]
+        sections = (parse_pdf(content, progress=progress) if extension == "pdf"
+                    else parse_queued_file(extension, content, progress))
         _finish(job, content, sections)
         return True
     except LostLease:
@@ -156,8 +159,8 @@ def run_one(stop=None):
     except DocumentError as error:
         message = str(error)
     except Exception as error:
-        logger.error("PDF import %s failed (%s)", job["job_id"], type(error).__name__)
-        message = "PDF 등록에 실패했습니다. 잠시 후 다시 등록해 주세요."
+        logger.error("Document import %s failed (%s)", job["job_id"], type(error).__name__)
+        message = "문서 등록에 실패했습니다. 잠시 후 다시 등록해 주세요."
     with connection.cursor() as cursor:
         cursor.execute("""
             UPDATE knowledge.pdf_import_job SET state='failed', content=NULL, error=%s, updated_at=now()
@@ -179,7 +182,7 @@ def consume(stop, *, drain=False):
                 if not run_one(None if drain else stop):
                     stop.wait(2)
             except Exception as error:
-                logger.warning("PDF queue unavailable (%s)", type(error).__name__)
+                logger.warning("Document queue unavailable (%s)", type(error).__name__)
                 connection.close()
                 stop.wait(10)
     finally:
