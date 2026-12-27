@@ -5,6 +5,7 @@ from pathlib import Path
 from apps.skills.policy.keywords import keywords
 from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
 from config.database import fetch_rows
+from .original_column import original_column
 
 # Keep the display label searchable without using it as an upload destination.
 DOCUMENTS = """(
@@ -166,9 +167,9 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
         return duplicate[0]
     if expected is not None and expected != next_no:
         raise RevisionConflict
-    cursor.execute("""
+    cursor.execute(f"""
         INSERT INTO knowledge.document_version
-          (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by,source_format)
+          (company_id,document_id,version_no,effective_from,original_name,{original_column(cursor)},file_sha256,uploaded_by,source_format)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING version_id
     """, (company, document_id, next_no, start, filename, content, digest, actor["staff_user_id"],
           Path(filename).suffix.lower()[1:]))
