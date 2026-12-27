@@ -9,6 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from config.database import fetch_rows
+from .original_column import original_column
 
 AVAILABLE = """
     FROM knowledge.answer_trace r
@@ -84,8 +85,8 @@ def get(cursor, company, execution):
 
 
 def original(cursor, company, execution, version):
-    cursor.execute("""
-        SELECT v.original_name, v.source_format, v.original_docx
+    cursor.execute(f"""
+        SELECT v.original_name, v.source_format, v.{original_column(cursor)}
         FROM knowledge.answer_trace r
         JOIN knowledge.document_version v ON v.company_id=r.company_id AND v.version_id=ANY(r.version_ids)
         WHERE r.company_id=%s AND r.run_id=%s AND v.version_id=%s AND v.published_at IS NOT NULL

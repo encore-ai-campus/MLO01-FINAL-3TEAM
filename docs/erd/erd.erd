@@ -7405,7 +7405,7 @@
       "5d950c19bc8fa4e345a03258949c13f": {
         "id": "5d950c19bc8fa4e345a03258949c13f",
         "tableId": "f7502211e1dee5c0e46c9325461f26e",
-        "name": "original_docx",
+        "name": "original_file",
         "dataType": "bytea",
         "options": 8
       },

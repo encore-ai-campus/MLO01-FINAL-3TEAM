@@ -70,7 +70,7 @@ class CustomerPolicyTests(unittest.TestCase):
         """, (doc, company, name, kind))
         self.cursor.execute("""
             INSERT INTO knowledge.document_version(version_id, company_id, document_id, version_no, effective_from,
-                effective_to, original_name, original_docx, file_sha256, uploaded_by, published_at, is_customer_visible)
+                effective_to, original_name, original_file, file_sha256, uploaded_by, published_at, is_customer_visible)
             VALUES (%s,%s,%s,1,%s,%s,'private.docx','',repeat('a',64),%s,CASE WHEN %s THEN now() END,%s)
         """, (version, company, doc, starts or self.today, ends, company, published, approved))
         text = name + " 환불 규정"

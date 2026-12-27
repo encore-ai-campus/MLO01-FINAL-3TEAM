@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS knowledge.document_version (
     effective_from date NOT NULL,
     effective_to date CHECK (effective_to >= effective_from),
     original_name text NOT NULL,
-    original_docx bytea NOT NULL,
+    original_file bytea NOT NULL,
     file_sha256 text NOT NULL CHECK (length(file_sha256) = 64),
     uploaded_by uuid NOT NULL,
     uploaded_at timestamptz NOT NULL DEFAULT now(),
@@ -62,6 +62,25 @@ CREATE TABLE IF NOT EXISTS knowledge.document_version (
     FOREIGN KEY (company_id, uploaded_by) REFERENCES public.staff_user(company_id, staff_user_id),
     UNIQUE (document_id, version_no)
 );
+-- A file can be any supported document. Rename in place to retain bytes and grants.
+-- Coordinate this change with the web and PDF worker release.
+DO $original_file$
+DECLARE
+    legacy boolean;
+    current_file boolean;
+BEGIN
+    SELECT bool_or(attname = 'original_docx'), bool_or(attname = 'original_file')
+      INTO legacy, current_file
+      FROM pg_attribute
+     WHERE attrelid = 'knowledge.document_version'::regclass
+       AND attnum > 0 AND NOT attisdropped;
+    IF legacy AND NOT current_file THEN
+        ALTER TABLE knowledge.document_version RENAME COLUMN original_docx TO original_file;
+    ELSIF legacy OR NOT current_file THEN
+        RAISE EXCEPTION 'Expected exactly one original file column in knowledge.document_version';
+    END IF;
+END $original_file$;
+
 -- Older releases used an inline CHECK or document_version_supported_format.
 -- Replace either atomically under the table lock acquired by ALTER TABLE.
 DO $$

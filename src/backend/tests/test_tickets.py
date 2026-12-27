@@ -1237,7 +1237,7 @@ class TicketTests(unittest.TestCase):
             draft = submit(content)
             self.assertEqual(draft.status_code, 302, draft.text)
             self.assertEqual(submit(content).url, draft.url)
-            self.cur.execute("SELECT document_id, source_format, original_docx, version_no "
+            self.cur.execute("SELECT document_id, source_format, original_file, version_no "
                              "FROM knowledge.document_version WHERE version_id=%s", (draft.url.split("/")[-2],))
             document, source_format, original, number = self.cur.fetchone()
             if version == 1:
@@ -1401,7 +1401,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(status["processed_pages"], status["total_pages"])
         draft = self.client.get(pending.url)
         self.assertEqual(draft.status_code, 302, draft.text)
-        self.cur.execute("SELECT document_id,source_format,original_docx FROM knowledge.document_version WHERE version_id=%s",
+        self.cur.execute("SELECT document_id,source_format,original_file FROM knowledge.document_version WHERE version_id=%s",
                          (draft.url.split("/")[-2],))
         document, fmt, original = self.cur.fetchone()
         self.addCleanup(self.delete_test_policy, document)
@@ -1573,7 +1573,7 @@ class TicketTests(unittest.TestCase):
                            "RETURNING company_id,document_id", (self.employees[0],))
             company, document = cursor.fetchone()
             insert = """INSERT INTO knowledge.document_version
-                        (company_id,document_id,version_no,effective_from,original_name,original_docx,file_sha256,uploaded_by,source_format)
+                        (company_id,document_id,version_no,effective_from,original_name,original_file,file_sha256,uploaded_by,source_format)
                         VALUES (%s,%s,%s,CURRENT_DATE,%s,%s,repeat('0',64),%s,%s)"""
             def add(number, fmt):
                 cursor.execute(insert, (company, document, number, "규정." + fmt, b"previous original", self.employees[0], fmt))
@@ -1596,7 +1596,7 @@ class TicketTests(unittest.TestCase):
             cursor.execute(schema)
             cursor.execute(constraint)
             self.assertEqual(cursor.fetchone(), oid)
-            cursor.execute("SELECT source_format,original_docx FROM knowledge.document_version "
+            cursor.execute("SELECT source_format,original_file FROM knowledge.document_version "
                            "WHERE document_id=%s ORDER BY version_no", (document,))
             rows = cursor.fetchall()
             self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx", "pdf"])
