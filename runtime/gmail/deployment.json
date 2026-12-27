@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:b28da0e2527f52f77e163a9485dd10b982e64745707b9dd88be0c284a4e1a866",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:0bad4e876f6d1ef6198a30289cfaf922943f5e1074df390de59d3245fbb6262e",
             "imagePullPolicy": "IfNotPresent",
             "name": "gmail"
           }
