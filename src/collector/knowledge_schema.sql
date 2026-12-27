@@ -87,12 +87,14 @@ DO $$
 BEGIN
     ALTER TABLE knowledge.document_version ADD COLUMN IF NOT EXISTS source_format text NOT NULL DEFAULT 'docx';
     IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'knowledge.document_version'::regclass
-                   AND conname = 'document_version_format_pdf_check') THEN
+                   AND conname = 'document_version_format_pdf_check'
+                   AND strpos(pg_get_constraintdef(oid), 'webp') > 0) THEN
         ALTER TABLE knowledge.document_version
             DROP CONSTRAINT IF EXISTS document_version_source_format_check,
             DROP CONSTRAINT IF EXISTS document_version_supported_format,
+            DROP CONSTRAINT IF EXISTS document_version_format_pdf_check,
             ADD CONSTRAINT document_version_format_pdf_check
-                CHECK (source_format IN ('docx', 'hwpx', 'xlsx', 'xlsm', 'pptx', 'pdf'));
+                CHECK (source_format IN ('docx', 'hwpx', 'xlsx', 'xlsm', 'pptx', 'pdf', 'png', 'jpg', 'jpeg', 'webp'));
     END IF;
 END $$;
 -- Explicit revisions may intentionally reuse the original on the same effective date.

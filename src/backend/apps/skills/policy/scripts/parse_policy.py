@@ -10,8 +10,16 @@ from lxml.etree import XMLSyntaxError
 
 from .document import FILE_SIZE_ERROR, MAX_FILE, DocumentError, checked_members
 
-FORMATS = ("docx", "hwpx", "xlsx", "xlsm", "pptx", "pdf")
+IMAGE_FORMATS = {"png": "PNG", "jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP"}
+FORMATS = ("docx", "hwpx", "xlsx", "xlsm", "pptx", "pdf", *IMAGE_FORMATS)
 UNSUPPORTED_FORMAT = "지원하지 않는 파일 형식입니다."
+
+
+def validate_image_header(fmt, content):
+    signature = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff",
+                 "jpeg": b"\xff\xd8\xff", "webp": b"RIFF"}[fmt]
+    if not content.startswith(signature) or (fmt == "webp" and content[8:12] != b"WEBP"):
+        raise DocumentError("이미지 확장자와 실제 파일 형식을 확인해 주세요.")
 
 
 def parse_policy(filename, content):
@@ -35,6 +43,9 @@ def parse_policy(filename, content):
         extra_errors = (PythonPptxError,)
 
     try:
+        if fmt in IMAGE_FORMATS:
+            from .parse_image import parse_image
+            return parse_image(filename, content)
         if fmt == "pdf":
             from .parse_pdf import parse_pdf
 

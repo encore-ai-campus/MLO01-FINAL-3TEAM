@@ -52,12 +52,25 @@ def _communicate(worker, timeout, progress, path):
 def parse_pdf(content, *, progress=None):
     validate_pdf(content)
     timeout = IMPORT_TIMEOUT if progress else TIMEOUT
+    return _run_parser(content, progress, timeout)
+
+
+def parse_queued_file(extension, content, progress):
+    # Office files and images use the application runtime, independent of Docling.
+    return _run_parser(content, progress, IMPORT_TIMEOUT, extension)
+
+
+def _run_parser(content, progress, timeout, extension="pdf"):
+    pdf = extension == "pdf"
+    label = "PDF" if pdf else "문서"
+    module = "pdf_worker" if pdf else "document_worker"
+    args = [] if pdf else [extension]
     # PDFium is not thread-safe. A process per import also bounds its lifetime
     # and lets a timeout terminate Tesseract together with its parent.
     env = os.environ.copy()
     python = sys.executable
     runtime = env.get("VOC_POLICY_PDF_RUNTIME")
-    if runtime:
+    if pdf and runtime:
         root = Path(runtime)
         interpreter = root / "env" / "bin" / "python"
         if not root.is_absolute() or not interpreter.is_file() or not os.access(interpreter, os.X_OK):
@@ -69,7 +82,7 @@ def parse_pdf(content, *, progress=None):
         env.setdefault("OMP_NUM_THREADS", "1")
         env.setdefault("OPENBLAS_NUM_THREADS", "1")
     with TemporaryDirectory(prefix="policy-pdf-") as scratch, _pdf_input(content, scratch) as source, subprocess.Popen(
-        [python, "-m", "apps.skills.policy.scripts.pdf_worker"],
+        [python, "-m", "apps.skills.policy.scripts." + module, *args],
         cwd=Path(__file__).resolve().parents[4], start_new_session=True,
         env={**env, "TMPDIR": scratch, "VOC_PDF_PROGRESS": str(Path(scratch) / "progress") if progress else ""},
         stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -77,8 +90,8 @@ def parse_pdf(content, *, progress=None):
         try:
             output = _communicate(worker, timeout, progress, Path(scratch) / "progress")
         except subprocess.TimeoutExpired:
-            logger.warning("Policy PDF parsing exceeded %s seconds (input_bytes=%d)", timeout, len(content))
-            raise DocumentError(f"PDF 처리 시간이 {timeout}초를 넘었습니다. 문서를 분할해 등록해 주세요.") from None
+            logger.warning("Policy document parsing exceeded %s seconds (input_bytes=%d)", timeout, len(content))
+            raise DocumentError(f"{label} 처리 시간이 {timeout}초를 넘었습니다. 문서를 분할해 등록해 주세요.") from None
         finally:
             if worker.poll() is None:
                 try:
@@ -87,6 +100,8 @@ def parse_pdf(content, *, progress=None):
                     pass
                 worker.communicate()
     if worker.returncode or not output:
+        if not pdf:
+            raise DocumentError("문서 처리에 실패했습니다. 파일을 확인해 주세요.")
         raise DocumentError("PDF 처리에 실패했습니다. 문서를 분할하거나 PDF로 다시 저장해 주세요.")
     result = json.loads(output)
     if "error" in result:

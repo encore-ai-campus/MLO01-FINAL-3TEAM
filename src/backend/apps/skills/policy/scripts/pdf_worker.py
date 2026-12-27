@@ -1,27 +1,23 @@
 """Extract page-located policy text. Invoked once per PDF by parse_pdf."""
-import csv
 from bisect import bisect_left, bisect_right
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
 from io import BytesIO
-from itertools import groupby
 import json
 import math
 import os
 from pathlib import Path
 import re
 from statistics import median_high
-import subprocess
 import sys
-from tempfile import TemporaryDirectory
 
 import pdfplumber
 from pdfminer.pdfdocument import PDFEncryptionError, PDFPasswordIncorrect
 from pdfplumber.utils.exceptions import PdfminerException
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
-from .document import COLUMN_REVIEW, HEADER, MAX_FILE, DocumentError, Sections, article_level, set_heading
+from .document import HEADER, MAX_FILE, DocumentError, Sections, article_level, set_heading
+from .ocr_common import Span, lines, ocr_mark, read_ocr, recognize
 from .parse_pdf import INVALID, MAX_PAGES
 from .pdf_amounts import check_amounts
 from .pdf_columns import column_bands, parallel_articles, read_blocks, scan_bands, separate_fused_blocks
@@ -30,25 +26,6 @@ from .pdf_layout import bars, recover
 ENCRYPTED = "암호가 설정된 PDF입니다. 암호를 해제한 파일을 등록해 주세요."
 MISSING_GLYPH = re.compile(r"\(cid:\d+\)|[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]")
 MAX_PIXELS = 12_000_000
-
-
-@dataclass
-class Span:
-    text: str
-    left: float
-    top: float
-    right: float
-    bottom: float
-    confidence: float | None = None  # Native PDF text has no OCR confidence.
-    rotated: bool = False
-
-    @property
-    def height(self):
-        return self.bottom - self.top
-
-    @property
-    def middle(self):
-        return (self.top + self.bottom) / 2
 
 
 def horizontal_rules(binary, scale):
@@ -347,66 +324,6 @@ def has_readable_lines(spans):
     return False
 
 
-def recognize(png, dpi, output, language, *, psm=6):
-    try:
-        subprocess.run(
-            ["tesseract", "stdin", str(output), "-l", language, "--dpi", str(max(1, dpi)),
-             "--psm", str(psm), "-c", "preserve_interword_spaces=1", "txt", "tsv"],
-            input=png, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-        )
-    except (OSError, subprocess.CalledProcessError):
-        raise DocumentError("PDF 문자 인식에 실패했습니다. 서버의 한국어·영어 OCR 설치 상태를 확인해 주세요.") from None
-    return output.with_suffix(".txt").read_text(encoding="utf-8")
-
-
-def ocr_cells(text, words):
-    # TSV may split a Korean word into syllables. Use TXT's actual spelling
-    # and match its column gaps to TSV boxes so mixed rows retain their order.
-    cells = re.split(r"\s{3,}", text)
-    matched = []
-    offset = 0
-    for cell in cells:
-        compact = "".join(cell.split())
-        start, length = offset, 0
-        while offset < len(words) and length < len(compact):
-            length += len(words[offset]["text"].strip())
-            offset += 1
-        entries = words[start:offset]
-        if not entries or "".join(r["text"].strip() for r in entries) != compact:
-            return [(" | ".join(cells), words)]
-        matched.append((cell, entries))
-    return matched if offset == len(words) else [(" | ".join(cells), words)]
-
-
-def read_ocr(image, dpi, *, language="kor", psm=6):
-    buffer = BytesIO()
-    image.save(buffer, format="PNG", compress_level=1)
-    png = buffer.getvalue()
-    with TemporaryDirectory() as tmp:
-        output = Path(tmp) / "page"
-        # Korean financial tables are read best with the Korean model first.
-        # Invoke bilingual recognition for predominantly Latin text.
-        printed = recognize(png, dpi, output, language, psm=psm)
-        hangul = len(re.findall("[가-힣]", printed))
-        if language == "kor" and (not hangul or len(re.findall("[A-Za-z]", printed)) > hangul):
-            printed = recognize(png, dpi, output, "eng+kor", psm=psm)
-        with output.with_suffix(".tsv").open(encoding="utf-8") as data:
-            rows = [row for row in csv.DictReader(data, delimiter="\t", quoting=csv.QUOTE_NONE)
-                    if row["level"] == "5" and row["text"].strip()]
-    groups = [list(group) for _, group in groupby(rows, lambda r: (r["block_num"], r["par_num"], r["line_num"]))]
-    text_lines = [line.strip() for line in printed.splitlines() if line.strip()]
-    spans = []
-    for i, group in enumerate(groups):
-        text = text_lines[i] if len(text_lines) == len(groups) else " ".join(r["text"] for r in group)
-        for value, entries in ocr_cells(text, group):
-            spans.append(Span(value, min(int(r["left"]) for r in entries), min(int(r["top"]) for r in entries),
-                              max(int(r["left"]) + int(r["width"]) for r in entries),
-                              max(int(r["top"]) + int(r["height"]) for r in entries),
-                              min(float(r["conf"]) for r in entries)))
-    return spans
-
-
 def soft_mask(image):
     return "SMask" in getattr(image.get("stream"), "attrs", {})
 
@@ -552,17 +469,6 @@ def ordered_pages(pages):
             yield take()
 
 
-def lines(words):
-    row = []
-    for word in sorted(words, key=lambda item: item.middle):
-        if row and word.middle - row[0].middle > max(2, min(word.height, row[0].height) * 0.55):
-            yield sorted(row, key=lambda item: item.left)
-            row = []
-        row.append(word)
-    if row:
-        yield sorted(row, key=lambda item: item.left)
-
-
 def columns(row):
     cells = []
     current = []
@@ -626,15 +532,6 @@ def page_rows(page, get_blocks=None, *, words=None):
         locator += ocr_mark(row, review_columns)
         output.append((f"{page.page_number}쪽 · {locator}", text))
     return layout, output
-
-
-def ocr_mark(row, review=False):
-    scores = [w.confidence for w in row if w.confidence is not None]
-    if not scores:
-        return ""
-    if review:
-        return COLUMN_REVIEW
-    return " (OCR · 원문 확인)" if min(scores) < 60 else " (OCR)"
 
 
 def extract(content):

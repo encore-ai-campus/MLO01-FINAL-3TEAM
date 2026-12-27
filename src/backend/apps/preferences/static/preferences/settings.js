@@ -2,7 +2,7 @@ const notice = document.querySelector('[data-settings-notice]');
 const remoteDialog = document.querySelector('[data-settings-remote]');
 const remoteBody = remoteDialog.querySelector('[data-settings-remote-body]');
 const remoteError = remoteDialog.querySelector('[data-settings-dialog-error]');
-const noticeKeys = ['saved', 'published', 'changed', 'updated', 'deleted'];
+const noticeKeys = ['saved', 'published', 'changed', 'updated', 'deleted', 'category_action'];
 let noticeTimer;
 let fetchingDialog = false;
 
@@ -15,7 +15,7 @@ function showNotice(message, error = false) {
 }
 
 if (!notice.hidden) {
-  showNotice(notice.textContent);
+  showNotice(notice.textContent.trim());
   const url = new URL(location.href);
   for (const key of noticeKeys) url.searchParams.delete(key);
   history.replaceState(history.state, '', url);
@@ -68,6 +68,13 @@ function loadDialog(page, url) {
 }
 
 document.addEventListener('click', async event => {
+  const cancel = event.target.closest('[data-cancel-delete]');
+  if (cancel) {
+    const panel = cancel.closest('details');
+    panel.open = false;
+    panel.querySelector('summary').focus();
+    return;
+  }
   const close = event.target.closest('[data-settings-close]');
   if (close) {
     close.closest('dialog').close();
@@ -176,7 +183,7 @@ document.addEventListener('submit', async event => {
         }
         showNotice(`‘${data.get('category')}’ 카테고리로 이동했습니다.`);
       } else {
-        showNotice(saved.textContent);
+        showNotice(saved.textContent.trim());
       }
       return;
     }

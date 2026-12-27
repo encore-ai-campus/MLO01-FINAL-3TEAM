@@ -86,9 +86,9 @@ if (dropZone) {
   const submit = input.form.querySelector('button[type="submit"]');
   input.form.addEventListener('submit', event => {
     if (submit.disabled) return event.preventDefault();
-    if (!event.defaultPrevented && input.files[0]?.name.toLowerCase().endsWith('.pdf')) {
+    if (!event.defaultPrevented && input.files[0]) {
       submit.disabled = true;
-      status.textContent = 'PDF를 업로드하고 있습니다.';
+      status.textContent = '문서를 업로드하고 있습니다.';
     }
   });
   window.addEventListener('pageshow', event => {

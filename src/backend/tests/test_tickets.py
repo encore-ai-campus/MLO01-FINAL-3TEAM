@@ -1589,6 +1589,14 @@ class TicketTests(unittest.TestCase):
             """)
             cursor.execute(schema)
             add(4, "pdf")
+            cursor.execute("""
+                ALTER TABLE knowledge.document_version DROP CONSTRAINT document_version_format_pdf_check,
+                    ADD CONSTRAINT document_version_format_pdf_check
+                    CHECK (source_format IN ('docx','hwpx','xlsm','xlsx','pptx','pdf'))
+            """)
+            cursor.execute(schema)
+            for number, fmt in enumerate(("png", "jpg", "jpeg", "webp"), 5):
+                add(number, fmt)
             constraint = ("SELECT oid FROM pg_constraint WHERE conrelid='knowledge.document_version'::regclass "
                           "AND conname='document_version_format_pdf_check'")
             cursor.execute(constraint)
@@ -1599,10 +1607,10 @@ class TicketTests(unittest.TestCase):
             cursor.execute("SELECT source_format,original_file FROM knowledge.document_version "
                            "WHERE document_id=%s ORDER BY version_no", (document,))
             rows = cursor.fetchall()
-            self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx", "pdf"])
+            self.assertEqual([r[0] for r in rows], ["hwpx", "xlsx", "pptx", "pdf", "png", "jpg", "jpeg", "webp"])
             self.assertEqual(bytes(rows[0][1]), b"previous original")
             with self.assertRaises(psycopg2.errors.CheckViolation):
-                add(5, "hwp")
+                add(9, "hwp")
 
     def test_policy_category_upgrade_preserves_same_title_documents_and_other_companies(self):
         schema = (SRC / "collector" / "knowledge_schema.sql").read_text()
@@ -1627,6 +1635,51 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(dict(cursor.fetchall()), expected)
             cursor.execute("SELECT count(*) FROM knowledge.category WHERE name='미분류'")
             self.assertEqual(cursor.fetchone()[0], 0)
+
+    @override_settings(VOC_SPLIT_WEB_WORKERS=True)
+    def test_policy_document_worker_and_notices(self):
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.unlock_policy()
+        library = reverse("policy:documents")
+        catalog = reverse("policy:categories")
+        category = "비동기 테스트"
+
+        def change(action, name, **kwargs):
+            return self.client.post(catalog, {"action": action, "name": name, **kwargs},
+                                    HTTP_X_SETTINGS_DIALOG="1", follow=True)
+
+        self.assertContainsHTML(change("add", category), "카테고리가 추가되었습니다.")
+        self.assertEqual(change("add", category).status_code, 422)
+        self.assertContainsHTML(change("rename", category + "2", previous=category), "카테고리 이름이 변경되었습니다.")
+        category += "2"
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
+        fields = {"title": "배송 안내", "category": category, "effective_from": "2026-01-01"}
+        self.assertContainsHTML(self.client.get(library), ".png")
+        invalid = self.client.post(library, {**fields, "document": SimpleUploadedFile("bad.png", b"bad")})
+        self.assertEqual(invalid.status_code, 422)
+        for kind, name, content in (("customer", "문서.PNG", b"\x89PNG\r\n\x1a\ncontent"),
+                                    ("internal", "문서.docx", policy_file("약관"))):
+            queued = self.client.post(library, {**fields, "document_kind": kind,
+                                      "document": SimpleUploadedFile(name, content)})
+            self.assertIn("/imports/", queued.url)
+            self.assertEqual(self.client.get(queued.url).context["job"]["state"], "queued")
+            if kind == "customer":
+                sections = [{"heading": "안내", "body": "안내", "locator": "OCR", "positions": ["OCR"]}]
+                with patch.object(pdf_imports, "parse_queued_file", return_value=sections) as parse:
+                    self.assertTrue(pdf_imports.run_one())
+                    self.assertEqual(parse.call_args.args[:2], ("png", content))
+            else:
+                self.assertTrue(pdf_imports.run_one())
+            ready = self.client.get(queued.url, follow=True)
+            self.assertContainsHTML(ready, "문서 초안이 등록되었습니다.")
+            item = ready.context["item"]
+            self.addCleanup(self.delete_test_policy, item["document_id"])
+            self.assertEqual(item["document_kind"], kind)
+            self.assertEqual(item["source_format"], name.split(".")[-1].lower())
+            self.assertNotIn("문서 초안이 등록되었습니다.", self.client.get(queued.url, follow=True).text)
+        self.assertContainsHTML(change("delete", category), "카테고리가 삭제되었습니다.")
 
     def test_policy_registration_tabs_and_revision_kind(self):
         self.login()
