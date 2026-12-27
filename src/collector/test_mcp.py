@@ -129,6 +129,44 @@ class TestGmailDirect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({e["context"]["mapped"]["conversation_id"] for e in events.values()}, {"thread"})
         self.assertNotIn("query", self.client.call_tool.await_args_list[0].args[1])
 
+    async def test_existing_mailbox_preserves_native_event_and_thread(self):
+        from .events import COMPANY, event_id
+        mailbox = "shared@example.test"
+        source = replace(self.source, company=COMPANY, gmail_label="VOC", gmail_legacy_mailbox=mailbox)
+        self.assertNotEqual(source.scope, replace(source, gmail_legacy_mailbox=None).scope)
+        old = event_id(COMPANY, "gmail", mailbox, "old")
+        new = event_id(COMPANY, "gmail", mailbox, "reply")
+        self.messages["thread"] = [self.mail("old", "label1"), self.mail("skip", "INBOX"),
+                                   self.mail("reply", "label1", "CATEGORY_UPDATES"),
+                                   self.mail("outbound", "label1", "SENT")]
+        self.store.existing_gmail_events = Mock(return_value={old})
+        self.store.save_page = Mock(return_value=True)
+        with patch(__package__ + ".mcp_gmail.resolve_label", return_value="label1"):
+            self.assertEqual(await sync_source(source, self.store, self.client), 1)
+        self.store.existing_gmail_events.assert_called_once_with(COMPANY, mailbox, [old, new])
+        event, = self.store.save_page.call_args.args[2]
+        self.assertEqual((event["event_id"], event["channel"], event["connection_id"]), (new, "gmail", mailbox))
+        self.assertEqual(event["raw"]["threadId"], "thread")
+        self.assertEqual(event["raw"]["mcp_message"], self.messages["thread"][2])
+        self.assertEqual(event["context"], {"label": "VOC", "transport": "mcp"})
+
+    async def test_migration_checks_oauth_owner_and_label(self):
+        from .events import COMPANY
+        from .mcp_auth import connection_token
+        source = replace(self.source, company=COMPANY, gmail_label="VOC", gmail_legacy_mailbox="qa@example.test")
+        for change in (dict(gmail_label=None), dict(company="other"), dict(oauth_file=None)):
+            with self.assertRaises(MCPContractError):
+                replace(source, **change)
+        with patch(__package__ + ".mcp_auth.access_token", return_value="synthetic"), \
+                patch(__package__ + ".mcp_auth.httpx2.AsyncClient") as client:
+            profile = Mock()
+            client.return_value.__aenter__.return_value.get.return_value = profile
+            profile.json.return_value = {"emailAddress": "qa+alias@example.test"}
+            with self.assertRaises(MCPContractError):
+                await connection_token(source)
+            profile.json.return_value = {"emailAddress": "QA@example.test"}
+            self.assertEqual(await connection_token(source), "synthetic")
+
     async def test_optional_label_is_checked_on_each_message(self):
         self.messages["thread"] = [self.mail("a", "label1"), self.mail("b"), self.mail("c", "label1", "SENT")]
         await sync_source(replace(self.source, gmail_label="Optional"), self.store, self.client)

@@ -1,0 +1,13 @@
+[
+  {
+    "company": "encore",
+    "connection": "team-discord-forms",
+    "stream": "inquiries",
+    "connection_type": "DIRECT",
+    "provider": "discord",
+    "endpoint": "http://127.0.0.1:18767/mcp",
+    "change_uri": "voc://discord/form-replies",
+    "tool": "list_voc_thread_messages",
+    "fields": {"id": "id", "body": "content", "sender": "author.id"}
+  }
+]

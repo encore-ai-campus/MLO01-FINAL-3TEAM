@@ -136,6 +136,20 @@ class CaptureStore:
                        (*scope, *initial))
             return self._read(db, scope)
 
+    def existing_gmail_events(self, company, mailbox, ids):
+        if not ids:
+            return set()
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT event_id FROM voc.capture_outbox
+                WHERE company_id=%s AND channel='gmail' AND connection_id=%s AND event_id=ANY(%s::text[])
+                UNION
+                SELECT event_id::text FROM voc.bronze_message
+                WHERE source_company_id=%s AND source_channel_type='gmail'
+                  AND source_connection_id=%s AND event_id=ANY(%s::uuid[])
+            """, (company, mailbox, ids, company, mailbox, ids))
+            return {row[0] for row in rows}
+
     def existing_mcp_events(self, scope, ids):
         if not ids:
             return set()

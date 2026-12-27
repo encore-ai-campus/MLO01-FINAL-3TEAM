@@ -54,6 +54,9 @@ async def run_discord():
     channel_id = int(DISCORD_CHANNEL)
     token = Path("/run/secrets/discord_token").read_text().strip()
     form_only = str(channel_id) == TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_INTAKE") == "1"
+    via_mcp = os.getenv("DISCORD_FORM_MCP") == "1"
+    if via_mcp and (str(channel_id) != TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_BRIDGE") == "1"):
+        raise ValueError("MCP form mode requires the native team channel")
     intents = discord.Intents.none()
     intents.guilds = intents.guild_messages = intents.message_content = True
     intents.moderation = form_only
@@ -65,8 +68,10 @@ async def run_discord():
     history_task = None
     form_task = None
     forms = None
+    bus = None
 
     async def run_forms():
+        nonlocal bus
         while True:
             try:
                 await forms.start(channel)
@@ -75,7 +80,13 @@ async def run_discord():
                 print(f"Discord form registration retry: HTTP {exc.status}", flush=True)
                 await asyncio.sleep(30)
         await forms.recover_deletions()
-        await forms.recover()
+        if via_mcp:
+            from mcp.server.subscriptions import InMemorySubscriptionBus
+            from .mcp_discord_forms import serve_forms
+            bus = InMemorySubscriptionBus()
+            await serve_forms(forms, bus)
+        else:
+            await forms.recover()
 
     async def history():
         scope = Scope(COMPANY, "discord", str(channel.guild.id), str(channel_id))
@@ -120,6 +131,8 @@ async def run_discord():
                 team_channel = isinstance(channel, discord.TextChannel) and (
                     str(channel.guild.id), str(channel_id)
                 ) == (TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL)
+                if via_mcp and not team_channel:
+                    raise RuntimeError("Unexpected Discord form server")
                 if not form_only:
                     history_task = asyncio.create_task(history())
                     history_task.add_done_callback(history_done)
@@ -146,7 +159,12 @@ async def run_discord():
             raw = frame if isinstance(frame, dict) else json.loads(frame)
             if raw.get("op") == 0 and raw.get("t") == "MESSAGE_CREATE":
                 msg = raw["d"]
-                if forms:
+                if forms and via_mcp:
+                    if (bus and msg.get("guild_id") == forms.guild_id
+                            and forms.followup(msg, raw, "discord_gateway", msg.get("channel_id"))):
+                        from .mcp_discord_forms import notify
+                        await notify(bus)
+                elif forms:
                     await forms.capture(msg, raw)
                 if not form_only and msg.get("guild_id") and msg.get("channel_id") == str(channel_id):
                     thread = msg.get("channel_type") in (10, 11, 12) or isinstance(channel, discord.Thread)

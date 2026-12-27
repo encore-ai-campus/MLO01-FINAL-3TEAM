@@ -51,6 +51,22 @@ class Inquiry(discord.ui.Modal, title="문의 접수"):
         await self.service.submit(interaction, self.subject.value.strip(), self.details.value.strip(), category_id)
 
 
+def form_reply(guild_id, parent_id, binding, message, raw, origin, room, channel_name):
+    if not binding or message.get("channel_id") != room:
+        return None
+    root, owner, category_id = binding
+    author = message.get("author") or {}
+    if (author.get("id") != owner or author.get("bot") or message.get("webhook_id")
+            or message.get("type", 0) not in (0, 19) or not (message.get("content") or "").strip()):
+        return None
+    event = make_event("discord", guild_id, message["id"], origin, raw,
+                       channel_id=room, channel_name=channel_name, is_thread=True,
+                       form_parent=str(parent_id), form_root=root, form_requester=owner)
+    if category_id:
+        event["context"]["form_category_id"] = category_id
+    return event
+
+
 class DiscordForms:
     def __init__(self, client, store, parent_id, categories=(), *, command_name="문의접수"):
         self.client = client
@@ -132,19 +148,7 @@ class DiscordForms:
 
     def followup(self, message, raw, origin, room):
         binding = self.threads.get(room)
-        if not binding or message.get("channel_id") != room:
-            return None
-        root, owner, category_id = binding
-        author = message.get("author") or {}
-        if (author.get("id") != owner or author.get("bot") or message.get("webhook_id")
-                or message.get("type", 0) not in (0, 19) or not (message.get("content") or "").strip()):
-            return None
-        event = make_event("discord", self.guild_id, message["id"], origin, raw,
-                           channel_id=room, channel_name=self.parent.name, is_thread=True,
-                           form_parent=str(self.parent_id), form_root=root, form_requester=owner)
-        if category_id:
-            event["context"]["form_category_id"] = category_id
-        return event
+        return form_reply(self.guild_id, self.parent_id, binding, message, raw, origin, room, self.parent.name)
 
     async def capture(self, message, raw):
         if message.get("guild_id") == self.guild_id:

@@ -223,6 +223,77 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(pipeline.resolve_team_form_category(cn, normal_event), normal_event["context"])
         cn.execute.assert_not_called()
 
+    def test_mcp_private_form_replies_keep_native_identity(self):
+        from mcp import Client
+        from mcp.server.subscriptions import InMemorySubscriptionBus
+        from .mcp_discord_forms import create_form_server, notify, URI
+        from .mcp_source import read_sources, sync_source
+        from .mcp_client import MCPContractError
+        from dataclasses import replace
+        from .spool import Scope as NativeScope
+
+        source, = read_sources(Path(__file__).with_name("mcp-discord-forms.example.json"))
+        with self.assertRaises(MCPContractError):
+            replace(source, company="unrelated")
+        with self.assertRaises(MCPContractError):
+            replace(source, endpoint="https://example.com")
+        parent, guild = int(TEAM_DISCORD_CHANNEL), int(TEAM_DISCORD_GUILD)
+        scope = NativeScope(COMPANY, "discord", str(guild), "11")
+        form = sources.DiscordForms(Mock(), self.store, parent, command_name="문의하기")
+        form.guild_id = str(guild)
+        form.parent = Mock()
+        form.parent.name = "문의"
+        form.parent.guild.id = guild
+        thread = Mock(id=11, send=AsyncMock(return_value=Mock(id=1001)), add_user=AsyncMock())
+        form.parent.create_thread = AsyncMock(return_value=thread)
+        form.client.http.get_message = AsyncMock(return_value=dict(self.message(1001), author={"bot": True}))
+        interaction = Mock(guild_id=guild, channel_id=parent, user=Mock(id=2002, display_name="고객"),
+                           response=AsyncMock(), followup=AsyncMock())
+        rows = [self.message(1002), dict(self.message(1003), author={"id": "999"}),
+                dict(self.message(1004), author={"id": "2002", "bot": True}),
+                dict(self.message(1005), webhook_id="123")]
+
+        async def history(room, limit, after):
+            self.assertEqual(room, 11)
+            return [m for m in rows if int(m["id"]) > after][:limit]
+
+        form.client.http.logs_from = AsyncMock(side_effect=history)
+
+        async def check():
+            await form.submit(interaction, "제목", "첫 문의")
+            self.assertEqual(form.parent.create_thread.await_args.kwargs["type"],
+                             sources.discord.ChannelType.private_thread)
+            thread.add_user.assert_awaited_once_with(interaction.user)
+            root = self.store.pending()
+            self.assertEqual(root["context"]["form_requester"], "2002")
+            self.store.published(root["event_id"])
+            bus = InMemorySubscriptionBus()
+            async with Client(create_form_server(form, bus)) as client:
+                async with client.listen(resource_subscriptions=[URI]) as notifications:
+                    await notify(bus)
+                    event = await asyncio.wait_for(anext(aiter(notifications)), 2)
+                    self.assertEqual(event.uri, URI)
+                denied = await client.call_tool(source.tool, {"thread_id": "12", "cursor": "1001"})
+                self.assertTrue(denied.is_error)
+                form.client.http.logs_from.assert_not_awaited()
+                self.assertEqual(await sync_source(source, self.store, client), 1)
+                reply = self.store.pending()
+                expected = form.followup(rows[0], rows[0], "discord_history", "11")
+                for name in ("channel", "event_id", "connection_id", "source_message_id", "context", "raw"):
+                    self.assertEqual(reply[name], expected[name])
+                self.assertEqual(reply["context"]["form_root"], "1001")
+                self.assertEqual(self.store.checkpoint(scope).position, "1005")
+                self.assertEqual(await sync_source(source, self.store, client), 0)
+                rows.append(dict(self.message(1006), channel_id="12"))
+                with self.assertRaises(MCPContractError):
+                    await sync_source(source, self.store, client)
+                self.assertEqual(self.store.checkpoint(scope).position, "1005")
+                rows.pop()
+                rows.extend(self.message(i) for i in range(1006, 1107))
+                self.assertEqual(await sync_source(source, self.store, client), 101)
+                self.assertEqual(self.store.checkpoint(scope).position, "1106")
+        asyncio.run(check())
+
     def test_native_form_captures_only_title_and_body(self):
         client = Mock()
         raw = dict(self.message(1001), author={"id": "9", "bot": True}, content="문의 본문")
