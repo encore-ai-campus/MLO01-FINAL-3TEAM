@@ -4,11 +4,11 @@ from io import BytesIO
 from pathlib import Path
 import re
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from .document import FILE_SIZE_ERROR, MAX_FILE, DocumentError, Sections, article_level, set_heading
 from .image_preprocessing import lighting_only
-from .ocr_common import lines, ocr_mark, read_ocr
+from .ocr_common import RAW_PIXEL_LIMIT, lines, ocr_mark, read_ocr
 from .parse_policy import IMAGE_FORMATS
 from .pdf_amounts import printed_commas
 
@@ -95,6 +95,11 @@ def parse_image(filename, content, *, preprocess=lighting_only):
     if preprocess is not None:
         image = preprocess(image)
     sections, headings = Sections(), {}
+    # A single byte per pixel is lossless only if all three channels agree.
+    if image.mode == "RGB" and image.width * image.height <= RAW_PIXEL_LIMIT:
+        red, green, blue = image.split()
+        if not ImageChops.difference(red, green).getbbox() and not ImageChops.difference(red, blue).getbbox():
+            image = red
     spans = read_ocr(image, 300)
     for span in [s for s in spans if AMOUNT.search(s.text)][:8]:
         verify_amount(image, span)

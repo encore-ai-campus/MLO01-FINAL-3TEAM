@@ -1656,7 +1656,12 @@ class TicketTests(unittest.TestCase):
         category += "2"
         self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
         fields = {"title": "배송 안내", "category": category, "effective_from": "2026-01-01"}
-        self.assertContainsHTML(self.client.get(library), ".png")
+        for url in (library, library + "?document_kind=customer"):
+            page = self.client.get(url)
+            self.assertContainsHTML(page, "지원하는 파일 형식")
+            self.assertContainsHTML(page, ".png, .jpg, .jpeg, .webp")
+            accepted = page.context["form"].fields["document"].widget.attrs["accept"].split(",")
+            self.assertEqual(accepted, page.context["document_formats"] + page.context["image_formats"])
         invalid = self.client.post(library, {**fields, "document": SimpleUploadedFile("bad.png", b"bad")})
         self.assertEqual(invalid.status_code, 422)
         for kind, name, content in (("customer", "문서.PNG", b"\x89PNG\r\n\x1a\ncontent"),
@@ -1678,6 +1683,8 @@ class TicketTests(unittest.TestCase):
             self.addCleanup(self.delete_test_policy, item["document_id"])
             self.assertEqual(item["document_kind"], kind)
             self.assertEqual(item["source_format"], name.split(".")[-1].lower())
+            revise = self.client.get(reverse("policy:revise", args=[item["document_id"]]))
+            self.assertContainsHTML(revise, ".png, .jpg, .jpeg, .webp")
             self.assertNotIn("문서 초안이 등록되었습니다.", self.client.get(queued.url, follow=True).text)
         self.assertContainsHTML(change("delete", category), "카테고리가 삭제되었습니다.")
 

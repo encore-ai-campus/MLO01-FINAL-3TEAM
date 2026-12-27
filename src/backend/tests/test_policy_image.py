@@ -95,3 +95,31 @@ class ImageParserTests(TestCase):
             with patch.object(parser, "read_ocr", return_value=[Span(second, 0, 0, 1, 1)]):
                 parser.verify_amount(image, row)
             self.assertEqual(row.text, expected)
+
+    def test_only_raw_input_uses_pipe(self):
+        import subprocess
+        from pathlib import Path
+        from apps.skills.policy.scripts import ocr_common
+        for data, stream in ((b"P5", subprocess.PIPE), (b"P6", subprocess.PIPE),
+                             (b"\x89PNG", subprocess.DEVNULL)):
+            with patch.object(subprocess, "run", side_effect=OSError) as run:
+                with self.assertRaises(DocumentError):
+                    ocr_common.recognize(data, 300, Path("unused"), "kor")
+                self.assertEqual(run.call_args.kwargs["stdout"], stream)
+
+    def test_raw_encoding_has_a_size_limit(self):
+        from apps.skills.policy.scripts import ocr_common
+        for size, header in [((1000, 1000), b"P6"), ((1001, 1000), b"\x89PNG")]:
+            with patch.object(ocr_common, "recognize", side_effect=DocumentError("stop")) as recognize:
+                with self.assertRaises(DocumentError):
+                    ocr_common.read_ocr(Image.new("RGB", size), 300)
+                self.assertTrue(recognize.call_args.args[0].startswith(header))
+
+    def test_only_neutral_rgb_is_collapsed_to_gray(self):
+        for color, expected in [((95, 95, 95), "L"), ((95, 96, 95), "RGB")]:
+            data = encoded(Image.new("RGB", (82, 64), color))
+            with patch.object(parser, "read_ocr", return_value=[Span("본문", 0, 0, 82, 64)]) as read:
+                parser.parse_image("sample.png", data)
+            captured = read.call_args.args[0]
+            self.assertEqual(captured.mode, expected)
+            self.assertEqual(captured.convert("RGB").getpixel((0, 0)), color)

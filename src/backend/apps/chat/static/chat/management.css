@@ -88,6 +88,15 @@
 .policy-drop[data-drag="over"] { border-style: solid; border-color: var(--primary); background: var(--primary); color: var(--paper); }
 .policy-drop[data-drag="over"] small, .policy-drop[data-drag="over"] [role="status"] { color: inherit; }
 .policy-file-choice { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.policy-format-guide {
+  flex: 1 1 100%; min-width: 0; font-size: 13px; line-height: 1.6; color: var(--desk-muted);
+  text-align: left; padding-top: 10px; margin-top: 6px; border-top: 1px solid var(--desk-line);
+}
+.policy-format-guide strong { color: var(--heading); font-weight: 600; }
+.policy-format-guide dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 6px 0 0; }
+.policy-format-guide dt { color: var(--heading); font-weight: 550; }
+.policy-format-guide dd { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.policy-format-guide small { display: block; margin-top: 6px; font-size: 12px; word-break: keep-all; }
 .settings-form .policy-file-choice input[type="file"] {
   width: 14em; max-width: 100%; padding: 0; border: 0; border-radius: 6px;
   color: inherit; background: transparent; font: inherit; font-size: 13px; cursor: pointer;
@@ -117,9 +126,18 @@
 @container (max-width: 27rem) {
   .policy-search { width: 100%; }
   .policy-document-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); width: 100%; }
-  .policy-drop { padding: 14px; }
+  .policy-body .policy-upload { padding: 12px; }
+  .policy-drop { padding: 12px; }
+  .policy-format-guide dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .policy-format-guide dt + dd { margin-bottom: 4px; }
   .policy-drop .policy-drop-label { flex-direction: column; align-items: flex-start; gap: 8px; }
   .policy-drop-icon { width: 32px; height: 32px; }
+}
+@media (max-width: 640px) {
+  /* Leave the bottom of the upload form unobstructed on narrow screens. */
+  .desk-content:has(.policy-documents-page) + .policy-widget:has(.policy-launch[aria-expanded="false"]) {
+    position: static; margin: 0 16px 18px var(--rail);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .policy-drop { transition: none; }
