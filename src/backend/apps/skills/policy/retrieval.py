@@ -1,7 +1,10 @@
 """BM25 candidates for Korean policy chunks and reciprocal rank fusion by section."""
 import math
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
+from hashlib import blake2b
+from sys import getsizeof
+from threading import Lock
 
 
 EXCEPTION = re.compile(r"^(?:다만\s*[,，]?\s*|단\s*[,，]\s*|예외(?:적으로|\s*[:：]))")
@@ -25,7 +28,42 @@ def terms(text):
             yield word
 
 
-def bm25_chunks(question, chunks, limit):
+class TermCache:
+    """Process-local LRU. Cache immutable-by-convention counts, never search results."""
+
+    def __init__(self, budget=32 * 1024 * 1024):
+        self.budget = budget
+        self.size = 0
+        self.entries = OrderedDict()
+        self.lock = Lock()
+
+    def get(self, company, chunk_id, text):
+        # Text also includes the mutable document title and section heading.
+        key = (str(company), chunk_id, blake2b(text.encode(), digest_size=16).digest())
+        with self.lock:
+            hit = self.entries.get(key)
+            if hit is not None:
+                self.entries.move_to_end(key)
+                return hit[0]
+        # Tokenize outside the lock. Concurrent misses may compute the same bag.
+        words = Counter(terms(text))
+        value = words, words.total()
+        size = 512 + getsizeof(words) + sum(getsizeof(k) + getsizeof(n) for k, n in words.items())
+        if size <= self.budget:
+            with self.lock:
+                if key not in self.entries:
+                    while self.size + size > self.budget:
+                        _, (_, removed) = self.entries.popitem(last=False)
+                        self.size -= removed
+                    self.entries[key] = value, size
+                    self.size += size
+        return value
+
+
+_documents = TermCache()
+
+
+def bm25_chunks(question, chunks, limit, *, company=None):
     query = set(terms(question))
     if not query:
         return []
@@ -33,8 +71,11 @@ def bm25_chunks(question, chunks, limit):
     matches = []
     count = total_length = 0
     for chunk_id, section_id, text in chunks:
-        words = Counter(terms(text))
-        length = words.total()
+        if company is None:
+            words = Counter(terms(text))
+            length = words.total()
+        else:
+            words, length = _documents.get(company, chunk_id, text)
         count += 1
         total_length += length
         shared = {term: words[term] for term in query.intersection(words)}
