@@ -144,6 +144,31 @@ def main(host, name):
             assert not scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type='agent'",target)
         print("OK D07 invalid tools rejected and recorded",flush=True)
 
+        # Fail the actual policy SELECT. Its transaction must close before handoff.
+        db.execute("REVOKE SELECT ON knowledge.agent_sections FROM voc_agent_worker")
+        try:
+            failed = submit("6180","6180")
+            assert a.once()=="HANDOFF"
+            assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",failed)=="INSUFFICIENT_EVIDENCE"
+            retry = submit("6190","6190")
+            db.execute("ALTER TABLE voc.agent_handoff ADD CONSTRAINT fixture_fail CHECK(false) NOT VALID")
+            try:
+                try:
+                    a.once()
+                except psycopg.errors.CheckViolation:
+                    pass
+                else:
+                    raise AssertionError("handoff should fail")
+            finally:
+                db.execute("ALTER TABLE voc.agent_handoff DROP CONSTRAINT fixture_fail")
+            assert scalar("SELECT count(*) FROM voc.agent_outbox WHERE ticket_id=%s",retry)==1
+            db.execute("UPDATE voc.agent_outbox SET lease_until=now()-interval '1 second' WHERE ticket_id=%s",(retry,))
+            assert b.once()=="HANDOFF"
+            assert scalar("SELECT count(*) FROM voc.agent_handoff WHERE ticket_id=%s",retry)==1
+        finally:
+            db.execute("GRANT SELECT ON knowledge.agent_sections TO voc_agent_worker")
+        print("OK policy SQL failure, handoff rollback and lease retry",flush=True)
+
         target = submit("6200","6200")
         assert a.once()=="ANSWER",a.outcome
         assert scalar("SELECT count(*) FROM voc.agent_call WHERE run_id=%s AND result_code='OK'",a.run_id)>=4

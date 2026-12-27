@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from http.client import HTTPException
 import json
+import logging
 import re
 import time
 from concurrent.futures import Future
@@ -390,7 +391,15 @@ def main():
 
     runner = Runner(connect,args.build,compare=args.compare)
     while True:
-        outcome = runner.once()
+        try:
+            outcome = runner.once()
+        except psycopg.Error as exc:
+            if args.once:
+                raise
+            # Failed transactions roll back. Only reclaim after the original lease expires.
+            logging.getLogger(__name__).warning("worker database error=%s; retrying", type(exc).__name__)
+            time.sleep(3)
+            continue
         if args.once:
             print(outcome)
             break

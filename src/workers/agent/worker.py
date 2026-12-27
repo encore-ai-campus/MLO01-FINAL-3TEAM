@@ -1,8 +1,10 @@
 """Single-job workflow. Ports own I/O and the atomic revision/lease check."""
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypedDict
 
+import psycopg
 from langgraph.graph import END, START, StateGraph
 
 from .domain import Conversation, Decision, Evidence, parse_tool, policy_decision
@@ -64,7 +66,10 @@ def build_worker(ports: Ports):
             return {"outcome": "STALE"}
         try:
             result = ports.search(job.company, state["decision"].value)
-        except (OSError, ValueError):
+        except (OSError, ValueError, psycopg.Error) as exc:
+            logging.getLogger(__name__).warning(
+                "policy search failed ticket=%s error=%s; attempting handoff",
+                job.ticket, type(exc).__name__)
             result = None
         return {"decision": policy_decision(job.company, result)}
 
