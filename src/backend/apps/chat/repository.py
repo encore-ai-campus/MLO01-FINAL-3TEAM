@@ -370,7 +370,7 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *, 
                concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
         FROM voc.embedding_chunk c
     """ + ACTIVE_CHUNKS + eligible, (company, model, revision, *params))
-    return bm25_chunks(question, cursor, limit)
+    return bm25_chunks(question, cursor, limit, company=company)
 
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF):

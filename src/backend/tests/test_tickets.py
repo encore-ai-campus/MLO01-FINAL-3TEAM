@@ -3008,6 +3008,7 @@ class TicketTests(unittest.TestCase):
         from threading import Event
 
         from apps.semantic import client as index, worker
+        from apps.tickets import repository
         from tests.test_semantic import fixture_encoder
 
         self.enterContext(patch.object(index, "COLLECTION", "test_" + uuid4().hex))
@@ -3024,7 +3025,7 @@ class TicketTests(unittest.TestCase):
                             (self.cur.fetchone()[0], ticket_id))
             self.cur.execute("UPDATE ticket SET title=%s WHERE ticket_id=%s", (new_title, ticket_id))
 
-        # Staff text and later customer follow-ups must never become the original inference input.
+        # Include follow-ups in both retrieval paths. Staff-only text never enters the input.
         self.cur.execute("SELECT body FROM public.ticket_message WHERE ticket_id=%s AND sender_type='customer' "
                          "AND message_type='inquiry' ORDER BY created_at,ticket_message_id LIMIT 1", (current,))
         first_inquiry = self.cur.fetchone()[0]
@@ -3034,7 +3035,10 @@ class TicketTests(unittest.TestCase):
                            RETURNING ticket_message_id""", (current, current))
         additions = [row[0] for row in self.cur]
         self.addCleanup(self.cur.execute, "DELETE FROM public.ticket_message WHERE ticket_message_id=ANY(%s::uuid[])", (additions,))
-        self.assertEqual(worker.source_text(current, None)[1:], ("두 번 청구", first_inquiry))
+        company, title, body = worker.source_text(current, None)
+        self.assertEqual((title, body), ("두 번 청구", first_inquiry + "\n후속 질문 전용"))
+        self.assertEqual(repository.chunk_search_source(self.cur, company, current)["body"], title + "\n" + body)
+        self.assertIsNone(repository.chunk_search_source(self.cur, str(uuid4()), current))
 
         self.login()
         self.grant_conduct()
@@ -3158,6 +3162,41 @@ class TicketTests(unittest.TestCase):
         drain()
         worker.queue_revision("policy")
         self.assertFalse(worker.encode_next("policy"))
+
+        # A pre-upgrade multi-turn ticket is queued once. Unchanged single-turn tickets stay ready.
+        self.cur.execute("UPDATE voc.embedding_item SET input_hash='old' WHERE ticket_id in (%s,%s)",
+                         (current, related))
+        worker.queue_revision("ticket")
+        self.cur.execute("SELECT ticket_id::text FROM voc.embedding_item WHERE state='pending'")
+        self.assertEqual(self.cur.fetchall(), [(current,)])
+        drain()
+        worker.queue_revision("ticket")
+        self.assertFalse(worker.encode_next("ticket"))
+
+        def chunks_for_current():
+            self.cur.execute("""SELECT c.chunk_id::text FROM voc.embedding_chunk c JOIN voc.embedding_item i
+                USING(item_id) WHERE i.ticket_id=%s ORDER BY chunk_no""", (current,))
+            return [r[0] for r in self.cur]
+
+        self.assertEqual(len(chunks_for_current()), 1)
+        self.cur.execute("UPDATE ticket_message SET body=%s WHERE ticket_message_id=%s",
+                         ("가"*1100, additions[1]))
+        drain()
+        before_edit = chunks_for_current()
+        self.assertGreater(len(before_edit), 2)
+        self.cur.execute("UPDATE ticket_message SET body=body||'추가' WHERE ticket_message_id=%s",
+                         (additions[1],))
+        mark = len(calls)
+        drain()
+        after_edit = chunks_for_current()
+        self.assertEqual(before_edit[:-1], after_edit[:-1])
+        self.assertNotEqual(before_edit[-1], after_edit[-1])
+        self.assertEqual(sum(len(r["items"]) for r in calls[mark:]), 1)
+        self.cur.execute("DELETE FROM ticket_message WHERE ticket_message_id=%s", (additions[1],))
+        drain()
+        self.assertEqual(worker.source_text(current, None)[2], first_inquiry)
+        self.assertEqual(len(chunks_for_current()), 1)
+        self.assertFalse(index.index_request("POST", "/points", {"ids": after_edit})["result"])
 
         # Simulate complete loss of the disposable index. Recover from PostgreSQL without inference.
         index.index_request("DELETE")

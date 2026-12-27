@@ -4,21 +4,21 @@
 
 ## 원문과 처리 순서
 
-- Silver v4 고객 문의가 업무 티켓으로 투영되면 분류용 작업과 임베딩 작업이 각각 예약된다. 임베딩 워커는 `public.visible_ticket.title`과 그 티켓의 `public.ticket_message.body`를 읽는다. 메시지는 `sender_type='customer' AND message_type='inquiry'`인 행 중 `created_at, ticket_message_id`가 가장 앞선 한 건이다. Silver의 `title`과 `body_text`에서 업무 제목과 문의가 만들어지며 Discord 루트 폼은 `form_title`을 사용한다. CSV로 만든 업무 티켓도 같은 규칙을 따른다.
+- Silver v4 고객 문의가 업무 티켓으로 투영되면 분류용 작업과 임베딩 작업이 각각 예약된다. 임베딩 워커는 `public.visible_ticket.title`과 그 티켓의 `public.ticket_message.body`를 읽는다. 메시지는 `sender_type='customer' AND message_type='inquiry'`인 같은 티켓의 모든 행을 `created_at, ticket_message_id` 순으로 줄바꿈을 넣어 합친다. 상담사 답변과 메모는 제외한다. Silver의 `title`과 `body_text`에서 업무 제목과 문의가 만들어지며 Discord 루트 폼은 `form_title`을 사용한다. CSV로 만든 업무 티켓도 같은 규칙을 따른다.
 - 규정 업로드에서는 기존 파서가 `knowledge.section.heading_path`, `body_text`, 줄별 `source_positions`를 만든다. 원본 파일과 버전은 `knowledge.document_version`에 보존된다.
 - PostgreSQL 트리거가 같은 트랜잭션에서 `voc.embedding_item`을 pending으로 만든다. 티켓 워커와 규정 워커는 같은 Python 명령 `run_embedding_worker`를 각각 `--document-type ticket`과 `--document-type policy`로 실행한다. 각 워커는 기존 `ticket_id` 또는 `section_id`로 대상을 골라 `FOR UPDATE SKIP LOCKED`로 3분간 선점한다. 긴 규정의 모델 응답을 기다리는 동안에도 티켓 워커는 새 티켓을 전송할 수 있다. 모델을 호출하기 전에 DB 트랜잭션을 닫는다. 원문이 다시 바뀌면 이전 임대의 결과는 폐기한다. 일시 장애는 5초부터 최대 10분까지 간격을 늘려 재시도한다.
 - 워커가 원문을 **먼저** 분할하고 조각별로 문서 인코더를 호출한다. 체크포인트의 `tokenizer.json`에서 잘림과 배치 패딩을 해제한 상태로 제목·구분자·본문을 함께 센다. 정책 기본값은 512토큰 중 8개를 서빙 포맷에 남기고 최대 504토큰, 반복 제목은 최대 96토큰이다. 문단·표 행의 줄바꿈을 우선하고 아주 긴 한 줄은 여러 구간으로 나눈다. 구간은 새 본문 부분을 순서대로 읽으며 시작·끝 줄과 문자 오프셋을 보존한다.
 - `voc.embedding_chunk`에 구간 UUID, 원문 범위, 모델명·리비전, `embedding vector(1024)`를 함께 저장한다. `voc.embedding_index_outbox`가 Qdrant upsert/delete를 전달한다. 색인에는 회사·자료 종류·모델·리비전·출처 ID와 규정 버전이 들어간다.
-- Qdrant 티켓 검색을 설정하면 웹이 제목과 첫 고객 문의를 질의로 보낸다. 후보 청크의 코사인 점수는 PostgreSQL 원본 벡터로 계산한다. 같은 회사·도메인에서 현재 티켓보다 먼저 접수된 티켓을 최대 5건 반환한다. 필터에서 제외되는 후보가 검색 목록을 채우면 해당 범위의 저장된 청크에서 나머지 후보를 확인한다.
+- Qdrant 티켓 검색을 설정하면 웹이 제목과 고객 문의들을 같은 순서로 묶고 긴 입력은 앞뒤와 중간의 최대 두 질의로 나눈다. 후보 청크의 코사인 점수는 PostgreSQL 원본 벡터로 계산한다. 같은 회사·도메인에서 현재 티켓보다 먼저 접수된 티켓을 최대 5건 반환한다. 필터에서 제외되는 후보가 검색 목록을 채우면 해당 범위의 저장된 청크에서 나머지 후보를 확인한다.
 - 청크 검색이 꺼져 있거나 결과가 없으면 기존 `public.ticket.embedding` 검색을 사용한다. 이 벡터는 모델 서버가 티켓 단위로 적재하고, 청크 벡터는 별도 설정한 워커가 적재한다. 유사 티켓 API는 두 경로 모두 `ready`와 점수·전송된 답변을 반환한다. 벡터 준비 중에는 API가 `preparing`을 반환하고 상세 화면은 키워드 미리보기를 제공한다.
-- 규정은 시행 중인 게시 버전의 상위 3개 조항을 검색해 원문을 인용한다. 색인 미완료·인코더 시간 초과·규정용 주소 미설정 시 기존 규정 키워드 검색이 동작한다.
+- 규정은 게시·시행 중인 버전에서 벡터와 BM25 후보를 각각 최대 12개까지 뽑고 순위를 결합해 최대 6개 조항을 근거로 가져온다. 색인 미완료·인코더 시간 초과·규정용 주소 미설정 시 기존 규정 키워드 검색이 동작한다.
 
 ## 티켓 대표 벡터와 검색 청크
 
 | 경로 | 실제 입력 | 저장 목적 |
 | --- | --- | --- |
 | `voc.ticket_analysis_outbox` | `voc.ticket_embedding_text`의 제목과 고객 문의들. 전처리 이력과 후속 문의를 반영하고 16,000자 및 모델 길이 제한을 적용한다. | `public.ticket.embedding`으로 티켓 단위 대체 검색 |
-| `voc.embedding_item` | 제목과 첫 고객 문의. 길이 예산 안에서는 한 건 그대로, 넘는 경우에만 분할한다. | `voc.embedding_chunk`로 거리 재계산과 색인 복구 |
+| `voc.embedding_item` | 제목과 같은 티켓의 고객 문의 전체. 길이 예산 안에서는 한 건 그대로, 넘는 경우에만 분할한다. | `voc.embedding_chunk`로 거리 재계산과 색인 복구 |
 | `voc.embedding_index_outbox` | PostgreSQL에 저장된 청크 벡터 | Qdrant에 복사. 모델 호출 없음 |
 
 두 입력의 UTF-8 바이트가 같고 회사·티켓·모델 리비전까지 같은 경우에만 같은 게이트웨이 프로세스에서 진행 중인 계산과 완료 결과를 공유한다. 대표 벡터와 검색 청크는 각자 기존 저장 조건을 확인한 후 기록한다. 규정과 온라인 질문은 공유하지 않는다. 재시작, 만료, 다른 복제본에서는 다시 계산할 수 있다.
@@ -101,3 +101,36 @@ PYTHONPATH=src/workers/embedding python tools/benchmark_ticket_embeddings.py /ch
 | 동일 입력 재사용 및 배치 | 64 | 160 | 5.40초 | 5.95초 | 6.04초 | 0.743 | 93.75% |
 
 동일 문서의 전후 최소 코사인 유사도는 0.99999988이었다. Recall@5는 첫 회의 32개 문서를 대상으로 질의별 정답 2개 중 상위 5개에 포함된 비율을 평균했다. 표본이 작아 특히 P99는 참고값이다. 고정한 토크나이저에서 정규식 관련 경고가 발생했으며 두 조건 모두 같은 설정을 유지했다. 네트워크·DB·Qdrant와 권한 필터를 제외한 프로세스 내 비교다. 배포 검증에서는 개별 티켓의 접수부터 검색 가능 시점까지 별도로 측정한다.
+
+## 추가 문의와 벡터의 수명
+
+1. 메시지를 전송해 같은 티켓의 고객 문의 행이 추가·수정·삭제되면 기존 DB 트리거가 티켓당 하나인 `voc.embedding_item`의 세대를 증가시킨다. 기존 업무 내역은 `ticket_message`에 남고 입력 중인 문장은 처리하지 않는다. 새 티켓으로 분리된 문의는 각 티켓을 독립적으로 처리한다.
+2. 워커가 선점하기 전에 여러 번 변경되면 최신 상태를 한 번 읽는다. 처리 도중 변경되면 이전 선점 결과는 저장하지 않는다. 고객 문의가 여러 개인 기존 티켓은 워커의 주기적 버전 검사에서 재처리 대상으로 등록된다. 단일 문의를 일괄 재추론하지 않는다.
+3. 제목과 전체 고객 문의를 길이 예산에 맞춰 자른다. 짧은 티켓에 한 줄을 덧붙이면 한 청크를 교체한다. 긴 티켓은 같은 모델·리비전에서 회사, 입력 텍스트, 순번과 원문 범위가 모두 같은 기존 청크를 재사용한다. 이전 형식은 처음 한 번 새로 계산한다. 앞부분을 수정해 경계가 바뀌면 여러 청크를 다시 계산할 수 있다.
+4. DB 트랜잭션 안에서 변경·제거된 청크를 삭제하고 새 청크를 삽입한다. 색인 큐에서 Qdrant의 기존 ID를 삭제하고 새 ID를 반영한다. 발화별 벡터 이력을 누적하지 않는다. 모델 전환 중에는 같은 원문에 여러 모델 리비전이 공존할 수 있다. 색인 전파 중에도 조회 시 DB의 최신 세대와 권한을 확인한다.
+
+## 문서 검색의 BM25 캐시
+
+질문마다 회사·버전·시행 기간과 현재 조회 권한으로 대상 청크를 다시 고른다. 고객 검색은 고객 응대용 및 공개 승인 조건을 추가한다. 이 범위에서 역문서 빈도와 평균 길이를 다시 계산한다. 한 회사의 허용 목록이나 최종 검색 결과를 다른 요청에서 재사용하지 않는다.
+
+프로세스별 캐시는 회사·청크 ID와 문서 제목, 조항 경로, 본문을 합친 내용의 해시를 키로 삼는다. 값은 단어 빈도와 길이로 제한한다. 텍스트가 바뀌면 새로운 키를 사용한다. 예산은 프로세스당 약 32 MiB이며 파이썬 객체의 예상 크기 기준이다. 실제 프로세스 메모리 제한과 다르다. 오래 쓰지 않은 항목을 먼저 제거하고 프로세스 재시작 시 비워진다. 질문이나 검색 결과를 캐시에 저장하지 않는다.
+
+## 검색 후보 비교 실험
+
+`tools/benchmark_search_candidates.py`는 전용 격리 네트워크의 PostgreSQL과 Qdrant만 사용한다. PostgreSQL에 임시 테이블과 HNSW 인덱스를 만들고 롤백하며 Qdrant에 무작위 이름의 컬렉션을 만들고 검증 후 삭제한다. 테스트 데이터는 1,024차원 합성 벡터 4,096건과 질의 64건이다. 같은 주제 여부와 전수 검색의 상위 5개 집합 일치 여부를 별도 집계한다. 전체 질의 중 16건은 대응 주제가 없다.
+
+저장소 루트에서 기존 리소스와 이름이 겹치지 않는 환경에 아래와 같이 실행한다. 웹 이미지에는 NumPy와 psycopg2가 필요하다.
+
+```sh
+docker build -t vip-search-test -f src/backend/Dockerfile src
+docker network create --internal vip386-isolated
+docker run -d --rm --name pg386 --network vip386-isolated -e POSTGRES_PASSWORD=fixture pgvector/pgvector:pg16
+docker run -d --rm --name q386 --network vip386-isolated -e QDRANT__TELEMETRY_DISABLED=true qdrant/qdrant:v1.16.3
+docker exec pg386 pg_isready -U postgres
+# 두 서비스가 준비되면 실행
+docker run -i --rm --network vip386-isolated --entrypoint python vip-search-test - < tools/benchmark_search_candidates.py
+docker stop pg386 q386
+docker network rm vip386-isolated
+```
+
+`early`는 Qdrant에서 접수 순서 범위를 먼저 제한한다. `late`는 후보를 가져온 후 PostgreSQL에서 범위를 제한한다. 양쪽 모두 DB에서 최종 조건을 적용한다. 이는 티켓당 한 포인트, 단일 회사·도메인으로 단순화한 실험이다. HNSW 경로는 PostgreSQL 실행 계획을 확인하고, Qdrant는 기본 검색 설정을 사용한다. 네트워크 왕복 수와 필터 적용 방식이 달라 절대 시간으로 운영 엔진을 선정하지 않는다. 운영 후보 수와 유사도 하한은 실제 정답표로 재검증한다.
