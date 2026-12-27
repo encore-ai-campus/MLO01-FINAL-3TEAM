@@ -11,7 +11,7 @@ from .events import ROOT
 from .mcp_connector import FIELDS, REQUIRED_FIELDS, connector_for, valid_path
 from .mcp_client import MCPContractError, call_tool, connect, discover_tool, validate_endpoint
 from .mcp_profiles import CUSTOMER_MCP, DIRECT, mock_settings, provider_endpoint
-from .mcp_auth import access_token
+from .mcp_auth import connection_token
 from .spool import CaptureStore, Checkpoint, Scope
 
 
@@ -36,11 +36,16 @@ class Source:
     next_cursor_path: str = "next_cursor"
     has_more_path: str | None = "has_more"
     gmail_label: str | None = None
+    gmail_legacy_mailbox: str | None = field(default=None, repr=False)
     gmail_overlap_minutes: int = 10
     change_uri: str | None = None
     poll_seconds: int | None = None
     reconcile_seconds: int | None = None
     notion_edited_path: str | None = None
+
+    @property
+    def discord_forms(self):
+        return self.provider == "discord" and self.tool == "list_voc_thread_messages"
 
     @property
     def notion_view(self):
@@ -60,6 +65,9 @@ class Source:
         if not isinstance(self.endpoint, str) or not isinstance(self.tool, str) or not self.tool.strip():
             raise MCPContractError("invalid MCP endpoint or tool")
         validate_endpoint(self.endpoint)
+        if self.discord_forms:
+            from .mcp_discord_forms import validate_source
+            validate_source(self)
         for period in (self.poll_seconds, self.reconcile_seconds):
             if period is not None and (type(period) is not int or period < 1):
                 raise MCPContractError("invalid collection interval")
@@ -75,6 +83,14 @@ class Source:
         if self.gmail_label is not None and (not self.gmail_direct or not isinstance(self.gmail_label, str)
                                              or not self.gmail_label.strip()):
             raise MCPContractError("gmail_label requires a Gmail DIRECT connection and a label name")
+        if self.gmail_legacy_mailbox is not None:
+            from .events import COMPANY, GMAIL_LABEL
+            mailbox = self.gmail_legacy_mailbox
+            if (not self.gmail_direct or not self.oauth_file or self.company != COMPANY
+                    or self.gmail_label != "VOC" or GMAIL_LABEL != "VOC"
+                    or not isinstance(mailbox, str) or mailbox != mailbox.casefold()
+                    or not re.fullmatch(r"[^@\s]+@[^@\s]+", mailbox)):
+                raise MCPContractError("Gmail migration requires the existing company, mailbox, OAuth and VOC label")
         if type(self.gmail_overlap_minutes) is not int or self.gmail_overlap_minutes < 0:
             raise MCPContractError("gmail_overlap_minutes must be a nonnegative integer")
         if self.notion_edited_path is not None and (not self.notion_view or not valid_path(self.notion_edited_path)):
@@ -112,6 +128,8 @@ class Source:
 
     @property
     def scope(self):
+        if self.gmail_legacy_mailbox:
+            return Scope(self.company, "mcp", self.connection, f"{self.stream}:{self.gmail_legacy_mailbox}")
         return Scope(self.company, "mcp", self.connection, self.stream)
 
 
@@ -135,6 +153,9 @@ def configured_source(row):
 
 
 async def sync_source(source, store, client):
+    if source.discord_forms:
+        from .mcp_discord_forms import sync_threads
+        return await sync_threads(source, store, client)
     if source.notion_view:
         from .mcp_notion import sync_notion
         return await sync_notion(source, store, client)
@@ -207,6 +228,14 @@ def read_sources(path=None):
     sources = [configured_source(row) for row in rows]
     if len({source.scope for source in sources}) != len(sources):
         raise MCPContractError("duplicate MCP source scope")
+    if sum(s.discord_forms for s in sources) > 1:
+        raise MCPContractError("Only one collector may own the team form threads")
+    for source in sources:
+        if source.gmail_legacy_mailbox and any(
+                other is not source and other.gmail_direct and other.company == source.company
+                and (other.oauth_file == source.oauth_file or other.gmail_legacy_mailbox == source.gmail_legacy_mailbox)
+                for other in sources):
+            raise MCPContractError("Duplicate Gmail migration source")
     groups_for(sources)
     return sources
 
@@ -220,7 +249,7 @@ def groups_for(sources):
             first = group[0]
             if (first.connection_type != source.connection_type or first.endpoint != source.endpoint
                     or first.token_file != source.token_file or first.oauth_file != source.oauth_file
-                    or first.mock != source.mock
+                    or first.mock != source.mock or first.gmail_legacy_mailbox != source.gmail_legacy_mailbox
                     or (source.connection_type == DIRECT and first.provider != source.provider)):
                 raise MCPContractError("inconsistent MCP settings for one customer connection")
         group.append(source)
@@ -229,7 +258,7 @@ def groups_for(sources):
 
 async def sync_group(group, store, *, once):
     first = group[0]
-    token = await access_token(first)
+    token = await connection_token(first)
     async with connect(first.endpoint, token=token) as client:
         results = await asyncio.gather(*(sync_source(s, store, client) for s in group),
                                        return_exceptions=True)

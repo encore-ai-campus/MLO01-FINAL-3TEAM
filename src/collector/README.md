@@ -64,6 +64,35 @@ Kafka v4 메시지, 티켓 API, Parquet 학습 스냅샷은 기존 필드를 사
 
 담당 상담사는 상세의 `감성 변경`에서 메시지의 감성을 수정할 수 있다. 부정으로 바꾸면 순화를 예약하고 `public.ticket.sentiment`도 부정으로 저장한다. 중립이나 긍정으로 바꾸면 해당 순화본을 삭제하고 원문을 보여 준다.
 
+### 팀 /문의하기와 MCP 비공개 스레드 수집
+
+팀 전용 채널은 기존 discord 서비스가 제목과 문의 내용을 입력받아 비공개 스레드를 생성합니다.
+최초 문의는 기존처럼 요청자 정보와 함께 discord_form_intake 및 capture_outbox에 한 번에 저장합니다.
+스레드 초대와 삭제 감사도 기존 봇이 처리합니다. MCP 모드는 **후속 답장** 수집 경로만 전환합니다.
+기본값은 기존 방식입니다.
+
+1. 기존 봇 한 개와 기존 PostgreSQL, VOC_COMPANY 값을 유지합니다. 채널 보기·기록 읽기·본문 접근,
+   비공개 스레드 생성 및 메시지 전송 권한을 확인합니다. 별도 브리지 봇과 동시에 실행하지 않습니다.
+2. .local/collector/mcp/mcp-sources.json 배열에 mcp-discord-forms.example.json의 항목을 넣습니다.
+   company는 실제 VOC_COMPANY와 일치해야 합니다. 같은 채널의 일반 메시지 소스는 제거합니다.
+   같은 포트에서 discord_mcp_server를 따로 실행하지 않습니다.
+3. 저장소 루트에서 아래 구성을 점검하고 승인된 전환 시에만 기존 discord와 mcp를 함께 재생성합니다.
+
+~~~sh
+docker compose -f compose.yaml -f compose.discord-forms.yaml --profile mcp config --quiet
+docker compose -f compose.yaml -f compose.discord-forms.yaml --profile mcp up -d --build discord mcp
+~~~
+
+오버라이드는 discord에서 DISCORD_FORM_MCP=1을 켜고 mcp에 같은 네트워크 네임스페이스를 지정합니다.
+도구는 루프백 전용이며 외부에 포트를 공개하지 않습니다. 동일 네임스페이스에 신뢰할 수 없는 프로세스를 두지 마세요.
+기존 봇이 등록된 스레드의 변경을 알리면 수집기가 등록 목록을 DB에서 다시 읽고 list_voc_thread_messages로
+각 스레드의 요청자 답장을 조회합니다. 메시지 ID와 기존 discord 채널 식별값을 유지합니다.
+정기 대조는 최근 1시간을 확인합니다. 답장 수집은 본문이 있는 메시지 기준입니다.
+읽지 못한 스레드는 위치를 건너뛰지 않습니다. 각 신호마다 등록된 스레드를 순회하므로 대규모 배포 전 호출량을 확인합니다.
+수집기만 중지하면 후속 답장 적재가 지연됩니다. 되돌릴 때는 폼 소스를 제거하고 오버라이드 없이
+두 서비스를 재생성하면 기존 봇이 동일한 스레드 체크포인트에서 재개합니다.
+기존 Gmail 라벨 수집과 Gmail OAuth 설정은 이 변경과 독립적입니다.
+
 ### 별도 시연 채널
 
 팀 시연 채널에서 `/문의접수`를 열면 문의 유형, 제목, 문의 내용을 순서대로 입력한다. 처음 배치할 유형은 배송과 결제다.
@@ -297,7 +326,46 @@ python -m collector mcp-probe --provider notion --token-file "C:/path/to/notion-
 python -m collector mcp-probe --connection-type CUSTOMER_MCP --provider discord --mock
 ~~~
 
-### Gmail 전용 문의 계정의 DIRECT 수집
+### 기존 팀 Gmail 이력 유지 전환 (#374)
+
+Discord 폼과 Gmail은 같은 `VOC_COMPANY=encore`를 사용합니다. 전환 전
+`voc.ticket_source_connection`에서 두 경로가 같은 내부 company_id를 가리키고
+Gmail의 source_connection_id가 실제 메일함 주소이며 auto_customer_start_at이 설정됐는지 확인합니다.
+수신 별칭은 필터 전달 확인에만 씁니다. 실계정 확인과 전환은 별도 승인 후 진행합니다.
+
+1. 전환 시각(UTC), 기존 메일함의 마지막 historyId, 큐 미처리 건수와 채널별 마지막 메시지를 기록합니다.
+   기존 Gmail 수집을 마치고 미처리분을 비운 뒤 해당 수집기만 중지합니다.
+   Discord 폼 설정과 기존 DB, 볼륨, 체크포인트는 유지합니다.
+2. 로컬 MCP 설정 배열의 Discord 항목을 보존하고 [Gmail 예시](mcp-gmail.example.json)의
+   한 항목을 추가합니다. company는 `encore`, connection은 OAuth 승인에 사용한 고정 이름,
+   gmail_label과 GMAIL_LABEL은 모두 `VOC`, gmail_legacy_mailbox는 기존 OAuth 메일함의 소문자 주소로 지정합니다.
+   연결 시 동일한 읽기 전용 토큰으로 Gmail users/me/profile을 대조합니다. 계정이 다르거나
+   라벨을 하나로 확인할 수 없으면 수집하지 않습니다. 실주소나 토큰은 저장소에 올리지 않습니다.
+3. 아래 명령으로 서비스 목록에서 discord와 mcp가 포함되고 gmail이 제외되는지 확인합니다.
+   프로필 변경만으로 이미 실행 중인 수집기가 멈추지는 않습니다. 기존 gmail 프로세스와
+   같은 계정의 일반 DIRECT 설정이 모두 비활성인지 확인한 후 MCP를 시작합니다.
+
+```sh
+docker compose --env-file .local/collector/team-forms.env -f compose.yaml -f compose.discord-forms.yaml -f compose.gmail-migration.yaml --profile mcp config --services
+```
+
+4. 첫 조회는 전체 이력을 대조합니다. 기존 historyId와 별개로 MCP의 연결 및 스트림·메일함별
+   체크포인트에 마지막 페이지 성공 시 스캔 시작 시각(초)을 저장합니다. 기본 중첩은 10분,
+   보정은 60분입니다. 더 오래된 메일에 뒤늦게 붙은 라벨은 별도 대조가 필요합니다.
+   메시지별 VOC 라벨을 요구하고 발신·임시저장·스팸·휴지통·채팅을 제외합니다.
+   일반 DIRECT의 스트림·메시지 해시 대신 기존 회사·gmail·메일함·Message ID로 식별하여
+   capture_outbox와 bronze_message에 있는 건을 건너뜁니다. 미수집 과거 메일도 들어올 수 있습니다.
+5. 기존 정제기를 위해 발신자, 제목, 평문을 Gmail 형식으로 구성하고 MCP 응답은 raw.mcp_message에 보존합니다.
+   원본 MIME 전체나 첨부파일을 복원하지 않습니다. Thread ID는 재문의 후보를 찾는 데 사용합니다.
+   같은 고객의 열린 후보가 하나이고 스레드와 분류가 일치하면 기존 정책에 따라 연결됩니다.
+   ticket_message의 실제 ticket_id와 ticket의 inquiry_state, inquiry_target_id를 함께 확인합니다.
+   연결된 접수 이력도 ticket에 남습니다. 재실행 전후 큐·Bronze·Silver·메시지 건수와
+   voc.ticket_projection_issue를 비교합니다.
+6. 롤백 시 MCP 설정에서 Gmail 항목만 제거하고 MCP를 다시 실행해 Discord 구독을 확인합니다.
+   Gmail 오버라이드를 빼고 기존 gmail 수집기를 재개합니다. 기존 historyId가 만료되면
+   기존 수집기가 라벨 기준으로 재조회합니다. 두 체크포인트와 적재 이력은 삭제하지 않습니다.
+
+### Gmail 전용 문의 계정의 DIRECT 수집 (gmail_legacy_mailbox 미설정)
 
 [`mcp-gmail.example.json`](mcp-gmail.example.json)은 공식 Gmail MCP 서버용 설정 예시입니다.
 활성화할 때만 해당 항목을 로컬 `.local/collector/mcp/mcp-sources.json` 배열에 추가합니다.

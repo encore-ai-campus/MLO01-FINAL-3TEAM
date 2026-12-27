@@ -1,0 +1,4 @@
+# Use with --profile mcp only after draining the original mailbox worker.
+services:
+  gmail:
+    profiles: [legacy-gmail]

@@ -220,6 +220,9 @@ def main():
         token,
         os.environ.get("DISCORD_VOC_PREFIX", ""),
     )
+    from .events import TEAM_DISCORD_CHANNEL
+    if reader.channel_id == TEAM_DISCORD_CHANNEL:
+        raise ValueError("Use DISCORD_FORM_MCP=1 on the discord service for the team inquiry channel")
     asyncio.run(serve(reader, token))
 
 

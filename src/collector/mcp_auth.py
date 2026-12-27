@@ -70,6 +70,19 @@ def save_gmail_oauth(path, creds, company, connection):
     })
 
 
+async def connection_token(source):
+    token = await access_token(source)
+    if source.gmail_legacy_mailbox:
+        # Verify the very token used for MCP. A recipient alias cannot identify its owner.
+        async with httpx2.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as http:
+            response = await http.get("https://gmail.googleapis.com/gmail/v1/users/me/profile",
+                                      headers={"Authorization": f"Bearer {token}"})
+            response.raise_for_status()
+            if response.json().get("emailAddress", "").casefold() != source.gmail_legacy_mailbox:
+                raise MCPContractError("Gmail OAuth mailbox mismatch")
+    return token
+
+
 async def access_token(source):
     if source.token_file:
         return Path(source.token_file).read_text(encoding="utf-8").strip()

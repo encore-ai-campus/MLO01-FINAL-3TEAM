@@ -1,0 +1,10 @@
+# Optional override for the existing team bot and its local MCP reader.
+services:
+  discord:
+    environment:
+      DISCORD_FORM_MCP: "1"
+  mcp:
+    network_mode: "service:discord"
+    depends_on:
+      discord:
+        condition: service_healthy

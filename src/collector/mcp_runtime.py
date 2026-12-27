@@ -7,7 +7,7 @@ import time
 
 import psycopg
 
-from .mcp_auth import access_token, NotionReauthorizationRequired
+from .mcp_auth import access_token, connection_token, NotionReauthorizationRequired
 from .mcp_client import connect, MCPContractError
 from .mcp_source import repair_pages, sync_source
 from .mcp_webhook import receiver
@@ -56,6 +56,9 @@ def resource(s):
 
 
 async def reconcile(s, store, client):
+    if s.discord_forms:
+        from .mcp_discord_forms import sync_threads
+        return await sync_threads(s, store, client, repair=True)
     if s.gmail_direct:
         from .mcp_gmail import sync_gmail
         return await sync_gmail(s, store, client, repair_minutes=max(
@@ -236,7 +239,7 @@ async def supervise(group, store, signals, hooks, slots):
     while True:
         started = time.monotonic()
         try:
-            token = await access_token(s)
+            token = await connection_token(s)
             async with connect(s.endpoint, token=token) as client:
                 await session(group, store, client, token, signals, hooks, slots)
         except Exception as error:

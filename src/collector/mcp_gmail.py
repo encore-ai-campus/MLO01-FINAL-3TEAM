@@ -1,12 +1,14 @@
 """Read-only Gmail DIRECT collection through Google's MCP tools."""
 
 import asyncio
+import base64
 import time
 
 from .mcp_client import MCPContractError, call_tool, discover_tool
 from .mcp_connector import connector_for
 from .mcp_profiles import PROVIDERS
 from .spool import Checkpoint
+from .events import make_event
 
 
 EXCLUDED = {"SENT", "DRAFT", "SPAM", "TRASH", "CHAT", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES"}
@@ -44,6 +46,23 @@ def message_event(connector, message):
     event = connector.event(normalized)
     event["raw"] = message
     return event
+
+
+def legacy_event(source, message):
+    """Supply the Gmail API fields consumed by MailBody while retaining the MCP response."""
+    sender = message.get("sender")
+    subject = message.get("subject") or ""
+    body = message.get("plaintextBody") or ""
+    if (not isinstance(sender, str) or not sender.strip() or not isinstance(subject, str)
+            or not isinstance(body, str) or not isinstance(message.get("id"), str)):
+        raise MCPContractError("Invalid Gmail migration message")
+    headers = [{"name": "From", "value": sender}, {"name": "Subject", "value": subject}]
+    raw = {key: message[key] for key in ("id", "threadId", "internalDate", "labelIds")}
+    raw["mcp_message"] = message
+    raw["payload"] = {"mimeType": "text/plain", "headers": headers,
+                      "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()}}
+    return make_event("gmail", source.gmail_legacy_mailbox, raw["id"], "gmail_api", raw,
+                      company=source.company, label=source.gmail_label, transport="mcp")
 
 
 async def thread_pages(client, search, query):
@@ -84,12 +103,13 @@ async def thread_messages(client, detail, thread_id):
     return messages
 
 
-def eligible(message, label_id, since_ms):
+def eligible(message, label_id, since_ms, *, legacy=False):
     labels = message.get("labelIds", [])
     if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
         raise MCPContractError("invalid Gmail labels")
     # Read and archived messages may have no system labels at all.
-    if EXCLUDED.intersection(labels) or (label_id is not None and label_id not in labels):
+    excluded = {"SENT", "DRAFT", "SPAM", "TRASH", "CHAT"} if legacy else EXCLUDED
+    if excluded.intersection(labels) or (label_id is not None and label_id not in labels):
         return False
     received = message.get("internalDate")
     if not isinstance(received, str) or not received.isascii() or not received.isdigit():
@@ -125,10 +145,15 @@ async def sync_gmail(source, store, client, *, repair_minutes=None):
                 raise MCPContractError("invalid Gmail thread summary")
             messages = await thread_messages(client, detail, row.get("id"))
             for message in messages:
-                if eligible(message, label_id, since * 1000):
-                    event = message_event(connector, message)
+                if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
+                    event = (legacy_event(source, message) if source.gmail_legacy_mailbox
+                             else message_event(connector, message))
                     events.setdefault(event["event_id"], event)
-        existing = await asyncio.to_thread(store.existing_mcp_events, source.scope, list(events))
+        if source.gmail_legacy_mailbox:
+            existing = await asyncio.to_thread(store.existing_gmail_events, source.company,
+                                               source.gmail_legacy_mailbox, list(events))
+        else:
+            existing = await asyncio.to_thread(store.existing_mcp_events, source.scope, list(events))
         pending = [event for key, event in events.items() if key not in existing]
         if pending or last:
             advance = Checkpoint(str(started)) if last and not repair_minutes else None
