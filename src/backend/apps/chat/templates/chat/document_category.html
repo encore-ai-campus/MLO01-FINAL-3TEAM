@@ -9,7 +9,7 @@
       <input type="hidden" name="previous" value="{{ item.assigned_category|default_if_none:'' }}">
       <div class="policy-document-info">
         <strong>{{ item.title }}</strong>
-        <small>현재 카테고리 · {{ item.category }}</small>
+        <small>{% if item.document_kind == "customer" %}고객 응대용{% else %}상담사 전용{% endif %} · 현재 카테고리 · {{ item.category }}</small>
       </div>
       {{ form.non_field_errors }}
       {% if has_choices %}

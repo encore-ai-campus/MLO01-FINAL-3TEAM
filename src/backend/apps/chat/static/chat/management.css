@@ -7,6 +7,19 @@
 .policy-import progress { width: 100%; height: 16px; margin-block: 8px; accent-color: var(--accent, #17695e); }
 .policy-import [role="alert"] { color: var(--danger, #a42e26); }
 .policy-documents-page .policy-body { max-width: none; container-type: inline-size; }
+.policy-libraries {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px;
+  width: min(100%, 26rem); border: 1px solid var(--desk-line); border-radius: 12px; background: var(--desk-soft);
+}
+.policy-libraries a {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px;
+  border-radius: 8px; color: var(--desk-muted); font-size: 14px; font-weight: 600;
+}
+.policy-libraries svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.policy-libraries a:hover { color: var(--primary); background: var(--paper); }
+.policy-libraries a[aria-current] { color: var(--paper); background: var(--primary); }
+.policy-libraries a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@container (max-width: 18rem) { .policy-libraries svg { display: none; } }
 .policy-body > h2 { margin: 8px 0 0; font-size: 17px; }
 .policy-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-items: end; gap: 12px 16px; }
 .policy-fields > div, .policy-drop-label > span:last-child { display: grid; gap: 6px; }

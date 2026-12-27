@@ -29,7 +29,7 @@ if (dropZone) {
     if (Array.from(files).some(item => !allowed.some(ext => item.name.toLowerCase().endsWith(ext)))) {
       error = input.dataset.unsupported;
     } else if (files.length !== 1) {
-      error = '규정 파일 한 개를 선택해 주세요.';
+      error = '문서 파일 한 개를 선택해 주세요.';
     } else if (!file.size || file.size > Number(input.dataset.maxSize)) {
       error = input.dataset.sizeError;
     }

@@ -6,7 +6,7 @@
 {% block policy_content %}
   <section class="desk-card settings-account-card">
     <h2>{{ document.title }}</h2>
-    <p>{{ document.category }}</p>
+    <p>{% if document.document_kind == "customer" %}고객 응대용{% else %}상담사 전용{% endif %} · {{ document.category }}</p>
     <ol class="policy-document-list">
       {% for item in items %}
         <li>

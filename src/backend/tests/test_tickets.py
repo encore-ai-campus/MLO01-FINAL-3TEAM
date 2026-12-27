@@ -1544,6 +1544,61 @@ class TicketTests(unittest.TestCase):
             cursor.execute("SELECT count(*) FROM knowledge.category WHERE name='미분류'")
             self.assertEqual(cursor.fetchone()[0], 0)
 
+    def test_policy_registration_tabs_and_revision_kind(self):
+        self.login()
+        library = reverse("policy:documents")
+        customer = library + "?document_kind=customer"
+        self.assertEqual(self.client.get(customer).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.get(self.client.get(customer).url).context["next"], customer)
+        self.unlock_policy()
+        self.assertEqual(self.client.get(library).context["document_kind"], "internal")
+        self.assertContainsHTML(self.client.get(customer), "버전별 공개 승인이 필요합니다.")
+        self.assertEqual(self.client.get(library, {"document_kind": "all"}).status_code, 400)
+        self.assertEqual(self.client.post(customer, {"document_kind": "internal"}).status_code, 400)
+        category = "등록 대상 검증"
+        catalog = reverse("policy:categories")
+        self.client.post(catalog, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
+        docs = {}
+        for kind in ("internal", "customer"):
+            response = self.client.post(library, {
+                "document_kind": kind, "category": category, "title": "동일한 환불 안내", "effective_from": "2024-01-01",
+                "document": SimpleUploadedFile(kind + ".docx", policy_file(kind)),
+            }, follow=True)
+            item = response.context["item"]
+            docs[kind] = item["document_id"]
+            self.addCleanup(self.delete_test_policy, item["document_id"])
+            self.assertEqual(item["document_kind"], kind)
+            self.assertEqual(response.context["back_url"], customer if kind == "customer" else library)
+            path = reverse("policy:publish", args=[item["version_id"]])
+            published = self.client.post(path, follow=True)
+            self.assertEqual(published.context["document_kind"], kind)
+        self.assertNotEqual(docs["internal"], docs["customer"])
+        for kind, document in docs.items():
+            with self.subTest(kind=kind):
+                rows = self.client.get(library, {"document_kind": kind, "q": category}).context["items"]
+                self.assertEqual([row["document_id"] for row in rows], [document])
+        revise = reverse("policy:revise", args=[docs["customer"]])
+        self.assertEqual(self.client.get(revise).context["document_kind"], "customer")
+        self.assertEqual(self.client.post(revise, {"document_kind": "internal"}).status_code, 400)
+        self.assertEqual(self.client.get(catalog, {"back": customer}).context["back_url"], customer)
+        pdf = self.client.post(customer, {
+            "title": "고객 PDF", "category": category, "effective_from": "2024-01-01",
+            "document": SimpleUploadedFile("고객.pdf", b"%PDF-1.7"),
+        })
+        self.assertEqual(self.client.get(pdf.url).context["library_url"], customer)
+        self.assertNotIn("고객 PDF", self.client.get(library).text)
+        self.assertContainsHTML(self.client.get(customer), "고객 PDF")
+        sections = [{"heading": "안내", "body": "고객 안내", "locator": "1쪽", "positions": ["1쪽"]}]
+        with patch.object(pdf_imports, "parse_pdf", return_value=sections):
+            self.assertTrue(pdf_imports.run_one())
+        preview = self.client.get(pdf.url, follow=True)
+        self.addCleanup(self.delete_test_policy, preview.context["item"]["document_id"])
+        self.assertEqual(preview.context["item"]["document_kind"], "customer")
+        self.assertEqual(preview.context["back_url"], customer)
+
     def test_policy_library_finds_prior_revisions_and_scopes_history(self):
         self.login()
         library = reverse("policy:documents")

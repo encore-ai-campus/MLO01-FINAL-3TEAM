@@ -41,9 +41,9 @@ class FileForm(forms.Form):
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
     document = forms.FileField(
-        label="규정 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
+        label="문서 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
         widget=forms.FileInput(attrs={
-            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "규정 파일",
+            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "문서 파일",
             "data-size-error": FILE_SIZE_ERROR, "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
         }),
     )
@@ -104,6 +104,16 @@ def missing():
 
 
 PAGE_SIZE = 30
+DOCUMENT_KINDS = {"internal": "상담사 전용", "customer": "고객 응대용"}
+
+
+def registration_kind(request, target):
+    # This selects a library, never permission to answer customers.
+    kinds = request.GET.getlist("document_kind") + request.POST.getlist("document_kind")
+    kind = target["document_kind"] if target else (kinds[0] if kinds else "internal")
+    if kind not in DOCUMENT_KINDS or any(value != kind for value in kinds):
+        raise DeskError(400, "INVALID_DOCUMENT_KIND", "문서 등록 대상을 다시 확인해 주세요.")
+    return kind
 
 
 def page_number(request):
@@ -124,17 +134,18 @@ def documents(request, actor, document=None):
         target = repository.document_info(cursor, company, document) if document else None
         if document and not target:
             raise missing()
+        kind = registration_kind(request, target)
         if target:
             form = RevisionForm(*data, initial={"expected": target["latest"] + 1})
         else:
             form = UploadForm(*data)
             form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in repository.categories(cursor, company))]
     if request.method == "POST" and form.is_valid():
-        fields = form.cleaned_data
+        fields = {**form.cleaned_data, "document_kind": kind}
         upload = fields["document"]
         try:
             if len(request.FILES.getlist("document")) != 1:
-                raise DocumentError("규정 파일 한 개를 선택해 주세요.")
+                raise DocumentError("문서 파일 한 개를 선택해 주세요.")
             if upload.size > MAX_FILE:
                 raise DocumentError(FILE_SIZE_ERROR)
             content = upload.read()
@@ -152,27 +163,32 @@ def documents(request, actor, document=None):
         else:
             with transaction.atomic(), connection.cursor() as cursor:
                 actor, _, _ = access.verified_identity(request, cursor, lock=True)
-                doc_id = document or repository.upload_target(cursor, actor["company_id"], fields["title"], fields["category"])
+                doc_id = document or repository.upload_target(
+                    cursor, actor["company_id"], fields["title"], fields["category"], document_kind=kind)
                 if not doc_id:
                     form.add_error("category", "사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
                 else:
                     try:
                         version = repository.save_draft(cursor, actor, doc_id, fields["effective_from"],
-                                                        upload.name, content, sections, fields.get("expected"))
+                                                        upload.name, content, sections, fields.get("expected"),
+                                                        document_kind=kind)
                     except repository.RevisionConflict:
                         raise DeskError(409, "POLICY_REVISION_CHANGED", "다른 개정판이 등록됐습니다. 개정판 등록 화면을 다시 열어 주세요.") from None
                     if not version:
                         raise missing()
-                    previous = request.path if document and request.POST.get("return_to_form") else None
+                    previous = (request.path if document and request.POST.get("return_to_form")
+                                else navigation.library(kind))
                     return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), previous))
     query = request.GET.get("q", "").strip()[:200]
     page = page_number(request)
     with connection.cursor() as cursor:
-        rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
-        imports = pdf_imports.jobs(cursor, actor)
-    back = navigation.previous(request) if target else None
+        rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE,
+                                        document_kind=kind)
+        imports = pdf_imports.jobs(cursor, actor, document_kind=kind)
+    back = navigation.previous(request, document_kind=kind) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
+                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
                   "query": query, "list_url": list_url, "target": target, "imports": imports,
                   "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
@@ -190,10 +206,11 @@ def pdf_import(request, actor, job_id):
     if request.headers.get("Accept") == "application/json":
         return JsonResponse({key: job[key] for key in ("state", "label", "processed_pages", "total_pages", "percent")})
     revision = reverse("policy:revise", args=[job["document_id"]]) if job["document_id"] else None
+    library = navigation.library(job["document_kind"])
     if job["state"] == "completed":
-        return redirect(navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision))
+        return redirect(navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision or library))
     return render(request, "chat/pdf_import.html", {
-        "job": job, "retry_url": revision or reverse("policy:documents"),
+        "job": job, "retry_url": revision or library, "library_url": library,
         "actor": actor, "active": "settings", "management_section": "policy",
     })
 
@@ -207,7 +224,8 @@ def history(request, actor, document):
     if not rows:
         raise missing()
     return render(request, "chat/history.html", {
-        **page_context(rows, page), "document": rows[0], "back_url": navigation.previous(request),
+        **page_context(rows, page), "document": rows[0],
+        "back_url": navigation.previous(request, document_kind=rows[0]["document_kind"]),
         "actor": actor, "active": "settings", "management_section": "policy",
     })
 
@@ -253,7 +271,6 @@ def categories(request, actor):
 @require_http_methods(["GET", "POST"])
 @access.management
 def document_category(request, actor, document):
-    back = navigation.previous(request)
     posting = request.method == "POST"
     form = DocumentCategoryForm(request.POST if posting else None, auto_id="id_move_%s")
     with transaction.atomic(), connection.cursor() as cursor:
@@ -263,6 +280,7 @@ def document_category(request, actor, document):
         item = repository.document_info(cursor, company, document)
         if not item:
             raise missing()
+        back = navigation.previous(request, document_kind=item["document_kind"])
         previous = item["assigned_category"]
         names = [name for name in repository.categories(cursor, company) if name != previous]
         form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in names)]
@@ -290,7 +308,6 @@ def document_category(request, actor, document):
 @sensitive_post_parameters("current_password")
 @access.management
 def delete_document(request, actor, document):
-    parent = navigation.previous(request)
     stage = request.POST.get("stage") if request.method == "POST" else None
     form = CurrentPasswordForm(request.POST if stage == "delete" else None)
     intent, error, status = "", "", 200
@@ -301,6 +318,7 @@ def delete_document(request, actor, document):
         item = repository.document_info(cursor, company, document)
         if not item:
             raise missing()
+        parent = navigation.previous(request, document_kind=item["document_kind"])
         if stage == "confirm" and request.POST.get("version") == str(item["latest"]):
             intent = access.delete_intent(request.policy_visit, document, item["latest"])
         elif stage == "delete" and access.confirmed_deletion(request.POST.get("intent", ""), visit, document, item["latest"]):
@@ -314,7 +332,7 @@ def delete_document(request, actor, document):
                 else:
                     if not deleted:
                         raise missing()
-                    return redirect(reverse("policy:documents") + "?deleted=1")
+                    return redirect(navigation.library(item["document_kind"], deleted=1))
             status = 422
         if request.method == "POST" and not intent:
             error, status = "삭제할 문서와 최신 버전을 다시 확인해 주세요.", 409
@@ -330,7 +348,8 @@ def preview(request, actor, version):
     if not item:
         raise missing()
     return render(request, "chat/preview.html", {
-        "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS), "item": item, "actor": actor, "active": "settings", "management_section": "policy",
+        "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS, document_kind=item["document_kind"]),
+        "item": item, "actor": actor, "active": "settings", "management_section": "policy",
     })
 
 
@@ -339,9 +358,10 @@ def preview(request, actor, version):
 def publish(request, actor, version):
     with transaction.atomic(), connection.cursor() as cursor:
         actor, _, _ = access.verified_identity(request, cursor, lock=True)
-        if not repository.publish(cursor, actor["company_id"], version):
+        kind = repository.publish(cursor, actor["company_id"], version)
+        if not kind:
             raise missing()
-    return redirect(reverse("policy:documents") + "?published=1")
+    return redirect(navigation.library(kind, published=1))
 
 
 @require_GET

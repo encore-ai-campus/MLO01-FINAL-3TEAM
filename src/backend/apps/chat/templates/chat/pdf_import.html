@@ -4,7 +4,7 @@
 {% block policy_content %}
   <section class="desk-card settings-account-card policy-import">
     <h2>{{ job.title }}</h2>
-    <p>{{ job.original_name }}</p>
+    <p>{% if job.document_kind == "customer" %}고객 응대용{% else %}상담사 전용{% endif %} · {{ job.original_name }}</p>
     {% if job.error %}
       <div role="alert"><strong>PDF 등록 실패</strong><p>{{ job.error }}</p></div>
       <div class="settings-actions"><a class="desk-button desk-button-solid" href="{{ retry_url }}">다시 등록</a></div>
@@ -20,7 +20,7 @@
         <noscript><a href="{{ request.path }}">진행 상태 새로고침</a></noscript>
       </div>
     {% endif %}
-    <a class="desk-button" href="{% url 'policy:documents' %}">문서 관리로 돌아가기</a>
+    <a class="desk-button" href="{{ library_url }}">문서 관리로 돌아가기</a>
   </section>
 {% endblock %}
 {% block scripts %}{{ block.super }}{% if not job.error %}<script src="{% static 'chat/pdf_import.js' %}" defer></script>{% endif %}{% endblock %}
