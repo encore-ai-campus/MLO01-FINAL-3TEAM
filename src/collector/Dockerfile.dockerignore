@@ -7,6 +7,7 @@
 !infra/channel_probe/requirements.txt
 !collector/__main__.py
 !collector/events.py
+!collector/mcp_alerts.py
 !collector/mcp_runtime.py
 !collector/mcp_mapping.py
 !collector/mcp-discord-forms.example.json

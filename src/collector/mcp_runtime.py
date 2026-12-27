@@ -7,6 +7,7 @@ import time
 
 import psycopg
 
+from .mcp_alerts import configured_alerts
 from .mcp_auth import access_token, connection_token, NotionReauthorizationRequired
 from .mcp_client import connect, MCPContractError
 from .mcp_source import repair_pages, sync_source
@@ -102,7 +103,7 @@ class LimitedTools:
             return await self.client.call_tool(*args)
 
 
-async def worker(s, store, client, wake, active, slots):
+async def worker(s, store, client, wake, active, slots, alerts=None):
     client = LimitedTools(client, slots)
     poll = s.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 10) if s.gmail_direct
                               else seconds("MCP_POLL_SECONDS", 60))
@@ -130,6 +131,8 @@ async def worker(s, store, client, wake, active, slots):
                 result = await reconcile(s, store, client)
             else:
                 result = await sync_source(s, store, client)
+                if alerts:
+                    alerts.transition(s, "connection", False)
             log(s, "reconciled" if repair else "sync_complete",
                 tool_requests=client.calls, count=getattr(result, "new", result), elapsed_ms=round((clock()-started)*1000))
             attempt = 0
@@ -156,10 +159,14 @@ async def worker(s, store, client, wake, active, slots):
                 await asyncio.sleep(.1)
 
 
-async def listen(group, client, signals, active, ready):
+async def listen(group, client, signals, active, ready, alerts=None):
     wanted = {s.scope: resource(s) for s in group if resource(s)}
     caps = client.server_capabilities
     if not wanted or not getattr(caps.resources, "subscribe", False):
+        if alerts:
+            for s in group:
+                if s.scope in wanted:
+                    alerts.subscription(s, False)
         ready.set()
         return
     attempt = 0
@@ -168,11 +175,18 @@ async def listen(group, client, signals, active, ready):
             available = {str(r.uri) for r in (await client.list_resources()).resources}
             uris = sorted(set(wanted.values()) & available)
             if not uris:
+                if alerts:
+                    for s in group:
+                        if s.scope in wanted:
+                            alerts.subscription(s, False)
                 ready.set()
                 return
             async with client.listen(resource_subscriptions=uris) as events:
                 accepted = events.honored.resource_subscriptions or []
                 for s in group:
+                    if alerts and s.scope in wanted:
+                        alerts.subscription(s, wanted[s.scope] in accepted,
+                                            None if wanted[s.scope] in accepted else "not_accepted")
                     if wanted.get(s.scope) in accepted:
                         active.add(s.scope)
                         signals[s.scope].set()
@@ -196,9 +210,17 @@ async def listen(group, client, signals, active, ready):
                 signals[scope].set()
             ready.set()
             kind, delay = failure(error, attempt)
+            if alerts:
+                for s in group:
+                    if s.scope in wanted:
+                        alerts.subscription(s, False, kind)
             log(group[0], "subscription_fallback", reason=kind, retry=delay)
             await asyncio.sleep(delay)
             attempt += 1
+
+
+class CredentialRotation(ConnectionError):
+    pass
 
 
 async def heartbeat(group, client, token, active):
@@ -209,7 +231,7 @@ async def heartbeat(group, client, token, active):
         await asyncio.sleep(interval)
         started = time.monotonic()
         if (s.oauth_file or s.token_file) and await access_token(s) != token:
-            raise ConnectionError("credential rotation")
+            raise CredentialRotation("credential rotation")
         # Frequent pollers already exercise the transport. Never send removed ping methods.
         if active or any((v.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 10) if v.gmail_direct
                                              else seconds("MCP_POLL_SECONDS", 60))) > interval
@@ -221,19 +243,19 @@ async def heartbeat(group, client, token, active):
         tick += 1
 
 
-async def session(group, store, client, token, signals, hooks, slots):
+async def session(group, store, client, token, signals, hooks, slots, alerts=None):
     active = set(hooks).intersection(s.scope for s in group)
     ready = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(listen(group, client, signals, active, ready))
+        tasks.create_task(listen(group, client, signals, active, ready, alerts))
         await ready.wait()
         for s in group:
             log(s, "connected", mode="event" if s.scope in active else "poll")
-            tasks.create_task(worker(s, store, client, signals[s.scope], active, slots))
+            tasks.create_task(worker(s, store, client, signals[s.scope], active, slots, alerts))
         tasks.create_task(heartbeat(group, client, token, active))
 
 
-async def supervise(group, store, signals, hooks, slots):
+async def supervise(group, store, signals, hooks, slots, alerts=None):
     s = group[0]
     attempt = 0
     while True:
@@ -241,12 +263,14 @@ async def supervise(group, store, signals, hooks, slots):
         try:
             token = await connection_token(s)
             async with connect(s.endpoint, token=token) as client:
-                await session(group, store, client, token, signals, hooks, slots)
+                await session(group, store, client, token, signals, hooks, slots, alerts)
         except Exception as error:
             if time.monotonic() - started > 60:
                 attempt = 0
             kind, delay = failure(error, attempt)
             attempt += 1
+            if alerts and kind != "CredentialRotation":
+                alerts.transition(s, "connection", True, kind)
             log(s, "disconnected", reason=kind, attempt=attempt, retry=delay)
             await asyncio.sleep(delay)
 
@@ -256,5 +280,8 @@ async def run_hybrid(groups, store):
     signals = {s.scope: asyncio.Event() for s in streams}
     slots = asyncio.Semaphore(seconds("MCP_CONCURRENCY", 8))
     async with receiver(streams, signals) as hooks, asyncio.TaskGroup() as tasks:
+        alerts = configured_alerts()
+        if alerts:
+            tasks.create_task(alerts.run())
         for group in groups:
-            tasks.create_task(supervise(group, store, signals, hooks, slots))
+            tasks.create_task(supervise(group, store, signals, hooks, slots, alerts))

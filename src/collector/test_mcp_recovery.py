@@ -246,7 +246,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                         return changes()
                 yield Events()
 
-        task = asyncio.create_task(listen([stream], Client(), {stream.scope: wake}, active, ready))
+        from .mcp_alerts import Alerts
+        alerts = Alerts("unused")
+        task = asyncio.create_task(listen([stream], Client(), {stream.scope: wake}, active, ready, alerts))
         try:
             await asyncio.wait_for(ready.wait(), 1)
             self.assertIn(stream.scope, active)
@@ -256,6 +258,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(stream.scope, active)
             failed.clear()
             await asyncio.wait_for(again.wait(), 2)
+            self.assertIn("구독 중단", alerts.pending.get_nowait())
+            self.assertIn("구독 재등록", alerts.pending.get_nowait())
+            self.assertTrue(alerts.pending.empty())
             self.assertIn(stream.scope, active)
         finally:
             task.cancel()
@@ -277,3 +282,86 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, MCP_NOTION_HOOKS="/absent/notion-hook.json"):
             async with receiver([], {}) as active:
                 self.assertEqual(active, set())
+
+
+class DiscordAlerts(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_outages_and_recovery(self):
+        from .mcp_alerts import Alerts
+        alerts = Alerts("unused")
+        a = replace(fixture("notion"), connection="notion-test")
+        b = replace(fixture("discord"), connection="discord-test")
+        alerts.transition(a, "connection", False)
+        alerts.subscription(a, False)
+        self.assertTrue(alerts.pending.empty())
+        for s in (a, a, b, b):
+            alerts.transition(s, "connection", True, "TimeoutError")
+        alerts.transition(a, "connection", False)
+        alerts.transition(a, "connection", False)
+        self.assertIn("notion-test", alerts.pending.get_nowait())
+        self.assertIn("discord-test", alerts.pending.get_nowait())
+        self.assertIn("연결 복구", alerts.pending.get_nowait())
+        self.assertTrue(alerts.pending.empty())
+        self.assertEqual(len(alerts.started), 1)
+
+    async def test_supervisor_timeout_then_successful_sync(self):
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+        from . import mcp_runtime as rt
+        from .mcp_alerts import Alerts
+        s = fixture("notion")
+        alerts = Alerts("unused")
+
+        @asynccontextmanager
+        async def offline(*args, **kwargs):
+            raise TimeoutError("private")
+            yield
+
+        with patch.object(rt, "connect", offline), patch.object(rt, "access_token", AsyncMock(return_value=None)), \
+             patch.object(rt.asyncio, "sleep", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await rt.supervise([s], None, {}, set(), None, alerts)
+        msg = alerts.pending.get_nowait()
+        self.assertIn("TimeoutError", msg)
+        self.assertNotIn("private", msg)
+        self.assertIn(chr(10), msg)
+        with patch.object(rt, "sync_source", AsyncMock(return_value=0)):
+            task = asyncio.create_task(rt.worker(s, None, None, asyncio.Event(), set(), None, alerts))
+            try:
+                self.assertIn("연결 복구", await asyncio.wait_for(alerts.pending.get(), 1))
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_delivery_retries_without_leaking_url(self):
+        from unittest.mock import AsyncMock
+        from .mcp_alerts import Alerts
+        alerts = Alerts("unused")
+        alerts.pending.put_nowait("notice")
+        with patch.object(alerts, "post", AsyncMock(side_effect=[TimeoutError("secret"), 2, 0])) as post, \
+             patch.object(asyncio, "sleep", new_callable=AsyncMock) as sleep, patch("builtins.print") as log:
+            task = asyncio.create_task(alerts.deliver(None))
+            try:
+                await asyncio.wait_for(alerts.pending.join(), 1)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(post.await_count, 3)
+            self.assertEqual([c.args[0] for c in sleep.await_args_list], [1, 2])
+            self.assertNotIn("secret", str(log.call_args_list))
+
+    async def test_discord_only_no_mentions_or_redirects(self):
+        from unittest.mock import MagicMock
+        from .mcp_alerts import Alerts
+        alerts = Alerts("unused")
+        session = MagicMock()
+        with patch("pathlib.Path.read_text", return_value="https://example.org"):
+            with self.assertRaises(ValueError):
+                await alerts.post(session, "notice")
+        session.post.assert_not_called()
+        url = "https://discord.com/api/webhooks/" + "1" * 18 + "/" + "x" * 32
+        response = session.post.return_value.__aenter__.return_value
+        response.status = 204
+        with patch("pathlib.Path.read_text", return_value=url):
+            self.assertEqual(await alerts.post(session, "notice"), 0)
+        self.assertFalse(session.post.call_args.kwargs["allow_redirects"])
+        self.assertEqual(session.post.call_args.kwargs["json"]["allowed_mentions"]["parse"], [])
