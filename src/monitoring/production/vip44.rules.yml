@@ -1,0 +1,86 @@
+{
+  "groups": [
+    {
+      "name": "vip44-health",
+      "rules": [
+        {
+          "alert": "VipTargetDown",
+          "expr": "up == 0",
+          "for": "2m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "수집 대상 응답 실패"
+          }
+        },
+        {
+          "alert": "VipJobMissing",
+          "expr": "absent(up{job=\"voc\"}) or absent(up{job=\"voc-embedding-intel\"}) or absent(up{job=\"voc-embedding-gateway\"}) or absent(up{job=\"voc-feature-store\"})",
+          "for": "2m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "필수 수집 대상 누락"
+          }
+        },
+        {
+          "alert": "VipEmbeddingUnavailable",
+          "expr": "voc_embedding_gateway_ready == 0 or voc_embedding_gateway_remote_ready == 0 or absent(voc_embedding_gateway_remote_ready)",
+          "for": "2m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "임베딩 경로 확인 필요"
+          }
+        },
+        {
+          "alert": "VipObservationUnavailable",
+          "expr": "voc_observation_available == 0 or absent(voc_observation_available)",
+          "for": "2m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "업무 지표 조회 실패"
+          }
+        },
+        {
+          "alert": "VipFlinkStopped",
+          "expr": "absent(voc_flink_job_state{state=\"RUNNING\"} == 1)",
+          "for": "2m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Flink 정제 작업 중단 또는 지표 누락"
+          }
+        },
+        {
+          "alert": "VipCheckpointStale",
+          "expr": "time() - voc_flink_last_checkpoint_seconds > 120 or absent(voc_flink_last_checkpoint_seconds)",
+          "for": "1m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "Flink 체크포인트 갱신 지연"
+          }
+        },
+        {
+          "alert": "VipQueuePending",
+          "expr": "voc_queue_pending > 0 or voc_capture_pending > 0",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "수집 또는 처리 큐가 5분간 비지 않음"
+          }
+        }
+      ]
+    }
+  ]
+}

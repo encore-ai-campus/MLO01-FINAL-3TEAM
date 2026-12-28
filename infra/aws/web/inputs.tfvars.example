@@ -1,0 +1,9 @@
+# Synthetic inputs for offline validation only. Never target existing state with these.
+account      = "000000000000"
+bucket       = "example-state-bucket"
+project      = "example"
+environment  = "demo"
+domain       = "app.example.com"
+ami_id       = "ami-00000000000000000"
+vpc_cidr     = "10.222.0.0/16"
+subnet_cidrs = { a = "10.222.1.0/24", c = "10.222.2.0/24" }

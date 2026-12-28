@@ -2,6 +2,14 @@
 
 신규 접수는 기본 비활성이다. 실제 Discord나 운영 DB를 사용하지 않는다. 추론 Worker는 발송을 예약한다. 검증 스크립트는 Discord 통신을 모의 객체로 대체한다.
 
+## 공통 Policy RAG
+
+Agent는 티켓의 회사 ID와 질문으로 `apps.chat.customer_policy.search`를 직접 호출한다. 관리자가 공통 문서함에 게시한 시행 중 문서(`document_kind='customer'`)만 대상이다. 별도 승인 단계는 없다. Worker의 DB 역할은 원본 대신 제한된 뷰를 사용한다.
+
+웹과 같은 `VOC_EMBEDDING_POLICY_QUERY_URL`, `VOC_EMBEDDING_INDEX_URL`, `VOC_EMBEDDING_QUERY_REVISION`(기본값은 `VOC_EMBEDDING_REVISION`)과 토크나이저 파일 경로(`VOC_EMBEDDING_QUERY_TOKENIZER_FILE` 또는 `VOC_EMBEDDING_TOKENIZER_FILE`)를 Worker에도 제공한다. 인증이 필요하면 같은 embedding_api_token 시크릿을 마운트한다. 벡터 후보가 있으면 공통 검색기가 BM25 결과와 결합한다. 벡터 설정이나 후보가 없으면 기존 검색기의 키워드 검색을 사용한다. 검색 장애나 근거 부족 시 상담사에게 이관한다.
+
+생성 후 `still_allowed`로 전체 근거를 확인하고, 발송 예약과 실제 발송·재시도 시점에도 문서 분류와 게시·시행 상태를 검사한다.
+
 ## 모델 호출 검증
 
 Worker는 판단과 정책 근거 검증을 포함한 각 생성 요청 직전에 같은 로컬 vLLM의 `/tokenize`로 대화·도구·지시문을 계산한다. 서버의 `max_model_len`에서 출력 예산을 뺀 길이까지 허용한다. 현재 설정은 4,096에서 512를 뺀 3,584토큰이다. 초과하면 생성을 건너뛰고 `CONTEXT_LIMIT`으로 이관한다. 토큰 계산도 호출 시간 제한에 포함된다.

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from gpu_route import InferenceTrace
 from feature_input import FeatureUnavailable, read_body
 from resource_metrics import ContainerResources
 
@@ -109,6 +110,10 @@ def create_app() -> FastAPI:
     registry = CollectorRegistry()
     if revision := os.getenv("MODEL_REPLICA_SET"):
         registry.register(ContainerResources(revision))
+    category_route = Histogram(
+        "voc_category_route_seconds", "Gemma warmup or routing latency before CPU fallback",
+        ("operation", "reason"), registry=registry,
+    )
     ready = Gauge("voc_model_ready", "Whether model loading completed", registry=registry)
     load_duration = Gauge("voc_model_load_seconds", "Last model load duration", registry=registry)
     count = Counter(
@@ -146,6 +151,8 @@ def create_app() -> FastAPI:
         except Exception:
             LOGGER.exception("Unable to load the VoC model")
         else:
+            if "category" in kinds and getattr(predict, "supports_warmup", False) is True:
+                predict.start(category_route)
             app.state.kinds = kinds
             app.state.predict = predict
             ready.set(1)
@@ -163,6 +170,8 @@ def create_app() -> FastAPI:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if getattr(app.state.predict, "supports_warmup", False) is True:
+                app.state.predict.close()
             app.state.predict = None
             ready.set(0)
 
@@ -217,6 +226,7 @@ def create_app() -> FastAPI:
             except FeatureUnavailable:
                 count.labels(kind, "error").inc()
                 raise HTTPException(status_code=503, detail="Feature is unavailable") from None
+        trace = InferenceTrace(request.headers.get("X-VIP-Trace-ID"))
         options = {}
         if getattr(state.predict, "requires_customer_features", False):
             if payload.customer_features is None:
@@ -228,7 +238,21 @@ def create_app() -> FastAPI:
         try:
             started = perf_counter()
             try:
-                result = state.predict(kind, payload.domain_id, model_text, **options)
+                result = None
+                if kind == "sentiment" and not options and os.getenv("VIP_GPU_ENABLED") == "1":
+                    from gpu_route import attempt
+                    metadata = {"trace_ids": trace.ids} if trace.ids else {}
+                    result = attempt(kind, state.model_version, [model_text], **metadata)
+                    if result is not None:
+                        trace.backend = "aws_gpu"
+                if result is None:
+                    if kind == "category" and trace.ids:
+                        if getattr(state.predict, "supports_trace", False) is True:
+                            options["trace"] = trace
+                        elif os.getenv("VIP_CATEGORY_ENABLED") == "1":
+                            # An older mounted Gemma route cannot confirm the backend.
+                            trace = InferenceTrace(None)
+                    result = state.predict(kind, payload.domain_id, model_text, **options)
             finally:
                 elapsed = perf_counter() - started
                 latency.labels(kind).observe(elapsed)
@@ -242,6 +266,7 @@ def create_app() -> FastAPI:
             # The backend exception may contain customer data.
             LOGGER.error("VoC prediction failed for analysis kind %s", kind)
             raise HTTPException(status_code=500, detail="Prediction failed") from None
+        trace.success(logging.getLogger("uvicorn.error"), kind)
         count.labels(kind, "held" if prediction["label"] is None else "success").inc()
         if analysis:
             analysis_count.labels(state.model_version, state.replica_set, "success").inc()

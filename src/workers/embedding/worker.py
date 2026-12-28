@@ -66,21 +66,23 @@ def next_batch(db, key):
     return jobs, rows
 
 
-def ticket_vectors(encoder, key, rows):
+def ticket_vectors(encoder, key, rows, *, traces=None):
     """Preserve tenant scopes and order across bounded batches of long handoffs."""
     import math
     if not any(r.get("agent_state") == "HANDOFF" and len(r["body"]) > 512 for r in rows):
         return encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET,
-                              scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows]) if rows else []
+                              scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows],
+                              **({"traces": traces} if traces else {})) if rows else []
     result = []
-    for row in rows:
+    for index, row in enumerate(rows):
         text = row["body"]
         scope = (str(row["company_id"]), str(row["ticket_id"]))
         width = 512 if row.get("agent_state") == "HANDOFF" else max(1,len(text))
         total = None
         for offset in range(0, len(text), BATCH * width):
             parts = [text[i:i+width] for i in range(offset, min(offset+BATCH*width, len(text)), width)]
-            vectors = encoder.encode(key, parts, task=Task.TICKET, scopes=[scope]*len(parts))
+            vectors = encoder.encode(key, parts, task=Task.TICKET, scopes=[scope]*len(parts),
+                                     **({"traces": [traces[index]] * len(parts)} if traces else {}))
             for part, vector in zip(parts, vectors, strict=True):
                 if len(text) <= width:
                     total = vector
@@ -101,7 +103,18 @@ def store_batch(db, encoder, key, jobs, rows):
     # An edit invalidates the vector and increments the revision during inference.
     # Only take row locks to persist a result that still matches its input.
     started = time.monotonic()
-    vectors = ticket_vectors(encoder, key, rows)
+    # Several message events may invalidate one ticket. Keep the IDs aligned
+    # with each row when TicketBatches merges it with unrelated chunk calls.
+    by_ticket = {}
+    for job in jobs:
+        if job.get("ticket_id") and job.get("event_id"):
+            try:
+                event = str(UUID(str(job["event_id"])))
+            except ValueError:
+                continue
+            by_ticket.setdefault(job["ticket_id"], []).append(event)
+    metadata = {"traces": [by_ticket.get(row["ticket_id"], ()) for row in rows]} if by_ticket else {}
+    vectors = ticket_vectors(encoder, key, rows, **metadata)
     encoded = time.monotonic()
     with db.transaction():
         for row, vector in zip(rows, vectors, strict=True):
@@ -113,6 +126,10 @@ def store_batch(db, encoder, key, jobs, rows):
                           WHERE company_id=%(company_id)s AND event_id=%(event_id)s AND body_version=%(body_version)s
                             AND preprocess_version=%(preprocess_version)s AND analysis_kind='embedding'
                             AND published_at IS NULL""", job)
+    for row in rows:
+        for event in dict.fromkeys(by_ticket.get(row["ticket_id"], ())):
+            LOG.info("trace_id=%s stage=embedding_worker kind=embedding batch_encode_ms=%.2f",
+                     event, (encoded-started)*1000)
     LOG.info("ticket_store rows=%d oldest_wait_ms=%.2f encode_ms=%.2f pg_ms=%.2f",
              len(rows), max((job["wait_ms"] for job in jobs), default=0),
              (encoded-started)*1000, (time.monotonic()-encoded)*1000)
@@ -169,7 +186,7 @@ def index_loop(encoder):
             time.sleep(5)
 
 
-def encode_request(encoder, task, data):
+def encode_request(encoder, task, data, *, trace_id=None):
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
     document = task is Task.POLICY_DOCUMENT
@@ -216,6 +233,9 @@ def encode_request(encoder, task, data):
                 or not all(isinstance(part, str) for part in scope)):
             raise ValueError("Invalid ticket scope")
         options["scopes"] = [tuple(str(UUID(part)) for part in scope)] * len(texts)
+        # Either the chunk worker or the outbox worker can win the single-flight race.
+        if trace_id is not None:
+            options["traces"] = [(str(UUID(trace_id)),)] * len(texts)
     vectors = encoder.encode(revision, texts, task=task, **options)
     return {"model": model, "revision": revision,
             "items": [{"id": ident, "vector": vec} for ident, vec in zip(ids, vectors, strict=True)]}
@@ -248,7 +268,7 @@ def query_handler(encoder):
                 if not 0 < size <= (800000 if task is Task.POLICY_DOCUMENT else 120000):
                     return self.send_error(400)
                 data = json.loads(self.rfile.read(size))
-                result = encode_request(encoder, task, data)
+                result = encode_request(encoder, task, data, trace_id=self.headers.get("X-VIP-Trace-ID"))
             except LookupError:
                 return self.send_error(409)
             except (ValueError, TypeError):

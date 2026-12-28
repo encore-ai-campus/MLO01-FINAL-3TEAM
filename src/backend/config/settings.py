@@ -4,16 +4,21 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 
 from .database import database_config
+from .embedding_settings import (
+    secret,
+    EMBEDDING_DOCUMENT_URL,
+    EMBEDDING_TICKET_QUERY_URL,
+    EMBEDDING_TICKET_QUERY_FORMAT,
+    EMBEDDING_POLICY_QUERY_URL,
+    EMBEDDING_REVISION,
+    EMBEDDING_QUERY_REVISION,
+    EMBEDDING_INDEX_URL,
+    EMBEDDING_TOKENIZER_FILE,
+    EMBEDDING_QUERY_TOKENIZER_FILE,
+    EMBEDDING_API_TOKEN,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-
-def secret(name, filename):
-    value = os.environ.get(name)
-    if value:
-        return value
-    path = Path("/run/secrets") / filename
-    return path.read_text().strip() if path.is_file() else ""
 
 
 SECRET_KEY = secret("DJANGO_SECRET_KEY", "django_secret_key")
@@ -26,7 +31,7 @@ LOGGING = {
     "handlers": {"model_console": {"class": "logging.StreamHandler"}},
     "loggers": {
         name: {"handlers": ["model_console"], "level": "INFO", "propagate": False}
-        for name in ("apps.tickets.softening", "apps.skills.ollama", "apps.skills.runpod")
+        for name in ("config.timing", "apps.tickets.softening", "apps.skills.ollama", "apps.skills.runpod")
     },
 }
 VOC_TICKET_EMBEDDING_URL = os.getenv("VOC_TICKET_EMBEDDING_URL", "http://ticket-embeddings:8080")
@@ -63,22 +68,13 @@ VOC_RUNPOD_TRANSPORT = os.getenv("VOC_RUNPOD_TRANSPORT", "queue").strip().lower(
 VOC_SOFTENING_CANARY_URL = os.getenv("VOC_SOFTENING_CANARY_URL", "").strip()
 VOC_SOFTENING_CANARY_MODEL = os.getenv("VOC_SOFTENING_CANARY_MODEL", "").strip()
 VOC_SOFTENING_CANARY_API_KEY = secret("VOC_SOFTENING_CANARY_API_KEY", "softening_canary_api_key")
-EMBEDDING_DOCUMENT_URL = os.getenv("VOC_EMBEDDING_DOCUMENT_URL", "")
-EMBEDDING_TICKET_QUERY_URL = os.getenv("VOC_EMBEDDING_TICKET_QUERY_URL", "")
-EMBEDDING_TICKET_QUERY_FORMAT = os.getenv("VOC_EMBEDDING_TICKET_QUERY_FORMAT", "common")
-EMBEDDING_POLICY_QUERY_URL = os.getenv("VOC_EMBEDDING_POLICY_QUERY_URL", "")
-EMBEDDING_REVISION = os.getenv("VOC_EMBEDDING_REVISION", "")
-EMBEDDING_QUERY_REVISION = os.getenv("VOC_EMBEDDING_QUERY_REVISION", "")
-EMBEDDING_INDEX_URL = os.getenv("VOC_EMBEDDING_INDEX_URL", "")
-EMBEDDING_TOKENIZER_FILE = os.getenv("VOC_EMBEDDING_TOKENIZER_FILE", "/config/embedding/tokenizer.json")
-EMBEDDING_QUERY_TOKENIZER_FILE = os.getenv("VOC_EMBEDDING_QUERY_TOKENIZER_FILE", "")
-EMBEDDING_API_TOKEN = secret("VOC_EMBEDDING_API_TOKEN", "embedding_api_token")
 EMBEDDING_DOCUMENT_BATCH = int(os.getenv("VOC_EMBEDDING_DOCUMENT_BATCH", "1"))
 if not 1 <= EMBEDDING_DOCUMENT_BATCH <= 4 or EMBEDDING_TICKET_QUERY_FORMAT not in ("common", "legacy"):
     raise ImproperlyConfigured("Check VOC_EMBEDDING_DOCUMENT_BATCH (1..4) and TICKET_QUERY_FORMAT (common/legacy).")
 VOC_TRAINING_MODEL_NAME = os.getenv("VOC_TRAINING_MODEL_NAME", "voc-bert")
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
 ROOT_URLCONF = "config.urls"
+VOC_SPLIT_WEB_WORKERS = os.getenv("VOC_SPLIT_WEB_WORKERS") == "1"
 ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {"default": database_config(os.getenv("DATABASE_URL", "dbname=voc"))}
 if os.getenv("VOC_WEB_DB_RECYCLE") == "1":
@@ -101,7 +97,6 @@ MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "config.http.DeskMiddleware",
-    "apps.chat.access.end_policy_visit",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -118,6 +113,12 @@ CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 USE_TZ = True
 TIME_ZONE = "Asia/Seoul"
 LANGUAGE_CODE = "ko"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "config.assets.LoginStorage"},
+}
+# Enable hashed URLs only after every web replica can serve the same manifest.
+VIP_HASHED_LOGIN_ASSETS = os.getenv("VIP_HASHED_LOGIN_ASSETS") == "1"
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "static"]

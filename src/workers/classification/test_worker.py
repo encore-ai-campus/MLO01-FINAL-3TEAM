@@ -1,6 +1,8 @@
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Barrier
 from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
@@ -16,6 +18,32 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_poll_interval(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(worker.idle_seconds(), 0.5)
+            for ms in ("100", "500", "5000"):
+                os.environ["VOC_CLASSIFICATION_POLL_MS"] = ms
+                self.assertEqual(worker.idle_seconds(), int(ms) / 1000)
+            for ms in ("99", "5001", "-1", "nan"):
+                os.environ["VOC_CLASSIFICATION_POLL_MS"] = ms
+                with self.assertRaises(ValueError):
+                    worker.idle_seconds()
+
+
+    def test_event_id_is_separate_from_request_identity(self):
+        event = uuid4()
+        for kind, label in (("category", "delivery"), ("sentiment", "중립")):
+            job = dict(event_id=event, model_url="http://fixture", request_id=uuid4(), model_version="v1",
+                       domain_id=str(uuid4()), analysis_kind=kind, model_text="private")
+            body = dict(request_id=str(job["request_id"]), model_version="v1", label=label, analysis_kind=kind)
+            with patch.object(worker, "urlopen", return_value=BytesIO(worker.json.dumps(body).encode())) as post:
+                with self.assertLogs(level="INFO") as logs:
+                    self.assertEqual(worker.predict(job), label)
+                req = post.call_args.args[0]
+                self.assertEqual(req.get_header("X-vip-trace-id"), str(event))
+                self.assertNotIn(str(event).encode(), req.data)
+                self.assertNotIn("private", str(logs.output))
+
     def test_tc_d03_discord_message_inputs(self):
         features = {"unresolved_count": 2, "avg_first_reply_7d_seconds": 60}
         for title, with_features, has_snapshot in (
@@ -322,6 +350,33 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(worker.dispatch(self.cn, config))
         claimed = [worker.claim(self.cn, config)[1] for _ in range(2)]
         return {job["analysis_kind"]: job for job in claimed}
+
+    def test_two_workers_overlap_on_one_ticket_without_duplicate_attempts(self):
+        # Neither model may return until both independent consumers are in predict.
+        both_predicting = Barrier(2, timeout=10)
+        results = {"category": "delivery", "sentiment": "긍정"}
+
+        def predict(job):
+            both_predicting.wait()
+            return results[job["analysis_kind"]]
+
+        def consume():
+            with psycopg.connect(os.environ["VOC_CLASSIFICATION_TEST_ADMIN_DSN"],
+                                 dbname=self.cn.info.dbname, autocommit=True, row_factory=dict_row) as cn:
+                cn.execute("SET statement_timeout = '8s'")
+                return worker.process_one(cn, self.config)
+
+        with patch.object(worker, "predict", side_effect=predict) as model, ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(consume) for _ in range(2)]
+            self.assertTrue(all(f.result(timeout=20) for f in futures))
+            self.assertEqual(model.call_count, 2)
+            self.assertFalse(worker.process_one(self.cn, self.config))
+
+        jobs = self.jobs()
+        self.assertEqual([j["analysis_kind"] for j in jobs], ["category", "sentiment"])
+        self.assertTrue(all(j["attempt_count"] == 1 and j["state"] == "succeeded" and j["applied"] for j in jobs))
+        self.assertEqual(self.ticket()["category_id"], self.category)
+        self.assertEqual(self.ticket()["sentiment"], results["sentiment"])
 
     def test_two_independent_routes_idempotent_redelivery_and_tenant_isolation(self):
         self.assertFalse(worker.dispatch(self.cn, replace(self.config, company=uuid4())))

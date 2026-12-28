@@ -31,9 +31,11 @@ class GpuOnlyTests(SimpleTestCase):
             {"finish_reason": finish, "message": {"content": json.dumps(content)}}
         ]}).encode())
 
-    def test_weekday_window(self):
-        for day, hour, minute, expected in [(18,12,59,False), (18,13,0,True), (18,17,59,True),
-                                             (18,18,0,False), (19,14,0,False), (20,14,0,False)]:
+    def test_daily_window(self):
+        for day, hour, minute, expected in [
+            (18, 8, 59, False), (18, 9, 0, True), (18, 17, 59, True), (18, 18, 0, False),
+            (19, 9, 0, True), (20, 17, 59, True), (20, 18, 0, False),
+        ]:
             self.clock.now.return_value = datetime(2026,12,day,hour,minute,tzinfo=aws_gpu.SEOUL)
             self.assertEqual(aws_gpu.in_service_hours(), expected)
             self.clock.now.assert_called_with(aws_gpu.SEOUL)
@@ -139,3 +141,26 @@ class GpuOnlyTests(SimpleTestCase):
             with self.assertRaisesRegex(aws_gpu.Unavailable, "outside_hours"):
                 ollama.run_skill(PLAN, {}, {})
         self.http.assert_called_once()
+
+class PrivateTransportTest(SimpleTestCase):
+    def setUp(self):
+        aws_gpu._pool.cache_clear()
+        self.addCleanup(aws_gpu._pool.cache_clear)
+
+    @patch.object(aws_gpu, "HTTPSConnectionPool")
+    def test_reuse_only_with_matching_ca_and_no_post_retry(self, factory):
+        pool = factory.return_value
+        pool.urlopen.return_value.status = 200
+        pool.urlopen.return_value.data = b'{"ok":true}'
+        for _ in range(2):
+            self.assertEqual(aws_gpu._private_completion("gpu.test.ts.net", __file__, "fake", b"{}"), {"ok": True})
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.kwargs["cert_reqs"], "CERT_REQUIRED")
+        self.assertFalse(pool.urlopen.call_args.kwargs["redirect"])
+        self.assertFalse(pool.urlopen.call_args.kwargs["retries"])
+        pool.urlopen.return_value.status = 307
+        with self.assertRaises(aws_gpu.Unavailable):
+            aws_gpu._private_completion("gpu.test.ts.net", __file__, "fake", b"{}")
+        self.assertEqual(pool.urlopen.call_count, 3)
+        aws_gpu._pool("gpu.test.ts.net", __file__, (1, 2, 3))
+        self.assertEqual(factory.call_count, 2)

@@ -9,9 +9,31 @@ SELECT d.company_id, d.title, d.category, v.version_id,v.version_no,v.effective_
        s.section_id,s.section_order,s.heading_path,s.body_text,s.source_positions,s.source_locator
 FROM knowledge.document d JOIN knowledge.document_version v USING(company_id,document_id)
 JOIN knowledge.section s USING(version_id)
-WHERE v.is_customer_visible AND v.published_at IS NOT NULL
+WHERE d.document_kind='customer' AND v.published_at IS NOT NULL
   AND v.effective_from <= (voc.agent_now() AT TIME ZONE 'Asia/Seoul')::date
   AND (v.effective_to IS NULL OR v.effective_to > (voc.agent_now() AT TIME ZONE 'Asia/Seoul')::date);
+
+-- Read-only projections for the shared policy repository. Never grant access to
+-- original files, internal clauses, or ticket embedding payloads.
+CREATE OR REPLACE VIEW knowledge.agent_documents WITH (security_barrier=true) AS
+SELECT company_id, document_id, document_kind, title, coalesce(category,'미분류') AS category
+FROM knowledge.document WHERE document_kind='customer';
+
+CREATE OR REPLACE VIEW knowledge.agent_versions WITH (security_barrier=true) AS
+SELECT v.company_id,v.document_id,v.version_id,v.version_no,v.effective_from,v.effective_to,
+       v.published_at,NULL::text AS original_name,v.source_format
+FROM knowledge.document_version v JOIN knowledge.agent_documents d USING(company_id,document_id)
+WHERE v.published_at IS NOT NULL
+  AND v.effective_from <= (voc.agent_now() AT TIME ZONE 'Asia/Seoul')::date
+  AND (v.effective_to IS NULL OR v.effective_to > (voc.agent_now() AT TIME ZONE 'Asia/Seoul')::date);
+
+CREATE OR REPLACE VIEW knowledge.agent_items WITH (security_barrier=true) AS
+SELECT i.item_id,i.section_id,i.generation,i.encoded_generation
+FROM voc.embedding_item i JOIN knowledge.agent_sections s USING(section_id);
+
+CREATE OR REPLACE VIEW knowledge.agent_chunks WITH (security_barrier=true) AS
+SELECT c.item_id,c.chunk_id,c.model_name,c.model_revision,c.start_char,c.end_char,c.start_line,c.end_line
+FROM voc.embedding_chunk c JOIN knowledge.agent_items i USING(item_id);
 
 CREATE OR REPLACE FUNCTION voc.agent_claim(worker uuid, build text, tools text)
 RETURNS TABLE(tenant uuid,target uuid,rev bigint,token uuid,execution uuid,questions smallint,turns jsonb)
@@ -82,8 +104,9 @@ BEGIN
     END IF;
     UPDATE voc.agent_worker SET heartbeat_at=clock_timestamp() WHERE worker_id=worker;
     IF action='ANSWER' THEN
-        PERFORM 1 FROM knowledge.document_version WHERE company_id=tenant AND version_id=ANY(ids)
-          ORDER BY version_id FOR SHARE;
+        PERFORM 1 FROM knowledge.document_version v JOIN knowledge.document d USING(company_id,document_id)
+          WHERE v.company_id=tenant AND v.version_id=ANY(ids)
+          ORDER BY v.version_id FOR SHARE OF d,v;
     END IF;
     -- A concurrent policy edit may have held the lock past lease or business hours.
     IF item.lease_until<=clock_timestamp() THEN RETURN 'STALE'; END IF;
@@ -142,8 +165,9 @@ BEGIN
         RETURN false;
     END IF;
     IF item.agent_kind='ANSWER' THEN
-        PERFORM 1 FROM knowledge.document_version WHERE company_id=tenant AND version_id=ANY(item.policy_versions)
-          ORDER BY version_id FOR SHARE;
+        PERFORM 1 FROM knowledge.document_version v JOIN knowledge.document d USING(company_id,document_id)
+          WHERE v.company_id=tenant AND v.version_id=ANY(item.policy_versions)
+          ORDER BY v.version_id FOR SHARE OF d,v;
         IF NOT voc.agent_public(tenant,item.policy_versions) THEN
             UPDATE public.ticket_message SET delivery_status='failed',agent_error_code='POLICY_REVOKED'
               WHERE ticket_message_id=item.ticket_message_id;
@@ -165,7 +189,8 @@ BEGIN
         REVOKE SELECT (ticket_id,ticket_message_id,sender_type,message_type,delivery_status,
                        body,created_at,sent_at) ON public.ticket_message FROM voc_agent_worker;
         GRANT USAGE ON SCHEMA knowledge TO voc_agent_worker;
-        GRANT SELECT ON knowledge.agent_sections TO voc_agent_worker;
+        GRANT SELECT ON knowledge.agent_sections,knowledge.agent_documents,knowledge.agent_versions,
+                        knowledge.agent_items,knowledge.agent_chunks TO voc_agent_worker;
         GRANT EXECUTE ON FUNCTION voc.agent_claim(uuid,text,text),
             voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[]) TO voc_agent_worker;
     END IF;

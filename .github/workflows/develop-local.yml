@@ -42,7 +42,11 @@ jobs:
           close_linked_issue 229 feature/229
           close_linked_issue 238 feature/grafana-operations-redesign
           close_linked_issue 256 feature/256
+          close_linked_issue 283 feature/283
           close_linked_issue 284 feature/284
+          close_linked_issue 316 feature/316
+          close_linked_issue 331 feature/331
+          close_linked_issue 406 feature/406
   classification:
     uses: ./.github/workflows/classification-worker.yml
   serving:
@@ -76,7 +80,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with: {python-version: '3.12'}
-      - name: Django, ticket database and browser logic
+      - name: Prepare platform and ticket database
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
@@ -87,13 +91,18 @@ jobs:
             psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "src/$file" >/dev/null
           done < src/collector/schema-order.txt
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/collector/test_classifier_recontact_grants.sql
+      - name: Verify web and PDF schema before image promotion
+        working-directory: src/backend
+        run: python -m config.schema_preflight
+      - name: Test Django and browser logic
+        run: |
           (cd src/backend && python manage.py test && node --test tests/*.mjs)
       - name: Collector, observability and release controller
         run: |
           ruby .github/discord-notifications/test_notify.rb
           pip install -r src/collector/requirements.txt numpy prometheus-client==0.22.1
           (cd src/workers/embedding && python -m unittest discover)
-          PYTHONPATH=src python -m unittest collector.test_collection infra.channel_probe.test_probe
+          PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)

@@ -1,3 +1,4 @@
+from apps.semantic.ticket_text import CUSTOMER_INQUIRIES, TICKET_SCOPE_COLUMNS
 from config.database import fetch_rows
 
 from .status import CLOSE_AT_SQL, PROCESSING_STATUS_SQL
@@ -265,11 +266,8 @@ def similar_tickets(cursor, company_id, ticket_id, source, query_vector=None):
 
 
 def chunk_search_source(cursor, company_id, ticket_id):
-    cursor.execute(r"""
-        SELECT t.embedding_revision,concat_ws(E'\n',t.title,(
-            SELECT m.body FROM ticket_message m
-            WHERE m.ticket_id=t.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry')
-            ORDER BY m.created_at,m.ticket_message_id LIMIT 1)) AS body
+    cursor.execute(f"""
+        SELECT t.embedding_revision,{TICKET_SCOPE_COLUMNS},concat_ws(chr(10),t.title,{CUSTOMER_INQUIRIES}) AS body
         FROM visible_ticket t WHERE t.company_id=%s AND t.ticket_id=%s
     """, (company_id, ticket_id))
     return next(iter(fetch_rows(cursor)), None)

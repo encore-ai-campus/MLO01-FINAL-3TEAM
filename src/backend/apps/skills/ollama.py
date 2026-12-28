@@ -9,6 +9,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from django.conf import settings
 
+from config.timing import policy_stage
+
 from . import aws_gpu, runpod
 
 CLIENT = build_opener(ProxyHandler({}))
@@ -19,6 +21,11 @@ current_route = ContextVar("counselor_skill_route", default=None)
 
 class SkillRoute:
     def __init__(self):
+        # Leases are local to each process. A separate monitor cannot grant
+        # this web process a lease. generate() still rechecks before submission.
+        if (settings.VOC_SPLIT_WEB_WORKERS and runpod.configured()
+                and not runpod.readiness.available()):
+            runpod.readiness.refresh()
         self.remote = not aws_gpu.enabled() and runpod.readiness.available()
         self.gpu_notice = None
         self.model_used = None
@@ -48,7 +55,21 @@ def skill_metadata(path):
             "prompt_version": sha256(instructions(path).encode()).hexdigest()}
 
 
+_POLICY_SKILLS = {
+    "question_plan.md": "llm_plan",
+    "select_evidence.md": "llm_select",
+    "compose.md": "llm_compose",
+    "clarify.md": "llm_clarify",
+    "verify_answer.md": "llm_verify",
+}
+
+
 def run_skill(path, data, schema):
+    with policy_stage(_POLICY_SKILLS.get(path.name, "llm_other")):
+        return _invoke(path, data, schema)
+
+
+def _invoke(path, data, schema):
     messages = [
         {"role": "system", "content": instructions(path)},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},

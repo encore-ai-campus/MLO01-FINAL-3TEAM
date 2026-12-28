@@ -3,7 +3,7 @@ import json
 import math
 import os
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from hashlib import blake2b
 from threading import Lock
 from time import monotonic
@@ -12,10 +12,12 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
+from config.timing import policy_stage
 from django.conf import settings
 
 from . import Unavailable
 from .chunking import query_text
+from .ticket_text import TICKET_SCOPE_FIELDS
 
 MODEL = "Qwen/Qwen3-Embedding-0.6B"
 COLLECTION = "voc_qwen3_dense_chunks"
@@ -78,7 +80,7 @@ def dense_vector(values):
     return values
 
 
-def encode(mode, texts, *, kind, ticket_scope=None, query_timeout=6):
+def encode(mode, texts, *, kind, ticket_scope=None, trace_id=None, query_timeout=6):
     if kind not in ("ticket", "policy"):
         raise ValueError("unknown embedding source")
     if mode == "query" and len(texts) == 1:
@@ -105,6 +107,8 @@ def encode(mode, texts, *, kind, ticket_scope=None, query_timeout=6):
         body["document_type"] = kind
         if kind == "ticket" and ticket_scope:
             body["ticket_scope"] = list(map(str, ticket_scope))
+            if trace_id is not None:
+                headers["X-VIP-Trace-ID"] = str(UUID(str(trace_id)))
     result = request(url, "POST", body, headers=headers, timeout=timeout)
     if (result.get("model"), result.get("revision")) != (MODEL, revision):
         raise Unavailable("model_revision_mismatch")
@@ -146,13 +150,15 @@ def prepare_index(*, before_create=None):
     if (vectors.get("size"), vectors.get("distance"), vectors.get("multivector_config")) != (
             DIMENSION, "Cosine", None):
         raise Unavailable("incompatible_index")
-    for field in ("company", "kind", "model", "revision", "source", "version"):
+    fields = dict.fromkeys(("company", "kind", "model", "revision", "source", "version"), "keyword")
+    for field, schema in (fields | TICKET_SCOPE_FIELDS).items():
         if field not in result.get("payload_schema", {}):
-            index_request("PUT", "/index?wait=true", {"field_name": field, "field_schema": "keyword"})
+            index_request("PUT", "/index?wait=true", {"field_name": field, "field_schema": schema})
     return created
 
 
 _queries = OrderedDict()
+_policy_pending = {}
 _query_lock = Lock()
 _query_secret = os.urandom(32)
 
@@ -195,12 +201,32 @@ def cached_query(text, kind, company):
     if not company or not query_revision() or not query_url(kind):
         return encode("query", [text], kind=kind)[0]
     key = _key(company, kind, query_revision(), query_url(kind), settings.EMBEDDING_TICKET_QUERY_FORMAT, text)
+    owner = None
     with _query_lock:
         vector = _lookup(key)
-    if vector is None:
+        if vector is not None:
+            return vector
+        if kind == "policy":
+            pending = _policy_pending.get(key)
+            if pending is None:
+                owner = _policy_pending[key] = Future()
+    if kind == "policy" and owner is None:
+        # Each caller still runs its own scoped search. Never block under the lock.
+        return list(pending.result())
+    try:
         vector, = encode("query", [text], kind=kind)
         _remember(key, vector)
-    return vector
+        if owner is not None:
+            owner.set_result(tuple(vector))
+        return vector
+    except BaseException as error:
+        if owner is not None:
+            owner.set_exception(error)
+        raise
+    finally:
+        if owner is not None:
+            with _query_lock:
+                _policy_pending.pop(key, None)
 
 
 def _load_ticket(key, text, stored_model):
@@ -249,16 +275,41 @@ def query_embedding(text, kind):
 def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
     if not enabled(kind) or not text.strip() or versions == []:
         return []
-    return search_index(cached_query(query_text(text, kind), kind, company), company, kind, exclude=exclude, versions=versions, limit=limit)
+    with policy_stage("query_text"):
+        prepared = query_text(text, kind)
+    with policy_stage("vector"):
+        vector = cached_query(prepared, kind, company)
+    with policy_stage("qdrant"):
+        return search_index(vector, company, kind, exclude=exclude, versions=versions, limit=limit)
 
 
-def search_index(query, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
+def _ticket_candidates(domain, created_us, ticket_no):
+    earlier = {"should": [
+        {"key": "created_us", "range": {"lt": created_us}},
+        {"must": [
+            {"key": "created_us", "match": {"value": created_us}},
+            {"key": "ticket_no", "range": {"lt": ticket_no}},
+        ]},
+    ]}
+    # During rolling upgrades only legacy points lack all three fields.
+    # PostgreSQL still enforces visibility and order on every returned ID.
+    return {"should": [
+        {"must": [{"key": "ticket_domain", "match": {"value": domain}}, earlier]},
+        {"must": [{"is_empty": {"key": key}} for key in TICKET_SCOPE_FIELDS]},
+    ]}
+
+
+def search_index(query, company, kind, *, exclude=None, versions=None, ticket_scope=None, limit=SEARCH_GROUP_LIMIT):
     filters = {"must": [
         {"key": "company", "match": {"value": str(company)}},
         {"key": "kind", "match": {"value": kind}},
         {"key": "model", "match": {"value": MODEL}},
         {"key": "revision", "match": {"value": query_revision()}},
     ]}
+    if ticket_scope is not None:
+        if kind != "ticket":
+            raise ValueError("ticket_scope requires a ticket search")
+        filters["must"].append(_ticket_candidates(*ticket_scope))
     if exclude:
         filters["must_not"] = [{"key": "source", "match": {"value": str(exclude)}}]
     if versions is not None:

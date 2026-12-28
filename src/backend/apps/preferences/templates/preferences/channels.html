@@ -1,0 +1,42 @@
+{% extends "preferences/base.html" %}
+{% load static %}
+{% block title %}채널 설정{% endblock %}
+{% block styles %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'preferences/channels.css' %}?v=7">
+{% endblock %}
+{% block settings_content %}
+<div class="channel-page">
+  <h1 class="settings-personal-title">채널</h1>
+  <p class="desk-sub">채널 연동을 준비 중입니다. 지금은 연결 유형별 채널 목록을 확인할 수 있습니다.</p>
+  <nav class="channel-tabs" aria-label="연결 유형">
+    {% for key, title in channel_tabs %}
+      <a href="?tab={{ key }}"{% if selected_tab == key %} aria-current="page"{% endif %}>{{ title }}</a>
+    {% endfor %}
+  </nav>
+  <div class="channel-grid">
+    {% for name, category, badge, icon in channels %}
+    <section class="channel-card">
+      <div class="channel-brand">
+        {% if icon %}
+          <img width="32" height="32" alt="" src="{% static 'preferences/channels/' %}{{ icon }}.svg">
+        {% else %}
+          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="4" width="26" height="10" rx="3"/><rect x="3" y="18" width="26" height="10" rx="3"/>
+            <path d="M8 9h3M8 23h3"/>
+          </svg>
+        {% endif %}
+        <span>{{ badge }}</span>
+      </div>
+      <h2>{{ name }}</h2>
+      <p class="channel-info">{{ category }}</p>
+      <button type="button" class="channel-toggle" disabled aria-label="{{ name }} 활성화 · 연동 준비 중">활성화</button>
+    </section>
+    {% endfor %}
+  </div>
+  <section class="pipeline" aria-labelledby="pipeline-title">
+    <h2 id="pipeline-title">통합 파이프라인 연결 상태</h2>
+    <p>채널 연동 후 이곳에서 활성화된 채널 수와 수집 상태를 확인할 수 있습니다.</p>
+  </section>
+</div>
+{% endblock %}

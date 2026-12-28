@@ -1,0 +1,21 @@
+[
+  {
+    "company": "ticketz-test",
+    "connection": "direct-gmail",
+    "connection_type": "DIRECT",
+    "provider": "gmail",
+    "stream": "gmail",
+    "gmail_overlap_minutes": 10,
+    "oauth_file": "/oauth/gmail/token.json",
+    "tool": "get_thread",
+    "items_path": "messages",
+    "fields": {
+      "id": "id",
+      "conversation_id": "threadId",
+      "body": "plaintextBody",
+      "sender": "sender",
+      "title": "subject",
+      "occurred_at": "date"
+    }
+  }
+]

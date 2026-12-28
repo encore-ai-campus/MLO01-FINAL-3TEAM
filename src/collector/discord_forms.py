@@ -53,8 +53,33 @@ class Inquiry(discord.ui.Modal, title="문의 접수"):
         await self.service.submit(interaction, self.subject.value.strip(), self.details.value.strip(), category_id, self.files.values)
 
 
+def form_reply(guild_id, parent_id, binding, message, raw, origin, room, channel_name):
+    if not binding or message.get("channel_id") != room:
+        return None
+    root, owner, category_id = binding
+    author = message.get("author") or {}
+    attachments = message.get("attachments")
+    empty = not (message.get("content") or "").strip()
+    if empty and not (isinstance(attachments, list) and attachments
+                      and all(isinstance(item, dict) and item.get("id") for item in attachments)):
+        return None
+    if (author.get("id") != owner or author.get("bot") or author.get("system") or message.get("webhook_id")
+            or message.get("type", 0) not in (0, 19)):
+        return None
+    event = make_event("discord", guild_id, message["id"], origin, raw,
+                       channel_id=room, channel_name=channel_name, is_thread=True,
+                       form_parent=str(parent_id), form_root=root, form_requester=owner)
+    if empty:
+        event["context"]["attachment_only"] = True
+    if category_id:
+        event["context"]["form_category_id"] = category_id
+    return event
+
+
 class DiscordForms:
-    def __init__(self, client, store, parent_id, categories=(), *, command_name="문의접수"):
+    def __init__(self, client, store, parent_id, categories=(), *, command_name="문의접수", via_mcp=False):
+        self.via_mcp = via_mcp
+        self.bus = None
         self.client = client
         self.store = store
         self.parent_id = parent_id
@@ -125,9 +150,17 @@ class DiscordForms:
                 event["context"]["attachment_only"] = True
             if category_id:
                 event["context"]["form_category_id"] = category_id
-            await asyncio.to_thread(self.store.stage_discord_form, event, str(self.parent_id), str(thread.id), owner, category_id)
+            if self.via_mcp:
+                from .mcp_discord_forms import validate_root
+                validate_root(event, str(self.client.user.id))
+                await asyncio.to_thread(self.store.register_form, event)
+            else:
+                await asyncio.to_thread(self.store.stage_discord_form, event, str(self.parent_id),
+                                        str(thread.id), owner, category_id)
             recorded = True
             self.threads[str(thread.id)] = (str(starter.id), owner, category_id)
+            if self.bus:
+                await self.signal()
             await thread.add_user(interaction.user)
         except Exception:
             if not recorded and thread is not None:
@@ -144,31 +177,23 @@ class DiscordForms:
 
     def followup(self, message, raw, origin, room):
         binding = self.threads.get(room)
-        if not binding or message.get("channel_id") != room:
-            return None
-        root, owner, category_id = binding
-        author = message.get("author") or {}
-        attachments = message.get("attachments")
-        empty = not (message.get("content") or "").strip()
-        if empty and not (isinstance(attachments, list) and attachments
-                          and all(isinstance(a, dict) and a.get("id") for a in attachments)):
-            return None
-        if (author.get("id") != owner or author.get("bot") or author.get("system") or message.get("webhook_id")
-                or message.get("type", 0) not in (0, 19)):
-            return None
-        event = make_event("discord", self.guild_id, message["id"], origin, raw,
-                           channel_id=room, channel_name=self.parent.name, is_thread=True,
-                           form_parent=str(self.parent_id), form_root=root, form_requester=owner)
-        if empty:
-            event["context"]["attachment_only"] = True
-        if category_id:
-            event["context"]["form_category_id"] = category_id
-        return event
+        return form_reply(self.guild_id, self.parent_id, binding, message, raw, origin, room, self.parent.name)
+
+    async def signal(self):
+        from .mcp_discord_forms import notify
+        try:
+            await asyncio.wait_for(notify(self.bus), 1)
+        except Exception:
+            status("discord", "form_notify_failed", channel_id=str(self.parent_id))
 
     async def capture(self, message, raw):
         if message.get("guild_id") == self.guild_id:
             event = self.followup(message, raw, "discord_gateway", message.get("channel_id"))
-            if event:
+            if event and self.via_mcp:
+                await asyncio.to_thread(self.store.mark_reply, event)
+                if self.bus:
+                    await self.signal()
+            elif event:
                 await asyncio.to_thread(self.store.stage, event)
 
     async def capture_deletion(self, audit):

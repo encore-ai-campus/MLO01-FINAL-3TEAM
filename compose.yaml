@@ -23,6 +23,7 @@ x-flink: &flink
     - flink_checkpoints:/opt/flink/checkpoints
   environment:
     VOC_QUEUE_MODE: production
+    VOC_FLINK_POLL_MS: ${VOC_FLINK_POLL_MS:-250}
     FLINK_PROPERTIES: |
       jobmanager.rpc.address: jobmanager
       parallelism.default: 1
@@ -60,6 +61,7 @@ services:
     environment:
       VOC_COMPANY: ${VOC_COMPANY:-encore}
       DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:?Set DISCORD_CHANNEL_ID in .env}
+      DISCORD_FORM_MCP: ${DISCORD_FORM_MCP:-0}
       DISCORD_FORM_INTAKE: ${DISCORD_FORM_INTAKE:-0}
       DISCORD_FORM_CATEGORIES: ${DISCORD_FORM_CATEGORIES:-}
     volumes: *spool
@@ -85,6 +87,28 @@ services:
       interval: 30s
       timeout: 8s
       retries: 3
+  mcp:
+    <<: *worker
+    profiles: [mcp]
+    command: ["mcp"]
+    environment:
+      VOC_COMPANY: ${VOC_COMPANY:-encore}
+      MCP_POLL_SECONDS: ${MCP_POLL_SECONDS:-60}
+      MCP_GMAIL_SECONDS: ${MCP_GMAIL_SECONDS:-10}
+      GMAIL_LABEL: ${GMAIL_LABEL:-VOC}
+      MCP_HEARTBEAT_SECONDS: ${MCP_HEARTBEAT_SECONDS:-10}
+      MCP_HEARTBEAT_TIMEOUT: ${MCP_HEARTBEAT_TIMEOUT:-8}
+      MCP_RECONCILE_SECONDS: ${MCP_RECONCILE_SECONDS:-300}
+      MCP_GMAIL_REPAIR_MINUTES: ${MCP_GMAIL_REPAIR_MINUTES:-60}
+      MCP_CONCURRENCY: ${MCP_CONCURRENCY:-8}
+      MCP_DISCORD_ALERT_WEBHOOK_FILE: ${MCP_DISCORD_ALERT_WEBHOOK_FILE:-}
+      MCP_NOTION_HOOKS: ${MCP_NOTION_HOOKS:-}
+      MCP_HOOK_BIND: ${MCP_HOOK_BIND:-127.0.0.1}
+    volumes:
+      - ./.local/collector/mcp:/config:ro
+      - ./.local/collector/mcp-oauth:/oauth
+    secrets: [postgres_password]
+    depends_on: *initialized
   capture-migrate:
     <<: *worker
     profiles: [setup]
@@ -107,6 +131,7 @@ services:
     <<: *worker
     command: ["postgres-queue"]
     environment:
+      VOC_DB_POLL_MS: ${VOC_DB_POLL_MS:-500}
       VOC_COMPANY: ${VOC_COMPANY:-encore}
       DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID}
     volumes: *spool

@@ -8,9 +8,14 @@ from .delivery import dispatch, delivery
 from .maintenance import deadlines, watch
 
 
+def set_published(db, version, active):
+    db.execute("""UPDATE knowledge.document_version SET published_at=CASE WHEN %s THEN now() END
+                  WHERE version_id=%s""",(active,version))
+
+
 def exercise(db, scalar, submit, runner, company, public, staff):
     def publish(value):
-        scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,%s)",company,public,staff,value)
+        set_published(db, public, value)
 
     def prepare(root, kind="ASK", count=0):
         target = submit(root, root)

@@ -9,6 +9,12 @@ DOCUMENT_FORMS = {"policy:documents", "policy:revise"}
 PREVIEW_PARENTS = DOCUMENT_FORMS | {"policy:history"}
 
 
+def library(document_kind, **params):
+    if document_kind == "customer":
+        params["document_kind"] = document_kind
+    return reverse("policy:documents") + ("?" + urlencode(params) if params else "")
+
+
 def local_page(path, views):
     pathname, _, query = (path or "").partition("?")
     try:
@@ -18,16 +24,19 @@ def local_page(path, views):
     if match.view_name not in views:
         return None
     url = reverse(match.view_name, kwargs=match.kwargs)
-    if not query or match.view_name not in PREVIEW_PARENTS | {"policy:preview"}:
+    parent_views = {"policy:preview", "policy:history", "policy:categories", "policy:document_category", "policy:delete"}
+    if not query or match.view_name not in DOCUMENT_FORMS | parent_views:
         return url
     values = parse_qs(query)
     params = {}
     page = values.get("page", [""])[-1]
     if page.isascii() and page.isdecimal() and len(page) <= 8:
         params["page"] = page
+    if match.view_name in DOCUMENT_FORMS and values.get("document_kind") == ["customer"]:
+        params["document_kind"] = "customer"
     if match.view_name in DOCUMENT_FORMS and "q" in values:
         params["q"] = values["q"][-1][:200]
-    if match.view_name in {"policy:history", "policy:preview"} and "back" in values:
+    if match.view_name in parent_views and "back" in values:
         parents = PREVIEW_PARENTS if match.view_name == "policy:preview" else DOCUMENT_FORMS
         parent = local_page(values["back"][-1], parents)
         if parent:
@@ -35,7 +44,7 @@ def local_page(path, views):
     return url + "?" + urlencode(params) if params else url
 
 
-def previous(request, views=DOCUMENT_FORMS, fallback="policy:documents"):
+def previous(request, views=DOCUMENT_FORMS, *, document_kind="internal"):
     explicit = local_page(request.GET.get("back") or request.POST.get("back"), views)
     if explicit:
         return explicit
@@ -45,7 +54,7 @@ def previous(request, views=DOCUMENT_FORMS, fallback="policy:documents"):
         origin = local_page(parts.path + "?" + parts.query, views)
         if origin and parts.path != request.path:
             return origin
-    return reverse(fallback)
+    return library(document_kind)
 
 
 def with_parent(url, parent):

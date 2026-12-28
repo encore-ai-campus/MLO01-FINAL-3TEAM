@@ -5,7 +5,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from .events import event_id
+from .events import TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, event_id
 
 VERSION = 4
 IDENTITY = ("company_id", "channel", "connection_id", "source_message_id")
@@ -41,7 +41,7 @@ def validate(record):
         raise SilverError("invalid Silver v4 contract")
     if any(not isinstance(record[k], str) or not record[k].strip() for k in (*IDENTITY, "event_id", "body_text")):
         raise SilverError("invalid Silver identity or body")
-    if record["channel"] not in ("gmail", "discord") or record["event_id"] != event_id(*(record[k] for k in IDENTITY)):
+    if record["channel"] not in ("gmail", "discord", "mcp") or record["event_id"] != event_id(*(record[k] for k in IDENTITY)):
         raise SilverError("Silver source identity mismatch")
     if not isinstance(record["message_kind"], str) or record["message_kind"] not in KINDS:
         raise SilverError("invalid Silver message kind")
@@ -58,6 +58,10 @@ def validate(record):
     if record["channel"] == "discord":
         if metadata != {} or record["source_channel_id"] is None or record["title"] is not None:
             raise SilverError("invalid Discord Silver metadata")
+    elif record["channel"] == "mcp":
+        if (metadata != {} or record["source_channel_id"] is None or record["sender_ref"] is None
+                or record["source_channel_name"] is not None or record["reply_to_message_id"] is not None):
+            raise SilverError("invalid MCP Silver metadata")
     elif (not isinstance(metadata, dict) or metadata.keys() != {"label_ids", "to_addresses"}
           or any(not isinstance(values, list) or not all(isinstance(item, str) for item in values)
                  for values in metadata.values()) or any(record[k] is not None for k in
@@ -90,6 +94,8 @@ def known_root(cn, source):
 def current_kind(source, record):
     """Use the current confirmation even if this Kafka response predates its change."""
     confirmed = source["verified_message_kind"] or "unknown"
+    if source["channel"] == "mcp":
+        return confirmed
     if source["channel"] == "discord":
         message = discord_message(source)
         author = message.get("author") or {}
@@ -97,10 +103,21 @@ def current_kind(source, record):
         if context.get("is_thread") is True and context.get("form_root") == record["source_message_id"]:
             requester = context.get("form_requester")
             title = context.get("form_title")
-            signed_form = (source.get("origin") == "discord_form_bridge" and author.get("bot") is False
-                           and author.get("id") == requester and not author.get("system")
-                           and not message.get("webhook_id"))
-            if ((author.get("bot") is not True and not signed_form) or not isinstance(requester, str)
+            # Signed bridge submissions preserve the customer as author. Native
+            # Discord form roots are posted by the bot on the customer's behalf.
+            if source["origin"] == "discord_form_bridge":
+                valid_author = (
+                    confirmed == "customer_inquiry"
+                    and source["connection_id"] == message.get("guild_id") == TEAM_DISCORD_GUILD
+                    and context.get("form_parent") == TEAM_DISCORD_CHANNEL
+                    and author.get("id") == requester
+                    and author.get("bot") is False
+                    and not author.get("system") and not message.get("webhook_id")
+                    and message.get("type") == 0
+                )
+            else:
+                valid_author = author.get("bot") is True
+            if (not valid_author or not isinstance(requester, str)
                     or not re.fullmatch(r"[0-9]{1,20}", requester)
                     or not re.fullmatch(r"[0-9]{1,20}", str(context.get("form_parent", "")))
                     or not (isinstance(context.get("form_category_id"), str)
@@ -136,6 +153,15 @@ def current_kind(source, record):
 
 
 def check_conversation(cn, source, record):
+    if source["channel"] == "mcp":
+        context = source["context"]
+        mapped = context.get("mapped")
+        if (source["origin"] != "mcp_tool" or not isinstance(mapped, dict)
+                or record["source_channel_id"] != context.get("stream_id")
+                or record["source_conversation_id"] != mapped.get("conversation_id")
+                or record["sender_ref"] != mapped.get("sender") or record["body_text"] != mapped.get("body")):
+            raise SilverError("MCP source mapping mismatch")
+        return
     if source["channel"] == "gmail":
         if not isinstance(source["raw"], dict) or source["raw"].get("id") != record["source_message_id"]:
             raise SilverError("Gmail message ID mismatch")

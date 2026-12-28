@@ -1,6 +1,7 @@
-"""Durable policy PDF imports. The web server runs one consumer per ASGI process."""
+"""Durable document imports using the existing PDF queue and worker command."""
 import asyncio
 import logging
+from pathlib import Path
 from threading import Event
 from time import monotonic
 
@@ -8,7 +9,7 @@ from django.db import connection, transaction
 
 from apps.accounts.roles import SUPER_ADMIN, VOC_ADMIN
 from apps.skills.policy.scripts.document import DocumentError
-from apps.skills.policy.scripts.parse_pdf import parse_pdf
+from apps.skills.policy.scripts.parse_pdf import parse_pdf, parse_queued_file
 from config.database import fetch_rows
 from . import repository
 
@@ -19,21 +20,24 @@ def enqueue(cursor, actor, target, fields, filename, content):
     meta = target or fields
     cursor.execute("""
         INSERT INTO knowledge.pdf_import_job
-          (company_id,staff_user_id,document_id,expected,title,category,effective_from,original_name,content,is_customer_visible)
+          (company_id,staff_user_id,document_id,expected,document_kind,title,category,effective_from,original_name,content)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING job_id
     """, (actor["company_id"], actor["staff_user_id"], meta.get("document_id"), fields.get("expected"),
-          meta["title"], meta["category"], fields["effective_from"], filename, content, fields.get("visibility") == "public"))
+          meta.get("document_kind", "internal"), meta["title"], meta["category"], fields["effective_from"],
+          filename, content))
     return cursor.fetchone()[0]
 
 
-def jobs(cursor, actor, job_id=None):
+def jobs(cursor, actor, job_id=None, *, document_kind="internal"):
     # Do not load binary uploads or expose other administrators' jobs.
     cursor.execute("""
-        SELECT job_id, document_id, title, original_name, state, processed_pages, total_pages, version_id, error, created_at
+        SELECT job_id, document_id, document_kind, title, original_name, state, processed_pages, total_pages,
+               version_id, error, created_at
         FROM knowledge.pdf_import_job
-        WHERE company_id=%s AND staff_user_id=%s AND (%s::uuid IS NULL OR job_id=%s)
+        WHERE company_id=%s AND staff_user_id=%s
+          AND CASE WHEN %s::uuid IS NULL THEN document_kind=%s ELSE job_id=%s END
         ORDER BY (state IN ('queued','processing')) DESC, created_at DESC LIMIT 10
-    """, (actor["company_id"], actor["staff_user_id"], job_id, job_id))
+    """, (actor["company_id"], actor["staff_user_id"], job_id, document_kind, job_id))
     rows = fetch_rows(cursor)
     for row in rows:
         done, total = row["processed_pages"], row["total_pages"]
@@ -45,7 +49,7 @@ def jobs(cursor, actor, job_id=None):
         elif row["state"] == "queued":
             row["label"] = "처리 대기 중"
         elif not total:
-            row["label"] = "PDF 확인 중"
+            row["label"] = "문서 분석 중"
         else:
             row["label"] = "초안 저장 중" if done == total else "본문 추출 중"
     return rows
@@ -69,7 +73,7 @@ def _claim(cursor):
 def _cleanup(cursor):
     cursor.execute("""
         UPDATE knowledge.pdf_import_job SET state='failed', content=NULL, updated_at=now(),
-            error='PDF 처리가 중단됐습니다. 다시 등록해 주세요.'
+            error='문서 처리가 중단됐습니다. 다시 등록해 주세요.'
         WHERE state='processing' AND attempt=2 AND updated_at < now()-interval '90 seconds'
     """)
     cursor.execute("""
@@ -102,11 +106,12 @@ def _finish(job, content, sections):
             current = cursor.fetchone()
             if not current:
                 raise LostLease
-            document = repository.upload_target(cursor, job["company_id"], job["title"], current[0])
+            document = repository.upload_target(cursor, job["company_id"], job["title"], current[0],
+                                                document_kind=job["document_kind"])
             if not document:
                 raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
         version = repository.save_draft(cursor, job, document, job["effective_from"], job["original_name"],
-                                        content, sections, job["expected"], visible=job["is_customer_visible"])
+                                        content, sections, job["expected"], document_kind=job["document_kind"])
         if not version:
             raise DocumentError("개정할 문서를 찾을 수 없습니다.")
         cursor.execute("""
@@ -142,7 +147,9 @@ def run_one(stop=None):
 
     try:
         content = bytes(job.pop("content"))
-        sections = parse_pdf(content, progress=progress)
+        extension = Path(job["original_name"]).suffix.lower()[1:]
+        sections = (parse_pdf(content, progress=progress) if extension == "pdf"
+                    else parse_queued_file(extension, content, progress))
         _finish(job, content, sections)
         return True
     except LostLease:
@@ -152,8 +159,8 @@ def run_one(stop=None):
     except DocumentError as error:
         message = str(error)
     except Exception as error:
-        logger.error("PDF import %s failed (%s)", job["job_id"], type(error).__name__)
-        message = "PDF 등록에 실패했습니다. 잠시 후 다시 등록해 주세요."
+        logger.error("Document import %s failed (%s)", job["job_id"], type(error).__name__)
+        message = "문서 등록에 실패했습니다. 잠시 후 다시 등록해 주세요."
     with connection.cursor() as cursor:
         cursor.execute("""
             UPDATE knowledge.pdf_import_job SET state='failed', content=NULL, error=%s, updated_at=now()
@@ -162,7 +169,7 @@ def run_one(stop=None):
     return True
 
 
-def _consume(stop):
+def consume(stop, *, drain=False):
     # Reuse a single thread-local DB connection between idle polls.
     cleanup_at = 0
     try:
@@ -172,10 +179,10 @@ def _consume(stop):
                     with connection.cursor() as cursor:
                         _cleanup(cursor)
                     cleanup_at = monotonic() + 60
-                if not run_one(stop):
+                if not run_one(None if drain else stop):
                     stop.wait(2)
             except Exception as error:
-                logger.warning("PDF queue unavailable (%s)", type(error).__name__)
+                logger.warning("Document queue unavailable (%s)", type(error).__name__)
                 connection.close()
                 stop.wait(10)
     finally:
@@ -185,6 +192,6 @@ def _consume(stop):
 async def monitor():
     stop = Event()
     try:
-        await asyncio.to_thread(_consume, stop)
+        await asyncio.to_thread(consume, stop)
     finally:
         stop.set()

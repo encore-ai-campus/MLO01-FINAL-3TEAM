@@ -1,0 +1,8 @@
+[Unit]
+Description=Backup shutdown at 18:00 Seoul daily
+[Timer]
+OnCalendar=*-*-* 18:00:00 Asia/Seoul
+AccuracySec=1s
+Unit=vip-stop.service
+[Install]
+WantedBy=timers.target

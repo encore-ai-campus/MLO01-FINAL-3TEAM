@@ -94,11 +94,75 @@ class IntelTest(unittest.TestCase):
         self.body = dict(model=MODEL, revision=REVISION, mode="document", document_type="ticket",
                          ticket_scope=list(self.scope), items=[dict(id="item", text="배송")])
 
+    def test_chunk_starts_first_and_indexer_joins_the_same_traced_call(self):
+        self.gateway.key = REVISION
+        event = str(uuid4())
+        started, joined = threading.Event(), threading.Event()
+
+        def send(texts, *, trace_ids):
+            started.set()
+            self.assertTrue(joined.wait(3))
+            return [[1.] + [0.] * (DIMENSION-1)]
+
+        jobs = [dict(ticket_id=self.scope[1], event_id=event, wait_ms=1)]
+        submit = self.gateway.tickets._submit
+
+        def observe(*args):
+            future = submit(*args)
+            if self.gateway.tickets.reused:
+                joined.set()
+            return future
+
+        with (patch.object(self.gateway.tickets, "send", side_effect=send) as remote,
+              patch.object(self.gateway.tickets, "_submit", side_effect=observe),
+              ThreadPoolExecutor(1) as pool):
+            first = pool.submit(encode_request, self.gateway, Task.POLICY_DOCUMENT, self.body, trace_id=event)
+            self.assertTrue(started.wait(3))
+            store_batch(MagicMock(), self.gateway, REVISION, jobs, [self.row])
+            self.assertEqual(first.result()["items"][0]["vector"][0], 1)
+            remote.assert_called_once_with(["배송"], trace_ids=(event,))
+        self.assertEqual(self.gateway.tickets.reused, 1)
+        with self.assertRaises(ValueError):
+            encode_request(self.gateway, Task.POLICY_DOCUMENT, self.body, trace_id="bad")
+
     def test_only_ticket_query_gets_longer_intel_deadline(self):
         with patch.object(self.gateway, "_request", return_value=[1.] + [0.] * (DIMENSION-1)) as request:
             for task in (Task.TICKET_QUERY, Task.POLICY_QUERY):
                 self.gateway._remote(task, ["배송"])
             self.assertEqual([c.args[-1] for c in request.call_args_list], [40, 3.5])
+
+    @patch.dict("os.environ", VIP_GPU_ENABLED="1")
+    def test_batched_trace_survives_gateway_http_and_cpu_fallback(self):
+        ml = Path(__file__).resolve().parents[2] / "ml"
+        with patch.object(sys, "path", [str(ml / "embedding-inference"), str(ml / "serving"), *sys.path]):
+            import server as inference
+            import gpu_route
+        engine = inference.Encoder(".")
+        engine.key = engine.policy.key = REVISION
+        server = ThreadingHTTPServer(("127.0.0.1", 0), inference.query_handler(engine))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.gateway.base = f"http://127.0.0.1:{server.server_port}"
+        self.gateway.key = REVISION
+        rows = [self.row, dict(self.row, ticket_id=str(uuid4()), body="private")]
+        jobs = [dict(ticket_id=rows[i]["ticket_id"], event_id=uuid4(), wait_ms=1) for i in (0, 0, 1)]
+        ids = tuple(str(job["event_id"]) for job in jobs)
+        vectors = np.eye(2, DIMENSION).tolist()
+        with patch.object(gpu_route, "attempt", side_effect=[vectors, None]) as gpu, \
+                patch.object(inference.BaseEncoder, "encode", return_value=vectors) as cpu:
+            for backend in ("aws_gpu", "intel"):
+                with self.assertLogs("embedding-inference", level="INFO") as logs:
+                    store_batch(MagicMock(), self.gateway, REVISION, jobs, rows)
+                self.assertEqual(gpu.call_args.kwargs, {"trace_ids": ids})
+                self.assertEqual([r.getMessage() for r in logs.records],
+                                 [f"trace_id={event} kind=embedding backend={backend}" for event in ids])
+                with self.assertLogs("embedding.batches", level="INFO") as cache:
+                    store_batch(MagicMock(), self.gateway, REVISION, jobs, rows)
+                self.assertEqual(sum("reuse=cache" in line for line in cache.output), len(ids))
+                rows = [dict(row, body=row["body"] + "2") for row in rows]
+            self.assertEqual(gpu.call_count, 2)
+            cpu.assert_called_once()
 
     def test_gateway_engine_http_and_two_storage_paths(self):
         intel = Path(__file__).resolve().parents[2] / "ml" / "embedding-inference"

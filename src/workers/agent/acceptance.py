@@ -1,6 +1,7 @@
 """Synthetic cross-tenant acceptance run, only inside test_agent_schema.sh."""
 import json
 import os
+from .check_delivery import set_published
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,16 +24,15 @@ def acceptance(db, connect, scalar, company, public, staff):
     author = scalar("""INSERT INTO staff_user(company_id,email,password_hash)
         VALUES(%s,'policy@second.invalid','unused') RETURNING staff_user_id""",other)
     for days in (14,888):
-        document = scalar("INSERT INTO knowledge.document(company_id,title) VALUES(%s,'환불') RETURNING document_id",other)
+        document = scalar("INSERT INTO knowledge.document(company_id,title,document_kind) VALUES(%s,'환불',%s) RETURNING document_id",other,'customer' if days==14 else 'internal')
         version = scalar("""INSERT INTO knowledge.document_version(company_id,document_id,version_no,effective_from,
-            published_at,original_name,original_docx,file_sha256,uploaded_by,is_customer_visible)
-            VALUES(%s,%s,1,'2024-01-01','2024-01-01','private.docx','',repeat('2',64),%s,%s) RETURNING version_id""",
-            other,document,author,days==14)
+            published_at,original_name,original_file,file_sha256,uploaded_by)
+            VALUES(%s,%s,1,'2024-01-01','2024-01-01','private.docx','',repeat('2',64),%s) RETURNING version_id""",
+            other,document,author)
         db.execute("""INSERT INTO knowledge.section(version_id,section_order,heading_path,body_text,source_locator,source_positions)
             VALUES(%s,1,'환불 조건',%s,'본문',ARRAY['본문'])""",
             (version,f"미사용 상품은 구매 후 {days}일 이내에 환불할 수 있습니다."))
-    publish = "SELECT knowledge.set_customer_visibility(%s,%s,%s,%s)"
-    scalar(publish,company,public,staff,True)
+    set_published(db, public, True)
     worker = Runner(connect,"acceptance",compare=True)
     log = []
     accepted = {}
@@ -131,9 +131,9 @@ def acceptance(db, connect, scalar, company, public, staff):
         q="구매한 지 10일 됐고 미사용인데 환불되나요?"
         run("E08-A","8001","8001",q)
         run("E08-B","8011","8011",q,True)
-        scalar(publish,company,public,staff,False)
+        set_published(db, public, False)
         run("Q07","8021","8021","어제 샀고 안 썼어요. 환불 가능한가요?")
-        scalar(publish,company,public,staff,True)
+        set_published(db, public, True)
         run("Q01","8031","8031","어제 샀고 안 썼어요. 환불 가능한가요?")
         run("Q02","8041","8041","어제 샀어요. 환불 가능한가요?")
         run("Q03","8041","8042","아직 안 썼어요.")

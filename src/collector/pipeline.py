@@ -138,7 +138,7 @@ def store_bronze(cn, topic, event):
 def record_bronze(cn, event):
     channel = event["channel"]
     fields = [event[k] for k in ("company_id","channel","connection_id","source_message_id")]
-    if not all(isinstance(x,str) and x for x in fields) or channel not in ("discord","gmail"):
+    if not all(isinstance(x,str) and x for x in fields) or channel not in ("discord","gmail","mcp"):
         raise ValueError("invalid source identity")
     if (event_id(*fields) != event["event_id"]
             or not isinstance(event["raw"], dict) or not isinstance(event["context"], dict)

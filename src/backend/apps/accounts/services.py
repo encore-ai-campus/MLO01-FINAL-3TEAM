@@ -75,6 +75,7 @@ def current_actor(token, cursor=None, *, include_password=False, lock=False):
             actor["can_view_work_settings"] = actor["is_company_admin"]
             actor["can_manage_accounts"] = role in ACCOUNT_ROLES
             actor["can_manage_permissions"] = actor["can_view_work_settings"]
+            actor["can_manage_channels"] = role in (SUPER_ADMIN, ENGINEER_ADMIN)
             actor["can_view_engineering"] = can_engineer(role)
             actor["can_view_voc"] = actor["is_super_admin"] or is_voc_role(role)
             if actor["is_super_admin"]:

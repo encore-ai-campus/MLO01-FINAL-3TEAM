@@ -16,12 +16,13 @@ from uuid import uuid4
 
 import psycopg
 from jsonschema import Draft202012Validator
-from psycopg.rows import dict_row
+from django.conf import settings
 
 from apps.skills.ollama import instructions as skill_prompt
 from apps.skills.policy.agent import single_answer
 from apps.skills.policy.planning import MAX_PARTS, plan_question, comparison_peers
-from apps.skills.policy.keywords import KEYWORD_JOIN, keywords
+from apps.chat import customer_policy
+from apps.semantic import Unavailable
 from .domain import Conversation, Evidence, parse_tool
 from .probe_local import BASE, CLIENT, MODEL, TOOLS, instructions
 from .worker import Job, Ports, build_worker
@@ -308,22 +309,33 @@ class Runner:
                 if attempt:
                     raise
 
+    @contextmanager
+    def policy_snapshot(self):
+        # Reuse the restricted worker role, and release it before any model call.
+        with self.connect() as db, db.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield cursor
+
     def search(self, company, query):
+        if not settings.configured:
+            from config import embedding_settings
+            settings.configure(TIME_ZONE="Asia/Seoul", USE_TZ=True, **{
+                k: v for k, v in vars(embedding_settings).items() if k.startswith("EMBEDDING_")
+            })
         elapsed = refund_elapsed(self.input.turns)
         plan = plan_question(query,generate=self.generate)
         if not 1 <= len(plan) <= MAX_PARTS or set(plan.values()) != {"policy"}:
             return None
         peers = comparison_peers(query)
-        answers, evidence = [], []
+        answers, evidence, materials = [], [], []
         facts = {}
         for part in plan:
-            with self.connect() as db, db.cursor(row_factory=dict_row) as cur:
-                cur.execute(f"""SELECT s.* FROM knowledge.agent_sections s
-                    {KEYWORD_JOIN.format(document='s')}
-                    WHERE s.company_id=%s AND matches.score>0
-                    ORDER BY matches.score DESC,s.title,s.version_id,s.section_order LIMIT 6""",
-                            (keywords(part),company))
-                sources = cur.fetchall()
+            try:
+                sources = customer_policy.search(company, part, worker_snapshot=self.policy_snapshot)
+            except Unavailable:
+                # Never fall back to a counselor search when the index is down.
+                return None
+            materials.extend(sources)
             if not sources:
                 return None
             # A customer's elapsed time is not a policy number. Verify the rule
@@ -352,7 +364,8 @@ class Runner:
                                 {**facts, "대화":self.input.turns, "안내":answers, "근거":evidence},
                                 {"type":"object","properties":{"complete":{"type":"boolean"}},
                                  "required":["complete"],"additionalProperties":False})
-        if not verdict["complete"]:
+        if not verdict["complete"] or not customer_policy.still_allowed(
+                company, materials, worker_snapshot=self.policy_snapshot):
             return None
         return Evidence(company,"\n".join(answers),True,True,True)
 

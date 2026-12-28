@@ -8,12 +8,16 @@ from typing import NamedTuple
 import psycopg
 from psycopg.rows import tuple_row
 
-from .events import archive_path, now, source_body_changed
+from psycopg.types.json import Jsonb
+
+from .events import DISCORD_FORM_THREAD_DELETE, archive_path, now, source_body_changed
 
 
-def connect_db(dsn=None, *, row_factory=tuple_row):
+def connect_db(dsn=None, *, row_factory=tuple_row, target_session_attrs=None):
     password_file = Path("/run/secrets/postgres_password")
     options = {"password": password_file.read_text().strip()} if password_file.is_file() else {}
+    if target_session_attrs is not None:
+        options["target_session_attrs"] = target_session_attrs
     return psycopg.connect(dsn or os.environ.get("DATABASE_URL", "postgresql://voc@postgres/voc"),
                            row_factory=row_factory, autocommit=True, connect_timeout=5, **options)
 
@@ -33,6 +37,14 @@ class Checkpoint(NamedTuple):
 _SCOPE = "company_id=%s AND channel=%s AND connection_id=%s AND scope_id=%s"
 
 
+_FORM = "company_id=%s AND guild_id=%s AND parent_id=%s AND thread_id=%s"
+
+
+def form_key(event):
+    context = event["context"]
+    return event["company_id"], event["connection_id"], context["form_parent"], context["channel_id"]
+
+
 class CaptureStore:
     def __init__(self, root, dsn=None):
         self.root = root
@@ -40,7 +52,7 @@ class CaptureStore:
 
     @contextmanager
     def connect(self):
-        with connect_db(self.dsn) as db, db.transaction():
+        with connect_db(self.dsn, target_session_attrs="read-write") as db, db.transaction():
             yield db
 
     def _insert(self, db, event):
@@ -71,6 +83,9 @@ class CaptureStore:
 
     def stage(self, event):
         with self.connect() as db:
+            if event["origin"] == DISCORD_FORM_THREAD_DELETE:
+                db.execute("""UPDATE voc.discord_form_intake SET deleted=true, pending_root=NULL,
+                              reply_target=NULL WHERE """ + _FORM, form_key(event))
             return self._insert(db, event)
 
     def stage_many(self, events):
@@ -78,25 +93,79 @@ class CaptureStore:
             for event in events:
                 self._insert(db, event)
 
+    def register_form(self, event):
+        context = event["context"]
+        with self.connect() as db:
+            db.execute("""INSERT INTO voc.discord_form_intake
+                          (company_id,guild_id,parent_id,thread_id,root_message_id,requester_id,category_id,pending_root)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                       (*form_key(event), event["source_message_id"], context["form_requester"],
+                        context.get("form_category_id", ""), Jsonb(event)))
+
+    def pending_forms(self, company, guild, parent, limit):
+        with self.connect() as db:
+            return [row[0] for row in db.execute("""
+                SELECT pending_root FROM voc.discord_form_intake
+                WHERE company_id=%s AND guild_id=%s AND parent_id=%s AND pending_root IS NOT NULL
+                  AND NOT deleted ORDER BY thread_id LIMIT %s""", (company, guild, parent, limit))]
+
+    def commit_forms(self, events):
+        count = 0
+        with self.connect() as db:
+            for event in events:
+                # Compare the entire MCP result against the registered original under the row lock.
+                row = db.execute("""SELECT pending_root, root_message_id, requester_id, category_id
+                                    FROM voc.discord_form_intake WHERE """ + _FORM +
+                                 " AND NOT deleted FOR UPDATE", form_key(event)).fetchone()
+                if not row or row[0] is None:
+                    continue  # deletion or another consumer won
+                context = event["context"]
+                if row != (event, event["source_message_id"], context["form_requester"],
+                           context.get("form_category_id", "")):
+                    raise ValueError("Unregistered Discord root")
+                count += self._insert(db, event)
+                db.execute("UPDATE voc.discord_form_intake SET pending_root=NULL WHERE " + _FORM, form_key(event))
+        return count
+
+    def mark_reply(self, event):
+        with self.connect() as db:
+            db.execute("""UPDATE voc.discord_form_intake SET reply_target=greatest(reply_target,%s::numeric)
+                          WHERE NOT deleted AND """ + _FORM, (event["source_message_id"], *form_key(event)))
+
+    def finish_thread(self, key, position, delay):
+        with self.connect() as db:
+            db.execute("""UPDATE voc.discord_form_intake SET
+                          reply_target=CASE WHEN reply_target > %s::numeric THEN reply_target END,
+                          retry_after=CASE WHEN %s::int > 0 THEN now()+%s*interval '1 second'
+                                           WHEN reply_target > %s::numeric THEN now()+interval '5 seconds' END
+                          WHERE (reply_target IS NOT NULL OR retry_after IS NOT NULL OR %s::int > 0)
+                            AND """ + _FORM, (position, delay, delay, position, delay, *key))
+
     def stage_discord_form(self, event, parent_id, thread_id, requester_id, category_id):
         with self.connect() as db:
-            db.execute("INSERT INTO voc.discord_form_intake VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            db.execute("""INSERT INTO voc.discord_form_intake
+                          (company_id,guild_id,parent_id,thread_id,root_message_id,requester_id,category_id)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                        (event["company_id"], event["connection_id"], parent_id, thread_id,
                         event["source_message_id"], requester_id, category_id or ""))
             self._insert(db, event)
 
-    def discord_form_threads(self, company, guild_id, parent_id):
+    def discord_form_threads(self, company, guild_id, parent_id, *, after="", limit=None, changed=False):
         with self.connect() as db:
-            return db.execute("""SELECT thread_id,root_message_id,requester_id,NULLIF(category_id,'') FROM voc.discord_form_intake AS intake
+            return db.execute("""SELECT thread_id,root_message_id,requester_id,NULLIF(category_id,'')
+                                 FROM voc.discord_form_intake AS intake
                                  WHERE company_id=%s AND guild_id=%s AND parent_id=%s
+                                   AND NOT deleted AND thread_id > %s
+                                   AND (%s::int IS NULL OR retry_after IS NULL OR retry_after <= now())
+                                   AND (NOT %s OR reply_target IS NOT NULL)
                                    AND NOT EXISTS (
                                        SELECT 1 FROM voc.capture_outbox AS deletion
                                        WHERE deletion.company_id=intake.company_id
                                          AND deletion.channel='discord'
                                          AND deletion.connection_id=intake.guild_id
                                          AND deletion.source_message_id='thread-delete-'||intake.thread_id
-                                   )""",
-                              (company, guild_id, parent_id)).fetchall()
+                                   ) ORDER BY thread_id LIMIT %s""",
+                              (company, guild_id, parent_id, after, limit, changed, limit)).fetchall()
 
     def contains(self, ident):
         with self.connect() as db:
@@ -134,9 +203,45 @@ class CaptureStore:
                        (*scope, *initial))
             return self._read(db, scope)
 
-    def save_page(self, scope, expected, events=(), *, advance=None, issues=()):
+    def existing_gmail_events(self, company, mailbox, ids):
+        if not ids:
+            return set()
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT event_id FROM voc.capture_outbox
+                WHERE company_id=%s AND channel='gmail' AND connection_id=%s AND event_id=ANY(%s::text[])
+                UNION
+                SELECT event_id::text FROM voc.bronze_message
+                WHERE source_company_id=%s AND source_channel_type='gmail'
+                  AND source_connection_id=%s AND event_id=ANY(%s::uuid[])
+            """, (company, mailbox, ids, company, mailbox, ids))
+            return {row[0] for row in rows}
+
+    def existing_form_events(self, scope, ids):
+        with self.connect() as db:
+            return {row[0] for row in db.execute("""
+                SELECT event_id FROM voc.capture_outbox
+                WHERE company_id=%s AND channel='discord' AND connection_id=%s AND event_id=ANY(%s::text[])
+            """, (scope.company, scope.connection, ids))}
+
+    def existing_mcp_events(self, scope, ids):
+        if not ids:
+            return set()
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT event_id FROM voc.capture_outbox
+                WHERE company_id=%s AND channel='mcp' AND connection_id=%s
+                  AND event_id=ANY(%s::text[])
+            """, (scope.company, scope.connection, list(ids)))
+            return {row[0] for row in rows}
+
+    def save_page(self, scope, expected, events=(), *, advance=None, issues=(), form_parent=None):
         """Only the reader of this exact cursor may commit its page and move it."""
         with self.connect() as db:
+            if form_parent and not db.execute(
+                    "SELECT 1 FROM voc.discord_form_intake WHERE NOT deleted AND " + _FORM + " FOR UPDATE",
+                    (scope.company, scope.connection, form_parent, scope.source)).fetchone():
+                return False
             current = self._read(db, scope, lock=True)
             if current is None or current != expected:
                 return False

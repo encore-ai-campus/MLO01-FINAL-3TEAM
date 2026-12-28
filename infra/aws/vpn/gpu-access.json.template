@@ -1,0 +1,10 @@
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {"name": "vip-__ENVIRONMENT__-gpu-https", "namespace": "__NAMESPACE__"},
+  "spec": {
+    "podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["web", "vip-gpu-check", "vip-aws-softening"]}]},
+    "policyTypes": ["Egress"],
+    "egress": [{"to": [{"ipBlock":{"cidr": "__GPU_IP__/32"}}], "ports": [{"protocol":"TCP", "port":443}]}]
+  }
+}

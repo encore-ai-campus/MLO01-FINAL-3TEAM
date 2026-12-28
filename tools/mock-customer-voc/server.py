@@ -5,7 +5,15 @@ from datetime import datetime, timezone
 from hmac import compare_digest
 from typing import Annotated, Literal
 
-from mcp.server.fastmcp import FastMCP
+import asyncio
+from contextlib import asynccontextmanager
+
+LIVE = os.getenv("MOCK_MCP_SUBSCRIPTIONS") == "1"
+if LIVE:
+    from mcp.server import MCPServer as FastMCP
+    from mcp.server.subscriptions import InMemorySubscriptionBus, ResourceUpdated
+else:
+    from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.applications import Starlette
@@ -76,6 +84,36 @@ def read_page(
     )
 
 
+def live_server(inbox, channels):
+    bus = InMemorySubscriptionBus()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async def monitor():
+            previous = {}
+            while True:
+                for channel in channels:
+                    count = await asyncio.to_thread(inbox.count, channel)
+                    if count != previous.get(channel, count):
+                        await bus.publish(ResourceUpdated(f"voc://customer/{channel}"))
+                    previous[channel] = count
+                await asyncio.sleep(1)
+
+        async with asyncio.TaskGroup() as tasks:
+            watcher = tasks.create_task(monitor())
+            try:
+                yield {}
+            finally:
+                watcher.cancel()
+
+    server = FastMCP("Mock customer VoC", subscriptions=bus, lifespan=lifespan)
+    for channel in channels:
+        @server.resource(f"voc://customer/{channel}")
+        def changes() -> str:
+            return "Use collect_voc for changes."
+    return server
+
+
 def create_mcp_server() -> FastMCP:
     mode = os.getenv("MOCK_VOC_MODE", "legacy")
     if mode not in ("legacy", "website"):
@@ -83,7 +121,11 @@ def create_mcp_server() -> FastMCP:
     # FastMCP uses the selected Literal for both tool discovery and input validation.
     AllowedChannel = WebsiteChannel if mode == "website" else ExternalChannel
     inbox = Inbox()
-    server = FastMCP("Mock customer VoC", stateless_http=True, json_response=True)
+    if LIVE:
+        from typing import get_args
+        server = live_server(inbox, get_args(AllowedChannel))
+    else:
+        server = FastMCP("Mock customer VoC", stateless_http=True, json_response=True)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def collect_voc(
@@ -96,7 +138,7 @@ def create_mcp_server() -> FastMCP:
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def get_cursor(channel: AllowedChannel) -> CursorStatus:
         """Return this channel's initial and latest available cursors."""
-        count = len(inbox.records(channel))
+        count = inbox.count(channel)
         return CursorStatus(
             channel=channel, initial_cursor=f"{channel}:0",
             latest_cursor=f"{channel}:{count}", total_count=count,
@@ -129,4 +171,6 @@ def create_app() -> Starlette:
             return JSONResponse({"error": str(error)}, status_code=400)
         return JSONResponse(page.model_dump(mode="json"))
 
+    if LIVE:
+        return server.streamable_http_app(stateless_http=True, json_response=False)
     return server.streamable_http_app()

@@ -36,7 +36,7 @@ def read_domain_map(path, task_labels):
     return domains
 
 
-def handoff_scores(tokenizer, model, text, task, features):
+def handoff_scores(tokenizer, model, text, task, features, *, device="cpu"):
     """Include every token exactly once, averaging probabilities by content length."""
     if not tokenizer.is_fast:
         raise ValueError("Handoff requires overflow-aware tokenization")
@@ -51,6 +51,8 @@ def handoff_scores(tokenizer, model, text, task, features):
         size = int((mask == 0).sum())
         if size:
             inputs = {name: tensor[i:i+1] for name, tensor in windows.items()}
+            if device != "cpu":
+                inputs = {k: v.to(device) for k, v in inputs.items()}
             logits = model(**inputs, task=task, customer_features=features).logits
             weighted += size * logits.softmax(dim=-1)[0]
             total += size
@@ -64,7 +66,7 @@ def load():
     return load_checkpoint(os.environ["MODEL_PATH"], os.environ.get("MODEL_DOMAIN_MAP"), kinds)
 
 
-def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
+def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category"), *, device="cpu"):
     """Load a fine-tuned shared BERT checkpoint and return a stateless predictor."""
     import torch
     from transformers import AutoConfig, AutoTokenizer
@@ -87,7 +89,7 @@ def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
             raise ValueError("Checkpoint has no complete set of trained model weights")
     if set(model.task_labels["sentiment"]) != set(SENTIMENT_CODES):
         raise ValueError("Checkpoint must support the existing three sentiment classes")
-    model.to("cpu").eval()
+    model.to(device).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     domains = read_domain_map(domain_map, model.task_labels) if "category" in kinds else {}
 
@@ -106,10 +108,14 @@ def load_checkpoint(model_path, domain_map, kinds=("sentiment", "category")):
                 raise ValueError("Customer features are required")
             model_text = join_text(title, model_text)
             customer_features = torch.tensor([numeric_vector(customer_features)])
+        if device != "cpu" and customer_features is not None:
+            customer_features = customer_features.to(device)
         if handoff_input:
-            scores = handoff_scores(tokenizer, model, model_text, task, customer_features)
+            scores = handoff_scores(tokenizer, model, model_text, task, customer_features, device=device)
         else:
             inputs = tokenizer(model_text, truncation=True, max_length=model.max_length, return_tensors="pt")
+            if device != "cpu":
+                inputs = {key: value.to(device) for key, value in inputs.items()}
             logits = model(**inputs, task=task, customer_features=customer_features).logits
             scores = logits.softmax(dim=-1)[0]
         score, label_id = scores.max(dim=-1)

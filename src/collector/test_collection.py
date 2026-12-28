@@ -11,12 +11,112 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-from collector import pipeline, silver, sources
+from collector import pipeline, postgres_queue, silver, sources
 from collector.discord_forms import Inquiry
 from collector.events import (
     COMPANY, TEAM_DISCORD_CHANNEL, TEAM_DISCORD_GUILD, archive_path, atomic_json, make_event,
 )
 from collector.sqlite_spool import CaptureStore, Checkpoint, Scope
+
+
+class QueueLatencyTests(unittest.TestCase):
+    event_id = "fdb3bb4f-09a8-4bde-9839-7e712893c0af"
+
+    def auto_row(self):
+        return dict(event_id=self.event_id, body_version=1, queue_attempts=1, queue_save_failures=0,
+                    verified_message_kind=None, auto_customer_confirmed_at=None,
+                    published_at="1", queue_claimed_at="2", queue_result_at="3",
+                    queue_result=dict(channel="discord", message_kind="unknown", body_version=1,
+                                      body_text="문의", source_conversation_id="root"))
+
+    def test_automatic_confirmation_requires_new_unmodified_discord_request(self):
+        cn = MagicMock()
+        for changes in (dict(body_version=2), dict(queue_attempts=2), dict(queue_save_failures=1),
+                        dict(verified_message_kind="other"), dict(auto_customer_confirmed_at="previous"),
+                        dict(queue_result_at=None), dict(published_at=None)):
+            self.assertFalse(postgres_queue.finish_auto_confirmation(cn, {**self.auto_row(), **changes}))
+        for changes in (dict(channel="gmail"), dict(channel="mcp"), dict(message_kind="staff_reply"),
+                        dict(message_kind="other"), dict(body_version=2)):
+            row = self.auto_row()
+            row["queue_result"].update(changes)
+            self.assertFalse(postgres_queue.finish_auto_confirmation(cn, row))
+        with patch.dict(os.environ, VOC_DISCORD_SINGLE_PASS="0"):
+            self.assertFalse(postgres_queue.finish_auto_confirmation(cn, self.auto_row()))
+        cn.execute.assert_not_called()
+
+    @patch.dict(os.environ, VOC_DISCORD_SINGLE_PASS="1")
+    def test_single_pass_reverts_partial_projection_at_savepoint(self):
+        for count in (0, 1):
+            cn = MagicMock()
+            promoted = Mock()
+            promoted.fetchone.return_value = {"auto_customer_confirmed_at": "now"}
+            cn.execute.side_effect = [promoted, Mock(rowcount=count)]
+            self.assertEqual(postgres_queue.finish_auto_confirmation(cn, self.auto_row()), bool(count))
+            exc = cn.transaction.return_value.__exit__.call_args.args[0]
+            self.assertIs(exc, None if count else silver.SilverError)
+
+    def test_idle_poll_range(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(postgres_queue.idle_seconds(), 0.5)
+            for value in ("100", "250", "5000"):
+                os.environ["VOC_DB_POLL_MS"] = value
+                self.assertEqual(postgres_queue.idle_seconds(), int(value) / 1000)
+            for value in ("", "0", "99", "-1", "5001", "100ms", "1.0"):
+                os.environ["VOC_DB_POLL_MS"] = value
+                with self.assertRaises(ValueError):
+                    postgres_queue.idle_seconds()
+
+    def test_silver_replay_and_final_save_have_separate_timings(self):
+        cn = MagicMock()
+        row = dict(event_id=self.event_id,
+                   queue_result={"event_id": self.event_id, "body": "sensitive"},
+                   flink_claim_ms=100, flink_work_ms=12.3, wait_ms=402)
+        cn.execute.return_value.fetchone.return_value = row
+        for changed, outcome in [(0, "requeued"), (1, "stored")]:
+            cn.execute.return_value.rowcount = changed
+            with (patch.object(postgres_queue, "store_silver"),
+                  patch.object(postgres_queue.time, "perf_counter", side_effect=[10, 10.125]),
+                  patch("builtins.print") as log):
+                self.assertTrue(postgres_queue.save_one(cn))
+                log.assert_called_once_with(
+                    f"pipeline trace_id={self.event_id} stage=silver outcome={outcome}",
+                    "flink_claim_ms=100.000", "flink_work_ms=12.300", "wait_ms=402.000",
+                    "process_ms=125.000", flush=True)
+
+    def test_bronze_normalizes_trace_id_without_dumping_payload(self):
+        cn = MagicMock()
+        event = {"event_id": self.event_id.upper(), "raw": "sensitive"}
+        cn.execute.return_value.fetchone.return_value = dict(
+            event_id=event["event_id"], envelope=json.dumps(event), wait_ms=110)
+        with (patch.object(postgres_queue, "record_bronze"),
+              patch.object(postgres_queue, "archive_path"),
+              patch.object(postgres_queue, "atomic_json"),
+              patch("builtins.print") as log):
+            self.assertTrue(postgres_queue.ingest_one(cn, None))
+            self.assertEqual(log.call_args.args[0], f"pipeline trace_id={self.event_id} stage=bronze outcome=stored")
+            self.assertNotIn("sensitive", str(log.call_args))
+
+    def test_invalid_capture_cannot_inject_log_message(self):
+        cn = MagicMock()
+        cn.execute.return_value.fetchone.return_value = dict(
+            event_id="sensitive", envelope="malformed", wait_ms=11)
+        with patch("builtins.print") as log:
+            self.assertTrue(postgres_queue.ingest_one(cn, None))
+            self.assertEqual(log.call_args.args[0], "pipeline trace_id=invalid stage=bronze outcome=invalid")
+            self.assertNotIn("sensitive", str(log.call_args))
+
+    def test_idle_polls_and_uncommitted_work_are_silent(self):
+        cn = MagicMock()
+        cn.execute.return_value.fetchone.return_value = None
+        with patch("builtins.print") as log:
+            self.assertFalse(postgres_queue.ingest_one(cn, None))
+            self.assertFalse(postgres_queue.save_one(cn))
+            cn.execute.return_value.fetchone.return_value = dict(
+                event_id=self.event_id, queue_result={"event_id": self.event_id})
+            with patch.object(postgres_queue, "store_silver", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    postgres_queue.save_one(cn)
+            log.assert_not_called()
 
 
 class CollectionTests(unittest.TestCase):
@@ -35,6 +135,36 @@ class CollectionTests(unittest.TestCase):
     def discord_event(self, ident):
         raw = {"op": 0, "t": "MESSAGE_CREATE", "d": self.message(ident)}
         return sources.discord_event(raw["d"], raw, "discord_gateway", self.scope, False)
+
+    def test_signed_bridge_form_preserves_customer_and_rejects_impersonation(self):
+        def root():
+            return dict(channel="discord", origin="discord_form_bridge", connection_id=TEAM_DISCORD_GUILD,
+                        verified_message_kind="customer_inquiry",
+                        raw=dict(self.message(1001), guild_id=TEAM_DISCORD_GUILD,
+                                 author={"id": "2002", "bot": False}),
+                        context=dict(is_thread=True, form_parent=TEAM_DISCORD_CHANNEL,
+                                     form_root="1001", form_requester="2002",
+                                     form_requester_name="테스트", form_title="배송 문의"))
+
+        record = {"source_message_id": "1001"}
+        self.assertEqual(silver.current_kind(root(), record), "customer_inquiry")
+        self.assertEqual((record["sender_ref"], record["sender_display_name"]), ("2002", "테스트"))
+        for path, invalid in [
+            ("origin", "discord_history"), ("connection_id", "123"),
+            ("verified_message_kind", None), ("context.form_parent", "321"),
+            ("raw.author.id", "3003"), ("raw.author.bot", True),
+            ("raw.author.system", True), ("raw.webhook_id", "22"), ("raw.type", 19),
+        ]:
+            with self.subTest(field=path):
+                event = target = root()
+                *keys, field = path.split(".")
+                for key in keys:
+                    target = target[key]
+                target[field] = invalid
+                with self.assertRaises(silver.SilverError):
+                    silver.current_kind(event, {"source_message_id": "1001"})
+        # Follow-ups from the original requester are normal user messages.
+        self.assertEqual(silver.current_kind(root(), {"source_message_id": "1002"}), "customer_inquiry")
 
     def test_form_category_configuration_and_followup_scope(self):
         shipping = "11111111-1111-4111-8111-111111111111"
@@ -128,6 +258,77 @@ class CollectionTests(unittest.TestCase):
         normal_event = self.discord_event(101)
         self.assertEqual(pipeline.resolve_team_form_category(cn, normal_event), normal_event["context"])
         cn.execute.assert_not_called()
+
+    def test_mcp_private_form_replies_keep_native_identity(self):
+        from mcp import Client
+        from mcp.server.subscriptions import InMemorySubscriptionBus
+        from .mcp_discord_forms import create_form_server, notify, URI
+        from .mcp_source import read_sources, sync_source
+        from .mcp_client import MCPContractError
+        from dataclasses import replace
+        from .spool import Scope as NativeScope
+
+        source, = read_sources(Path(__file__).with_name("mcp-discord-forms.example.json"))
+        with self.assertRaises(MCPContractError):
+            replace(source, company="unrelated")
+        with self.assertRaises(MCPContractError):
+            replace(source, endpoint="https://example.com")
+        parent, guild = int(TEAM_DISCORD_CHANNEL), int(TEAM_DISCORD_GUILD)
+        scope = NativeScope(COMPANY, "discord", str(guild), "11")
+        form = sources.DiscordForms(Mock(), self.store, parent, command_name="문의하기")
+        form.guild_id = str(guild)
+        form.parent = Mock()
+        form.parent.name = "문의"
+        form.parent.guild.id = guild
+        thread = Mock(id=11, send=AsyncMock(return_value=Mock(id=1001)), add_user=AsyncMock())
+        form.parent.create_thread = AsyncMock(return_value=thread)
+        form.client.http.get_message = AsyncMock(return_value=dict(self.message(1001), author={"bot": True}))
+        interaction = Mock(guild_id=guild, channel_id=parent, user=Mock(id=2002, display_name="고객"),
+                           response=AsyncMock(), followup=AsyncMock())
+        rows = [self.message(1002), dict(self.message(1003), author={"id": "999"}),
+                dict(self.message(1004), author={"id": "2002", "bot": True}),
+                dict(self.message(1005), webhook_id="123")]
+
+        async def history(room, limit, after):
+            self.assertEqual(room, 11)
+            return [m for m in rows if int(m["id"]) > after][:limit]
+
+        form.client.http.logs_from = AsyncMock(side_effect=history)
+
+        async def check():
+            await form.submit(interaction, "제목", "첫 문의")
+            self.assertEqual(form.parent.create_thread.await_args.kwargs["type"],
+                             sources.discord.ChannelType.private_thread)
+            thread.add_user.assert_awaited_once_with(interaction.user)
+            root = self.store.pending()
+            self.assertEqual(root["context"]["form_requester"], "2002")
+            self.store.published(root["event_id"])
+            bus = InMemorySubscriptionBus()
+            async with Client(create_form_server(form, bus)) as client:
+                async with client.listen(resource_subscriptions=[URI]) as notifications:
+                    await notify(bus)
+                    event = await asyncio.wait_for(anext(aiter(notifications)), 2)
+                    self.assertEqual(event.uri, URI)
+                denied = await client.call_tool(source.tool, {"thread_id": "12", "cursor": "1001"})
+                self.assertTrue(denied.is_error)
+                form.client.http.logs_from.assert_not_awaited()
+                self.assertEqual(await sync_source(source, self.store, client), 1)
+                reply = self.store.pending()
+                expected = form.followup(rows[0], rows[0], "discord_history", "11")
+                for name in ("channel", "event_id", "connection_id", "source_message_id", "context", "raw"):
+                    self.assertEqual(reply[name], expected[name])
+                self.assertEqual(reply["context"]["form_root"], "1001")
+                self.assertEqual(self.store.checkpoint(scope).position, "1005")
+                self.assertEqual(await sync_source(source, self.store, client), 0)
+                rows.append(dict(self.message(1006), channel_id="12"))
+                with self.assertRaises(MCPContractError):
+                    await sync_source(source, self.store, client)
+                self.assertEqual(self.store.checkpoint(scope).position, "1005")
+                rows.pop()
+                rows.extend(self.message(i) for i in range(1006, 1107))
+                self.assertEqual(await sync_source(source, self.store, client), 101)
+                self.assertEqual(self.store.checkpoint(scope).position, "1106")
+        asyncio.run(check())
 
     def test_native_form_captures_only_title_and_body(self):
         client = Mock()

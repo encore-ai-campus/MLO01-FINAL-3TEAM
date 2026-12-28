@@ -54,6 +54,9 @@ async def run_discord():
     channel_id = int(DISCORD_CHANNEL)
     token = Path("/run/secrets/discord_token").read_text().strip()
     form_only = str(channel_id) == TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_INTAKE") == "1"
+    via_mcp = os.getenv("DISCORD_FORM_MCP") == "1"
+    if via_mcp and (str(channel_id) != TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_BRIDGE") == "1"):
+        raise ValueError("MCP form mode requires the native team channel")
     intents = discord.Intents.none()
     intents.guilds = intents.guild_messages = intents.message_content = True
     intents.moderation = form_only
@@ -75,7 +78,14 @@ async def run_discord():
                 print(f"Discord form registration retry: HTTP {exc.status}", flush=True)
                 await asyncio.sleep(30)
         await forms.recover_deletions()
-        await forms.recover()
+        if via_mcp:
+            from mcp.server.subscriptions import InMemorySubscriptionBus
+            from .mcp_discord_forms import serve_forms
+            bus = InMemorySubscriptionBus()
+            forms.bus = bus
+            await serve_forms(forms, bus)
+        else:
+            await forms.recover()
 
     async def history():
         scope = Scope(COMPANY, "discord", str(channel.guild.id), str(channel_id))
@@ -120,6 +130,8 @@ async def run_discord():
                 team_channel = isinstance(channel, discord.TextChannel) and (
                     str(channel.guild.id), str(channel_id)
                 ) == (TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL)
+                if via_mcp and not team_channel:
+                    raise RuntimeError("Unexpected Discord form server")
                 if not form_only:
                     history_task = asyncio.create_task(history())
                     history_task.add_done_callback(history_done)
@@ -127,7 +139,7 @@ async def run_discord():
                     native_team = team_channel and os.getenv("DISCORD_FORM_BRIDGE") != "1"
                     categories = () if native_team else form_categories(os.getenv("DISCORD_FORM_CATEGORIES", ""))
                     forms = DiscordForms(client, store, channel_id, categories,
-                                         command_name="문의하기" if native_team else "문의접수")
+                                         via_mcp=via_mcp, command_name="문의하기" if native_team else "문의접수")
                     form_task = asyncio.create_task(run_forms())
                     form_task.add_done_callback(history_done)
             elif forms and forms.guild_id:

@@ -1,2 +1,6 @@
 psycopg[binary]==3.3.9
 confluent-kafka==2.16.2
+mcp==2.3.0
+httpx2>=2.10,<3
+jsonschema>=4.20,<5
+referencing>=0.35,<1

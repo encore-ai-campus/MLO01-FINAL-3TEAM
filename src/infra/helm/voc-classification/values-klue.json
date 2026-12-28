@@ -36,6 +36,7 @@
     "enabled": false,
     "companyUUID": "",
     "schemaMode": "verify-schema",
+    "replicas": 2,
     "databaseSecret": {
       "name": "live-classifier-db",
       "key": "DATABASE_URL"

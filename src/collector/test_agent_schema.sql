@@ -66,39 +66,26 @@ DECLARE
     actor uuid;
     doc uuid;
     v uuid;
-    next_v uuid;
+
 BEGIN
     SELECT company_id INTO STRICT tenant FROM public.company WHERE email_domain='discord-form.test';
     INSERT INTO public.staff_user(company_id,email,password_hash)
         VALUES(tenant,'policy@test.invalid','unused') RETURNING staff_user_id INTO actor;
     INSERT INTO knowledge.document(company_id,title) VALUES(tenant,'가상 환불 정책') RETURNING document_id INTO doc;
     INSERT INTO knowledge.document_version(company_id,document_id,version_no,effective_from,effective_to,
-        original_name,original_docx,file_sha256,uploaded_by)
+        original_name,original_file,file_sha256,uploaded_by)
         VALUES(tenant,doc,1,current_date,current_date+1,'test.docx','',repeat('0',64),actor)
         RETURNING version_id INTO v;
-    ASSERT NOT (SELECT is_customer_visible FROM knowledge.document_version WHERE version_id=v);
-    ASSERT knowledge.set_customer_visibility(tenant,v,actor,true);
-    ASSERT NOT knowledge.set_customer_visibility(tenant,v,actor,true);
-    ASSERT NOT EXISTS (SELECT FROM knowledge.customer_policy_ids(tenant,current_date));
+    INSERT INTO knowledge.section(version_id,section_order,heading_path,body_text,source_locator,source_positions)
+        VALUES(v,1,'정책','테스트','본문',ARRAY['본문']);
+    ASSERT NOT voc.agent_public(tenant,ARRAY[v]);
     UPDATE knowledge.document_version SET published_at=now() WHERE version_id=v;
-    ASSERT v IN (SELECT knowledge.customer_policy_ids(tenant,current_date));
-    ASSERT NOT EXISTS (SELECT FROM knowledge.customer_policy_ids(gen_random_uuid(),current_date));
-    ASSERT NOT EXISTS (SELECT FROM knowledge.customer_policy_ids(tenant,current_date+1));
-    ASSERT NOT EXISTS (SELECT FROM knowledge.customer_policy_ids(tenant,current_date-1));
-    INSERT INTO knowledge.document_version(company_id,document_id,version_no,effective_from,
-        original_name,original_docx,file_sha256,uploaded_by)
-        VALUES(tenant,doc,2,current_date+1,'test.docx','',repeat('1',64),actor)
-        RETURNING version_id INTO next_v;
-    ASSERT NOT (SELECT is_customer_visible FROM knowledge.document_version WHERE version_id=next_v);
-    BEGIN
-        PERFORM knowledge.set_customer_visibility(tenant,v,gen_random_uuid(),false);
-        RAISE EXCEPTION 'accepted unrelated actor';
-    EXCEPTION WHEN insufficient_privilege THEN NULL;
-    END;
-    ASSERT knowledge.set_customer_visibility(tenant,v,actor,false);
-    ASSERT NOT EXISTS (SELECT FROM knowledge.customer_policy_ids(tenant,current_date));
-    ASSERT (SELECT count(*)=2 FROM knowledge.document_visibility_history
-            WHERE version_id=v AND changed_by=actor AND company_id=tenant);
-    ASSERT (SELECT published_at IS NOT NULL FROM knowledge.document_version WHERE version_id=v);
+    ASSERT NOT voc.agent_public(tenant,ARRAY[v]);
+    UPDATE knowledge.document SET document_kind='customer' WHERE document_id=doc;
+    ASSERT voc.agent_public(tenant,ARRAY[v]);
+    ASSERT NOT voc.agent_public(gen_random_uuid(),ARRAY[v]);
+    UPDATE knowledge.document_version SET effective_to=current_date WHERE version_id=v;
+    ASSERT NOT voc.agent_public(tenant,ARRAY[v]);
+    ASSERT NOT has_table_privilege('voc_agent_worker','knowledge.section','SELECT');
 END $$;
 ROLLBACK;

@@ -25,6 +25,25 @@ class PromotionTest(unittest.TestCase):
         read = Mock(side_effect=[[self.pull], {"workflow_runs":[self.ci]}, self.old, self.head])
         p.promote(self.env, read, self.write)
 
+    def test_split_workers_share_web_digest_and_survive_existing_promotions(self):
+        self.env.update(VIP_SPLIT_WORKERS_AUTO_PROMOTE="true", VIP_SOFTENING_AUTO_PROMOTE="true")
+        self.promote()
+        self.old["content"] = json.loads(self.write.call_args.kwargs["input"])["content"]
+        items = json.loads(base64.b64decode(self.old["content"]))["items"]
+        self.assertEqual([x["metadata"]["name"] for x in items],
+                         ["web", "pdf-worker", "management-worker", "vip-aws-softening"])
+        web = items[0]["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(web["resources"], {"requests": {"cpu": "750m"}})
+        for item in items[1:]:
+            self.assertEqual(item["spec"], {"template": {"spec": {"containers": [
+                {"name": "worker", "image": p.IMAGE + "@" + self.env["AMD64_DIGEST"]}]}}})
+        self.promote()
+        self.write.assert_called_once()
+        self.env.pop("VIP_SPLIT_WORKERS_AUTO_PROMOTE")
+        with self.assertRaises(ValueError):
+            self.promote()
+        self.write.assert_called_once()
+
     def test_scoped_and_idempotent(self):
         self.promote()
         data = json.loads(self.write.call_args.kwargs["input"])
@@ -83,6 +102,8 @@ class PromotionTest(unittest.TestCase):
             "imagePullSecrets": [{"name": "vip-web-registry"}],
             "containers": [{"name": "ticket-embeddings", "imagePullPolicy": "IfNotPresent",
                             "workingDir": "/opt/vip-gateway",
+                            "env": [{"name": "REMOTE_EMBEDDING_BASE_URL",
+                                     "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"}],
                             "image": p.embedding_gateway.IMAGE + "@" + self.env["GATEWAY_DIGEST"]}]
         }}})
         self.promote()

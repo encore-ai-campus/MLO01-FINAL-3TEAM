@@ -29,7 +29,7 @@ if (dropZone) {
     if (Array.from(files).some(item => !allowed.some(ext => item.name.toLowerCase().endsWith(ext)))) {
       error = input.dataset.unsupported;
     } else if (files.length !== 1) {
-      error = '규정 파일 한 개를 선택해 주세요.';
+      error = '문서 파일 한 개를 선택해 주세요.';
     } else if (!file.size || file.size > Number(input.dataset.maxSize)) {
       error = input.dataset.sizeError;
     }
@@ -86,9 +86,9 @@ if (dropZone) {
   const submit = input.form.querySelector('button[type="submit"]');
   input.form.addEventListener('submit', event => {
     if (submit.disabled) return event.preventDefault();
-    if (!event.defaultPrevented && input.files[0]?.name.toLowerCase().endsWith('.pdf')) {
+    if (!event.defaultPrevented && input.files[0]) {
       submit.disabled = true;
-      status.textContent = 'PDF를 업로드하고 있습니다.';
+      status.textContent = '문서를 업로드하고 있습니다.';
     }
   });
   window.addEventListener('pageshow', event => {

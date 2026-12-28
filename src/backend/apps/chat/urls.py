@@ -1,11 +1,12 @@
 from django.urls import path
 
-from . import views
+from . import customer_preview, views
 
 app_name = "policy"
 urlpatterns = [
     path("settings/policies/", views.entry, name="entry"),
     path("settings/policies/manage/", views.documents, name="documents"),
+    path("settings/policies/customer-preview/", customer_preview.preview, name="customer_preview"),
     path("settings/policies/imports/<uuid:job_id>/", views.pdf_import, name="pdf_import"),
     path("settings/policies/categories/", views.categories, name="categories"),
     path("settings/policies/documents/<uuid:document>/versions/", views.history, name="history"),
@@ -13,7 +14,6 @@ urlpatterns = [
     path("settings/policies/documents/<uuid:document>/revise/", views.documents, name="revise"),
     path("settings/policies/documents/<uuid:document>/delete/", views.delete_document, name="delete"),
     path("settings/policies/<uuid:version>/", views.preview, name="preview"),
-    path("settings/policies/<uuid:version>/visibility/", views.visibility, name="visibility"),
     path("settings/policies/<uuid:version>/publish/", views.publish, name="publish"),
     path("api/policies/answer", views.answer_question, name="answer_question"),
     path("api/policies/traces/<uuid:execution>/original/<uuid:version>", views.trace_original, name="trace_original"),

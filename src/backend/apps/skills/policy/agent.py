@@ -9,6 +9,7 @@ from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
 from apps.skills.policy.retrieval import EXCEPTION, bm25_chunks, terms
+from config.timing import policy_stage
 from .scripts import document
 from .scripts.answer import BUDGET, source_window
 
@@ -161,7 +162,8 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
         return {**empty, "answer": REVIEW_MESSAGE}
-    evidence = collect_evidence(question, sources, peer)
+    with policy_stage("evidence"):
+        evidence = collect_evidence(question, sources, peer)
     codes = set(ITEM_CODE.findall(question))
     if len(codes) == 1:
         code = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(next(iter(codes))) + r"(?![A-Za-z0-9-])", re.I)

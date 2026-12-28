@@ -14,7 +14,10 @@ metadata:
     {{- include "voc.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
 spec:
-  replicas: 1
+  {{- if and (gt (int .Values.worker.replicas) 1) (ne .Values.worker.schemaMode "verify-schema") }}
+  {{- fail "Multiple classification workers require worker.schemaMode=verify-schema" }}
+  {{- end }}
+  replicas: {{ .Values.worker.replicas }}
   strategy:
     {{- if $rollout.enabled }}
     type: Recreate
@@ -42,6 +45,17 @@ spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if gt (int .Values.worker.replicas) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              {{- include "voc.labels" . | nindent 14 }}
+              app.kubernetes.io/component: worker
       {{- end }}
       initContainers:
         - name: prepare-schema

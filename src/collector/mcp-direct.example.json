@@ -1,0 +1,26 @@
+[
+  {
+    "company": "mock-customer",
+    "connection": "direct-gmail",
+    "stream": "gmail",
+    "provider": "gmail",
+    "mock": true,
+    "connection_type": "DIRECT"
+  },
+  {
+    "company": "mock-customer",
+    "connection": "direct-discord",
+    "stream": "discord",
+    "provider": "discord",
+    "mock": true,
+    "connection_type": "DIRECT"
+  },
+  {
+    "company": "mock-customer",
+    "connection": "direct-notion",
+    "stream": "notion",
+    "provider": "notion",
+    "mock": true,
+    "connection_type": "DIRECT"
+  }
+]

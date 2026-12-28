@@ -1,0 +1,6 @@
+# Synthetic inputs for offline validation only. Never target existing state with these.
+account        = "000000000000"
+bucket         = "example-state-bucket"
+project        = "example"
+environment    = "demo"
+github_subject = "repo:example@1/platform@2"

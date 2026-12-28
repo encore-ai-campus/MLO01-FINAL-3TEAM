@@ -1,0 +1,25 @@
+# Strategic merge patch for the baked KLUE Deployment in voc-live-ml.
+# Requires a serving image containing category_gemma.py and the dedicated Secret.
+spec:
+  template:
+    spec:
+      containers:
+        - name: klue
+          env:
+            - {name: MODEL_BACKEND, value: "category_gemma:load"}
+            - {name: VIP_CATEGORY_ENABLED, value: "1"}
+            - name: VOC_AWS_GPU_HOST
+              valueFrom:
+                secretKeyRef: {name: vip-category-aws-gpu, key: host, optional: true}
+            - name: VOC_AWS_GPU_API_KEY
+              valueFrom:
+                secretKeyRef: {name: vip-category-aws-gpu, key: api-key, optional: true}
+            - {name: VOC_AWS_GPU_CA_FILE, value: /etc/vip-category/ca.crt}
+          volumeMounts:
+            - {name: category-ca, mountPath: /etc/vip-category, readOnly: true}
+      volumes:
+        - name: category-ca
+          secret:
+            secretName: vip-category-aws-gpu
+            optional: true
+            items: [{key: ca.crt, path: ca.crt}]

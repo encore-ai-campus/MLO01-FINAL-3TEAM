@@ -61,6 +61,8 @@ class Config:
     intel_percent: int = 0
     feature_store: FeatureStore | None = None
 
+    fixed_klue: bool = False
+
     @classmethod
     def load(cls):
         percent = int(os.environ.get("SENTIMENT_CANARY_PERCENT", "0"))
@@ -91,9 +93,13 @@ class Config:
                                      features_configured=rollout.features_configured)
         if intel_percent and intel is None:
             raise ValueError("Intel pilot requires a configured rollout")
-        return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, Release.load("STABLE"), Release.load("CANARY"),
+        stable = Release.load("STABLE")
+        fixed = os.getenv("VIP_FIXED_KLUE") == "1"
+        if fixed and (stable.version != "klue-v1" or stable.uses_customer_features or percent or intel_percent):
+            raise ValueError("Fixed sentiment requires KLUE v1 without canary traffic")
+        return cls(UUID(os.environ["DEMO_COMPANY_UUID"]), percent, stable, Release.load("CANARY"),
                    category, os.environ.get("VOC_GUARD_REPLAYS") == "1", rollout, intel, intel_percent,
-                   FeatureStore.load())
+                   FeatureStore.load(), fixed_klue=fixed)
 
     def sentiment_dispatch_target(self, event_id):
         if self.intel_rollout and bucket(self.company, event_id) < self.intel_percent:
@@ -252,6 +258,9 @@ def dispatch(cn, config):
         weighted = sentiment and config.rollout and config.rollout.url
         if not sentiment:
             route, release = "stable", config.category or config.stable
+        elif config.fixed_klue:
+            # Keep the managed route available for previously queued jobs only.
+            route, release = "stable", config.stable
         elif weighted and (config.guard_replays or not is_replay(cn, row["event_id"])):
             selected = config.sentiment_dispatch_target(row["event_id"])
             route, release = "traefik", Release(None, selected.url)
@@ -617,6 +626,13 @@ def predict(job, rollout=None):
         url = target.url
         job.update(assigned_route=target.route, assigned_version=target.version)
     request = Request(url + "/v1/predict", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    trace_id = None
+    if job.get("event_id"):
+        try:
+            trace_id = str(UUID(str(job["event_id"])))
+            request.add_header("X-VIP-Trace-ID", trace_id)
+        except ValueError:
+            pass  # Keep legacy jobs without a usable event ID routable.
     started = time.perf_counter()
     headers = None
     try:
@@ -658,6 +674,9 @@ def predict(job, rollout=None):
         valid = label is None or (isinstance(label, str) and bool(label.strip()) and len(label) <= 128)
     if not valid:
         raise PredictionError("invalid_label", version)
+    if trace_id:
+        logging.info("trace_id=%s stage=classification_worker kind=%s http_ms=%.2f",
+                     trace_id, job["analysis_kind"], job["http_ms"])
     return label
 
 
@@ -748,7 +767,16 @@ def process_one(cn, config):
     return queued or feature_activity or claimed or resolved
 
 
+def idle_seconds():
+    """Read once at startup. Preserve the previous interval if unset."""
+    ms = int(os.getenv("VOC_CLASSIFICATION_POLL_MS", "500"))
+    if not 100 <= ms <= 5000:
+        raise ValueError("VOC_CLASSIFICATION_POLL_MS must be between 100 and 5000")
+    return ms / 1000
+
+
 def main():
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["migrate", "verify-schema", "run", "once"])
     action = parser.parse_args().command
@@ -763,6 +791,7 @@ def main():
                 cn.execute(Path(__file__).with_name(script).read_text())
             return
         config = Config.load()
+        poll = idle_seconds()
         stopping = False
 
         def drain(signum, frame):
@@ -778,7 +807,7 @@ def main():
             if not READY.exists():
                 READY.touch()
             if not worked:
-                time.sleep(0.5)
+                time.sleep(poll)
 
 
 if __name__ == "__main__":

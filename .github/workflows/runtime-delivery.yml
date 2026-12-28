@@ -1,0 +1,45 @@
+name: Runtime GitOps
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+permissions:
+  contents: read
+concurrency:
+  group: runtime-delivery-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'encore-ai-campus/MLO01-FINAL-3TEAM' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m unittest discover -s src/infra/registry -p 'test_runtime*.py'
+      - run: |
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/src/monitoring/production:/etc/prometheus:ro" \
+            prom/prometheus:v3.5.1 check config /etc/prometheus/prometheus.yml
+      - if: github.event_name == 'pull_request'
+        run: python3 src/infra/registry/promote_runtime.py test
+  publish:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Verify merge and CI, publish private images and GitOps manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          python3 src/infra/registry/promote_runtime.py publish

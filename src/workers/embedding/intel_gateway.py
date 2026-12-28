@@ -62,12 +62,14 @@ class IntelGateway:
         self.base = base.rstrip("/")
         self.expected = revision
         self.key = None
-        self.tickets = TicketBatches(lambda texts: self._send(Task.TICKET, texts))
+        self.tickets = TicketBatches(lambda texts, trace_ids=(): self._send(Task.TICKET, texts, trace_ids))
         REUSED.set_function(lambda: self.tickets.reused)
 
-    def _request(self, path, body=None, timeout=2):
+    def _request(self, path, body=None, timeout=2, *, trace_ids=()):
         req = Request(self.base + path, json.dumps(body).encode() if body else None,
                       headers={"Content-Type": "application/json"})
+        if trace_ids:
+            req.add_header("X-VIP-Trace-ID", ",".join(trace_ids))
         try:
             with HTTP.open(req, timeout=timeout) as response:
                 return json.loads(response.read(1024 * 1024))
@@ -90,7 +92,7 @@ class IntelGateway:
         ACTIVE.labels("none").set(not ready)
         return self.key
 
-    def _remote(self, task, texts):
+    def _remote(self, task, texts, trace_ids=()):
         doc = task in (Task.TICKET, Task.POLICY_DOCUMENT)
         if doc:
             body = {"model": MODEL, "revision": self.expected, "mode": "document",
@@ -101,7 +103,7 @@ class IntelGateway:
         # Ticket search runs off the web request path. Leave room for a cold
         # CPU query and one queued query, below the 45 s client deadline.
         timeout = 40 if task is Task.TICKET_QUERY else (18 if doc else 3.5)
-        reply = self._request(ROUTES[task], body, timeout)
+        reply = self._request(ROUTES[task], body, timeout, trace_ids=trace_ids)
         try:
             if doc:
                 if (reply["model"], reply["revision"]) != (MODEL, self.expected):
@@ -121,14 +123,14 @@ class IntelGateway:
         except (TypeError, KeyError, ValueError):
             raise RuntimeError("Invalid Intel embedding response") from None
 
-    def _send(self, task, texts):
-        return BACKEND.call(task, self._remote, task, texts)
+    def _send(self, task, texts, trace_ids=()):
+        return BACKEND.call(task, self._remote, task, texts, trace_ids)
 
-    def encode(self, key, texts, *, task, scopes=None):
+    def encode(self, key, texts, *, task, scopes=None, traces=None):
         if not self.key:
             raise RuntimeError("Intel unavailable")
         if key != self.key:
             raise LookupError("Intel revision unavailable")
         if task is Task.TICKET:
-            return GATEWAY.call(task, self.tickets.encode, key, texts, scopes or [None]*len(texts))
+            return GATEWAY.call(task, self.tickets.encode, key, texts, scopes or [None]*len(texts), traces)
         return GATEWAY.call(task, self._send, task, texts)

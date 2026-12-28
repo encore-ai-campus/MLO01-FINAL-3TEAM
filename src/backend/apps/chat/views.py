@@ -7,6 +7,8 @@ from pathlib import Path
 from asgiref.sync import sync_to_async
 
 from django import forms
+from config.timing import policy_stage
+from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import DatabaseError, IntegrityError, connection, transaction
@@ -31,21 +33,19 @@ from apps.skills.policy.scripts.answer import answer
 from apps.skills.policy.agent import REVIEW_MESSAGE, combine_answers, needs_review, safe_answer
 from apps.skills.policy.scripts.document import FILE_SIZE_ERROR, MAX_FILE, MAX_FILE_MIB, DocumentError
 from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
-from apps.skills.policy.scripts.parse_policy import FORMATS, UNSUPPORTED_FORMAT, parse_policy
+from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
 from . import access, navigation, pdf_imports, repository, trace
 
 
 class FileForm(forms.Form):
-    visibility = forms.ChoiceField(label="고객 공개 여부", required=False, initial="private",
-                                   choices=[("private", "내부 전용"), ("public", "고객 공개")])
     effective_from = forms.DateField(label="시행일", initial=timezone.localdate,
                                      widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
     document = forms.FileField(
-        label="규정 파일", help_text="지원하는 파일 형식 : " + ", ".join("." + fmt for fmt in FORMATS),
+        label="문서 파일",
         widget=forms.FileInput(attrs={
-            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "규정 파일",
+            "accept": ",".join("." + fmt for fmt in FORMATS), "data-max-size": MAX_FILE, "aria-label": "문서 파일",
             "data-size-error": FILE_SIZE_ERROR, "data-unsupported": UNSUPPORTED_FORMAT, "aria-describedby": "policy-file-help policy-file-limit policy-file-status",
         }),
     )
@@ -63,7 +63,8 @@ class RevisionForm(FileForm):
 
 
 class CategoryForm(forms.Form):
-    name = forms.CharField(max_length=80, label="카테고리명")
+    name = forms.CharField(max_length=80, label="카테고리명", widget=forms.TextInput(
+        attrs={"placeholder": "카테고리 이름 입력", "autocomplete": "off"}))
 
 
 class DocumentCategoryForm(forms.Form):
@@ -77,21 +78,11 @@ class QuestionForm(forms.Form):
     question = forms.CharField(max_length=400)
 
 
-@require_http_methods(["GET", "POST"])
-@sensitive_post_parameters("current_password")
-def entry(request):
-    target = access.destination(request.POST.get("next") or request.GET.get("next"))
-
-    form = CurrentPasswordForm(request.POST if request.method == "POST" else None)
-    with transaction.atomic(), connection.cursor() as cursor:
-        actor, password_hash, binding = access.identity(request, cursor, lock=request.method == "POST")
-        if request.method == "POST" and form.confirms(password_hash):
-            return access.set_grant(request, redirect(target), binding)
-    response = render(request, "chat/entry.html", {"form": form, "next": target, "actor": actor, "active": "settings", "management_section": "policy"},
-                      status=422 if request.method == "POST" else 200)
-    if access.COOKIE in request.COOKIES:
-        response.delete_cookie(access.COOKIE, samesite="Strict")
-    return response
+@require_GET
+@access.management
+def entry(request, actor):
+    # Preserve bookmarked admin links without accepting external redirects.
+    return redirect(access.destination(request.GET.get("next")))
 
 
 def counselor(request, cursor):
@@ -106,6 +97,16 @@ def missing():
 
 
 PAGE_SIZE = 30
+DOCUMENT_KINDS = {"internal": "상담사 전용 문서", "customer": "공통 문서"}
+
+
+def registration_kind(request, target):
+    # This selects a library, never permission to answer customers.
+    kinds = request.GET.getlist("document_kind") + request.POST.getlist("document_kind")
+    kind = target["document_kind"] if target else (kinds[0] if kinds else "internal")
+    if kind not in DOCUMENT_KINDS or any(value != kind for value in kinds):
+        raise DeskError(400, "INVALID_DOCUMENT_KIND", "문서 등록 대상을 다시 확인해 주세요.")
+    return kind
 
 
 def page_number(request):
@@ -117,6 +118,17 @@ def page_context(rows, page):
     return {"items": rows[:PAGE_SIZE], "page": page, "has_next": len(rows) > PAGE_SIZE}
 
 
+def registration_redirect(request, destination, key):
+    response = redirect(destination)
+    response.set_signed_cookie("policy_registration", str(key), max_age=3600, path=reverse("policy:entry"),
+                               secure=request.is_secure(), httponly=True, samesite="Lax")
+    return response
+
+
+def just_registered(request, key):
+    return request.get_signed_cookie("policy_registration", default="", max_age=3600) == str(key)
+
+
 @require_http_methods(["GET", "POST"])
 @access.management
 def documents(request, actor, document=None):
@@ -126,56 +138,81 @@ def documents(request, actor, document=None):
         target = repository.document_info(cursor, company, document) if document else None
         if document and not target:
             raise missing()
+        kind = registration_kind(request, target)
         if target:
             form = RevisionForm(*data, initial={"expected": target["latest"] + 1})
         else:
             form = UploadForm(*data)
             form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in repository.categories(cursor, company))]
+        cursor.execute("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conrelid = 'knowledge.document_version'::regclass
+              AND conname = 'document_version_format_pdf_check' AND convalidated
+        """)
+        constraint = cursor.fetchone()
+        images_ready = bool(constraint and all(f"'{ext}'" in constraint[0] for ext in IMAGE_FORMATS))
+        document_formats = ["." + fmt for fmt in FORMATS if fmt not in IMAGE_FORMATS]
+        image_formats = ["." + fmt for fmt in IMAGE_FORMATS] if images_ready else []
+        form.fields["document"].widget.attrs["accept"] = ",".join(document_formats + image_formats)
     if request.method == "POST" and form.is_valid():
-        fields = form.cleaned_data
+        fields = {**form.cleaned_data, "document_kind": kind}
         upload = fields["document"]
         try:
             if len(request.FILES.getlist("document")) != 1:
-                raise DocumentError("규정 파일 한 개를 선택해 주세요.")
+                raise DocumentError("문서 파일 한 개를 선택해 주세요.")
             if upload.size > MAX_FILE:
                 raise DocumentError(FILE_SIZE_ERROR)
             content = upload.read()
-            if Path(upload.name).suffix.lower() == ".pdf":
+            fmt = Path(upload.name).suffix.lower()[1:]
+            if fmt not in FORMATS:
+                raise DocumentError(UNSUPPORTED_FORMAT)
+            if fmt in IMAGE_FORMATS:
+                if not images_ready:
+                    raise DocumentError("이미지 등록 준비 중입니다. 관리자에게 문의해 주세요.")
+                validate_image_header(fmt, content)
+            if fmt == "pdf":
                 validate_pdf(content)
+            if fmt == "pdf" or fmt in IMAGE_FORMATS or settings.VOC_SPLIT_WEB_WORKERS:
                 with transaction.atomic(), connection.cursor() as cursor:
                     actor, _, _ = access.verified_identity(request, cursor, lock=True)
                     if not target and not repository.lock_category(cursor, actor["company_id"], fields["category"]):
                         raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
                     job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content)
-                return redirect("policy:pdf_import", job_id=job)
+                return registration_redirect(request, reverse("policy:pdf_import", args=[job]), job)
             sections = parse_policy(upload.name, content)
         except DocumentError as error:
             form.add_error("document", str(error))
         else:
             with transaction.atomic(), connection.cursor() as cursor:
                 actor, _, _ = access.verified_identity(request, cursor, lock=True)
-                doc_id = document or repository.upload_target(cursor, actor["company_id"], fields["title"], fields["category"])
+                doc_id = document or repository.upload_target(
+                    cursor, actor["company_id"], fields["title"], fields["category"], document_kind=kind)
                 if not doc_id:
                     form.add_error("category", "사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
                 else:
                     try:
                         version = repository.save_draft(cursor, actor, doc_id, fields["effective_from"],
                                                         upload.name, content, sections, fields.get("expected"),
-                                                        visible=fields.get("visibility") == "public")
+                                                        document_kind=kind)
                     except repository.RevisionConflict:
                         raise DeskError(409, "POLICY_REVISION_CHANGED", "다른 개정판이 등록됐습니다. 개정판 등록 화면을 다시 열어 주세요.") from None
                     if not version:
                         raise missing()
-                    previous = request.path if document and request.POST.get("return_to_form") else None
-                    return redirect(navigation.with_parent(reverse("policy:preview", args=[version]), previous))
+                    previous = (request.path if document and request.POST.get("return_to_form")
+                                else navigation.library(kind))
+                    destination = navigation.with_parent(reverse("policy:preview", args=[version]), previous)
+                    return registration_redirect(request, destination, version)
     query = request.GET.get("q", "").strip()[:200]
     page = page_number(request)
     with connection.cursor() as cursor:
-        rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
-        imports = pdf_imports.jobs(cursor, actor)
-    back = navigation.previous(request) if target else None
+        rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE,
+                                        document_kind=kind)
+        imports = pdf_imports.jobs(cursor, actor, document_kind=kind)
+    back = navigation.previous(request, document_kind=kind) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
+                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
+                  "document_formats": document_formats, "image_formats": image_formats,
                   "query": query, "list_url": list_url, "target": target, "imports": imports,
                   "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
@@ -193,10 +230,14 @@ def pdf_import(request, actor, job_id):
     if request.headers.get("Accept") == "application/json":
         return JsonResponse({key: job[key] for key in ("state", "label", "processed_pages", "total_pages", "percent")})
     revision = reverse("policy:revise", args=[job["document_id"]]) if job["document_id"] else None
+    library = navigation.library(job["document_kind"])
     if job["state"] == "completed":
-        return redirect(navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision))
+        destination = navigation.with_parent(reverse("policy:preview", args=[job["version_id"]]), revision or library)
+        if just_registered(request, job_id):
+            return registration_redirect(request, destination, job["version_id"])
+        return redirect(destination)
     return render(request, "chat/pdf_import.html", {
-        "job": job, "retry_url": revision or reverse("policy:documents"),
+        "job": job, "retry_url": revision or library, "library_url": library,
         "actor": actor, "active": "settings", "management_section": "policy",
     })
 
@@ -210,7 +251,8 @@ def history(request, actor, document):
     if not rows:
         raise missing()
     return render(request, "chat/history.html", {
-        **page_context(rows, page), "document": rows[0], "back_url": navigation.previous(request),
+        **page_context(rows, page), "document": rows[0],
+        "back_url": navigation.previous(request, document_kind=rows[0]["document_kind"]),
         "actor": actor, "active": "settings", "management_section": "policy",
     })
 
@@ -244,7 +286,7 @@ def categories(request, actor):
             if not form.errors:
                 result = {"delete": "deleted", "rename": "updated", "add": "saved"}[action]
                 url = back if request.headers.get("X-Settings-Dialog") == "1" else navigation.with_parent(reverse("policy:categories"), back)
-                return redirect(url + ("&" if "?" in url else "?") + f"{result}=1")
+                return redirect(url + ("&" if "?" in url else "?") + f"{result}=1&category_action={action}")
         names = repository.categories(cursor, company)
         if request.method == "GET" and editing and editing not in names:
             raise missing()
@@ -256,7 +298,6 @@ def categories(request, actor):
 @require_http_methods(["GET", "POST"])
 @access.management
 def document_category(request, actor, document):
-    back = navigation.previous(request)
     posting = request.method == "POST"
     form = DocumentCategoryForm(request.POST if posting else None, auto_id="id_move_%s")
     with transaction.atomic(), connection.cursor() as cursor:
@@ -266,6 +307,7 @@ def document_category(request, actor, document):
         item = repository.document_info(cursor, company, document)
         if not item:
             raise missing()
+        back = navigation.previous(request, document_kind=item["document_kind"])
         previous = item["assigned_category"]
         names = [name for name in repository.categories(cursor, company) if name != previous]
         form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in names)]
@@ -293,7 +335,6 @@ def document_category(request, actor, document):
 @sensitive_post_parameters("current_password")
 @access.management
 def delete_document(request, actor, document):
-    parent = navigation.previous(request)
     stage = request.POST.get("stage") if request.method == "POST" else None
     form = CurrentPasswordForm(request.POST if stage == "delete" else None)
     intent, error, status = "", "", 200
@@ -304,6 +345,7 @@ def delete_document(request, actor, document):
         item = repository.document_info(cursor, company, document)
         if not item:
             raise missing()
+        parent = navigation.previous(request, document_kind=item["document_kind"])
         if stage == "confirm" and request.POST.get("version") == str(item["latest"]):
             intent = access.delete_intent(request.policy_visit, document, item["latest"])
         elif stage == "delete" and access.confirmed_deletion(request.POST.get("intent", ""), visit, document, item["latest"]):
@@ -317,7 +359,7 @@ def delete_document(request, actor, document):
                 else:
                     if not deleted:
                         raise missing()
-                    return redirect(reverse("policy:documents") + "?deleted=1")
+                    return redirect(navigation.library(item["document_kind"], deleted=1))
             status = 422
         if request.method == "POST" and not intent:
             error, status = "삭제할 문서와 최신 버전을 다시 확인해 주세요.", 409
@@ -332,27 +374,16 @@ def preview(request, actor, version):
         item = repository.preview(cursor, actor["company_id"], version)
     if not item:
         raise missing()
-    return render(request, "chat/preview.html", {
-        "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS), "item": item, "actor": actor, "active": "settings", "management_section": "policy",
+    registered = just_registered(request, version)
+    response = render(request, "chat/preview.html", {
+        "registered": registered,
+        "back_url": navigation.previous(request, navigation.PREVIEW_PARENTS, document_kind=item["document_kind"]),
+        "item": item, "actor": actor, "active": "settings", "management_section": "policy",
+        "is_image": item["source_format"] in IMAGE_FORMATS,
     })
-
-
-@require_POST
-@access.management
-def visibility(request, actor, version):
-    choice = request.POST.getlist("visibility")
-    if choice not in (["public"], ["private"]):
-        raise DeskError(422, "INVALID_VISIBILITY", "고객 공개 여부를 선택해 주세요.")
-    with transaction.atomic(), connection.cursor() as cursor:
-        actor, _, _ = access.verified_identity(request, cursor, lock=True)
-        cursor.execute("""SELECT document_id FROM knowledge.document_version
-                          WHERE company_id=%s AND version_id=%s FOR UPDATE""", (actor["company_id"], version))
-        row = cursor.fetchone()
-        if not row:
-            raise missing()
-        repository.set_visibility(cursor, actor, version, choice == ["public"])
-    return redirect(navigation.local_page(request.POST.get("back", ""), {"policy:documents", "policy:history"})
-                    or reverse("policy:documents"))
+    if registered:
+        response.delete_cookie("policy_registration", path=reverse("policy:entry"))
+    return response
 
 
 @require_POST
@@ -360,9 +391,10 @@ def visibility(request, actor, version):
 def publish(request, actor, version):
     with transaction.atomic(), connection.cursor() as cursor:
         actor, _, _ = access.verified_identity(request, cursor, lock=True)
-        if not repository.publish(cursor, actor["company_id"], version):
+        kind = repository.publish(cursor, actor["company_id"], version)
+        if not kind:
             raise missing()
-    return redirect(reverse("policy:documents") + "?published=1")
+    return redirect(navigation.library(kind, published=1))
 
 
 @require_GET
@@ -480,7 +512,8 @@ def traced_answer_events(request, actor, question):
             actor = current_actor(session_token(request))
             if actor["company_id"] != company or not actor["can_lookup_policy"]:
                 raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-            event = {"result": trace_result(actor, question, event["result"], audit)}
+            with policy_stage("audit"):
+                event = {"result": trace_result(actor, question, event["result"], audit)}
         yield event
 
 
@@ -497,7 +530,7 @@ def answer_events(request, company, question, *, audit=None):
         yield gpu_notice(aws_gpu.HOURS)
         return
     route = SkillRoute()
-    with skill_request(route):
+    with policy_stage("plan"), skill_request(route):
         plan = plan_question(question)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
@@ -524,43 +557,46 @@ def answer_events(request, company, question, *, audit=None):
         yield {"result": yield_result}
         return
     # Each question gets its own dense and lexical shortlist, including independent keyword fallback.
-    hits = {part: policy_hits(part, company, versions) for part in clauses}
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        today = timezone.localdate()
-        matches = {
-            part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
-                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                               audit=audit[part] if audit is not None else None)
-            for part in clauses
-        }
+    with policy_stage("search"):
+        hits = {part: policy_hits(part, company, versions) for part in clauses}
+        with read_snapshot() as cursor:
+            if counselor(request, cursor)["company_id"] != company:
+                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+            today = timezone.localdate()
+            matches = {
+                part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
+                                                   semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+                                                   audit=audit[part] if audit is not None else None)
+                for part in clauses
+            }
     yield {"stage": "compose"}
-    peers = comparison_peers(question)
-    with skill_request(route):
-        answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
-                   for part, (_, sources, _) in matches.items()}
+    with policy_stage("compose"):
+        peers = comparison_peers(question)
+        with skill_request(route):
+            answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
+                       for part, (_, sources, _) in matches.items()}
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
         return
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
     yield {"stage": "verify"}
-    # Recheck every contributing clause after inference. Only the affected part needs a retry.
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        today = timezone.localdate()
-        valid = repository.active_ids(cursor, company, list(items), today)
-        for part, (_, sources, _) in matches.items():
-            if any(str(source["section_id"]) not in valid for source in sources):
-                answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": [], "unavailable": True}
-        catalog_parts = set(parts).difference(clauses)
-        if catalog_parts:
-            inventory = catalog_answer(repository.active_titles(cursor, company, today))
-            for part in catalog_parts:
-                answers[part] = {"answer": inventory, "quotes": []}
-                methods[part] = "catalog"
+    with policy_stage("revalidate"):
+        # Recheck every contributing clause after inference. Only the affected part needs a retry.
+        with read_snapshot() as cursor:
+            if counselor(request, cursor)["company_id"] != company:
+                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+            today = timezone.localdate()
+            valid = repository.active_ids(cursor, company, list(items), today)
+            for part, (_, sources, _) in matches.items():
+                if any(str(source["section_id"]) not in valid for source in sources):
+                    answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": [], "unavailable": True}
+            catalog_parts = set(parts).difference(clauses)
+            if catalog_parts:
+                inventory = catalog_answer(repository.active_titles(cursor, company, today))
+                for part in catalog_parts:
+                    answers[part] = {"answer": inventory, "quotes": []}
+                    methods[part] = "catalog"
     for part in parts:
         block = answers[part]
         block["candidate_method"] = methods[part]

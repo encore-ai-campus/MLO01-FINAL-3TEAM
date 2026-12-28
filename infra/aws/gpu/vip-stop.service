@@ -1,0 +1,5 @@
+[Unit]
+Description=Stop dedicated V.I.P inference EC2 after hours
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block poweroff

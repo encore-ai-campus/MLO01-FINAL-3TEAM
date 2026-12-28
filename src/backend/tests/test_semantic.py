@@ -249,6 +249,15 @@ def fixture_encoder(document_gate=None):
 
 
 class SemanticContractTests(TestCase):
+    def test_only_scoped_ticket_documents_send_event_header(self):
+        event = "29853654-919a-49f6-ab33-781534a312ed"
+        with fixture_encoder(), patch.object(client, "request", wraps=client.request) as send:
+            for kind, scope, expected in (("ticket", ("company", "ticket"), event),
+                                          ("ticket", None, None), ("policy", None, None)):
+                client.encode("document", ["배송"], kind=kind, ticket_scope=scope, trace_id=event)
+                self.assertEqual(send.call_args.kwargs["headers"].get("X-VIP-Trace-ID"), expected)
+                self.assertNotIn(event, json.dumps(send.call_args.args[2]))
+
     def test_dense_contract_reorders_ids_and_rejects_bad_outputs(self):
         with fixture_encoder():
             self.assertEqual(client.encode("document", ["중복", "일반"], kind="ticket"), [vector(0), vector(1)])
@@ -368,7 +377,8 @@ class SemanticContractTests(TestCase):
                     self.assertLessEqual(len(tokenizer.encode(part).ids), 448)
 
     def test_ticket_candidates_keep_highest_cosine_and_survive_partial_failure(self):
-        source = {"body": "원문의 앞과 끝 그리고 중간", "embedding_revision": 1}
+        source = {"body": "원문의 앞과 끝 그리고 중간", "embedding_revision": 1,
+                  "ticket_domain": "domain", "created_us": 100, "ticket_no": 22}
         first = [{"ticket_id": "a", "score": 0.5}, {"ticket_id": "b", "score": 0.3}]
         second = [{"ticket_id": "b", "score": 0.8}, {"ticket_id": "c", "score": 0.6}]
         with patch.object(ticket_services, "open_desk") as open_desk, \
@@ -383,6 +393,7 @@ class SemanticContractTests(TestCase):
             results = ticket_services._chunk_matches("session", "current")
             self.assertEqual(results, [second[0], second[1], first[0]])
             self.assertTrue(all(call.kwargs["exclude"] == "current" for call in search.call_args_list))
+            self.assertEqual([c.kwargs["ticket_scope"] for c in search.call_args_list], [("domain", 100, 22)] * 2)
 
             desk.chunk_matches.side_effect = [first]
             search.side_effect = [["h1"], client.Unavailable("timeout")]

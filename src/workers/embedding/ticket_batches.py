@@ -30,29 +30,31 @@ class TicketBatches:
         self.thread = threading.Thread(target=self._run, name="intel-ticket-batches", daemon=True)
         self.thread.start()
 
-    def _submit(self, revision, text, scope):
+    def _submit(self, revision, text, scope, trace_ids=()):
         key = (revision, scope, hashlib.sha256(text.encode()).digest()) if scope else object()
         with self.lock:
             now = time.monotonic()
             while self.recent and next(iter(self.recent.values()))[0] <= now:
                 self.recent.popitem(last=False)
-            if key in self.recent:
+            if key in self.recent or key in self.pending:
                 self.reused += 1
-                return self.recent[key][1]
-            if key in self.pending:
-                self.reused += 1
-                return self.pending[key]
+                for event in trace_ids:
+                    log.info("trace_id=%s kind=embedding reuse=%s", event,
+                             "cache" if key in self.recent else "pending")
+                return self.recent[key][1] if key in self.recent else self.pending[key]
             future = Future()
             try:
-                self.work.put_nowait((key, text, future, now))
+                self.work.put_nowait((key, text, future, now, trace_ids))
             except queue.Full:
                 raise RuntimeError("Intel document queue full") from None
             self.pending[key] = future
             return future
 
-    def encode(self, revision, texts, scopes):
-        futures = [self._submit(revision, text, scope)
-                   for text, scope in zip(texts, scopes, strict=True)]
+    def encode(self, revision, texts, scopes, traces=None):
+        if traces is None:
+            traces = [()] * len(texts)
+        futures = [self._submit(revision, text, scope, ids)
+                   for text, scope, ids in zip(texts, scopes, traces, strict=True)]
         deadline = time.monotonic() + 25
         try:
             return [f.result(timeout=max(0, deadline - time.monotonic())) for f in futures]
@@ -79,14 +81,16 @@ class TicketBatches:
             start = time.monotonic()
             error = None
             try:
-                vectors = self.send([item[1] for item in batch])
+                trace_ids = tuple(dict.fromkeys(event for item in batch for event in item[4]))
+                texts = [item[1] for item in batch]
+                vectors = self.send(texts, trace_ids=trace_ids) if trace_ids else self.send(texts)
                 if len(vectors) != len(batch):
                     raise RuntimeError("Intel returned incomplete batch")
             except Exception:
                 error = "Intel document inference failed"
             with self.lock:
                 self.batches += 1
-                for i, (key, _, future, _) in enumerate(batch):
+                for i, (key, _, future, _, _) in enumerate(batch):
                     del self.pending[key]
                     if error:
                         future.set_exception(RuntimeError(error))
@@ -101,7 +105,7 @@ class TicketBatches:
             if stop:
                 return
             # Do not retain the last batch's raw text while idle.
-            del first, batch
+            del first, batch, texts
             item = None
 
     def close(self):

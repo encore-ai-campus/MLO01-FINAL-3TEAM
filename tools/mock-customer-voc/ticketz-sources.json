@@ -1,0 +1,26 @@
+[
+  {
+    "company": "mock-customer",
+    "connection": "mock-customer",
+    "stream": "gmail",
+    "provider": "gmail",
+    "mock": true,
+    "connection_type": "CUSTOMER_MCP"
+  },
+  {
+    "company": "mock-customer",
+    "connection": "mock-customer",
+    "stream": "discord",
+    "provider": "discord",
+    "mock": true,
+    "connection_type": "CUSTOMER_MCP"
+  },
+  {
+    "company": "mock-customer",
+    "connection": "mock-customer",
+    "stream": "notion",
+    "provider": "notion",
+    "mock": true,
+    "connection_type": "CUSTOMER_MCP"
+  }
+]

@@ -5,10 +5,14 @@ import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
 
+from apps.chat import customer_policy, repository
+from apps.semantic import client as semantic
+from .check_delivery import set_published
 from .runtime import Runner
 
 
@@ -38,12 +42,13 @@ def main(host, name):
         company = scalar("SELECT company_id FROM company WHERE email_domain='discord-closure.test'")
         staff = scalar("""INSERT INTO staff_user(company_id,email,password_hash)
                           VALUES(%s,'worker@test.invalid','unused') RETURNING staff_user_id""", company)
-        doc = scalar("INSERT INTO knowledge.document(company_id,title) VALUES(%s,'환불') RETURNING document_id",company)
         for n, text in enumerate(("미사용 상품은 구매 후 7일 이내에 환불할 수 있습니다.", "내부전용 환불 999일"),1):
+            doc = scalar("INSERT INTO knowledge.document(company_id,title,document_kind) VALUES(%s,'환불',%s) RETURNING document_id",
+                         company, "customer" if n==1 else "internal")
             v = scalar("""INSERT INTO knowledge.document_version(company_id,document_id,version_no,effective_from,
-                       published_at,original_name,original_docx,file_sha256,uploaded_by,is_customer_visible)
-                       VALUES(%s,%s,%s,'2024-01-01','2024-01-01','secret.docx','',repeat('1',64),%s,%s)
-                       RETURNING version_id""",company,doc,n,staff,n==1)
+                       published_at,original_name,original_file,file_sha256,uploaded_by)
+                       VALUES(%s,%s,%s,'2024-01-01','2024-01-01','secret.docx','',repeat('1',64),%s)
+                       RETURNING version_id""",company,doc,n,staff)
             db.execute("""INSERT INTO knowledge.section(version_id,section_order,heading_path,body_text,source_locator,source_positions)
                           VALUES(%s,1,'환불 조건',%s,'본문',ARRAY['본문'])""",(v,text))
             if n==1:
@@ -169,8 +174,27 @@ def main(host, name):
             db.execute("GRANT SELECT ON knowledge.agent_sections TO voc_agent_worker")
         print("OK policy SQL failure, handoff rollback and lease retry",flush=True)
 
+        # Simulate an index returning a higher-ranked internal chunk. SQL,
+        # BM25, fusion, generation and the send gate run with the real worker role.
+        hits = []
+        for version in (v, public):
+            item = scalar("""UPDATE voc.embedding_item i SET encoded_generation=generation
+                             FROM knowledge.section s WHERE i.section_id=s.section_id
+                             AND s.version_id=%s RETURNING item_id""", version)
+            hits.append(str(scalar("""INSERT INTO voc.embedding_chunk
+                (item_id,model_name,model_revision,embedding,input_hash,chunk_no,start_line,end_line,start_char,end_char)
+                VALUES(%s,%s,'fixture',array_fill(0.01::real,ARRAY[1024])::vector,'test',0,1,1,0,15)
+                RETURNING chunk_id""", item, semantic.MODEL)))
         target = submit("6200","6200")
-        assert a.once()=="ANSWER",a.outcome
+        with (patch.object(semantic, "search", return_value=hits) as index,
+              patch.object(semantic, "query_revision", return_value="fixture"),
+              patch.object(repository, "hybrid_candidates", wraps=repository.hybrid_candidates) as fusion):
+            assert a.once()=="ANSWER",a.outcome
+            assert list(map(str,index.call_args.kwargs["versions"])) == [str(public)]
+            dense, lexical = fusion.call_args.args
+            for rows in (dense, lexical):
+                assert [str(row["chunk_id"]) for row in rows] == [hits[1]]
+        print("OK restricted worker hybrid search excludes internal hit from both rankings", flush=True)
         assert scalar("SELECT count(*) FROM voc.agent_call WHERE run_id=%s AND result_code='OK'",a.run_id)>=4
         submit("6250","6250","환불과 교환 비용을 알려주세요.")
         partial = Runner(connect, "partial", model=model)
@@ -178,9 +202,18 @@ def main(host, name):
         request = scalar("SELECT request_key FROM ticket_message WHERE agent_run_id=%s",a.run_id)
         check="SELECT voc.agent_delivery_ready(%s,%s,%s)"
         assert scalar(check,company,target,request)
-        scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,false)",company,public,staff)
+        db.execute("UPDATE knowledge.document SET document_kind='internal' WHERE document_id="
+                   "(SELECT document_id FROM knowledge.document_version WHERE version_id=%s)", (public,))
         assert not scalar(check,company,target,request)
         assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",target)=="HANDOFF"
+        db.execute("UPDATE knowledge.document SET document_kind='customer' WHERE document_id="
+                   "(SELECT document_id FROM knowledge.document_version WHERE version_id=%s)", (public,))
+        submit("6290","6290")
+        with patch.object(semantic, "search", side_effect=semantic.Unavailable("offline")), \
+             patch.object(repository, "search") as fallback:
+            assert a.once()=="HANDOFF"
+            fallback.assert_not_called()
+        set_published(db, public, False)
         submit("6300","6300")
         assert a.once()=="HANDOFF"
         print("OK public evidence, citations, pre-send revocation and private-only fallback",flush=True)
@@ -228,16 +261,16 @@ def main(host, name):
             from .acceptance import acceptance
             acceptance(db,connect,scalar,company,public,staff)
         elif os.getenv("AGENT_TEST_LOCAL_GPU")=="1" and name=="fresh":
-            scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,true)",company,public,staff)
+            set_published(db, public, True)
             target = submit("6600","6600")
             runner = Runner(connect,"local-gpu",compare=True)
             result=runner.once()
             print("GPU",result,db.execute("SELECT stage,result_code,round(extract(epoch FROM finished_at-started_at)*1000) FROM voc.agent_call WHERE run_id=%s ORDER BY ordinal",(runner.run_id,)).fetchall())
             assert result=="ANSWER" and "7일" in scalar("SELECT body FROM ticket_message WHERE agent_run_id=%s",runner.run_id)
             request = scalar("SELECT request_key FROM ticket_message WHERE agent_run_id=%s",runner.run_id)
-            scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,false)",company,public,staff)
+            set_published(db, public, False)
             assert not scalar(check,company,target,request)
-            scalar("SELECT knowledge.set_customer_visibility(%s,%s,%s,true)",company,public,staff)
+            set_published(db, public, True)
             submit("6700","6700","어제 샀고 미사용입니다. 환불 가능 여부와 배송비 부담을 알려 주세요.")
             result = runner.once()
             print("GPU Q10 revoked, Q11",result,db.execute("SELECT stage,result_code FROM voc.agent_call WHERE run_id=%s ORDER BY ordinal",(runner.run_id,)).fetchall())

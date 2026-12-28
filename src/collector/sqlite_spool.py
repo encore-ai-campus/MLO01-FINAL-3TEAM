@@ -114,6 +114,13 @@ class CaptureStore:
                         event["source_message_id"], requester_id, category_id or ""))
             self._insert(db, event)
 
+    def existing_form_events(self, scope, ids):
+        return {ident for ident in ids if self.contains(ident)}
+
+    def pending_forms(self, company, guild, parent, limit):
+        # Legacy SQLite rows were already staged by the bot.
+        return []
+
     def discord_form_threads(self, company, guild_id, parent_id):
         with self.connect() as db:
             return db.execute("""SELECT thread_id,root_message_id,requester_id,NULLIF(category_id,'') FROM discord_form_intake
@@ -179,7 +186,7 @@ class CaptureStore:
                        (*scope, *initial))
             return self._read(db, scope)
 
-    def save_page(self, scope, expected, events=(), *, advance=None, issues=()):
+    def save_page(self, scope, expected, events=(), *, advance=None, issues=(), form_parent=None):
         """Only the reader of this exact cursor may commit its page and move it."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

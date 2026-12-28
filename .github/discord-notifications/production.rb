@@ -22,6 +22,7 @@ module ProductionNotice
     end
     res = Net::HTTP.start(uri.host, uri.port, nil, nil, nil, nil, use_ssl: true,
                           ca_file: "#{ACCOUNT}/ca.crt", open_timeout: 3, read_timeout: 4) { |c| c.request(req) }
+    return {} if !patch && path.start_with?(DEPLOY) && res.code == "404"
     raise D::Error, "배포 상태 조회 또는 기록 실패" unless res.code == "200"
     JSON.parse(res.body)
   end
@@ -46,7 +47,7 @@ module ProductionNotice
     D.sha(rev)
   end
 
-  def payload(app, web, worker)
+  def payload(app, web, worker, recovered: false)
     rev = revision(app)
     return unless rev
     a, b = [web, worker].map { |obj| obj.dig("metadata","annotations") || {} }
@@ -72,7 +73,7 @@ module ProductionNotice
     finish = finishes.map { |t| Time.iso8601(t) }.max
     elapsed = (finish - Time.iso8601(op.fetch("startedAt"))).round
     return if elapsed.negative?
-    D.card("production", REPO, "#{D.github(REPO)}/actions/runs/#{run}/attempts/#{attempt}", {
+    D.card(recovered ? "production_recovered" : "production", REPO, "#{D.github(REPO)}/actions/runs/#{run}/attempts/#{attempt}", {
       "web"=>w, "worker"=>s, "pr"=>pr ? "##{D.number(pr)}" : "기록 없음", "commit"=>sha[0,12],
       "completed"=>finish.getlocal("+09:00").strftime("%m/%d %H:%M:%S"),
       "elapsed"=>"#{elapsed / 60}분 #{elapsed % 60}초", "digest"=>digest[7,12], "gitops"=>rev[0,12],
@@ -80,19 +81,106 @@ module ProductionNotice
     })
   end
 
-  def check
+  # A normal pull and rolling restart can take several minutes. Track unready
+  # time separately from the last confirmed release, including across restarts.
+  DELAY = 15 * 60
+
+  def target(app)
+    status = app.fetch("status")
+    op = status["operationState"] || {}
+    desired = status.dig("sync", "revision")
+    actual = op.dig("syncResult", "revision") || op.dig("operation", "sync", "revision")
+    rev = [desired, actual].find { |v| v.to_s.match?(/\A[0-9a-f]{40}\z/) }
+    # Comparison or validation can fail before Argo resolves a Git SHA.
+    return ["unresolved", op] if !rev && incident(app, op)
+    return unless rev
+    # A newly observed desired revision can still have the previous operation.
+    current = actual == rev || (actual.to_s.empty? && %w[Failed Error Running].include?(op["phase"]))
+    [rev, current ? op : {}]
+  end
+
+  def incident(app, op)
+    status = app.fetch("status")
+    case op["phase"]
+    when "Failed" then return "동기화 실패 · Argo CD 작업 내역 확인"
+    when "Error" then return "동기화 오류 · Argo CD 작업 내역 확인"
+    end
+    return "Degraded · 웹과 순화 워커의 복제본 상태 확인" if status.dig("health","status") == "Degraded"
+    if Array(status["conditions"]).any? { |c| %w[ComparisonError InvalidSpecError SyncError].include?(c["type"]) }
+      return "Argo CD 애플리케이션 설정과 동기화 조건 확인"
+    end
+    nil
+  end
+
+  def receipt(state, data)
+    kube(STATE, {"metadata"=>{"resourceVersion"=>state.fetch("metadata").fetch("resourceVersion")},
+                 "data"=>data})
+  end
+
+  def alert(rev, reason, deployments)
+    data = {"stage"=>"Argo CD", "gitops"=>rev[0,12],
+            "reason"=>reason || "15분 이상 미완료 · 동기화와 Pod 준비 상태 확인"}
+    url = if rev == "unresolved"
+            data["gitops"] = "리비전 확인 불가"
+            "#{D.github(REPO)}/tree/gitops-web-production"
+          else
+            "#{D.github(REPO)}/commit/#{rev}"
+          end
+    # Only associate a run when the current sync and both workloads agree.
+    if deployments
+      a, b = deployments.map { |d| d.dig("metadata","annotations") || {} }
+      if %w[commit run attempt pr].all? { |key| a["delivery.vip/"+key] == b["delivery.vip/"+key] }
+        run, attempt, sha, pr = a.values_at("delivery.vip/run","delivery.vip/attempt","delivery.vip/commit","delivery.vip/pr")
+        if [run, attempt].all? { |v| v.to_s.match?(/\A[1-9]\d{0,19}\z/) } && sha.to_s.match?(/\A[0-9a-f]{40}\z/)
+          data["run"] = "##{run} · #{attempt}회차"
+          data["commit"] = sha[0,12]
+          data["pr"] = "##{pr}" if pr.to_s.match?(/\A[1-9]\d{0,19}\z/)
+          url = "#{D.github(REPO)}/actions/runs/#{run}/attempts/#{attempt}"
+        end
+      end
+    end
+    D.card(reason ? "production_failure" : "production_delay", REPO, url, data)
+  end
+
+  def check(now = Time.now)
     app = kube(APP)
-    rev = revision(app)
+    rev, op = target(app)
     return unless rev
     state = kube(STATE)
-    last = state.dig("data","revision")
-    return if last == rev
-    card = payload(app, kube(DEPLOY+"web"), kube(DEPLOY+"vip-aws-softening"))
-    return unless card && revision(kube(APP)) == rev
-    # First installation records a baseline without announcing an old rollout.
-    D.deliver(ENV.fetch("DISCORD_CICD_WEBHOOK_URL").strip, card) if last
-    kube(STATE, {"metadata"=>{"resourceVersion"=>state.fetch("metadata").fetch("resourceVersion")},
-                 "data"=>{"revision"=>rev}})
+    data = state["data"] || {}
+    reason = incident(app, op)
+    live = revision(app)
+    if live && !reason
+      return if data["revision"] == rev && !data["alert"] && !data["pending"]
+      deployments = [kube(DEPLOY+"web"), kube(DEPLOY+"vip-aws-softening")]
+      card = payload(app, *deployments, recovered: !!data["alert"])
+      if card
+        fresh = kube(APP)
+        return unless revision(fresh) == rev && !incident(fresh, fresh.dig("status","operationState"))
+        # On first installation record the healthy baseline silently.
+        if data["alert"] || (data["revision"] && data["revision"] != rev)
+          D.deliver(ENV.fetch("DISCORD_CICD_WEBHOOK_URL").strip, card)
+        end
+        return receipt(state, {"revision"=>rev,"alert"=>nil,"pending"=>nil,"since"=>nil})
+      end
+    end
+
+    # A delay can escalate to a failure. Never downgrade an open failure or
+    # repeat the same alert on every poll. A new operation can fail again.
+    key = "#{rev}/#{op["startedAt"]}"
+    since = data["pending"] == key ? data.fetch("since").to_i : now.to_i
+    level = reason ? "failure" : "delay"
+    mark = "#{key}/#{level}"
+    return if [mark, "#{key}/failure"].include?(data["alert"])
+    pending = {"pending"=>key, "since"=>since.to_s}
+    if !reason && now.to_i - since < DELAY
+      return receipt(state, pending) unless data["pending"] == key
+      return
+    end
+    fresh = kube(APP)
+    return unless target(fresh) == [rev, op] && incident(fresh, op) == reason && revision(fresh) == live
+    D.deliver(ENV.fetch("DISCORD_CICD_WEBHOOK_URL").strip, alert(rev, reason, deployments))
+    receipt(state, pending.merge("alert"=>mark))
   end
 end
 

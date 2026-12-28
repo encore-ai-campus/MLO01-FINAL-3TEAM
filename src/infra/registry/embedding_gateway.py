@@ -39,7 +39,9 @@ def deployment(revision, digest, source):
         "spec": {"template": {"spec": {
             "imagePullSecrets": [{"name": "vip-web-registry"}],
             "containers": [{"name": NAME, "image": IMAGE + "@" + digest,
-                            "imagePullPolicy": "IfNotPresent", "workingDir": WORKDIR}],
+                            "imagePullPolicy": "IfNotPresent", "workingDir": WORKDIR,
+                            "env": [{"name": "REMOTE_EMBEDDING_BASE_URL",
+                                     "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"}]}],
         }}},
     }
 
@@ -54,7 +56,10 @@ def previous(current):
     expected = deployment(labels["delivery.vip/commit"], labels["delivery.vip/amd64"],
                           labels["delivery.vip/gateway-source"])
     if item != expected:
-        raise ValueError("Unexpected gateway manifest")
+        # Accept exactly the pre-DNS manifest for the first promotion.
+        del expected["spec"]["template"]["spec"]["containers"][0]["env"]
+        if item != expected:
+            raise ValueError("Unexpected gateway manifest")
     return labels
 
 
