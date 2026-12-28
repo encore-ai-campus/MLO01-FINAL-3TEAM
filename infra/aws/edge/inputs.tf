@@ -40,3 +40,10 @@ variable "domain" {
     error_message = "Expected a lowercase DNS name that fits an origin certificate CN."
   }
 }
+
+variable "policy_upload_size_exception" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Enable only on a CloudFront plan supporting WAF string, label and regex statements. Does not change billing."
+}
