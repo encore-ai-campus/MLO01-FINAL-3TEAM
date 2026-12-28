@@ -8,6 +8,8 @@ from urllib.request import Request
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+
+from config.timing import policy_stage
 from urllib3 import HTTPSConnectionPool
 from urllib3.exceptions import HTTPError
 
@@ -69,11 +71,12 @@ def generate(messages, schema, *, max_tokens=320):
     req = Request(f"https://{host}/v1/chat/completions", data=json.dumps(payload).encode(),
                   headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
     try:
-        if settings.VOC_AWS_GPU_CA_FILE:
-            result = _private_completion(host, settings.VOC_AWS_GPU_CA_FILE, key, req.data)
-        else:
-            with runpod.CLIENT.open(req, timeout=45) as response:
-                result = json.load(response)
+        with policy_stage("aws_llm_requests"):
+            if settings.VOC_AWS_GPU_CA_FILE:
+                result = _private_completion(host, settings.VOC_AWS_GPU_CA_FILE, key, req.data)
+            else:
+                with runpod.CLIENT.open(req, timeout=45) as response:
+                    result = json.load(response)
         if not isinstance(result, dict) or result.get("model") != payload["model"]:
             raise Unavailable("gpu_model_mismatch")
         return runpod.decode_completion(result, schema)

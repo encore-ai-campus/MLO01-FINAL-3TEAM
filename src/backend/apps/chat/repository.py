@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 
+from config.timing import policy_stage
 from apps.skills.policy.keywords import keywords
 from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
 from config.database import fetch_rows
@@ -394,11 +395,13 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     spans = {}
     lexical = []
     if dense:
-        lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
-                                      customer_versions=customer_versions)
-        lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
-                                 customer_versions=customer_versions) if lexical_hits else []
-        ranked = hybrid_candidates(dense, lexical, question=question) if lexical else dense[:6]
+        with policy_stage("bm25_and_lookup"):
+            lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
+                                          customer_versions=customer_versions)
+            lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
+                                     customer_versions=customer_versions) if lexical_hits else []
+        with policy_stage("fusion"):
+            ranked = hybrid_candidates(dense, lexical, question=question) if lexical else dense[:6]
         for match in dense + lexical:
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
         items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]

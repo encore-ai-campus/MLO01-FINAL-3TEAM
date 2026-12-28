@@ -1,4 +1,5 @@
 """Per-request measurements. Never record SQL, parameters, URLs or session data."""
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
@@ -19,6 +20,24 @@ class Queries:
     count: int = 0
     total: float = 0
     longest: float = 0
+    policy: dict | None = None
+
+
+@contextmanager
+def policy_stage(name):
+    """Record only fixed stage names. LLM substeps overlap their parent stage."""
+    metrics = current.get()
+    if metrics is None or metrics.policy is None:
+        yield
+        return
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        record = metrics.policy.setdefault(name, {"calls": 0, "ms": 0})
+        record["calls"] += 1
+        record["ms"] = round(record["ms"] + (perf_counter() - start) * 1000, 3)
+
 
 
 def measure_query(execute, sql, params, many, context):
@@ -51,7 +70,7 @@ def request_id(scope):
 
 async def timed_http(app, scope, receive, send):
     started = perf_counter()
-    queries = Queries()
+    queries = Queries(policy={} if scope.get("path") == "/api/policies/answer" else None)
     token = current.set(queries)
     status, app_ms = None, None
 
@@ -77,4 +96,5 @@ async def timed_http(app, scope, receive, send):
             "total_ms": round(1000 * (perf_counter() - started), 2),
             "db_count": queries.count, "db_ms": round(queries.total, 2),
             "db_max_ms": round(queries.longest, 2),
+            **({"policy": queries.policy} if queries.policy is not None else {}),
         }, separators=(",", ":")))
