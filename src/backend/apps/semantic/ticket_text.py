@@ -7,3 +7,12 @@ CUSTOMER_INQUIRIES = """
        FROM public.ticket_message m
       WHERE m.ticket_id=t.ticket_id AND (m.sender_type,m.message_type)=('customer','inquiry'))
 """
+
+# Match PostgreSQL's (created_at, ticket_number) ordering. The ticket number is
+# eight decimal digits and timestamps must retain their microsecond precision.
+TICKET_SCOPE_COLUMNS = """
+    t.domain_id::text AS ticket_domain,
+    (extract(epoch FROM t.created_at) * 1000000)::bigint AS created_us,
+    t.ticket_number::integer AS ticket_no
+"""
+TICKET_SCOPE_FIELDS = {"ticket_domain": "keyword", "created_us": "integer", "ticket_no": "integer"}

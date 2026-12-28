@@ -377,7 +377,8 @@ class SemanticContractTests(TestCase):
                     self.assertLessEqual(len(tokenizer.encode(part).ids), 448)
 
     def test_ticket_candidates_keep_highest_cosine_and_survive_partial_failure(self):
-        source = {"body": "원문의 앞과 끝 그리고 중간", "embedding_revision": 1}
+        source = {"body": "원문의 앞과 끝 그리고 중간", "embedding_revision": 1,
+                  "ticket_domain": "domain", "created_us": 100, "ticket_no": 22}
         first = [{"ticket_id": "a", "score": 0.5}, {"ticket_id": "b", "score": 0.3}]
         second = [{"ticket_id": "b", "score": 0.8}, {"ticket_id": "c", "score": 0.6}]
         with patch.object(ticket_services, "open_desk") as open_desk, \
@@ -392,6 +393,7 @@ class SemanticContractTests(TestCase):
             results = ticket_services._chunk_matches("session", "current")
             self.assertEqual(results, [second[0], second[1], first[0]])
             self.assertTrue(all(call.kwargs["exclude"] == "current" for call in search.call_args_list))
+            self.assertEqual([c.kwargs["ticket_scope"] for c in search.call_args_list], [("domain", 100, 22)] * 2)
 
             desk.chunk_matches.side_effect = [first]
             search.side_effect = [["h1"], client.Unavailable("timeout")]

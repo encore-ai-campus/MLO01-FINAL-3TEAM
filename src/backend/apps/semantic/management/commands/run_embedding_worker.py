@@ -47,6 +47,7 @@ class Command(BaseCommand):
         if not encode and not options["index_only"]:
             self.stdout.write("Encoder unconfigured; document jobs remain pending.")
         next_revision_check = next_index_check = 0
+        scope_after = None
         tokenizer_ready = False
         index_ready = False
         listener = None
@@ -78,6 +79,11 @@ class Command(BaseCommand):
                         index_ready = False
                         next_index_check = now + 10
                         log.warning("Search index unavailable: %s", error)
+                    if index_ready and options["document_type"] != "policy":
+                        try:
+                            scope_after = worker.reconcile_ticket_scope(scope_after)
+                        except client.Unavailable as error:
+                            log.warning("Ticket index metadata check deferred: %s", error)
                 indexed = index_ready and worker.index_next()
                 if indexed == "missing":
                     next_index_check = 0

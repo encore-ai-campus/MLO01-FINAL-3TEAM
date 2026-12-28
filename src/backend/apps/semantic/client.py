@@ -16,6 +16,7 @@ from django.conf import settings
 
 from . import Unavailable
 from .chunking import query_text
+from .ticket_text import TICKET_SCOPE_FIELDS
 
 MODEL = "Qwen/Qwen3-Embedding-0.6B"
 COLLECTION = "voc_qwen3_dense_chunks"
@@ -148,9 +149,10 @@ def prepare_index(*, before_create=None):
     if (vectors.get("size"), vectors.get("distance"), vectors.get("multivector_config")) != (
             DIMENSION, "Cosine", None):
         raise Unavailable("incompatible_index")
-    for field in ("company", "kind", "model", "revision", "source", "version"):
+    fields = dict.fromkeys(("company", "kind", "model", "revision", "source", "version"), "keyword")
+    for field, schema in (fields | TICKET_SCOPE_FIELDS).items():
         if field not in result.get("payload_schema", {}):
-            index_request("PUT", "/index?wait=true", {"field_name": field, "field_schema": "keyword"})
+            index_request("PUT", "/index?wait=true", {"field_name": field, "field_schema": schema})
     return created
 
 
@@ -254,13 +256,33 @@ def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GRO
     return search_index(cached_query(query_text(text, kind), kind, company), company, kind, exclude=exclude, versions=versions, limit=limit)
 
 
-def search_index(query, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
+def _ticket_candidates(domain, created_us, ticket_no):
+    earlier = {"should": [
+        {"key": "created_us", "range": {"lt": created_us}},
+        {"must": [
+            {"key": "created_us", "match": {"value": created_us}},
+            {"key": "ticket_no", "range": {"lt": ticket_no}},
+        ]},
+    ]}
+    # During rolling upgrades only legacy points lack all three fields.
+    # PostgreSQL still enforces visibility and order on every returned ID.
+    return {"should": [
+        {"must": [{"key": "ticket_domain", "match": {"value": domain}}, earlier]},
+        {"must": [{"is_empty": {"key": key}} for key in TICKET_SCOPE_FIELDS]},
+    ]}
+
+
+def search_index(query, company, kind, *, exclude=None, versions=None, ticket_scope=None, limit=SEARCH_GROUP_LIMIT):
     filters = {"must": [
         {"key": "company", "match": {"value": str(company)}},
         {"key": "kind", "match": {"value": kind}},
         {"key": "model", "match": {"value": MODEL}},
         {"key": "revision", "match": {"value": query_revision()}},
     ]}
+    if ticket_scope is not None:
+        if kind != "ticket":
+            raise ValueError("ticket_scope requires a ticket search")
+        filters["must"].append(_ticket_candidates(*ticket_scope))
     if exclude:
         filters["must_not"] = [{"key": "source", "match": {"value": str(exclude)}}]
     if versions is not None:

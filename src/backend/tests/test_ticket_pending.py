@@ -51,7 +51,7 @@ class PendingTests(SimpleTestCase):
     def test_pending_second_part_returns_preview_then_combines_both_hits(self):
         desk = MagicMock()
         desk.actor = {"company_id": "tenant"}
-        desk.chunk_source.return_value = {"body": "긴 문의"}
+        desk.chunk_source.return_value = {"body": "긴 문의", "ticket_domain": "d", "created_us": 42, "ticket_no": 1}
         desk.keyword_preview.return_value = ["키워드"]
         desk.chunk_matches.side_effect = [[{"ticket_id":"a","score":0.7}], [{"ticket_id":"b","score":0.9}]]
         with patch.object(services, "open_desk") as opened, patch.object(client, "enabled", return_value=True), \
