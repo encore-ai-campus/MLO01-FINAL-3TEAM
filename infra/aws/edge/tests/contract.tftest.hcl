@@ -47,3 +47,33 @@ run "static_only" {
     error_message = "Cache only the four anonymous login assets and keep the viewer host check."
   }
 }
+
+run "keep_managed_body_limit_by_default" {
+  command = plan
+  assert {
+    condition = (
+      length(aws_wafv2_web_acl.edge.rule) == 2 &&
+      alltrue([for rule in aws_wafv2_web_acl.edge.rule :
+      try(length(rule.statement[0].managed_rule_group_statement[0].rule_action_override), 0) == 0])
+    )
+    error_message = "The existing managed size restriction must remain in effect by default."
+  }
+}
+
+run "restrict_policy_upload_exception" {
+  variables { policy_upload_size_exception = true }
+  command = plan
+  assert {
+    condition = (
+      length(aws_wafv2_web_acl.edge.rule) == 3 &&
+      alltrue([for rule in aws_wafv2_web_acl.edge.rule : length(rule.action) == 0 ? true : length(rule.action[0].block) == 1]) &&
+      can(regex(local.policy_upload_path, "/settings/policies/manage/")) &&
+      can(regex(local.policy_upload_path, "/settings/policies/documents/00000000-0000-0000-0000-000000000000/revise/")) &&
+      alltrue([for path in ["/settings/policies/", "/settings/policies/manage/extra", "/settings/policies/documents/not-an-id/revise/", "/settings/policies/documents/00000000-0000-0000-0000-000000000000/delete/", "/api/policies/answer"] : !can(regex(local.policy_upload_path, path))]) &&
+      can(regex(local.policy_upload_type, "multipart/form-data; boundary=example")) &&
+      !can(regex(local.policy_upload_type, "multipart/form-data")) &&
+      !can(regex(local.policy_upload_type, "application/json"))
+    )
+    error_message = "Keep enforcement and restrict the exception to policy upload forms."
+  }
+}

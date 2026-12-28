@@ -39,3 +39,13 @@ bash infra/aws/ops/check.sh
 - **GPU 통신** `python3 infra/aws/ops/render.py gpu`는 Tailscale의 `GPU_IP`, `NAMESPACE`, `TF_VAR_environment`로 단일 대상의 TCP 443 송신 정책을 생성한다. 각 생성 명령은 출력을 저장소 밖 보호된 파일로 리다이렉트한다. 생성만으로 설정이 적용되지는 않는다.
 - **GPU 서비스** 모델 볼륨과 임시 NVMe 마운트, 모델 파일, TLS 키와 인증서, `model.env`, `inference.env`를 별도로 준비한다. `serve.sh`, `scratch.sh`, `vip-gemma.service`, `vip-stop.*`은 호스트에 별도 설치한다. Docker 저장 경로를 변경하는 `scratch.sh`는 기존 데이터가 없는 전용 호스트에서만 사용한다.
 - **일정** 온프레미스 인증 추론과 재부팅 후 서비스 기동을 확인하기 전에는 `onprem_gpu_verified = false`를 유지한다. 활성화 시 매일 한국 시간 09시에 시작하고 18시에 정지한다. 호스트의 보조 정지 타이머는 별도다. 읽기 전용 `ops/gpu-status.sh`는 `TF_VAR_account`, `TF_VAR_environment`, `TF_VAR_project`, `GPU_ID`로 대상과 일정을 확인한다.
+
+### 지식 문서 업로드와 WAF 본문 크기
+
+기본값 `policy_upload_size_exception=false`는 기존 AWS 관리형 규칙을 유지한다. [AWS 관리형 공통 규칙](https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-baseline.html)은 본문 8,192바이트 초과 요청을 차단한다. 애플리케이션의 파일 한도 20MiB와 별도이며 multipart 헤더도 요청 본문에 포함된다.
+
+이 옵션은 CloudFront 요금제를 전환하지 않는다. 현재 운영 플랜으로는 활성화할 수 없다. WAF의 문자열·라벨·정규식 조건이 모두 지원되는지 먼저 확인해야 한다. 모의 공급자 테스트는 요금제 자격을 판정하지 않는다.
+
+활성화된 구성에서는 관리형 그룹에서 본문 크기 규칙만 Count로 처리하고 뒤따르는 규칙에서 해당 라벨이 붙은 요청을 다시 차단한다. 예외는 등록과 개정의 정확한 경로에 대한 multipart POST로 한정한다. 나머지 관리형 검사, 요청 빈도 제한, 앱의 관리자 인증, CSRF 및 파일 검증은 유지한다. 파일 형식 전체를 허용하는 별도 Allow 규칙은 만들지 않는다.
+
+운영 승인 후 적용 계획에서 WAF 규칙 외 변경이 없는지 확인한다. 활성화 시에는 관리형 규칙과 후속 차단을 함께 반영한다. 비로그인 요청은 웹 인증에서 거절되어야 하며 파일 등록 성공은 별도 인증 시험으로 확인한다. 원복은 옵션을 false로 되돌려 두 변경을 함께 제거한다.

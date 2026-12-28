@@ -49,6 +49,11 @@ resource "aws_lb_listener_rule" "origin" {
     }
   }
 }
+locals {
+  policy_upload_path = "^/settings/policies/(manage|documents/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/revise)/$"
+  policy_upload_type = "^multipart/form-data[ ]*;[ ]*boundary=[^; ]+$"
+}
+
 resource "aws_wafv2_web_acl" "edge" {
   provider = aws.global
   name     = "vip-${var.environment}-edge"
@@ -84,12 +89,95 @@ resource "aws_wafv2_web_acl" "edge" {
       managed_rule_group_statement {
         name        = "AWSManagedRulesCommonRuleSet"
         vendor_name = "AWS"
+        # Retain managed inspection. The next rule enforces the size label
+        # outside the two multipart policy forms.
+        dynamic "rule_action_override" {
+          for_each = var.policy_upload_size_exception ? [1] : []
+          content {
+            name = "SizeRestrictions_BODY"
+            action_to_use {
+              count {}
+            }
+          }
+        }
       }
     }
     visibility_config {
       cloudwatch_metrics_enabled = false
       metric_name                = "Baseline"
       sampled_requests_enabled   = false
+    }
+  }
+  dynamic "rule" {
+    for_each = var.policy_upload_size_exception ? [1] : []
+    content {
+      name     = "EnforceBodySizeOutsidePolicyUpload"
+      priority = 3
+      action {
+        block {}
+      }
+      statement {
+        and_statement {
+          statement {
+            label_match_statement {
+              scope = "LABEL"
+              key   = "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body"
+            }
+          }
+          statement {
+            not_statement {
+              statement {
+                and_statement {
+                  statement {
+                    byte_match_statement {
+                      field_to_match {
+                        method {}
+                      }
+                      positional_constraint = "EXACTLY"
+                      search_string         = "POST"
+                      text_transformation {
+                        priority = 0
+                        type     = "NONE"
+                      }
+                    }
+                  }
+                  statement {
+                    regex_match_statement {
+                      field_to_match {
+                        uri_path {}
+                      }
+                      regex_string = local.policy_upload_path
+                      text_transformation {
+                        priority = 0
+                        type     = "NONE"
+                      }
+                    }
+                  }
+                  statement {
+                    regex_match_statement {
+                      field_to_match {
+                        single_header {
+                          name = "content-type"
+                        }
+                      }
+                      regex_string = local.policy_upload_type
+                      text_transformation {
+                        priority = 0
+                        type     = "LOWERCASE"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      visibility_config {
+        cloudwatch_metrics_enabled = false
+        metric_name                = "EnforceBodySizeOutsidePolicyUpload"
+        sampled_requests_enabled   = false
+      }
     }
   }
   visibility_config {
