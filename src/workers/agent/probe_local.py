@@ -1,6 +1,7 @@
-"""Run synthetic tool-selection cases through the actual graph and a loopback vLLM."""
+"""Run synthetic tool-selection cases through the actual graph and the configured vLLM."""
 import hashlib
 import json
+import os
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -15,7 +16,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-BASE = "http://127.0.0.1:18317/v1"
+BASE = (os.getenv("OPENAI_BASE_URL", "").strip() or "http://127.0.0.1:18317/v1").rstrip("/")
 MODEL = "gemma-4-E4B-it"
 CLIENT = build_opener(ProxyHandler({}), NoRedirect())
 
