@@ -38,8 +38,8 @@ class InferenceTrace:
 
 
 def active(now=None):
-    now = now or datetime.now(KST)
-    return now.weekday() < 5 and 13 <= now.hour < 18
+    now = (now or datetime.now(KST)).astimezone(KST)
+    return 9 <= now.hour < 18
 
 
 # The caller deadline includes both the TLS handshake and GPU execution.

@@ -29,7 +29,7 @@ develop 병합 후 CI와 AMD64 이미지 게시가 성공하면 현재 브랜치
 
 ## AWS GPU 전환과 Discord 순화 워커
 
-기존 vip-aws-softening 한 개가 웹과 같은 AMD64 이미지를 사용한다. VOC_LLM_PROVIDER=aws_gpu일 때만 전용 GPU 클라이언트를 사용한다. 평일 한국 시간 13시 이상 18시 미만에만 추론하며 장애나 운영 시간 외에 다른 제공자로 전송하지 않는다. 호스트·CA·API 키와 기존 데이터베이스 연결은 클러스터에서 유지한다. 컨테이너 빌드 검사는 외부 네트워크를 끄고 실행한다.
+기존 vip-aws-softening 한 개가 웹과 같은 AMD64 이미지를 사용한다. VOC_LLM_PROVIDER=aws_gpu일 때만 전용 GPU 클라이언트를 사용한다. 매일 한국 시간 09시 이상 18시 미만에만 추론하며 장애나 운영 시간 외에 다른 제공자로 전송하지 않는다. 호스트·CA·API 키와 기존 데이터베이스 연결은 클러스터에서 유지한다. 컨테이너 빌드 검사는 외부 네트워크를 끄고 실행한다.
 
 1. 기존 워커가 단일 복제본, Recreate, run_discord_softening 명령, 준비 파일 검사와 GPU 설정을 유지하는지 확인한다. vip-web-registry 인증 참조를 추가하고 동일한 검증 이미지 pull을 확인한다.
 2. VIP_SOFTENING_AUTO_PROMOTE=true로 core.rb를 렌더링하면 vip-web-delivery Role의 patch 대상에 vip-aws-softening 하나가 추가된다. 기존 클러스터에서는 Role 차이만 적용한다. 서버 측 부분 적용 전 Deployment의 이미지 이외 설정이 기존 관리자의 소유로 남는지 확인한다.

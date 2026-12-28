@@ -11,8 +11,13 @@ run "schedules_enabled" {
   command = plan
   variables { onprem_gpu_verified = true }
   assert {
-    condition     = length(aws_scheduler_schedule.weekday) == 2 && alltrue([for job in aws_scheduler_schedule.weekday : job.state == "ENABLED" && job.schedule_expression_timezone == "Asia/Seoul"])
-    error_message = "Both schedules must run in Seoul time."
+    condition = length(aws_scheduler_schedule.weekday) == 2 && alltrue([
+      for key, hour in { start = 9, stop = 18 } :
+      aws_scheduler_schedule.weekday[key].state == "ENABLED" &&
+      aws_scheduler_schedule.weekday[key].schedule_expression_timezone == "Asia/Seoul" &&
+      aws_scheduler_schedule.weekday[key].schedule_expression == "cron(0 ${hour} * * ? *)"
+    ])
+    error_message = "GPU schedules must run every day at 09:00 and 18:00 Seoul time."
   }
 }
 run "reject_mismatched_profile" {

@@ -31,9 +31,11 @@ class GpuOnlyTests(SimpleTestCase):
             {"finish_reason": finish, "message": {"content": json.dumps(content)}}
         ]}).encode())
 
-    def test_weekday_window(self):
-        for day, hour, minute, expected in [(18,12,59,False), (18,13,0,True), (18,17,59,True),
-                                             (18,18,0,False), (19,14,0,False), (20,14,0,False)]:
+    def test_daily_window(self):
+        for day, hour, minute, expected in [
+            (18, 8, 59, False), (18, 9, 0, True), (18, 17, 59, True), (18, 18, 0, False),
+            (19, 9, 0, True), (20, 17, 59, True), (20, 18, 0, False),
+        ]:
             self.clock.now.return_value = datetime(2026,12,day,hour,minute,tzinfo=aws_gpu.SEOUL)
             self.assertEqual(aws_gpu.in_service_hours(), expected)
             self.clock.now.assert_called_with(aws_gpu.SEOUL)

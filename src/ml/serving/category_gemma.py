@@ -33,7 +33,7 @@ MEANINGS = {"general": "일반 문의", "delivery": "배송 지연 및 배송 �
 
 def window(now=None):
     now = (now or datetime.now(KST)).astimezone(KST)
-    return now.weekday() < 5 and 13 <= now.hour < 18
+    return 9 <= now.hour < 18
 
 
 def payload(labels, text):

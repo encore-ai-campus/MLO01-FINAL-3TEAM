@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from threading import Event
@@ -193,9 +193,13 @@ class CategoryTest(unittest.TestCase):
 
 class TransportTest(unittest.TestCase):
     def test_window(self):
-        for day, hour, expected in [(21, 12, False), (21, 13, True), (21, 17, True),
-                                    (21, 18, False), (26, 14, False)]:
-            self.assertEqual(gemma.window(datetime(2026, 12, day, hour, tzinfo=gemma.KST)), expected)
+        for day, hour, minute, expected in [
+            (21, 8, 59, False), (21, 9, 0, True), (25, 17, 59, True), (25, 18, 0, False),
+            (26, 9, 0, True), (27, 17, 59, True), (27, 18, 0, False),
+        ]:
+            when = datetime(2026, 12, day, hour, minute, tzinfo=gemma.KST)
+            self.assertEqual(gemma.window(when), expected)
+            self.assertEqual(gemma.window(when.astimezone(timezone.utc)), expected)
 
     @patch.dict(os.environ, VOC_AWS_GPU_HOST="gpu.team.ts.net", VOC_AWS_GPU_CA_FILE="/test/ca",
                 VOC_AWS_GPU_API_KEY="test-only")
