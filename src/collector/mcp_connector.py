@@ -32,6 +32,10 @@ def response_value(data, path):
     return data
 
 
+def source_message_id(source, external_id):
+    return sha256(json.dumps([source.stream, external_id], ensure_ascii=True).encode()).hexdigest()
+
+
 def mapped_event(source, item):
     if not isinstance(item, dict):
         raise MCPContractError("MCP page items must be objects")
@@ -59,7 +63,7 @@ def mapped_event(source, item):
         raise MCPContractError("unexpected channel in mock VoC response")
 
     external_id = mapped.pop("id")
-    safe_id = sha256(json.dumps([source.stream, external_id], ensure_ascii=True).encode()).hexdigest()
+    safe_id = source_message_id(source, external_id)
     external_sender = mapped.pop("sender", None)
     sender = external_sender if external_sender is not None else f"fixture-{source.provider}"
     mapped["sender"] = f"{source.connection}:{sender}"

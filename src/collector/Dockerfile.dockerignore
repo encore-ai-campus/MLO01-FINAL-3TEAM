@@ -9,6 +9,7 @@
 !collector/events.py
 !collector/mcp_alerts.py
 !collector/mcp_runtime.py
+!collector/mcp_audit.py
 !collector/mcp_mapping.py
 !collector/mcp-discord-forms.example.json
 !collector/mcp_discord_forms.py

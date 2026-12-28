@@ -10,7 +10,8 @@ import psycopg
 from .mcp_alerts import configured_alerts
 from .mcp_auth import access_token, connection_token, NotionReauthorizationRequired
 from .mcp_client import connect, MCPContractError
-from .mcp_source import repair_pages, sync_source
+from .mcp_source import sync_source
+from .mcp_audit import reconcile
 from .mcp_webhook import receiver
 
 
@@ -56,33 +57,13 @@ def resource(s):
         return "voc://discord/messages"
 
 
-async def reconcile(s, store, client):
-    if s.discord_forms:
-        from .mcp_discord_forms import sync_threads
-        return await sync_threads(s, store, client, repair=True)
-    if s.gmail_direct:
-        from .mcp_gmail import sync_gmail
-        return await sync_gmail(s, store, client, repair_minutes=max(
-            s.gmail_overlap_minutes, seconds("MCP_GMAIL_REPAIR_MINUTES", 60)))
-    if s.notion_view:
-        from .mcp_notion import sync_notion
-        return (await sync_notion(s, store, client, reconcile=True)).new
-    if s.customer_mock:
-        # Only the synthetic customer contract defines numeric offsets.
-        state = await asyncio.to_thread(store.checkpoint, s.scope)
-        if not state or not state.position:
-            return 0
-        offset = int(state.position.split(":")[1])
-        start = f"{s.provider}:{max(0, offset - 100)}"
-    elif s.provider == "discord" and s.tool == "list_voc_messages":
-        # Discord snowflake lower bound, one hour of messages.
-        start = str((int(time.time() - 3600) * 1000 - 1420070400000) << 22)
-    elif not s.cursor_argument:
-        start = ""
-    else:
-        log(s, "historical_range_unavailable")
-        return None
-    return await repair_pages(s, store, client, start)
+class ToolSlots(asyncio.Semaphore):
+    """At most one audit call globally, leaving capacity for foreground calls."""
+    def __init__(self, count):
+        super().__init__(count)
+        self.background = asyncio.Semaphore(1)
+        # A reconnect replaces session workers, not the audit deadline.
+        self.deadlines = {}
 
 
 class LimitedTools:
@@ -95,6 +76,18 @@ class LimitedTools:
     def new_counter(self):
         """Count a concurrent stream independently under the same global limit."""
         return LimitedTools(self.client, self.slots)
+
+    def audit_due(self, scope, period, *, completed=False):
+        now = asyncio.get_running_loop().time()
+        deadlines = getattr(self.slots, "deadlines", None)
+        if deadlines is None:
+            return now + period
+        if completed:
+            deadlines[scope] = now + period
+        return deadlines.setdefault(scope, now + period)
+
+    def auditor(self):
+        return LimitedTools(self.new_counter(), getattr(self.slots, "background", asyncio.Semaphore(1)))
 
     async def list_tools(self, **kwargs):
         async with self.slots:
@@ -111,12 +104,45 @@ async def worker(s, store, client, wake, active, slots, alerts=None):
     client = LimitedTools(client, slots)
     poll = s.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 10) if s.gmail_direct
                               else seconds("MCP_POLL_SECONDS", 60))
-    period = s.reconcile_seconds or seconds("MCP_RECONCILE_SECONDS", 300)
+    period = s.reconcile_seconds or seconds("MCP_RECONCILE_SECONDS", 1800)
     if s.discord_forms:
         from .mcp_discord_forms import run_forms
         return await run_forms(s, store, client, wake, active, poll, period, alerts)
+    if s.notion_view or (not s.cursor_argument and not s.gmail_direct):
+        # A view/snapshot has no durable page cursor. Reconcile on the same worker
+        # so the snapshot cannot overwrite a concurrent webhook update.
+        return await collect_live(s, store, client, wake, active, poll, period, alerts, snapshot=True)
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(audit_loop(s, store, client, period))
+        await collect_live(s, store, client, wake, active, poll, period, alerts)
+
+
+async def audit_loop(s, store, client, period):
     clock = asyncio.get_running_loop().time
-    audit = clock() + random.uniform(.5, 1) * period
+    due = client.audit_due(s.scope, period)
+    while True:
+        await asyncio.sleep(max(0, due - clock()))
+        for lane in ("recent", "history"):
+            reader = client.auditor()
+            started = clock()
+            try:
+                result = await reconcile(s, store, reader, lane)
+                if result is None:
+                    break
+                log(s, "reconciled", lane=lane, count=result, tool_requests=reader.calls,
+                    elapsed_ms=round((clock()-started)*1000))
+            except Exception as error:
+                kind, delay = failure(error, 0)
+                log(s, "audit_failed", lane=lane, reason=kind, retry=max(delay, period))
+                if kind in ("rate_limit", "auth"):
+                    await asyncio.sleep(max(0, delay - period))
+                    break
+        due = client.audit_due(s.scope, period, completed=True)
+
+
+async def collect_live(s, store, client, wake, active, poll, period, alerts, *, snapshot=False):
+    clock = asyncio.get_running_loop().time
+    audit = client.audit_due(s.scope, period) if snapshot else float("inf")
     due = clock()
     attempt = 0
     while True:
@@ -134,14 +160,15 @@ async def worker(s, store, client, wake, active, slots, alerts=None):
         started = clock()
         try:
             client.calls = 0
+            reader = client.auditor() if repair else client
             if repair:
-                result = await reconcile(s, store, client)
+                result = await reconcile(s, store, reader)
             else:
                 result = await sync_source(s, store, client)
                 if alerts:
                     alerts.transition(s, "connection", False)
             log(s, "reconciled" if repair else "sync_complete",
-                tool_requests=client.calls, count=getattr(result, "new", result), elapsed_ms=round((clock()-started)*1000))
+                tool_requests=reader.calls, count=getattr(result, "new", result), elapsed_ms=round((clock()-started)*1000))
             attempt = 0
         except Exception as error:
             kind, delay = failure(error, attempt)
@@ -156,9 +183,9 @@ async def worker(s, store, client, wake, active, slots, alerts=None):
                 wake.set()
                 continue
         if repair:
-            audit = clock() + period
+            audit = client.audit_due(s.scope, period, completed=True)
             # Notion reconciliation already reads the whole view.
-            if s.notion_view and s.scope in active:
+            if s.scope in active:
                 due = audit
         else:
             due = clock() + (period if s.scope in active else poll)
@@ -233,6 +260,9 @@ class CredentialRotation(ConnectionError):
 async def heartbeat(group, client, token, active):
     s = group[0]
     interval = seconds("MCP_HEARTBEAT_SECONDS", 10)
+    if all(v.gmail_direct for v in group):
+        # Polls check connectivity. Refresh OAuth on the same cadence.
+        interval = min(v.poll_seconds or seconds("MCP_GMAIL_SECONDS", 10) for v in group)
     tick = 0
     while True:
         await asyncio.sleep(interval)
@@ -240,8 +270,7 @@ async def heartbeat(group, client, token, active):
         if (s.oauth_file or s.token_file) and await access_token(s) != token:
             raise CredentialRotation("credential rotation")
         # Frequent pollers already exercise the transport. Never send removed ping methods.
-        if active or any((v.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 10) if v.gmail_direct
-                                             else seconds("MCP_POLL_SECONDS", 60))) > interval
+        if active or any(not v.gmail_direct and (v.poll_seconds or seconds("MCP_POLL_SECONDS", 60)) > interval
                          for v in group):
             async with asyncio.timeout(seconds("MCP_HEARTBEAT_TIMEOUT", 8)):
                 await client.list_tools()
@@ -285,7 +314,7 @@ async def supervise(group, store, signals, hooks, slots, alerts=None):
 async def run_hybrid(groups, store):
     streams = [s for group in groups for s in group]
     signals = {s.scope: asyncio.Event() for s in streams}
-    slots = asyncio.Semaphore(seconds("MCP_CONCURRENCY", 8))
+    slots = ToolSlots(seconds("MCP_CONCURRENCY", 8))
     async with receiver(streams, signals) as hooks, asyncio.TaskGroup() as tasks:
         alerts = configured_alerts()
         if alerts:

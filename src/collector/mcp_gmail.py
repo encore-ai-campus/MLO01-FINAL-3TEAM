@@ -128,7 +128,11 @@ def validate_gmail(source):
         raise MCPContractError("use the official Gmail DIRECT settings in mcp-gmail.example.json")
 
 
-async def sync_gmail(source, store, client, *, repair_minutes=None):
+class DenseWindow(Exception):
+    """The first ID page has more results. Narrow the range before fetching bodies."""
+
+
+async def sync_gmail(source, store, client, *, repair_minutes=None, window=None, stats=None):
     """Commit pages independently, but advance the durable watermark only on the last page."""
     validate_gmail(source)
     state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(""))
@@ -140,6 +144,9 @@ async def sync_gmail(source, store, client, *, repair_minutes=None):
     since = max(0, int(state.position or 0) - 60 * (repair_minutes or source.gmail_overlap_minutes))
     # Gmail after: is second-granular. Include the boundary second, then check internalDate.
     query = f"after:{since - 1}" if since else None
+    if window:
+        since, until = window
+        query = f"before:{until}" + (f" after:{since - 1}" if since else "")
     label_id = await resolve_label(client, source.gmail_label)
     search = await read_tool(client, "search_threads")
     detail = await read_tool(client, source.tool)
@@ -147,12 +154,18 @@ async def sync_gmail(source, store, client, *, repair_minutes=None):
     count = 0
     async for threads, last in thread_pages(client, search, query):
         events = {}
+        if stats is not None:
+            if stats.get("split") and not last and until - since > 1 and not stats.get("threads"):
+                raise DenseWindow
+            stats["threads"] = stats.get("threads", 0) + len(threads)
         for row in threads:
             if not isinstance(row, dict):
                 raise MCPContractError("invalid Gmail thread summary")
             messages = await thread_messages(client, detail, row.get("id"))
             for message in messages:
                 if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
+                    if window and int(message["internalDate"]) >= until * 1000:
+                        continue
                     event = (legacy_event(source, message) if source.gmail_legacy_mailbox
                              else message_event(connector, message))
                     events.setdefault(event["event_id"], event)
@@ -162,7 +175,10 @@ async def sync_gmail(source, store, client, *, repair_minutes=None):
         else:
             existing = await asyncio.to_thread(store.existing_mcp_events, source.scope, list(events))
         pending = [event for key, event in events.items() if key not in existing]
-        if pending or last:
+        if window:
+            if pending:
+                count += await asyncio.to_thread(store.save_repair, source.scope, pending)
+        elif pending or last:
             advance = Checkpoint(str(started)) if last and not repair_minutes else None
             saved = await asyncio.to_thread(store.save_page, source.scope, state, pending, advance=advance)
             if not saved:

@@ -12,6 +12,7 @@ from .discord_forms import form_reply
 from .discord_mcp_server import snowflake
 from .events import COMPANY, TEAM_DISCORD_CHANNEL as PARENT, TEAM_DISCORD_GUILD as GUILD, event_id, status
 from .mcp_client import MCPContractError, call_tool, discover_tool
+from .mcp_audit import RangeUnavailable, run_window
 from .spool import Checkpoint, Scope
 
 
@@ -142,12 +143,14 @@ class HistoryUnavailable(Exception):
         self.delay = max(1, int(page["retry_after"]))
 
 
-async def _collect(store, client, tool, room, binding, repair):
+async def _collect(store, client, tool, room, binding, repair, *, window=None):
     scope = Scope(COMPANY, "discord", GUILD, room)
     root = snowflake(binding[0])
     state = await asyncio.to_thread(store.initialize, scope, Checkpoint(str(root)))
     position = snowflake(state.position)
-    if repair:
+    if window:
+        position = window[0]
+    elif repair:
         recent = discord.utils.time_snowflake(datetime.now(timezone.utc) - timedelta(hours=1))
         position = max(root, recent)
     count = 0
@@ -170,7 +173,8 @@ async def _collect(store, client, tool, room, binding, repair):
             if not event or row.get("guild_id", GUILD) != GUILD or not previous < ident <= end:
                 raise MCPContractError("Invalid form reply")
             previous = ident
-            events.append(event)
+            if not window or ident <= window[1]:
+                events.append(event)
         if repair and events:
             known = await asyncio.to_thread(store.existing_form_events, scope, [e["event_id"] for e in events])
             events = [e for e in events if e["event_id"] not in known]
@@ -180,6 +184,10 @@ async def _collect(store, client, tool, room, binding, repair):
                                            form_parent=PARENT):
                 raise MCPContractError("Concurrent Discord form update")
             count += len(events)
+        if window:  # Yield the room after one page. New messages take priority.
+            if not page["has_more"] and end < window[1]:
+                raise RangeUnavailable("Discord history ended before the recorded watermark")
+            return count, end
         if not page["has_more"]:
             return count, end
         state = advance or state
@@ -234,6 +242,23 @@ async def sync_threads(source, store, client, *, repair=False):
     return total
 
 
+async def audit_thread(source, store, client, tool, room, binding):
+    scope = Scope(COMPANY, "discord", GUILD, room)
+    state = await asyncio.to_thread(store.checkpoint, scope)
+    root = snowflake(binding[0])
+    if not state or snowflake(state.position) <= root:
+        return 0
+
+    async def read(start, stop):
+        return await _collect(store, client, tool, room, binding, True, window=(start, stop))
+
+    count = 0
+    for lane in ("recent", "history"):
+        count += await run_window(source, store, scope, lane, "discord", root,
+                                  snowflake(state.position), 3600000 << 22, read)
+    return count
+
+
 async def run_forms(source, store, client, wake, active, poll, period, alerts):
     """One root reader and up to four histories, including at most two background scans."""
     from .mcp_runtime import log, failure
@@ -248,19 +273,20 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
         room, *binding = row
         started = clock()
         position = delay = count = 0
-        reader = client.new_counter()
+        reader = client.auditor() if mode == "repair" else client.new_counter()
         reason = None
         try:
             try:
-                count, end = await _collect(store, reader, history, room, tuple(binding), mode == "repair")
-                if mode != "repair":
-                    position = end
+                if mode == "repair":
+                    count = await audit_thread(source, store, reader, history, room, tuple(binding))
+                else:
+                    count, position = await _collect(store, reader, history, room, tuple(binding), False)
             except HistoryUnavailable as error:
                 reason, delay = error.reason, error.delay
             except Exception as error:
                 reason, delay = failure(error, 0)
                 delay = max(5, delay)
-            if delay or mode != "repair":
+            if mode != "repair" or reason == "rate_limit":
                 await asyncio.to_thread(store.finish_thread, (*TEAM, room), position, delay)
             log(source, "discord_mcp_history", mode=mode, count=count, reason=reason, tool_requests=reader.calls,
                 retry=delay, elapsed_ms=round((clock()-started)*1000))
@@ -276,7 +302,7 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
 
     async def scan():
         # Keyset pagination keeps the working set bounded even across long outages.
-        audit = clock() + period
+        audit = client.audit_due(source.scope, period)
         while True:
             repair = clock() >= audit
             after = ""
@@ -291,9 +317,9 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
                 if len(rows) < 16:
                     break
             if repair:
-                audit = clock() + period
+                audit = client.audit_due(source.scope, period, completed=True)
             else:
-                await asyncio.sleep(min(period, poll))
+                await asyncio.sleep(max(0, min(audit-clock(), poll)))
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(scan())

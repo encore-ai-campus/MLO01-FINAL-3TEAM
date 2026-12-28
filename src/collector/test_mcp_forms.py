@@ -113,6 +113,27 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
             server.should_exit = True
             await task
 
+    async def test_audit_yields_after_one_page_and_preserves_live_position(self):
+        from .mcp_discord_forms import audit_thread
+        from .spool import Scope
+        await self.submit(10)
+        self.rows[10] = [self.message(10, i) for i in range(1, 102)]
+        async with Client(self.server()) as client:
+            await sync_source(self.source, self.store, client)
+            with self.store.connect() as db:
+                db.execute("DELETE FROM voc.capture_outbox WHERE source_message_id IN ('10049','10101')")
+            scope = Scope(TEAM[0], "discord", GUILD, "10")
+            history = await readonly(client, self.source.tool)
+            binding = self.forms.threads["10"]
+            self.assertEqual(await audit_thread(self.source, self.store, client, history, "10", binding), 1)
+            self.assertEqual(self.store.audit_progress(scope, "history"), {"next": 10100, "end": 10101})
+            self.rows[10].append(self.message(10, 102))
+            self.assertEqual(await sync_source(self.source, self.store, client), 1)
+            self.assertEqual(await audit_thread(self.source, self.store, client, history, "10", binding), 1)
+            self.assertEqual(self.store.audit_progress(scope, "history"), {})
+            self.assertEqual(self.store.checkpoint(scope).position, "10102")
+            self.assertEqual(len(self.events()), 103)
+
     async def test_offline_restart(self):
         for room in range(10, 20):
             await self.submit(room)

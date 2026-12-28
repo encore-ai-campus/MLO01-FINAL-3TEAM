@@ -23,6 +23,17 @@ CREATE TABLE IF NOT EXISTS voc.collector_checkpoint (
     PRIMARY KEY (company_id, channel, connection_id, scope_id)
 );
 
+-- Audit progress never replaces a live capture checkpoint. Bounds are private.
+CREATE TABLE IF NOT EXISTS voc.collection_audit (
+    company_id text, channel text, connection_id text, scope_id text,
+    lane text CHECK (lane IN ('recent','history')),
+    progress jsonb NOT NULL DEFAULT '{}',
+    status text NOT NULL CHECK (status IN ('complete','partial','retry','unknown')),
+    last_success_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (company_id, channel, connection_id, scope_id, lane)
+);
+
 CREATE TABLE IF NOT EXISTS voc.discord_form_intake (
     company_id text,
     guild_id text,
