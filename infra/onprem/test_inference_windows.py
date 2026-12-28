@@ -12,6 +12,13 @@ class WindowTests(unittest.TestCase):
             ts = datetime(2026, 12, day, hour, tzinfo=w.KST).timestamp()
             self.assertEqual(w.window(ts) == "GPU 예약", expected)
 
+    def test_daily_schedule_after_change(self):
+        for day in (1, 2, 3):  # Friday through Sunday
+            for hour, minute, active in [(8, 59, False), (9, 0, True), (17, 59, True), (18, 0, False)]:
+                stamp = datetime(2027, 1, day, hour, minute, tzinfo=w.KST).timestamp()
+                self.assertEqual(w.window(stamp) == "GPU 예약", active)
+        self.assertEqual(w.window(datetime(2026, 12, 28, 9, tzinfo=w.KST).timestamp()), "GPU 예약")
+
     def test_missing_repeated_scrapes_and_http_error(self):
         def series(name, values):
             return {"metric": {"__name__": "vip_latency_" + name}, "values": values}

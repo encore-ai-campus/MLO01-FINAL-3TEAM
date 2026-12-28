@@ -149,7 +149,10 @@ def route(found):
 
 def window(ts):
     dt = datetime.fromtimestamp(ts, KST)
-    return "GPU 예약" if dt.weekday() < 5 and 13 <= dt.hour < 18 else "예약 외"
+    # Historical samples must keep their original schedule.
+    if dt < datetime(2026, 12, 28, tzinfo=KST):
+        return "GPU 예약" if dt.weekday() < 5 and 13 <= dt.hour < 18 else "예약 외"
+    return "GPU 예약" if 9 <= dt.hour < 18 else "예약 외"
 
 
 def fmt(values, p95=False):
@@ -199,7 +202,7 @@ def render(web, rows, traces, unavailable, cutoff, end, cpu=()):
              f"**{kst(end)} KST 갱신** · 최근 7일 · 단위 ms · 배포 기준 {kst(cutoff)} KST",
              "", f"로그인 관측 범위는 {kst(web[0][0])}부터 {kst(web[-1][0])}까지다. "
              f"모델 서비스 로그 조회 실패는 {unavailable}곳이다.", "",
-             "평일 13시 이상 18시 미만을 GPU 예약으로 구분했다. 준비 지연이나 CPU 대체가 가능하므로 시간대만으로 실행 장치를 판정하지 않는다."]
+             "한국 시간 2026-12-28부터 매일 09시 이상 18시 미만을 GPU 예약으로 구분했다. 이전 기록은 평일 13~18시 기준이다. 준비 지연이나 CPU 대체가 가능하므로 시간대만으로 실행 장치를 판정하지 않는다."]
     for title, left, right in [("배포 이후", max(cutoff, begin), end),
                                ("배포 이전 참고", begin, min(cutoff, end))]:
         if left >= right:

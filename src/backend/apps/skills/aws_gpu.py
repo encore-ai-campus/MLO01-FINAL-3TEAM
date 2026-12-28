@@ -14,7 +14,7 @@ from urllib3.exceptions import HTTPError
 from . import runpod
 
 SEOUL = ZoneInfo("Asia/Seoul")
-HOURS = "AI 운영 시간은 평일 13시부터 18시까지입니다(한국 시간)."
+HOURS = "AI 운영 시간은 매일 09시부터 18시까지입니다(한국 시간)."
 UNAVAILABLE = "현재 AI 서버를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요."
 
 
@@ -31,7 +31,7 @@ def enabled():
 
 def in_service_hours():
     now = datetime.now(SEOUL)
-    return now.weekday() < 5 and 13 <= now.hour < 18
+    return 9 <= now.hour < 18
 
 
 @lru_cache(maxsize=2)

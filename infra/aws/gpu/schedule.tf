@@ -34,14 +34,15 @@ resource "aws_iam_role_policy" "schedule" {
     }]
   })
 }
+# Keep the existing Terraform state address when expanding the schedule to all days.
 resource "aws_scheduler_schedule" "weekday" {
   for_each = {
-    start = { hour = 13, api = "startInstances", attempts = 1 }
+    start = { hour = 9, api = "startInstances", attempts = 1 }
     stop  = { hour = 18, api = "stopInstances", attempts = 3 }
   }
   name                         = "vip-${var.environment}-gpu-${each.key}"
   group_name                   = aws_scheduler_schedule_group.gpu.name
-  schedule_expression          = "cron(0 ${each.value.hour} ? * MON-FRI *)"
+  schedule_expression          = "cron(0 ${each.value.hour} * * ? *)"
   schedule_expression_timezone = "Asia/Seoul"
   state                        = var.onprem_gpu_verified ? "ENABLED" : "DISABLED"
   flexible_time_window { mode = "OFF" }

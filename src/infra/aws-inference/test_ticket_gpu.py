@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 import os
@@ -15,9 +15,13 @@ from render import render
 
 class TestTicketGPU(unittest.TestCase):
     def test_schedule(self):
-        for day, hour, expected in ((21, 12, False), (21, 13, True), (25, 17, True),
-                                    (25, 18, False), (26, 14, False), (27, 15, False)):
-            self.assertEqual(route.active(datetime(2026, 12, day, hour, tzinfo=route.KST)), expected)
+        for day, hour, minute, expected in [
+            (21, 8, 59, False), (21, 9, 0, True), (25, 17, 59, True), (25, 18, 0, False),
+            (26, 9, 0, True), (27, 17, 59, True), (27, 18, 0, False),
+        ]:
+            when = datetime(2026, 12, day, hour, minute, tzinfo=route.KST)
+            self.assertEqual(route.active(when), expected)
+            self.assertEqual(route.active(when.astimezone(timezone.utc)), expected)
 
     def test_versions_and_shapes(self):
         sentiment = dict(kind="sentiment", version="klue-v1", texts=["문의"])

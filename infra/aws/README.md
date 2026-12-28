@@ -23,7 +23,7 @@ bash infra/aws/ops/check.sh
 | [bootstrap](bootstrap/) | GitHub OIDC와 조회 전용 검증 역할 | `github_subject`에 저장소 주체를 지정한다. 신뢰 조건은 해당 주체의 `develop` 브랜치로 제한한다. |
 | [web](web/) | 서울 리전의 두 가용 영역에 VPC, ALB, SSM 관리 프록시를 구성하고 서울과 미국 동부 버지니아 북부에 ACM 인증서를 요청한다. | `domain`, `ami_id`, `vpc_cidr`, `subnet_cidrs`를 사용한다. `validation` 출력으로 외부 DNS에서 인증서를 검증한다. |
 | [edge](edge/) | CloudFront와 WAF에서 ALB로 HTTPS 요청을 전달한다. ALB는 원본 호스트와 전용 헤더가 일치해야 전달하며 기본 응답은 403이다. | `domain`과 web의 ALB, 대상 그룹, 발급 완료된 인증서 2개가 필요하다. 원본 및 서비스 DNS 연결은 외부에서 관리한다. |
-| [gpu](gpu/) | GPU 인스턴스, 암호화된 25 GiB 모델 볼륨, 평일 시작·정지 일정을 관리한다. 인스턴스와 모델 볼륨에 삭제 방지를 설정한다. | web의 `gpu_network` 출력을 `network`로 전달한다. `ami_id`, `gpu_type`, `onprem_gpu_verified`를 확인한다. |
+| [gpu](gpu/) | GPU 인스턴스, 암호화된 25 GiB 모델 볼륨, 매일 시작·정지 일정을 관리한다. 인스턴스와 모델 볼륨에 삭제 방지를 설정한다. | web의 `gpu_network` 출력을 `network`로 전달한다. `ami_id`, `gpu_type`, `onprem_gpu_verified`를 확인한다. |
 
 공통 입력은 `account`, `bucket`, `project`, `environment`다. 스택별 `inputs.tfvars.example`에는 가상 값만 둔다. 실제 입력, 계정 및 리소스 식별자, IP, DNS 레코드, 인증서, 키, 모델 설정, 계획 파일과 상태 출력은 접근을 제한한 저장소 밖 경로에서 관리한다. 원본 인증용 헤더가 상태에 포함되므로 상태와 계획 원문도 공개하지 않는다.
 
@@ -38,4 +38,4 @@ bash infra/aws/ops/check.sh
 - **프록시** 초기 구성은 `/readyz`에 200, 나머지 요청에 503을 반환한다. 사설 `UPSTREAM_IP`를 지정한다. `render.py proxy-http` 출력은 `http` 영역에 한 번만, `render.py proxy` 출력은 각 `server` 영역에 포함한다. 두 설정을 함께 적용한다. [측정 및 복구 방법](WEB_LATENCY.md)을 참고한다. 신뢰 인증서와 `$vip_host`를 별도로 준비하고 내부 리스너에서 TLS와 실제 요청을 확인한다.
 - **GPU 통신** `python3 infra/aws/ops/render.py gpu`는 Tailscale의 `GPU_IP`, `NAMESPACE`, `TF_VAR_environment`로 단일 대상의 TCP 443 송신 정책을 생성한다. 각 생성 명령은 출력을 저장소 밖 보호된 파일로 리다이렉트한다. 생성만으로 설정이 적용되지는 않는다.
 - **GPU 서비스** 모델 볼륨과 임시 NVMe 마운트, 모델 파일, TLS 키와 인증서, `model.env`, `inference.env`를 별도로 준비한다. `serve.sh`, `scratch.sh`, `vip-gemma.service`, `vip-stop.*`은 호스트에 별도 설치한다. Docker 저장 경로를 변경하는 `scratch.sh`는 기존 데이터가 없는 전용 호스트에서만 사용한다.
-- **일정** 온프레미스 인증 추론과 재부팅 후 서비스 기동을 확인하기 전에는 `onprem_gpu_verified = false`를 유지한다. 활성화 시 평일 한국 시간 13시에 시작하고 18시에 정지한다. 호스트의 보조 정지 타이머는 별도다. 읽기 전용 `ops/gpu-status.sh`는 `TF_VAR_account`, `TF_VAR_environment`, `TF_VAR_project`, `GPU_ID`로 대상과 일정을 확인한다.
+- **일정** 온프레미스 인증 추론과 재부팅 후 서비스 기동을 확인하기 전에는 `onprem_gpu_verified = false`를 유지한다. 활성화 시 매일 한국 시간 09시에 시작하고 18시에 정지한다. 호스트의 보조 정지 타이머는 별도다. 읽기 전용 `ops/gpu-status.sh`는 `TF_VAR_account`, `TF_VAR_environment`, `TF_VAR_project`, `GPU_ID`로 대상과 일정을 확인한다.

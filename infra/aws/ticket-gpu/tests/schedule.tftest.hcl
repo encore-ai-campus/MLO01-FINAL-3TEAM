@@ -10,8 +10,13 @@ run "production" {
   command = plan
   variables { onprem_gpu_verified = true }
   assert {
-    condition     = alltrue([for k, s in aws_scheduler_schedule.weekday : s.state == "ENABLED" && s.schedule_expression_timezone == "Asia/Seoul" && s.schedule_expression == (k == "start" ? "cron(0 13 ? * MON-FRI *)" : "cron(0 18 ? * MON-FRI *)")])
-    error_message = "Unexpected schedule."
+    condition = length(aws_scheduler_schedule.weekday) == 2 && alltrue([
+      for key, hour in { start = 9, stop = 18 } :
+      aws_scheduler_schedule.weekday[key].state == "ENABLED" &&
+      aws_scheduler_schedule.weekday[key].schedule_expression_timezone == "Asia/Seoul" &&
+      aws_scheduler_schedule.weekday[key].schedule_expression == "cron(0 ${hour} * * ? *)"
+    ])
+    error_message = "GPU schedules must run every day at 09:00 and 18:00 Seoul time."
   }
   assert {
     condition     = aws_instance.gpu.instance_type == "g4dn.xlarge" && aws_instance.gpu.root_block_device[0].encrypted && aws_instance.gpu.root_block_device[0].volume_size == 100
