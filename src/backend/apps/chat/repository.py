@@ -398,7 +398,7 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
                                       customer_versions=customer_versions)
         lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
                                  customer_versions=customer_versions) if lexical_hits else []
-        ranked = hybrid_candidates(dense, lexical) if lexical else dense[:6]
+        ranked = hybrid_candidates(dense, lexical, question=question) if lexical else dense[:6]
         for match in dense + lexical:
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
         items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
