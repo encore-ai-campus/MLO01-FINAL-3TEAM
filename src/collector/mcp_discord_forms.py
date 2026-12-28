@@ -1,4 +1,4 @@
-"""Team Discord form replies. Keep the original native identity and per-thread cursors."""
+"""Native Discord form intake and reply collection over the shared MCP client."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -10,7 +10,7 @@ from mcp.types import ToolAnnotations
 
 from .discord_forms import form_reply
 from .discord_mcp_server import snowflake
-from .events import COMPANY, TEAM_DISCORD_CHANNEL as PARENT, TEAM_DISCORD_GUILD as GUILD, status
+from .events import COMPANY, TEAM_DISCORD_CHANNEL as PARENT, TEAM_DISCORD_GUILD as GUILD, event_id, status
 from .mcp_client import MCPContractError, call_tool, discover_tool
 from .spool import Checkpoint, Scope
 
@@ -27,6 +27,29 @@ def validate_source(s):
         raise MCPContractError("Use the native team Discord form configuration")
 
 
+ROOT_TOOL = "list_voc_form_intakes"
+PAGE = 8
+TEAM = (COMPANY, GUILD, PARENT)
+
+
+def validate_root(event, bot):
+    context, raw = event["context"], event["raw"]
+    root = event["source_message_id"]
+    author = raw.get("author") or {}
+    for value in (root, context["channel_id"], context["form_requester"], bot):
+        snowflake(value)
+    if ((event["company_id"], event["connection_id"], context["form_parent"]) != TEAM
+            or event["channel"] != "discord" or event["origin"] != "discord_history"
+            or event["event_id"] != event_id(COMPANY, "discord", GUILD, root)
+            or context["form_root"] != root or context["is_thread"] is not True
+            or not context["form_title"].strip() or not context["form_requester_name"].strip()
+            or raw.get("id") != root or raw.get("channel_id") != context["channel_id"]
+            or raw.get("guild_id", GUILD) != GUILD or raw.get("webhook_id")
+            or author.get("bot") is not True or author.get("id") != bot
+            or raw.get("type", 0) != 0 or not raw.get("content", "").strip()):
+        raise MCPContractError("Invalid Discord form registration")
+
+
 async def notify(bus):
     await bus.publish(ResourceUpdated(URI))
 
@@ -36,17 +59,42 @@ def create_form_server(forms, bus):
         raise ValueError("Unexpected form scope")
     server = MCPServer("Ticketz private inquiries", subscriptions=bus)
 
+    # Pace every Discord history page, including long backfills. Never hold this
+    # lock during provider I/O or while reading the PostgreSQL intake.
+    pace = asyncio.Lock()
+    next_call = 0.0
+
     @server.resource(URI)
     def changes() -> str:
-        return "Registered inquiry replies changed"
+        return "Registered inquiries or replies changed"
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=True)
+    async def list_voc_form_intakes() -> dict[str, Any]:
+        rows = await asyncio.to_thread(forms.store.pending_forms, *TEAM, PAGE + 1)
+        bot = str(forms.client.user.id)
+        for event in rows[:PAGE]:
+            validate_root(event, bot)
+        return dict(company=COMPANY, guild=GUILD, parent=PARENT, bot=bot,
+                    items=rows[:PAGE], has_more=len(rows) > PAGE)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=True)
     async def list_voc_thread_messages(thread_id: str, cursor: str) -> dict[str, Any]:
+        nonlocal next_call
         binding = forms.threads.get(thread_id)
         after = snowflake(cursor)
         if not binding or after < snowflake(binding[0]):
             raise ValueError("Unregistered inquiry or invalid cursor")
-        rows = await forms.client.http.logs_from(snowflake(thread_id), 100, after=after)
+        clock = asyncio.get_running_loop().time
+        async with pace:
+            await asyncio.sleep(max(0, next_call - clock()))
+            next_call = clock() + .1
+        try:
+            async with asyncio.timeout(5):
+                rows = await forms.client.http.logs_from(snowflake(thread_id), 100, after=after)
+        except (discord.RateLimited, discord.HTTPException, TimeoutError) as error:
+            limited = isinstance(error, discord.RateLimited) or getattr(error, "status", None) == 429
+            return dict(error="rate_limit" if limited else "history_unavailable",
+                        retry_after=int(getattr(error, "retry_after", 30)) + 1)
         if (forms.threads.get(thread_id) != binding or not isinstance(rows, list) or len(rows) > 100):
             raise ValueError("Invalid Discord history")
         items = []
@@ -88,6 +136,12 @@ async def serve_forms(forms, bus):
             monitor_task.cancel()
 
 
+class HistoryUnavailable(Exception):
+    def __init__(self, page):
+        self.reason = "rate_limit" if page["error"] == "rate_limit" else "history_unavailable"
+        self.delay = max(1, int(page["retry_after"]))
+
+
 async def _collect(store, client, tool, room, binding, repair):
     scope = Scope(COMPANY, "discord", GUILD, room)
     root = snowflake(binding[0])
@@ -99,6 +153,8 @@ async def _collect(store, client, tool, room, binding, repair):
     count = 0
     for _ in range(1000):
         page = await call_tool(client, tool, {"thread_id": room, "cursor": str(position)})
+        if "error" in page:
+            raise HistoryUnavailable(page)
         if ((page.get("company"), page.get("guild"), page.get("parent"), page.get("thread"))
                 != (COMPANY, GUILD, PARENT, room) or type(page.get("has_more")) is not bool
                 or not isinstance(page.get("items"), list) or len(page["items"]) > 100):
@@ -114,33 +170,154 @@ async def _collect(store, client, tool, room, binding, repair):
             if not event or row.get("guild_id", GUILD) != GUILD or not previous < ident <= end:
                 raise MCPContractError("Invalid form reply")
             previous = ident
-            if not repair or not await asyncio.to_thread(store.contains, event["event_id"]):
-                events.append(event)
+            events.append(event)
+        if repair and events:
+            known = await asyncio.to_thread(store.existing_form_events, scope, [e["event_id"] for e in events])
+            events = [e for e in events if e["event_id"] not in known]
         advance = Checkpoint(str(end)) if not repair and end > position else None
         if events or advance:
-            if not await asyncio.to_thread(store.save_page, scope, state, events, advance=advance):
+            if not await asyncio.to_thread(store.save_page, scope, state, events, advance=advance,
+                                           form_parent=PARENT):
                 raise MCPContractError("Concurrent Discord form update")
             count += len(events)
         if not page["has_more"]:
-            return count
+            return count, end
         state = advance or state
         position = end
     raise MCPContractError("Thread history budget exceeded")
 
 
-async def sync_threads(source, store, client, *, repair=False):
-    validate_source(source)
-    tool = await discover_tool(client, source.tool)
+async def readonly(client, name):
+    tool = await discover_tool(client, name)
     if not tool.annotations or tool.annotations.read_only_hint is not True:
         raise MCPContractError("Expected a read-only form tool")
-    threads = await asyncio.to_thread(store.discord_form_threads, COMPANY, GUILD, PARENT)
+    return tool
+
+
+async def roots(store, client, tool):
+    page = await call_tool(client, tool, {})
+    items = page.get("items")
+    if ((page.get("company"), page.get("guild"), page.get("parent")) != TEAM
+            or not isinstance(items, list) or len(items) > PAGE or type(page.get("has_more")) is not bool
+            or (page["has_more"] and len(items) != PAGE)):
+        raise MCPContractError("Invalid form page")
+    for event in items:
+        validate_root(event, page["bot"])
+    count = await asyncio.to_thread(store.commit_forms, items) if items else 0
+    return count, page["has_more"]
+
+
+async def sync_threads(source, store, client, *, repair=False):
+    """Explicit one-shot run. The subscribed worker uses bounded slices instead."""
+    validate_source(source)
     total = failures = 0
-    for room, root, owner, category in threads:
-        try:
-            total += await _collect(store, client, tool, room, (root, owner, category), repair)
-        except (MCPContractError, ValueError, KeyError, TypeError):
-            # A deleted or inaccessible thread must not block other inquiries.
-            failures += 1
+    if not repair:
+        intake = await readonly(client, ROOT_TOOL)
+        while True:
+            count, more = await roots(store, client, intake)
+            total += count
+            if not more:
+                break
+    tool = await readonly(client, source.tool)
+    threads = await asyncio.to_thread(store.discord_form_threads, *TEAM)
+    for start in range(0, len(threads), 4):
+        results = await asyncio.gather(*(
+            _collect(store, client, tool, room, tuple(binding), repair)
+            for room, *binding in threads[start:start+4]), return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                failures += 1
+            else:
+                total += result[0]
     if failures:
         raise MCPContractError(f"Discord form histories unavailable: {failures}")
     return total
+
+
+async def run_forms(source, store, client, wake, active, poll, period, alerts):
+    """One root reader and up to four histories, including at most two background scans."""
+    from .mcp_runtime import log, failure
+
+    validate_source(source)
+    intake = await readonly(client, ROOT_TOOL)
+    history = await readonly(client, source.tool)
+    busy = set()
+    clock = asyncio.get_running_loop().time
+
+    async def read(row, mode):
+        room, *binding = row
+        started = clock()
+        position = delay = count = 0
+        reader = client.new_counter()
+        reason = None
+        try:
+            try:
+                count, end = await _collect(store, reader, history, room, tuple(binding), mode == "repair")
+                if mode != "repair":
+                    position = end
+            except HistoryUnavailable as error:
+                reason, delay = error.reason, error.delay
+            except Exception as error:
+                reason, delay = failure(error, 0)
+                delay = max(5, delay)
+            if delay or mode != "repair":
+                await asyncio.to_thread(store.finish_thread, (*TEAM, room), position, delay)
+            log(source, "discord_mcp_history", mode=mode, count=count, reason=reason, tool_requests=reader.calls,
+                retry=delay, elapsed_ms=round((clock()-started)*1000))
+        finally:
+            busy.remove(room)
+
+    def schedule(row, mode):
+        if row[0] not in busy and len(busy) < 4:
+            busy.add(row[0])
+            tasks.create_task(read(row, mode))
+            return True
+        return False
+
+    async def scan():
+        # Keyset pagination keeps the working set bounded even across long outages.
+        audit = clock() + period
+        while True:
+            repair = clock() >= audit
+            after = ""
+            while True:
+                rows = await asyncio.to_thread(store.discord_form_threads, *TEAM, after=after, limit=16)
+                for row in rows:
+                    while len(busy) >= 2:
+                        await asyncio.sleep(.1)
+                    schedule(row, "repair" if repair else "recovery")
+                    after = row[0]
+                    await asyncio.sleep(.15)
+                if len(rows) < 16:
+                    break
+            if repair:
+                audit = clock() + period
+            else:
+                await asyncio.sleep(min(period, poll))
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(scan())
+        initial = True
+        while True:
+            mode = "recovery" if initial else (
+                "subscription" if wake.is_set() and source.scope in active else "poll")
+            wake.clear()
+            initial = False
+            started = clock()
+            count, more = await roots(store, client, intake)
+            rows = await asyncio.to_thread(store.discord_form_threads, *TEAM, changed=True, limit=16)
+            scheduled = 0
+            for row in rows:
+                scheduled += schedule(row, mode)
+            log(source, "discord_mcp_intake", mode=mode, count=count, histories=scheduled,
+                tool_requests=1, elapsed_ms=round((clock()-started)*1000))
+            if alerts:
+                alerts.transition(source, "connection", False)
+            if more or rows:
+                await asyncio.sleep(.1 if more else .5)
+            else:
+                try:
+                    await asyncio.wait_for(wake.wait(), poll)
+                    await asyncio.sleep(.1)
+                except TimeoutError:
+                    pass

@@ -68,7 +68,9 @@ def form_reply(guild_id, parent_id, binding, message, raw, origin, room, channel
 
 
 class DiscordForms:
-    def __init__(self, client, store, parent_id, categories=(), *, command_name="문의접수"):
+    def __init__(self, client, store, parent_id, categories=(), *, command_name="문의접수", via_mcp=False):
+        self.via_mcp = via_mcp
+        self.bus = None
         self.client = client
         self.store = store
         self.parent_id = parent_id
@@ -129,9 +131,17 @@ class DiscordForms:
                                form_title=title)
             if category_id:
                 event["context"]["form_category_id"] = category_id
-            await asyncio.to_thread(self.store.stage_discord_form, event, str(self.parent_id), str(thread.id), owner, category_id)
+            if self.via_mcp:
+                from .mcp_discord_forms import validate_root
+                validate_root(event, str(self.client.user.id))
+                await asyncio.to_thread(self.store.register_form, event)
+            else:
+                await asyncio.to_thread(self.store.stage_discord_form, event, str(self.parent_id),
+                                        str(thread.id), owner, category_id)
             recorded = True
             self.threads[str(thread.id)] = (str(starter.id), owner, category_id)
+            if self.bus:
+                await self.signal()
             await thread.add_user(interaction.user)
         except Exception:
             if not recorded and thread is not None:
@@ -150,10 +160,21 @@ class DiscordForms:
         binding = self.threads.get(room)
         return form_reply(self.guild_id, self.parent_id, binding, message, raw, origin, room, self.parent.name)
 
+    async def signal(self):
+        from .mcp_discord_forms import notify
+        try:
+            await asyncio.wait_for(notify(self.bus), 1)
+        except Exception:
+            status("discord", "form_notify_failed", channel_id=str(self.parent_id))
+
     async def capture(self, message, raw):
         if message.get("guild_id") == self.guild_id:
             event = self.followup(message, raw, "discord_gateway", message.get("channel_id"))
-            if event:
+            if event and self.via_mcp:
+                await asyncio.to_thread(self.store.mark_reply, event)
+                if self.bus:
+                    await self.signal()
+            elif event:
                 await asyncio.to_thread(self.store.stage, event)
 
     async def capture_deletion(self, audit):

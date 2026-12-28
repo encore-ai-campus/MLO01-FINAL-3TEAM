@@ -34,6 +34,17 @@ CREATE TABLE IF NOT EXISTS voc.discord_form_intake (
     PRIMARY KEY (company_id, guild_id, parent_id, thread_id)
 );
 
+-- NULL on legacy/direct rows. A pending row is its own durable root checkpoint.
+ALTER TABLE voc.discord_form_intake
+    ADD COLUMN IF NOT EXISTS pending_root jsonb,
+    ADD COLUMN IF NOT EXISTS reply_target numeric(20),
+    ADD COLUMN IF NOT EXISTS retry_after timestamptz,
+    ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS discord_pending_roots ON voc.discord_form_intake
+    (company_id,guild_id,parent_id,thread_id) WHERE pending_root IS NOT NULL;
+CREATE INDEX IF NOT EXISTS discord_changed_threads ON voc.discord_form_intake
+    (company_id,guild_id,parent_id,thread_id) WHERE reply_target IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS voc.capture_issue (
     company_id text,
     channel text,

@@ -92,6 +92,10 @@ class LimitedTools:
         self.slots = slots
         self.calls = 0
 
+    def new_counter(self):
+        """Count a concurrent stream independently under the same global limit."""
+        return LimitedTools(self.client, self.slots)
+
     async def list_tools(self, **kwargs):
         async with self.slots:
             self.calls += 1
@@ -108,6 +112,9 @@ async def worker(s, store, client, wake, active, slots, alerts=None):
     poll = s.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 10) if s.gmail_direct
                               else seconds("MCP_POLL_SECONDS", 60))
     period = s.reconcile_seconds or seconds("MCP_RECONCILE_SECONDS", 300)
+    if s.discord_forms:
+        from .mcp_discord_forms import run_forms
+        return await run_forms(s, store, client, wake, active, poll, period, alerts)
     clock = asyncio.get_running_loop().time
     audit = clock() + random.uniform(.5, 1) * period
     due = clock()
