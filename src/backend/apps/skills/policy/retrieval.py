@@ -116,6 +116,45 @@ def _specific_heading(question, sources):
         return matches[0][1]
 
 
+# Normalize common Korean expressions for ranking only. Keep the original question
+# and the authorized section set intact for generation and citations.
+_ALIASES = (
+    (re.compile(r"운송장|택배\s*번호"), "송장"),
+    (re.compile(r"택배비|배송\s*요금"), "배송비"),
+    (re.compile(r"수령지|받는\s*주소|배송\s*주소"), "배송지"),
+    (re.compile(r"바꾸|바꿀|바꿔|정정"), "변경"),
+    (re.compile(r"돌려보내|돌려보낸"), "반품"),
+    (re.compile(r"환급|돌려받"), "환불"),
+    (re.compile(r"포인트"), "적립금"),
+    (re.compile(r"월급"), "급여"),
+)
+_FILLER = frozenset(("관련", "규정", "기준", "어떻게", "무엇", "언제", "어디", "어떤", "알려", "문의", "절차", "경우"))
+
+
+def _concepts(text):
+    for pattern, word in _ALIASES:
+        text = pattern.sub(word, text)
+    return set(terms(text)) - _FILLER
+
+
+def _topic_heading(question, sources):
+    # A fragment alone (or the same heading in several documents) is ambiguous.
+    if any(ch.isdigit() for ch in question):
+        return None
+    query = _concepts(question)
+    if len(query) < 2:
+        return None
+    scored = []
+    for section, source in sources.items():
+        heading = source.get("heading_path") or ""
+        shared = query & _concepts(heading)
+        if len(shared) >= 2:
+            scored.append((len(shared), section))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if scored and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return scored[0][1]
+
+
 def hybrid_candidates(dense, lexical, *, question=""):
     scores = Counter()
     sources = {}
@@ -133,7 +172,10 @@ def hybrid_candidates(dense, lexical, *, question=""):
             last = next(i for i in reversed(range(len(selected))) if selected[i] not in protected)
             selected[last] = section
     if question:
-        match = _specific_heading(question, {section: sources[section] for section in selected})
+        visible = {section: sources[section] for section in selected}
+        match = _specific_heading(question, visible)
+        if match is None:
+            match = _topic_heading(question, visible)
         if match is not None:
             selected.remove(match)
             selected.insert(0, match)
