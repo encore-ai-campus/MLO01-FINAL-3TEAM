@@ -7,6 +7,7 @@ from pathlib import Path
 from asgiref.sync import sync_to_async
 
 from django import forms
+from config.timing import policy_stage
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.core.serializers.json import DjangoJSONEncoder
@@ -521,7 +522,8 @@ def traced_answer_events(request, actor, question):
             actor = current_actor(session_token(request))
             if actor["company_id"] != company or not actor["can_lookup_policy"]:
                 raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-            event = {"result": trace_result(actor, question, event["result"], audit)}
+            with policy_stage("audit"):
+                event = {"result": trace_result(actor, question, event["result"], audit)}
         yield event
 
 
@@ -538,7 +540,7 @@ def answer_events(request, company, question, *, audit=None):
         yield gpu_notice(aws_gpu.HOURS)
         return
     route = SkillRoute()
-    with skill_request(route):
+    with policy_stage("plan"), skill_request(route):
         plan = plan_question(question)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
@@ -565,43 +567,46 @@ def answer_events(request, company, question, *, audit=None):
         yield {"result": yield_result}
         return
     # Each question gets its own dense and lexical shortlist, including independent keyword fallback.
-    hits = {part: policy_hits(part, company, versions) for part in clauses}
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        today = timezone.localdate()
-        matches = {
-            part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
-                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                               audit=audit[part] if audit is not None else None)
-            for part in clauses
-        }
+    with policy_stage("search"):
+        hits = {part: policy_hits(part, company, versions) for part in clauses}
+        with read_snapshot() as cursor:
+            if counselor(request, cursor)["company_id"] != company:
+                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+            today = timezone.localdate()
+            matches = {
+                part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
+                                                   semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+                                                   audit=audit[part] if audit is not None else None)
+                for part in clauses
+            }
     yield {"stage": "compose"}
-    peers = comparison_peers(question)
-    with skill_request(route):
-        answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
-                   for part, (_, sources, _) in matches.items()}
+    with policy_stage("compose"):
+        peers = comparison_peers(question)
+        with skill_request(route):
+            answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
+                       for part, (_, sources, _) in matches.items()}
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
         return
     methods = {part: method for part, (_, _, method) in matches.items()}
     items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
     yield {"stage": "verify"}
-    # Recheck every contributing clause after inference. Only the affected part needs a retry.
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        today = timezone.localdate()
-        valid = repository.active_ids(cursor, company, list(items), today)
-        for part, (_, sources, _) in matches.items():
-            if any(str(source["section_id"]) not in valid for source in sources):
-                answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": [], "unavailable": True}
-        catalog_parts = set(parts).difference(clauses)
-        if catalog_parts:
-            inventory = catalog_answer(repository.active_titles(cursor, company, today))
-            for part in catalog_parts:
-                answers[part] = {"answer": inventory, "quotes": []}
-                methods[part] = "catalog"
+    with policy_stage("revalidate"):
+        # Recheck every contributing clause after inference. Only the affected part needs a retry.
+        with read_snapshot() as cursor:
+            if counselor(request, cursor)["company_id"] != company:
+                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+            today = timezone.localdate()
+            valid = repository.active_ids(cursor, company, list(items), today)
+            for part, (_, sources, _) in matches.items():
+                if any(str(source["section_id"]) not in valid for source in sources):
+                    answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": [], "unavailable": True}
+            catalog_parts = set(parts).difference(clauses)
+            if catalog_parts:
+                inventory = catalog_answer(repository.active_titles(cursor, company, today))
+                for part in catalog_parts:
+                    answers[part] = {"answer": inventory, "quotes": []}
+                    methods[part] = "catalog"
     for part in parts:
         block = answers[part]
         block["candidate_method"] = methods[part]

@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
+from config.timing import policy_stage
 from django.conf import settings
 
 from . import Unavailable
@@ -274,7 +275,12 @@ def query_embedding(text, kind):
 def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
     if not enabled(kind) or not text.strip() or versions == []:
         return []
-    return search_index(cached_query(query_text(text, kind), kind, company), company, kind, exclude=exclude, versions=versions, limit=limit)
+    with policy_stage("query_text"):
+        prepared = query_text(text, kind)
+    with policy_stage("vector"):
+        vector = cached_query(prepared, kind, company)
+    with policy_stage("qdrant"):
+        return search_index(vector, company, kind, exclude=exclude, versions=versions, limit=limit)
 
 
 def _ticket_candidates(domain, created_us, ticket_no):
