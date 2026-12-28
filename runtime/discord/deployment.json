@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:8ea6ec660a3c79eb5ff81fa7fd295c8c7768e401b2b569131a31caa0891991cd",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:b09ddef6f45678a5a83d2fa407ea5d464188d3f48b54478566197d4ef1871645",
             "imagePullPolicy": "IfNotPresent",
             "name": "discord"
           }
