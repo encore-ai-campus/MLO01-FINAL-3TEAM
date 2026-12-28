@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:db2e5fd318bd710bfa96d59bcbcc1bafcf3d616963c4407b83f23c30a4643689",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:4d1f90e1b9bd4148daeacc2ebb332ced1656ef12db428d3ba405f7878f337245",
             "imagePullPolicy": "IfNotPresent",
             "name": "db-worker"
           }
