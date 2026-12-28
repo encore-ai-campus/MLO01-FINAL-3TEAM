@@ -90,3 +90,29 @@ class HeadingTests(SimpleTestCase):
             titles = ["기타", title, title if title == question else "관련 조항"]
             rows = [dict(section_id=i, heading_path=heading) for i, heading in enumerate(titles)]
             self.assertEqual(hybrid_candidates(rows, rows, question=question), rows)
+
+
+class NaturalLanguageHeadingTests(SimpleTestCase):
+    def rank(self, question, *titles):
+        rows = [dict(section_id=i, heading_path=t) for i, t in enumerate(titles)]
+        result = hybrid_candidates(rows, rows, question=question)
+        self.assertCountEqual(result, rows[:6])
+        return [row["section_id"] for row in result]
+
+    def test_conversational_synonyms_and_korean_particles(self):
+        self.assertEqual(self.rank("받는 주소를 바꿀 수 있나요?", "주소 확인", "배송지 정정과 인계"), [1, 0])
+        self.assertEqual(self.rank("포인트를 돌려받으려면요?", "카드 환급", "적립금 환불 요건"), [1, 0])
+        self.assertEqual(self.rank("제주 택배비는 어떻게 되나요?", "배송 안내", "제주 지역의 추가 배송비"), [1, 0])
+
+    def test_tie_or_weak_signal_preserves_rrf(self):
+        self.assertEqual(self.rank("포인트를 환불해 주세요", "정산", "적립금 환급", "적립금 환불"), [0, 1, 2])
+        self.assertEqual(self.rank("환불 문의", "결제", "교환 환급"), [0, 1])
+        self.assertEqual(self.rank("안녕하세요", "", None), [0, 1])
+
+    def test_full_heading_keeps_priority_and_candidates_are_not_expanded(self):
+        self.assertEqual(self.rank("택배비 정정 시 선물 수령 안내 규칙 문의", "배송비 변경", "선물 수령 안내 규칙"),
+                         [1, 0])
+        self.assertEqual(self.rank("포인트 환급 신청", *["기타"]*6, "적립금 환불"), list(range(6)))
+
+    def test_identifiers_do_not_match_by_topic(self):
+        self.assertEqual(self.rank("반품 신청 제10조", "안내", "반품 신청 제1조"), [0, 1])
