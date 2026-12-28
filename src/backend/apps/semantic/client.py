@@ -3,7 +3,7 @@ import json
 import math
 import os
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from hashlib import blake2b
 from threading import Lock
 from time import monotonic
@@ -157,6 +157,7 @@ def prepare_index(*, before_create=None):
 
 
 _queries = OrderedDict()
+_policy_pending = {}
 _query_lock = Lock()
 _query_secret = os.urandom(32)
 
@@ -199,12 +200,32 @@ def cached_query(text, kind, company):
     if not company or not query_revision() or not query_url(kind):
         return encode("query", [text], kind=kind)[0]
     key = _key(company, kind, query_revision(), query_url(kind), settings.EMBEDDING_TICKET_QUERY_FORMAT, text)
+    owner = None
     with _query_lock:
         vector = _lookup(key)
-    if vector is None:
+        if vector is not None:
+            return vector
+        if kind == "policy":
+            pending = _policy_pending.get(key)
+            if pending is None:
+                owner = _policy_pending[key] = Future()
+    if kind == "policy" and owner is None:
+        # Each caller still runs its own scoped search. Never block under the lock.
+        return list(pending.result())
+    try:
         vector, = encode("query", [text], kind=kind)
         _remember(key, vector)
-    return vector
+        if owner is not None:
+            owner.set_result(tuple(vector))
+        return vector
+    except BaseException as error:
+        if owner is not None:
+            owner.set_exception(error)
+        raise
+    finally:
+        if owner is not None:
+            with _query_lock:
+                _policy_pending.pop(key, None)
 
 
 def _load_ticket(key, text, stored_model):

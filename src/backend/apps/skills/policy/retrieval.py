@@ -100,7 +100,23 @@ def bm25_chunks(question, chunks, limit, *, company=None):
     return list(best.values())
 
 
-def hybrid_candidates(dense, lexical):
+def _specific_heading(question, sources):
+    # Prefer one unambiguous complete heading. Do not turn fragments into matches.
+    def tokens(text):
+        return " ".join(re.findall(r"[가-힣a-z0-9]+", text.lower()))
+
+    query = " " + tokens(question) + " "
+    matches = []
+    for section, source in sources.items():
+        title = tokens(source.get("heading_path") or "")
+        if len(re.sub("[^가-힣a-z]", "", title)) >= 6 and " " + title + " " in query:
+            matches.append((len(title), section))
+    matches.sort(key=lambda pair: pair[0], reverse=True)
+    if matches and (len(matches) == 1 or matches[0][0] > matches[1][0]):
+        return matches[0][1]
+
+
+def hybrid_candidates(dense, lexical, *, question=""):
     scores = Counter()
     sources = {}
     for ranking in (dense, lexical):
@@ -116,4 +132,9 @@ def hybrid_candidates(dense, lexical):
         if section not in selected:
             last = next(i for i in reversed(range(len(selected))) if selected[i] not in protected)
             selected[last] = section
+    if question:
+        match = _specific_heading(question, {section: sources[section] for section in selected})
+        if match is not None:
+            selected.remove(match)
+            selected.insert(0, match)
     return [sources[section] for section in selected]
