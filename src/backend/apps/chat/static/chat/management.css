@@ -14,13 +14,16 @@
 .policy-documents-page .policy-body { max-width: none; container-type: inline-size; }
 .policy-libraries {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px;
-  width: min(100%, 26rem); border: 1px solid var(--desk-line); border-radius: 12px; background: var(--desk-soft);
+  width: min(100%, 30rem); border: 1px solid var(--desk-line); border-radius: 12px; background: var(--desk-soft);
 }
 .policy-libraries a {
-  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px;
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 58px; padding: 6px; line-height: 1.4; word-break: keep-all;
   border-radius: 8px; color: var(--desk-muted); font-size: 14px; font-weight: 600;
 }
-.policy-libraries svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.policy-libraries small { display: block; font-size: 12px; font-weight: 400; }
+.policy-upload .policy-approval-notice { padding: 10px 12px; border-radius: 8px; background: var(--desk-soft); }
+.policy-approval-notice strong { margin-right: 6px; }
+.policy-libraries svg { flex-shrink: 0; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 .policy-libraries a:hover { color: var(--primary); background: var(--paper); }
 .policy-libraries a[aria-current] { color: var(--paper); background: var(--primary); }
 .policy-libraries a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

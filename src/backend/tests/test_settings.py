@@ -206,11 +206,11 @@ class SettingsTests(TestCase):
         work_page = self.client.get("/settings/messenger/")
         sidebar = work_page.text.split('<nav class="desk-nav"', 1)[1].split("</nav>", 1)[0]
         tabs = work_page.text.split('aria-label="업무 관리 메뉴"', 1)[1].split("</nav>", 1)[0]
-        self.assertLess(sidebar.index('href="/settings/staff/"'), sidebar.index('href="/settings/policies/"'))
-        self.assertNotIn('href="/settings/policies/"', tabs)
+        self.assertLess(sidebar.index('href="/settings/staff/"'), sidebar.index('href="/settings/policies/manage/"'))
+        self.assertNotIn('href="/settings/policies/manage/"', tabs)
         entry = self.client.get("/settings/policies/")
-        self.assertContains(entry, 'href="/settings/policies/" aria-current="page"')
-        self.assertNotContains(agent.get("/settings/account/"), 'href="/settings/policies/"')
+        self.assertEqual(entry.url, "/settings/policies/manage/")
+        self.assertNotContains(agent.get("/settings/account/"), 'href="/settings/policies/manage/"')
         permissions = self.client.get("/settings/permissions/")
         self.assertContains(permissions, f'aria-label="Agent 수정">수정</a>')
         self.assertNotContains(permissions, f'href="/settings/permissions/{self.agent}/">Agent</a>')
@@ -389,11 +389,12 @@ class SettingsTests(TestCase):
         staff = self.make_staff("Owner", "inside.test", self.company, None, "super_admin")
         owner = self.session(staff)
         pages = ("/home/", "/settings/account/", "/settings/display/", "/settings/replies/",
-                 "/settings/messenger/", "/settings/assignment/", "/settings/policies/",
+                 "/settings/messenger/", "/settings/assignment/",
                  "/settings/staff/", "/settings/permissions/", "/lineage/", "/model-training/")
         for path in pages:
             with self.subTest(path=path):
                 self.assertEqual(owner.get(path).status_code, 200)
+        self.assertEqual(owner.get("/settings/policies/").url, "/settings/policies/manage/")
         sidebar = owner.get("/home/")
         for path in ("/home/", "/tickets/", "/inbox/", "/analytics/", "/lineage/",
                      "/model-training/", "/settings/messenger/", "/settings/staff/"):

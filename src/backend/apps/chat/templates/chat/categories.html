@@ -7,7 +7,7 @@
   <div class="policy-editor">
     <p class="policy-shared">
       <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10 6-4m-6 8 6 4"/></svg>
-      고객 응대용과 상담사 전용 문서함에 함께 적용됩니다.
+      카테고리 변경은 공통 문서와 상담사 전용 문서에 함께 적용됩니다.
     </p>
     <form method="post" class="settings-form policy-category-form"{% if editing %} data-policy-rename{% endif %}>
       {% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}">

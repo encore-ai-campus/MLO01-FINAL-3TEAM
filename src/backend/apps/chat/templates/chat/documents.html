@@ -11,11 +11,11 @@
   <nav class="policy-libraries" aria-label="지식 문서함">
     <a href="{% url 'policy:documents' %}?document_kind=customer"{% if document_kind == "customer" %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-5 2 1.6-5A9 9 0 1 1 21 11ZM8 10h8m-8 4h5"/></svg>
-      고객 응대용
+      <span>공통 문서<small>고객 및 상담사 조회</small></span>
     </a>
     <a href="{% url 'policy:documents' %}"{% if document_kind == "internal" %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
-      상담사 전용
+      <span>상담사 전용<small>상담사만 조회</small></span>
     </a>
   </nav>
   <form method="post" enctype="multipart/form-data" class="desk-card settings-account-card settings-form policy-upload"
@@ -26,10 +26,13 @@
       <p><span data-settings-refresh="policy-revision-category">{{ target.category }}</span> · 현재 v{{ target.latest }}. 아래에서 시행일을 확인하고 개정 파일을 첨부하세요. 같은 파일과 시행일로도 등록할 수 있습니다.</p>
       {{ form.expected }}{{ form.expected.errors }}<input type="hidden" name="return_to_form" value="1">
     {% else %}
-      <h2>{{ kind_label }} 문서 등록</h2>
+      <h2>{{ kind_label }} 등록</h2>
     {% endif %}
     {% if document_kind == "customer" %}
-      <p>고객 안내에 사용할 FAQ와 정책을 등록하세요. 등록하거나 게시해도 고객에게 자동으로 공개되지 않습니다. 버전별 공개 승인이 필요합니다.</p>
+      <p>FAQ 등 고객과 공유할 문서를 등록하세요. 상담사는 게시된 시행 문서를 검색할 수 있고, 고객 답변에 사용하려면 버전별 공개 승인이 필요합니다.</p>
+      {% if not approval_ready %}
+        <p class="policy-approval-notice" role="status"><strong>고객 검색 비활성화</strong> 공개 승인 기능이 연결될 때까지 상담사만 조회할 수 있습니다.</p>
+      {% endif %}
     {% else %}
       <p>상담사가 참고할 업무 절차와 내부 기준을 등록하세요. 고객에게 보내는 AI 답변에는 사용되지 않습니다.</p>
     {% endif %}
@@ -84,10 +87,10 @@
   {% endif %}
   <section id="policy-library" class="policy-library" data-settings-refresh="policy-library" aria-labelledby="policy-library-title">
     <header class="policy-library-tools">
-      <h2 id="policy-library-title">{{ kind_label }} 문서 목록</h2>
+      <h2 id="policy-library-title">{{ kind_label }} 목록</h2>
       <form role="search" method="get" action="{{ request.path }}#policy-library" class="policy-search">
         <input type="hidden" name="document_kind" value="{{ document_kind }}">
-        <input type="search" name="q" value="{{ query }}" maxlength="200" aria-label="{{ kind_label }} 문서 검색" placeholder="문서명·카테고리·파일명·본문 검색">
+        <input type="search" name="q" value="{{ query }}" maxlength="200" aria-label="{{ kind_label }} 검색" placeholder="문서명·카테고리·파일명·본문 검색">
         <button class="desk-button" type="submit">검색</button>
         {% if query %}<a class="desk-button" href="{{ request.path }}?document_kind={{ document_kind }}#policy-library">초기화</a>{% endif %}
       </form>

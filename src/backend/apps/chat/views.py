@@ -77,21 +77,11 @@ class QuestionForm(forms.Form):
     question = forms.CharField(max_length=400)
 
 
-@require_http_methods(["GET", "POST"])
-@sensitive_post_parameters("current_password")
-def entry(request):
-    target = access.destination(request.POST.get("next") or request.GET.get("next"))
-
-    form = CurrentPasswordForm(request.POST if request.method == "POST" else None)
-    with transaction.atomic(), connection.cursor() as cursor:
-        actor, password_hash, binding = access.identity(request, cursor, lock=request.method == "POST")
-        if request.method == "POST" and form.confirms(password_hash):
-            return access.set_grant(request, redirect(target), binding)
-    response = render(request, "chat/entry.html", {"form": form, "next": target, "actor": actor, "active": "settings", "management_section": "policy"},
-                      status=422 if request.method == "POST" else 200)
-    if access.COOKIE in request.COOKIES:
-        response.delete_cookie(access.COOKIE, samesite="Strict")
-    return response
+@require_GET
+@access.management
+def entry(request, actor):
+    # Preserve bookmarked admin links without accepting external redirects.
+    return redirect(access.destination(request.GET.get("next")))
 
 
 def counselor(request, cursor):
@@ -106,7 +96,7 @@ def missing():
 
 
 PAGE_SIZE = 30
-DOCUMENT_KINDS = {"internal": "상담사 전용", "customer": "고객 응대용"}
+DOCUMENT_KINDS = {"internal": "상담사 전용 문서", "customer": "공통 문서"}
 
 
 def registration_kind(request, target):
@@ -217,10 +207,11 @@ def documents(request, actor, document=None):
         rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE,
                                         document_kind=kind)
         imports = pdf_imports.jobs(cursor, actor, document_kind=kind)
+        approval_ready = kind == "customer" and repository.customer_policy_available(cursor)
     back = navigation.previous(request, document_kind=kind) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
-                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
+                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind], "approval_ready": approval_ready,
                   "document_formats": document_formats, "image_formats": image_formats,
                   "query": query, "list_url": list_url, "target": target, "imports": imports,
                   "actor": actor, "active": "settings", "management_section": "policy"},
