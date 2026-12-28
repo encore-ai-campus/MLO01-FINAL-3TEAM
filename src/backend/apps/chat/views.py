@@ -207,11 +207,10 @@ def documents(request, actor, document=None):
         rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE,
                                         document_kind=kind)
         imports = pdf_imports.jobs(cursor, actor, document_kind=kind)
-        approval_ready = kind == "customer" and repository.customer_policy_available(cursor)
     back = navigation.previous(request, document_kind=kind) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
-                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind], "approval_ready": approval_ready,
+                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
                   "document_formats": document_formats, "image_formats": image_formats,
                   "query": query, "list_url": list_url, "target": target, "imports": imports,
                   "actor": actor, "active": "settings", "management_section": "policy"},

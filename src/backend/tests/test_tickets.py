@@ -1077,13 +1077,10 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).status_code, 200)
         payload = {"question": "교환", "company_id": str(uuid4()), "document_kind": "internal",
                    "versions": [str(uuid4())], "role": "staff"}
-        with patch.object(customer_policy, "available", return_value=False), patch.object(customer_policy, "search") as search:
-            self.assertContainsHTML(self.client.post(url, payload), "고객 공개 승인 기능이 아직 연결되지 않아")
-            search.assert_not_called()
+        self.assertContainsHTML(self.client.get(url), "게시된 공통 문서 중 현재 시행 중인 버전만 검색합니다.")
         evidence = [{"title": "고객 안내", "heading_path": "교환", "body_text": "수령 후 교환 신청",
                      "original_name": "private.docx"}]
-        with (patch.object(customer_policy, "available", return_value=True),
-              patch.object(customer_policy, "search", return_value=evidence) as search,
+        with (patch.object(customer_policy, "search", return_value=evidence) as search,
               patch.object(customer_policy, "still_allowed", return_value=True) as check):
             page = self.client.post(url, payload)
             self.assertContainsHTML(page, "수령 후 교환 신청")
@@ -1674,6 +1671,7 @@ class TicketTests(unittest.TestCase):
         self.assertContainsHTML(change("delete", category), "카테고리가 삭제되었습니다.")
 
     def test_policy_registration_tabs_and_revision_kind(self):
+        from apps.chat import customer_policy
         self.login()
         library = reverse("policy:documents")
         customer = library + "?document_kind=customer"
@@ -1681,15 +1679,11 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
         self.assertEqual(self.client.get(reverse("policy:entry"), {"next": customer}).url, customer)
-        with patch("apps.chat.repository.customer_policy_available", return_value=False):
-            page = self.client.get(customer)
-            for label in ("공통 문서", "고객 및 상담사 조회", "상담사 전용", "고객 검색 비활성화"):
-                self.assertContainsHTML(page, label)
-            self.assertNotIn("고객 검색 비활성화", self.client.get(library).text)
-        with patch("apps.chat.repository.customer_policy_available", return_value=True):
-            self.assertNotIn("고객 검색 비활성화", self.client.get(customer).text)
+        page = self.client.get(customer)
+        for label in ("공통 문서", "고객 및 상담사 조회", "상담사 전용", "시행일부터 고객 답변에도 사용됩니다."):
+            self.assertContainsHTML(page, label)
+        self.assertNotIn("공개 승인", page.text)
         self.assertEqual(self.client.get(library).context["document_kind"], "internal")
-        self.assertContainsHTML(self.client.get(customer), "버전별 공개 승인이 필요합니다.")
         self.assertEqual(self.client.get(library, {"document_kind": "all"}).status_code, 400)
         self.assertEqual(self.client.post(customer, {"document_kind": "internal"}).status_code, 400)
         category = "등록 대상 검증"
@@ -1707,9 +1701,12 @@ class TicketTests(unittest.TestCase):
             self.addCleanup(self.delete_test_policy, item["document_id"])
             self.assertEqual(item["document_kind"], kind)
             self.assertEqual(response.context["back_url"], customer if kind == "customer" else library)
+            company = response.context["actor"]["company_id"]
+            self.assertNotIn("동일한 환불 안내", customer_policy.titles(company))
             path = reverse("policy:publish", args=[item["version_id"]])
             published = self.client.post(path, follow=True)
             self.assertEqual(published.context["document_kind"], kind)
+            self.assertEqual("동일한 환불 안내" in customer_policy.titles(company), kind == "customer")
         self.assertNotEqual(docs["internal"], docs["customer"])
         for kind, document in docs.items():
             with self.subTest(kind=kind):

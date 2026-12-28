@@ -259,27 +259,10 @@ def publish(cursor, company, version):
 # Only existing counselor calls omit customer_versions. Neither None nor
 # an empty customer allowlist is a request for all documents.
 _STAFF = object()
-_CUSTOMER = " AND d.document_kind='customer' AND v.is_customer_visible IS TRUE "
-
-
-def customer_policy_available(cursor):
-    # #320 owns the approval column. Older deployments must never interpret
-    # a customer's upload destination as an approval to disclose its content.
-    cursor.execute("""
-        SELECT EXISTS (
-            SELECT FROM pg_attribute WHERE attrelid=to_regclass('knowledge.document')
-            AND attname='document_kind' AND NOT attisdropped
-        ) AND EXISTS (
-            SELECT FROM pg_attribute WHERE attrelid=to_regclass('knowledge.document_version')
-            AND attname='is_customer_visible' AND atttypid='boolean'::regtype AND NOT attisdropped
-        )
-    """)
-    return cursor.fetchone()[0]
+_CUSTOMER = " AND d.document_kind='customer' "
 
 
 def customer_versions(cursor, company, today):
-    if not customer_policy_available(cursor):
-        return []
     cursor.execute("""
         SELECT v.version_id FROM knowledge.document_version v
         JOIN knowledge.document d USING(company_id, document_id)
@@ -294,7 +277,7 @@ def _eligible(today, customer_versions):
     if not customer_versions:
         return " AND FALSE ", ()
     # Intersect the original list from before the vector request with current
-    # approvals. Neither newly approved documents nor stale index hits can join.
+    # publication scope. Neither newly published documents nor stale index hits can join.
     return ACTIVE + _CUSTOMER + " AND v.version_id=ANY(%s::uuid[]) ", (today, today, list(customer_versions))
 
 

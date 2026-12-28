@@ -17,11 +17,9 @@ from .views import QuestionForm
 @access.management
 def preview(request, actor):
     company = actor["company_id"]
-    with connection.cursor() as cursor:
-        enabled = customer_policy.available(cursor)
     form = QuestionForm(request.POST if request.method == "POST" else None)
     results, changed = None, False
-    if enabled and form.is_valid():
+    if form.is_valid():
         # Do not accept a company, a list of version IDs or an audience from the client.
         try:
             matches = customer_policy.search(company, form.cleaned_data["question"])
@@ -38,5 +36,5 @@ def preview(request, actor):
                         "snippet": item["body_text"][:240]} for item in matches]
     return render(request, "chat/customer_preview.html", {
         "actor": actor, "active": "settings", "management_section": "policy",
-        "enabled": enabled, "form": form, "results": results, "changed": changed,
+        "form": form, "results": results, "changed": changed,
     })

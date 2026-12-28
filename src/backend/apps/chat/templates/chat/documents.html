@@ -29,10 +29,7 @@
       <h2>{{ kind_label }} 등록</h2>
     {% endif %}
     {% if document_kind == "customer" %}
-      <p>FAQ 등 고객과 공유할 문서를 등록하세요. 상담사는 게시된 시행 문서를 검색할 수 있고, 고객 답변에 사용하려면 버전별 공개 승인이 필요합니다.</p>
-      {% if not approval_ready %}
-        <p class="policy-approval-notice" role="status"><strong>고객 검색 비활성화</strong> 공개 승인 기능이 연결될 때까지 상담사만 조회할 수 있습니다.</p>
-      {% endif %}
+      <p>고객과 상담사가 함께 조회할 FAQ와 안내문을 등록하세요. 게시한 문서는 시행일부터 고객 답변에도 사용됩니다.</p>
     {% else %}
       <p>상담사가 참고할 업무 절차와 내부 기준을 등록하세요. 고객에게 보내는 AI 답변에는 사용되지 않습니다.</p>
     {% endif %}
