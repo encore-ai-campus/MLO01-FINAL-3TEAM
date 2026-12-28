@@ -166,7 +166,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(track).status_code, 201)
         self.assertEqual(self.client.delete(track).status_code, 204)
 
-        self.assertEqual(self.client.post("/settings/policies/", {"current_password": "SamplePass1!"}).status_code, 302)
         self.assertEqual(self.client.get("/settings/policies/manage/").status_code, 200)
         catalog = reverse("policy:categories")
         documents = reverse("policy:documents")
@@ -1056,11 +1055,6 @@ class TicketTests(unittest.TestCase):
         self.assertIn("다시 시도", failure.json()["detail"]["message"])
         self.assertNotIn(body, failure.json()["detail"]["message"])
 
-    def unlock_policy(self, **fields):
-        response = self.client.post(reverse("policy:entry"), {"current_password": "SamplePass1!", **fields})
-        self.assertEqual(response.status_code, 302, response.text)
-        return response
-
     def delete_test_policy(self, document):
         url = reverse("policy:delete", args=[document])
         latest = self.client.get(url).context["item"]["latest"]
@@ -1080,17 +1074,13 @@ class TicketTests(unittest.TestCase):
                          (self.employees[0],))
         company, = self.cur.fetchone()
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.assertEqual(self.client.get(url).status_code, 302)
-        self.unlock_policy()
+        self.assertEqual(self.client.get(url).status_code, 200)
         payload = {"question": "교환", "company_id": str(uuid4()), "document_kind": "internal",
                    "versions": [str(uuid4())], "role": "staff"}
-        with patch.object(customer_policy, "available", return_value=False), patch.object(customer_policy, "search") as search:
-            self.assertContainsHTML(self.client.post(url, payload), "고객 공개 승인 기능이 아직 연결되지 않아")
-            search.assert_not_called()
+        self.assertContainsHTML(self.client.get(url), "게시된 공통 문서 중 현재 시행 중인 버전만 검색합니다.")
         evidence = [{"title": "고객 안내", "heading_path": "교환", "body_text": "수령 후 교환 신청",
                      "original_name": "private.docx"}]
-        with (patch.object(customer_policy, "available", return_value=True),
-              patch.object(customer_policy, "search", return_value=evidence) as search,
+        with (patch.object(customer_policy, "search", return_value=evidence) as search,
               patch.object(customer_policy, "still_allowed", return_value=True) as check):
             page = self.client.post(url, payload)
             self.assertContainsHTML(page, "수령 후 교환 신청")
@@ -1163,7 +1153,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(send(policy_file(), "2024-01-01").status_code, 403)
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         content = policy_file()
         self.assertEqual(self.client.post(reverse("policy:categories"), {"action": "add", "name": "환불"}).status_code, 302)
         draft = send(content, "2024-01-01")
@@ -1219,7 +1208,6 @@ class TicketTests(unittest.TestCase):
         self.grant_conduct()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         self.client.post(reverse("policy:categories"), {"action": "add", "name": "형식 검증"})
         self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "형식 검증"})
         url = reverse("policy:documents")
@@ -1259,7 +1247,6 @@ class TicketTests(unittest.TestCase):
         self.grant_conduct()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         categories = reverse("policy:categories")
         category = "문화 시설"
         self.client.post(categories, {"action": "add", "name": category})
@@ -1297,7 +1284,6 @@ class TicketTests(unittest.TestCase):
         self.grant_conduct()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         categories = reverse("policy:categories")
         category = "자료실 운영"
         self.client.post(categories, {"action": "add", "name": category})
@@ -1371,7 +1357,6 @@ class TicketTests(unittest.TestCase):
         self.grant_conduct()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         self.client.post(reverse("policy:categories"), {"action": "add", "name": "PDF 검증"})
         self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": "PDF 검증"})
         url = reverse("policy:documents")
@@ -1421,7 +1406,6 @@ class TicketTests(unittest.TestCase):
         self.login()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id IN %s", (tuple(self.employees),))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id IN %s", (tuple(self.employees),))
-        self.unlock_policy()
         category = "비동기 PDF"
         self.client.post(reverse("policy:categories"), {"action": "add", "name": category})
         self.addCleanup(self.client.post, reverse("policy:categories"), {"action": "delete", "name": category})
@@ -1438,7 +1422,6 @@ class TicketTests(unittest.TestCase):
         owner = self.client
         self.client = Client()
         self.login(2)
-        self.unlock_policy()
         self.assertEqual(self.client.get(url, HTTP_ACCEPT="application/json").status_code, 404)
         self.client = owner
         with self.cn.cursor() as cursor:
@@ -1641,7 +1624,6 @@ class TicketTests(unittest.TestCase):
         self.login()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         library = reverse("policy:documents")
         catalog = reverse("policy:categories")
         category = "비동기 테스트"
@@ -1689,16 +1671,19 @@ class TicketTests(unittest.TestCase):
         self.assertContainsHTML(change("delete", category), "카테고리가 삭제되었습니다.")
 
     def test_policy_registration_tabs_and_revision_kind(self):
+        from apps.chat import customer_policy
         self.login()
         library = reverse("policy:documents")
         customer = library + "?document_kind=customer"
         self.assertEqual(self.client.get(customer).status_code, 403)
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.assertEqual(self.client.get(self.client.get(customer).url).context["next"], customer)
-        self.unlock_policy()
+        self.assertEqual(self.client.get(reverse("policy:entry"), {"next": customer}).url, customer)
+        page = self.client.get(customer)
+        for label in ("공통 문서", "고객 및 상담사 조회", "상담사 전용", "시행일부터 고객 답변에도 사용됩니다."):
+            self.assertContainsHTML(page, label)
+        self.assertNotIn("공개 승인", page.text)
         self.assertEqual(self.client.get(library).context["document_kind"], "internal")
-        self.assertContainsHTML(self.client.get(customer), "버전별 공개 승인이 필요합니다.")
         self.assertEqual(self.client.get(library, {"document_kind": "all"}).status_code, 400)
         self.assertEqual(self.client.post(customer, {"document_kind": "internal"}).status_code, 400)
         category = "등록 대상 검증"
@@ -1716,9 +1701,12 @@ class TicketTests(unittest.TestCase):
             self.addCleanup(self.delete_test_policy, item["document_id"])
             self.assertEqual(item["document_kind"], kind)
             self.assertEqual(response.context["back_url"], customer if kind == "customer" else library)
+            company = response.context["actor"]["company_id"]
+            self.assertNotIn("동일한 환불 안내", customer_policy.titles(company))
             path = reverse("policy:publish", args=[item["version_id"]])
             published = self.client.post(path, follow=True)
             self.assertEqual(published.context["document_kind"], kind)
+            self.assertEqual("동일한 환불 안내" in customer_policy.titles(company), kind == "customer")
         self.assertNotEqual(docs["internal"], docs["customer"])
         for kind, document in docs.items():
             with self.subTest(kind=kind):
@@ -1750,7 +1738,6 @@ class TicketTests(unittest.TestCase):
         for staff in self.employees:
             self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (staff,))
             self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (staff,))
-        self.unlock_policy()
         for name in ("서고 A", "서고 B"):
             self.client.post(reverse("policy:categories"), {"action": "add", "name": name})
             self.addCleanup(self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s AND company_id="
@@ -1791,11 +1778,7 @@ class TicketTests(unittest.TestCase):
         self.assertContainsHTML(preview, "뒤로가기")
         history_url = preview.context["back_url"]
         self.assertEqual(self.client.get(history_url).context["back_url"], back)
-        with patch("apps.chat.access.ACCESS_AGE", -1):
-            gated = self.client.get(preview_url, {"back": history_url})
-        next_url = self.client.get(gated.url).context["next"]
-        self.assertEqual(self.unlock_policy(next=next_url).url, next_url)
-        self.assertEqual(self.client.get(next_url).context["back_url"], history_url)
+        self.assertEqual(self.client.get(preview_url, {"back": history_url}).context["back_url"], history_url)
         with patch("apps.chat.views.PAGE_SIZE", 1):
             first = self.client.get(library, {"q": "서고"})
             second = self.client.get(library, {"q": "서고", "page": 2})
@@ -1820,8 +1803,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual([v["version_id"] for v in self.client.get(history).context["items"]],
                          [new["version_id"], old["version_id"]])
         self.login(company=2)
-        self.assertEqual(self.client.get(history).status_code, 302)
-        self.unlock_policy()
         self.assertEqual(self.client.get(history).status_code, 404)
         self.assertEqual(self.client.get(library, {"q": "50%_감면"}).context["items"], [])
 
@@ -1832,7 +1813,6 @@ class TicketTests(unittest.TestCase):
         for employee in self.employees:
             self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (employee,))
             self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (employee,))
-        self.unlock_policy()
         for name in ("이동 전", "이동 후", "다른 분류"):
             self.assertEqual(self.client.post(catalog, {"name": name, "action": "add"}).status_code, 302)
             self.addCleanup(self.cur.execute, "DELETE FROM knowledge.category WHERE name=%s", (name,))
@@ -1891,8 +1871,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual([(row["version_id"], row["category"], bool(row["published_at"])) for row in history],
                          [(second["version_id"], "이동 전", False), (first["version_id"], "이동 전", True)])
         self.login(company=2)
-        self.assertEqual(self.client.get(move).status_code, 302)
-        self.unlock_policy()
         self.assertEqual(self.client.get(move).status_code, 404)
         self.assertEqual(self.client.post(move, {"previous": "이동 전", "category": "이동 후"}).status_code, 404)
 
@@ -1905,7 +1883,6 @@ class TicketTests(unittest.TestCase):
         for employee in self.employees:
             self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (employee,))
             self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (employee,))
-        self.unlock_policy()
         self.assertEqual(self.client.post(catalog, category).status_code, 302)
         duplicate = self.client.post(catalog, {**category, "name": " 상담 기준 "})
         self.assertEqual(duplicate.status_code, 422)
@@ -1954,7 +1931,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(posted.request["PATH_INFO"], documents)
         self.assertContainsHTML(posted, "게시가 완료되었습니다")
         self.login(company=2)
-        self.unlock_policy()
         self.assertEqual(self.client.post(catalog, {**category, "action": "delete"}).status_code, 404)
         self.assertEqual(self.client.get(revise).status_code, 404)
         self.assertEqual(self.client.post(delete).status_code, 404)
@@ -1963,7 +1939,6 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(delete).status_code, 403)
         self.assertEqual(submit(revise, expected=3).status_code, 403)
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         self.assertEqual(self.client.post(delete).status_code, 409)
         self.delete_test_policy(identifier)
         self.assertEqual(self.client.get(v1.url).status_code, 404)
@@ -1972,65 +1947,40 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(catalog, category).status_code, 302)
         self.assertContainsHTML(self.client.get(documents), '<option value="상담 기준">')
 
-    def test_policy_management_requires_a_fresh_session_bound_password(self):
-        from apps.chat.access import COOKIE
-        gated = reverse("policy:documents")
+    def test_policy_management_checks_live_admin_session_without_entry_password(self):
+        library = reverse("policy:documents")
         entry = reverse("policy:entry")
+        self.assertNotEqual(self.client.get(library).status_code, 200)
         self.login()
-        self.assertEqual(self.client.get(entry).status_code, 403)
+        self.client.cookies["voc_policy_access"] = "obsolete"
+        for name in ("documents", "entry", "categories", "customer_preview"):
+            self.assertEqual(self.client.get(reverse("policy:" + name)).status_code, 403)
+        for name in ("publish", "delete", "revise"):
+            self.assertEqual(self.client.post(reverse("policy:" + name, args=[uuid4()])).status_code, 403)
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        for name in ["documents", "categories", "preview", "revise", "delete", "publish"]:
-            args = {"preview": [uuid4()], "revise": [uuid4()], "delete": [uuid4()], "publish": [uuid4()]}
-            path = reverse("policy:" + name, args=args.get(name))
-            method = self.client.get if name == "preview" else self.client.post
-            self.assertTrue(method(path).url.startswith(entry + "?next="), name)
-        denied = self.client.post(entry, {"current_password": "Incorrect!", "email": "different@example.test"})
-        self.assertEqual(denied.status_code, 422)
-        self.assertNotIn("Incorrect!", denied.text)
-        self.assertEqual(Client(enforce_csrf_checks=True).post(entry).status_code, 403)
-        assignment = reverse("assignment:index")
-        entry_page = self.client.get(entry, HTTP_REFERER="http://testserver" + assignment)
-        self.assertNotIn("뒤로가기", entry_page.text)
-        self.assertNotIn('name="back"', entry_page.text)
-        response = self.unlock_policy(next="//outside.example/", back=assignment)
-        self.assertEqual(response.url, gated)
-        self.assertNotIn("뒤로가기", self.client.get(gated).text)
-        marker = response.cookies[COOKIE]
-        self.assertTrue(marker["httponly"])
-        self.assertEqual(marker["samesite"], "Strict")
-        upload_page = self.client.get(gated)
-        self.assertContainsHTML(upload_page, "등록하고 미리보기")
-        self.assertNotIn("/settings/policies/samples/", upload_page.text)
+        self.assertEqual(self.client.get(entry, {"next": "//outside.example/"}).url, library)
+        self.assertEqual(self.client.post(entry).status_code, 405)
+        response = self.client.get(library)
+        self.assertContainsHTML(response, "등록하고 미리보기")
+        self.assertNotIn('name="current_password"', response.text)
+        self.assertNotIn("voc_policy_access", response.cookies)
+        self.assertNotIn("/settings/policies/samples/", response.text)
         for sample in ("all", "hwpx", "pdf-scan"):
             self.assertEqual(self.client.get(f"/settings/policies/samples/{sample}/").status_code, 404)
-        self.client.get(reverse("preferences:messenger"), HTTP_SEC_FETCH_DEST="empty")
-        self.assertEqual(self.client.get(gated).status_code, 200)
         self.client.get(reverse("preferences:messenger"), HTTP_SEC_FETCH_DEST="document")
-        self.assertEqual(self.client.get(gated).status_code, 302)
-        self.unlock_policy()
-        with patch("apps.chat.access.ACCESS_AGE", -1):
-            self.assertEqual(self.client.get(gated).status_code, 302)
-        self.client.cookies[COOKIE] = marker.value + "x"
-        self.assertEqual(self.client.get(gated).status_code, 302)
-        self.login()
-        self.client.cookies[COOKIE] = marker.value
-        self.assertEqual(self.client.get(gated).status_code, 302)
-        self.unlock_policy()
-        self.cur.execute("SELECT password_hash FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
-        old_hash, = self.cur.fetchone()
-        self.addCleanup(self.cur.execute, "UPDATE staff_user SET password_hash=%s WHERE staff_user_id=%s",
-                        (old_hash, self.employees[0]))
-        self.cur.execute("UPDATE staff_user SET password_hash=%s WHERE staff_user_id=%s",
-                         (PasswordHasher().hash("ChangedPass2!"), self.employees[0]))
-        self.assertEqual(self.client.get(gated).status_code, 302)
-        self.assertEqual(self.client.post(entry, {"current_password": "SamplePass1!"}).status_code, 422)
+        self.assertEqual(self.client.get(library).status_code, 200)
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.cookies.update(self.client.cookies)
+        self.assertEqual(csrf.post(library).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.get(library).status_code, 403)
+        self.assertEqual(self.client.post(library).status_code, 403)
 
     def test_policy_delete_confirms_target_latest_version_visit_and_password(self):
         self.login()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         catalog, upload = reverse("policy:categories"), reverse("policy:documents")
         self.client.post(catalog, {"action": "add", "name": "삭제 인증"})
         self.addCleanup(self.client.post, catalog, {"action": "delete", "name": "삭제 인증"})
@@ -2054,7 +2004,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(remove(other_url, intent, "SamplePass1!").status_code, 409)
         with patch("apps.chat.access.DELETE_AGE", -1):
             self.assertEqual(remove(url, intent, "SamplePass1!").status_code, 409)
-        self.unlock_policy()
+        self.login()  # New session invalidates the previous delete confirmation.
         self.assertEqual(remove(url, intent, "SamplePass1!").status_code, 409)
         intent = confirm(1)
         for password in ("", "wrong"):
@@ -3044,7 +2994,6 @@ class TicketTests(unittest.TestCase):
         self.grant_conduct()
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
-        self.unlock_policy()
         self.client.post(reverse("policy:categories"), {"action": "add", "name": "테스트 규정"})
         upload = self.client.post(reverse("policy:documents"), {
             "title": "합성 규정", "category": "테스트 규정", "effective_from": "2020-01-01",
@@ -3177,7 +3126,6 @@ class TicketTests(unittest.TestCase):
             return result.json()
 
         self.assertNotIn("합성 규정", [row["title"] for row in ask()["items"]])
-        self.unlock_policy()
         published = self.client.post(upload.url + "publish/")
         self.assertEqual((published.status_code, published.url), (302, reverse("policy:documents") + "?published=1"))
         result = ask()

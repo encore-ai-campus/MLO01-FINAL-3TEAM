@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS knowledge.document (
     UNIQUE (company_id, document_id)
 );
 
--- Registration purpose is not publication permission. Existing documents stay internal.
+-- Publication and effective dates control shared visibility. Existing documents stay internal.
 -- A shared category can contain independently versioned internal and customer documents.
 DO $$
 DECLARE

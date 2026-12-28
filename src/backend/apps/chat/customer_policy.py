@@ -1,7 +1,7 @@
 """Server-side customer evidence only. No HTTP parameters or tool-selected role.
 
 Bind company_id to an authenticated ticket or staff session before calling.
-A missing approval schema or an empty scope yields no evidence. Retrieval errors
+An empty scope yields no evidence. Retrieval errors
 propagate for handoff, never retry via the counselor endpoints.
 """
 from django.utils import timezone
@@ -18,13 +18,8 @@ _EVIDENCE_FIELDS = (
 )
 
 
-def available(cursor):
-    """Whether the document library and #320 approval schema are both present."""
-    return repository.customer_policy_available(cursor)
-
-
 def search(company_id, question):
-    """Return approved evidence to the policy skill, never a customer response."""
+    """Return active shared evidence to the policy skill, never a customer response."""
     with read_snapshot() as cursor:
         versions = repository.customer_versions(cursor, company_id, timezone.localdate())
     if not versions:

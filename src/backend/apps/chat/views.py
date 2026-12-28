@@ -78,21 +78,11 @@ class QuestionForm(forms.Form):
     question = forms.CharField(max_length=400)
 
 
-@require_http_methods(["GET", "POST"])
-@sensitive_post_parameters("current_password")
-def entry(request):
-    target = access.destination(request.POST.get("next") or request.GET.get("next"))
-
-    form = CurrentPasswordForm(request.POST if request.method == "POST" else None)
-    with transaction.atomic(), connection.cursor() as cursor:
-        actor, password_hash, binding = access.identity(request, cursor, lock=request.method == "POST")
-        if request.method == "POST" and form.confirms(password_hash):
-            return access.set_grant(request, redirect(target), binding)
-    response = render(request, "chat/entry.html", {"form": form, "next": target, "actor": actor, "active": "settings", "management_section": "policy"},
-                      status=422 if request.method == "POST" else 200)
-    if access.COOKIE in request.COOKIES:
-        response.delete_cookie(access.COOKIE, samesite="Strict")
-    return response
+@require_GET
+@access.management
+def entry(request, actor):
+    # Preserve bookmarked admin links without accepting external redirects.
+    return redirect(access.destination(request.GET.get("next")))
 
 
 def counselor(request, cursor):
@@ -107,7 +97,7 @@ def missing():
 
 
 PAGE_SIZE = 30
-DOCUMENT_KINDS = {"internal": "상담사 전용", "customer": "고객 응대용"}
+DOCUMENT_KINDS = {"internal": "상담사 전용 문서", "customer": "공통 문서"}
 
 
 def registration_kind(request, target):

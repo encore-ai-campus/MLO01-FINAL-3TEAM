@@ -4,7 +4,7 @@
 {% block policy_content %}
   <section class="desk-card settings-account-card policy-import">
     <h2>{{ job.title }}</h2>
-    <p>{% if job.document_kind == "customer" %}고객 응대용{% else %}상담사 전용{% endif %} · {{ job.original_name }}</p>
+    <p>{% if job.document_kind == "customer" %}공통 문서{% else %}상담사 전용{% endif %} · {{ job.original_name }}</p>
     {% if job.error %}
       <div role="alert"><strong>문서 등록 실패</strong><p>{{ job.error }}</p></div>
       <div class="settings-actions"><a class="desk-button desk-button-solid" href="{{ retry_url }}">다시 등록</a></div>
