@@ -67,9 +67,16 @@ Kafka v4 메시지, 티켓 API, Parquet 학습 스냅샷은 기존 필드를 사
 ### 팀 /문의하기와 MCP 비공개 스레드 수집
 
 팀 전용 채널은 기존 discord 서비스가 제목과 문의 내용을 입력받아 비공개 스레드를 생성합니다.
-최초 문의는 기존처럼 요청자 정보와 함께 discord_form_intake 및 capture_outbox에 한 번에 저장합니다.
-스레드 초대와 삭제 감사도 기존 봇이 처리합니다. MCP 모드는 **후속 답장** 수집 경로만 전환합니다.
-기본값은 기존 방식입니다.
+스레드 초대와 삭제 감사는 기존 봇이 처리합니다. 기본 모드에서는 봇이 직접 큐에 저장합니다.
+DISCORD_FORM_MCP=1에서는 **최초 문의와 후속 답장 모두** 공통 MCP Client의 tools/call을 거칩니다.
+봇은 최초 원본과 제목·실제 문의자·스레드 연결을 voc.discord_form_intake.pending_root에 보관합니다.
+고객 답장이 도착하면 reply_target에 가장 큰 메시지 ID를 남기고 같은 구독 리소스로 변경을 알립니다.
+삭제 감사 이벤트는 기존 경로를 유지합니다. 고객의 삭제가 저장보다 먼저 확정되면 대기 중인 원본을
+비우고 해당 스레드의 뒤늦은 저장을 차단합니다. 이미 저장한 큐 이력은 보존합니다.
+
+전환 전 기존 DB를 백업하고 수집기 교체 전에 src/collector/capture_schema.sql을 적용합니다.
+기존 접수의 pending_root는 NULL이므로 최초 메시지를 재생성하지 않습니다. 기존 큐와 체크포인트를
+유지합니다. 스키마 재적용도 가능합니다. 봇과 Client는 같은 버전으로 전환합니다.
 
 1. 기존 봇 한 개와 기존 PostgreSQL, VOC_COMPANY 값을 유지합니다. 채널 보기·기록 읽기·본문 접근,
    비공개 스레드 생성 및 메시지 전송 권한을 확인합니다. 별도 브리지 봇과 동시에 실행하지 않습니다.
@@ -85,13 +92,61 @@ docker compose -f compose.yaml -f compose.discord-forms.yaml --profile mcp up -d
 
 오버라이드는 discord에서 DISCORD_FORM_MCP=1을 켜고 mcp에 같은 네트워크 네임스페이스를 지정합니다.
 도구는 루프백 전용이며 외부에 포트를 공개하지 않습니다. 동일 네임스페이스에 신뢰할 수 없는 프로세스를 두지 마세요.
-기존 봇이 등록된 스레드의 변경을 알리면 수집기가 등록 목록을 DB에서 다시 읽고 list_voc_thread_messages로
-각 스레드의 요청자 답장을 조회합니다. 메시지 ID와 기존 discord 채널 식별값을 유지합니다.
-정기 대조는 최근 1시간을 확인합니다. 답장 수집은 본문이 있는 메시지 기준입니다.
-읽지 못한 스레드는 위치를 건너뛰지 않습니다. 각 신호마다 등록된 스레드를 순회하므로 대규모 배포 전 호출량을 확인합니다.
-수집기만 중지하면 후속 답장 적재가 지연됩니다. 되돌릴 때는 폼 소스를 제거하고 오버라이드 없이
-두 서비스를 재생성하면 기존 봇이 동일한 스레드 체크포인트에서 재개합니다.
-기존 Gmail 라벨 수집과 Gmail OAuth 설정은 이 변경과 독립적입니다.
+#### 수집과 복구
+
+- 구독 시도 후 첫 동기화를 실행합니다. list_voc_form_intakes는 미처리 원본을 8건씩 돌려줍니다.
+  Client는 봇 작성자와 원본 ID, 채널, 문의자를 검증하고 접수 행을 잠가 등록 원본과 대조합니다.
+  큐 저장과 pending_root 해제는 같은 트랜잭션입니다. 전체 기준 ID를 올리지 않아 늦게 커밋한 행도 남습니다.
+- list_voc_thread_messages는 등록된 문의자의 본문이 있는 답장만 반환합니다. discord 식별자와
+  form_root를 유지하며 스레드별 체크포인트는 해당 페이지의 큐 저장과 함께 갱신합니다.
+  reply_target은 조회 우선순위 표시입니다. 저장 직후 중단돼도 체크포인트부터 다시 읽습니다.
+- 변경 알림은 합쳐서 처리합니다. 동시 이력 조회는 최대 4개이고 같은 스레드는 한 번에 하나만 읽습니다.
+  이력 요청 시작 간격은 최소 100ms입니다. 각 Discord 조회는 5초 제한이며 실패한 스레드에만
+  재시도 시각을 기록합니다. 기본 MCP_CONCURRENCY=8에서 다른 연결을 위한 여유를 둡니다.
+- 알림을 놓치면 기본 60초 폴링과 재접속 시 동기화로 복구합니다. Gateway 자체가 누락한 답장은
+  16개씩 분할한 백그라운드 순회에서 확인합니다. 순회가 끝난 뒤 다음 주기를 기다리므로 전체 소요 시간은
+  스레드 수에 따라 늘어납니다. 기본 300초 간격으로 최근 1시간을 다시 대조합니다.
+- discord_mcp_intake와 discord_mcp_history 로그의 mode, tool_requests, elapsed_ms, reason, retry를 확인합니다.
+  연결 실패는 disconnected, 구독 실패는 subscription_fallback을 확인합니다. 로그에 원문이나 커서를 넣지 않습니다.
+
+#### 롤백
+
+신규 접수를 잠시 제한하고 두 서비스를 유지한 채 아래 집계가 모두 0인지 확인합니다.
+미처리 건이 있으면 연결·권한을 복구하고 MCP Client를 재시작해 먼저 처리합니다.
+접수 행이나 커서를 수동으로 지우지 않습니다.
+
+~~~sql
+SELECT count(*) FILTER (WHERE pending_root IS NOT NULL) AS pending,
+       count(*) FILTER (WHERE reply_target IS NOT NULL) AS changed
+FROM voc.discord_form_intake
+WHERE guild_id='1567812692176019546' AND parent_id='1574583810085879871' AND NOT deleted;
+~~~
+
+폼 소스만 설정에서 제거하고 오버라이드 없이 discord와 mcp를 재생성합니다. 다른 MCP 소스가 없다면
+mcp를 중지합니다. 기본 모드 봇이 같은 스레드 체크포인트에서 재개하는지 확인한 뒤 접수를 엽니다.
+추가한 열과 인덱스는 유지합니다.
+
+#### 로컬 검증 기록 (#406)
+
+외부 네트워크를 차단한 PostgreSQL 16과 ticketz-collector:314-check에 현재 src를 읽기 전용으로 연결했습니다.
+Discord HTTP와 웹사이트 데이터는 합성 입력입니다. 운영 채널, 배포 및 Kafka 전체 구간은 이 검증에서 제외했습니다.
+
+- src에서 전용 임시 클러스터의 CREATEDB 가능한 FORM_TEST_DSN을 설정한 뒤
+  `python -m unittest collector.test_mcp_forms collector.test_collection collector.test_mcp collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe` 실행. 106개 통과.
+  루프백 HTTP에서 최초·후속 도구를 각각 호출했습니다. Client 중단 중 직접 적재 0건,
+  재연결 후 최초 10건과 답장 101건 저장, 재시작 시 추가 적재 0건을 확인했습니다.
+  커밋 역전, 알림 누락·반복, 삭제 경합, DB 롤백과 직접 모드 전환도 포함합니다.
+- 별도 전체 경로 검증에서 현재 Java 소스를 컴파일해 격리 DB에 Flink PostgresQueueJob을 연결했습니다.
+  최초 문의 406000으로 티켓이 생성된 뒤 일반 후속 406001과 답글 406002를 순서대로 보냈습니다.
+  루프백 HTTP MCP 호출 후 세 건 모두 Bronze JSON과 보관 파일이 입력 원문과 일치했습니다.
+  Silver v4에서 최초 원본 작성자(봇 9)는 문의자 2002로 변환됐고 세 건 모두 customer_inquiry로 확인됐습니다.
+  티켓 1개에 메시지 3개가 연결됐고 재접속 후 추가 적재, 저장 실패, 연결 오류, 검토 대기는 모두 0건이었습니다.
+- schema-order.txt 순서로 초기화한 임시 DB에서 test_discord_form_intake.sql 통과.
+  먼저 도착한 답장의 대기·재연결과 단일 티켓, 재문의 표시, 종료 후 답장 차단을 확인했습니다.
+- 동일한 로컬 요청 간격에서 유휴 스레드 20개 순차 조회는 20회 2.236초였습니다.
+  변경 3개와 반복 알림 8회에는 이력 조회 3회로 정상 답장이 0.682초 안에 저장됐습니다.
+  한 스레드가 지연되고 다른 스레드가 429를 반환하는 동안 별도 웹사이트 MCP 수집은 0.117초였습니다.
+  서로 다른 부하를 사용한 단일 실행 관측값이며 운영 처리량을 추정하는 수치로 쓰지 않습니다.
 
 ### 별도 시연 채널
 

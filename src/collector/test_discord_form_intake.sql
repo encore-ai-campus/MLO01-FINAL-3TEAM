@@ -97,7 +97,7 @@ BEGIN
     VALUES ('discord-closure','discord',guild,parent,shop,channel,clock_timestamp()-interval '1 hour');
 
     FOR sample IN SELECT * FROM (VALUES
-        ('700','700','710','root'), ('701','700','710','open'), ('702','700','710','manual'),
+        ('699','700','710','early'), ('700','700','710','root'), ('701','700','710','open'), ('702','700','710','manual'),
         ('800','800','810','root'), ('801','800','810','expired')
     ) AS cases(message_id,root_id,thread_id,closure)
     LOOP
@@ -119,8 +119,17 @@ BEGIN
             received_at,source_metadata_json)
         VALUES (4,event,'discord-closure','discord',guild,sample.message_id,sample.thread_id,sample.thread_id,
                 'customer_inquiry','500','문의 본문',1,now(),'{}');
-        IF sample.closure='root' THEN
+        IF sample.closure='early' THEN
+            ASSERT EXISTS(SELECT FROM voc.ticket_projection_issue
+                          WHERE event_id=event AND reason='discord_form_root_pending');
+        ELSIF sample.closure='root' THEN
             SELECT ticket_id INTO STRICT target FROM public.ticket WHERE source_event_id=event;
+            IF sample.root_id='700' THEN
+                ASSERT EXISTS(SELECT FROM public.ticket_message m JOIN voc.bronze_message b ON b.event_id=m.source_event_id
+                              WHERE m.ticket_id=target AND b.source_message_id='699');
+                ASSERT (SELECT count(*)=1 FROM public.ticket WHERE company_id=shop);
+                ASSERT (SELECT recontact_pending_at IS NOT NULL FROM public.ticket WHERE ticket_id=target);
+            END IF;
         ELSIF sample.closure='open' THEN
             ASSERT (SELECT ticket_id=target FROM public.ticket_message WHERE source_event_id=event);
         ELSE

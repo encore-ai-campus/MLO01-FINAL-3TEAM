@@ -68,10 +68,8 @@ async def run_discord():
     history_task = None
     form_task = None
     forms = None
-    bus = None
 
     async def run_forms():
-        nonlocal bus
         while True:
             try:
                 await forms.start(channel)
@@ -84,6 +82,7 @@ async def run_discord():
             from mcp.server.subscriptions import InMemorySubscriptionBus
             from .mcp_discord_forms import serve_forms
             bus = InMemorySubscriptionBus()
+            forms.bus = bus
             await serve_forms(forms, bus)
         else:
             await forms.recover()
@@ -140,7 +139,7 @@ async def run_discord():
                     native_team = team_channel and os.getenv("DISCORD_FORM_BRIDGE") != "1"
                     categories = () if native_team else form_categories(os.getenv("DISCORD_FORM_CATEGORIES", ""))
                     forms = DiscordForms(client, store, channel_id, categories,
-                                         command_name="문의하기" if native_team else "문의접수")
+                                         via_mcp=via_mcp, command_name="문의하기" if native_team else "문의접수")
                     form_task = asyncio.create_task(run_forms())
                     form_task.add_done_callback(history_done)
             elif forms and forms.guild_id:
@@ -159,12 +158,7 @@ async def run_discord():
             raw = frame if isinstance(frame, dict) else json.loads(frame)
             if raw.get("op") == 0 and raw.get("t") == "MESSAGE_CREATE":
                 msg = raw["d"]
-                if forms and via_mcp:
-                    if (bus and msg.get("guild_id") == forms.guild_id
-                            and forms.followup(msg, raw, "discord_gateway", msg.get("channel_id"))):
-                        from .mcp_discord_forms import notify
-                        await notify(bus)
-                elif forms:
+                if forms:
                     await forms.capture(msg, raw)
                 if not form_only and msg.get("guild_id") and msg.get("channel_id") == str(channel_id):
                     thread = msg.get("channel_type") in (10, 11, 12) or isinstance(channel, discord.Thread)
