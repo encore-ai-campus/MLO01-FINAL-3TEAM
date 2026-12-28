@@ -11,7 +11,7 @@ from django.db import connection, transaction
 
 from . import client
 from .chunking import chunks
-from .ticket_text import CUSTOMER_INQUIRIES
+from .ticket_text import CUSTOMER_INQUIRIES, TICKET_SCOPE_COLUMNS, TICKET_SCOPE_FIELDS
 
 
 log = logging.getLogger("embedding.storage")
@@ -154,6 +154,40 @@ def encode_next(document_type=None):
     return True
 
 
+def reconcile_ticket_scope(after=None, limit=256):
+    """Repair one page of missing or stale ticket metadata using saved vectors."""
+    with connection.cursor() as cur:
+        cur.execute(f"""SELECT c.chunk_id::text, {TICKET_SCOPE_COLUMNS}
+                        FROM voc.embedding_chunk c JOIN voc.embedding_item i USING(item_id)
+                        JOIN public.ticket t ON t.ticket_id=i.ticket_id
+                        WHERE (%s::uuid IS NULL OR c.chunk_id>%s::uuid)
+                        ORDER BY c.chunk_id LIMIT %s""", (after, after, limit))
+        expected = {chunk: dict(zip(TICKET_SCOPE_FIELDS, scope, strict=True))
+                    for chunk, *scope in cur.fetchall()}
+    if not expected:
+        return None
+
+    response = client.index_request("POST", "/points", {
+        "ids": list(expected), "with_payload": list(TICKET_SCOPE_FIELDS), "with_vector": False,
+    })
+    try:
+        actual = {point["id"]: point.get("payload") for point in response["result"]}
+    except (KeyError, TypeError, AttributeError):
+        raise client.Unavailable("invalid_ticket_metadata") from None
+    stale = [key for key, fields in expected.items() if actual.get(key) != fields]
+    if stale:
+        # Recheck live chunks after the network round trip. Do not supersede
+        # pending deletes or reset the retry delay of an outstanding upsert.
+        with connection.cursor() as cur:
+            cur.execute("""INSERT INTO voc.embedding_index_outbox(chunk_id,operation)
+                           SELECT c.chunk_id,'upsert' FROM voc.embedding_chunk c
+                           JOIN voc.embedding_item i USING(item_id)
+                           WHERE i.ticket_id IS NOT NULL AND c.chunk_id=ANY(%s::uuid[])
+                           ON CONFLICT (chunk_id) DO NOTHING""", (stale,))
+            log.info("ticket index metadata repair queued=%d", cur.rowcount)
+    return next(reversed(expected)) if len(expected) == limit else None
+
+
 def index_next():
     # wait=true then acknowledge in PostgreSQL. Network loss after an applied
     # request simply replays an idempotent operation on the same immutable chunk ID.
@@ -168,17 +202,20 @@ def index_next():
         try:
             meta = None
             if operation == "upsert":
-                cur.execute("""SELECT coalesce(t.company_id,v.company_id), i.ticket_id,i.section_id,v.version_id,
-                                      c.model_name,c.model_revision,c.embedding::text FROM voc.embedding_chunk c JOIN voc.embedding_item i USING(item_id)
+                cur.execute(f"""SELECT coalesce(t.company_id,v.company_id), i.ticket_id,i.section_id,v.version_id,
+                                      c.model_name,c.model_revision,c.embedding::text,{TICKET_SCOPE_COLUMNS}
+                               FROM voc.embedding_chunk c JOIN voc.embedding_item i USING(item_id)
                                LEFT JOIN public.ticket t USING(ticket_id)
                                LEFT JOIN knowledge.section s USING(section_id)
                                LEFT JOIN knowledge.document_version v USING(version_id) WHERE c.chunk_id=%s""", (chunk,))
                 meta = cur.fetchone()
             sending = time.monotonic()
             if meta:
-                company, ticket, section, version, model, revision, vector = meta
+                company, ticket, section, version, model, revision, vector, *scope = meta
                 payload = {"company": str(company), "kind": "ticket" if ticket else "policy",
                            "source": str(ticket or section), "model": model, "revision": revision}
+                if ticket:
+                    payload.update(zip(TICKET_SCOPE_FIELDS, scope, strict=True))
                 if version:
                     payload["version"] = str(version)
                 client.index_request("PUT", "/points?wait=true", {

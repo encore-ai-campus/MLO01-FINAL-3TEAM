@@ -3097,6 +3097,46 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.cur.fetchone()[0], 1)
         self.cur.execute("UPDATE voc.embedding_index_outbox SET available_at=now() WHERE attempts=1")
         drain()
+        # Simulate a pre-upgrade ticket and repair its metadata without encoding again.
+        self.cur.execute("""SELECT chunk_id::text FROM voc.embedding_chunk JOIN voc.embedding_item USING(item_id)
+                            WHERE ticket_id=%s LIMIT 1""", (current,))
+        chunk = self.cur.fetchone()[0]
+        fields = list(worker.TICKET_SCOPE_FIELDS)
+        source = repository.chunk_search_source(self.cur, company, current)
+
+        def scope():
+            return index.index_request("POST", "/points", {
+                "ids": [chunk], "with_payload": fields, "with_vector": False,
+            })["result"][0]["payload"]
+
+        self.assertEqual(scope(), {key: source[key] for key in fields})
+        index.index_request("POST", "/points/payload/delete?wait=true", {"keys": fields, "points": [chunk]})
+        self.assertFalse(scope())
+        with patch.object(index, "encode", side_effect=AssertionError("unexpected encoding")):
+            page = worker.reconcile_ticket_scope(limit=1)
+            self.assertIsNotNone(page)
+            while page:
+                page = worker.reconcile_ticket_scope(page, limit=1)
+            worker.reconcile_ticket_scope()
+            self.cur.execute("SELECT chunk_id::text,operation FROM voc.embedding_index_outbox")
+            self.assertEqual(self.cur.fetchall(), [(chunk, "upsert")])
+            self.assertTrue(worker.index_next())
+            self.assertEqual(scope(), {key: source[key] for key in fields})
+            worker.reconcile_ticket_scope()
+            self.assertFalse(worker.index_next())
+
+            # A drifted point with a pending delete must not be resurrected.
+            index.index_request("POST", "/points/payload?wait=true",
+                                {"payload": {"created_us": 0}, "points": [chunk]})
+            self.cur.execute("INSERT INTO voc.embedding_index_outbox(chunk_id,operation) VALUES(%s,'delete')",
+                             (chunk,))
+            worker.reconcile_ticket_scope()
+            self.assertTrue(worker.index_next())
+            self.assertEqual(index.index_request("POST", "/points", {"ids": [chunk]})["result"], [])
+            worker.reconcile_ticket_scope()
+            self.assertTrue(worker.index_next())
+            self.assertEqual(scope(), {key: source[key] for key in fields})
+            self.assertFalse(worker.index_next())
         self.assertTrue(any(req["mode"] == "document" for req in calls))
         result = self.client.get(reverse("tickets:similar", args=[current]))
         self.assertEqual(result.status_code, 200, result.text)
