@@ -105,7 +105,7 @@ docker compose -f compose.yaml -f compose.discord-forms.yaml --profile mcp up -d
   재시도 시각을 기록합니다. 기본 MCP_CONCURRENCY=8에서 다른 연결을 위한 여유를 둡니다.
 - 알림을 놓치면 기본 60초 폴링과 재접속 시 동기화로 복구합니다. Gateway 자체가 누락한 답장은
   16개씩 분할한 백그라운드 순회에서 확인합니다. 순회가 끝난 뒤 다음 주기를 기다리므로 전체 소요 시간은
-  스레드 수에 따라 늘어납니다. 기본 300초 간격으로 최근 1시간을 다시 대조합니다.
+  스레드 수에 따라 늘어납니다. 기본 30분 간격으로 최근 구간과 과거 구간을 스레드당 각각 최대 한 페이지씩 대조합니다.
 - discord_mcp_intake와 discord_mcp_history 로그의 mode, tool_requests, elapsed_ms, reason, retry를 확인합니다.
   연결 실패는 disconnected, 구독 실패는 subscription_fallback을 확인합니다. 로그에 원문이나 커서를 넣지 않습니다.
 
@@ -656,12 +656,13 @@ docker compose logs -f mcp
 - `MCP_CONCURRENCY=8`은 상시 수집의 동시 Tool 요청 수입니다. 페이지 사이와 DB 저장 중에는 자리를 반환합니다.
   한 연결의 전송 장애는 해당 세션 전체의 재접속을 유발할 수 있습니다.
 - `MCP_GMAIL_SECONDS=10`은 DIRECT Gmail의 조회 완료 후 다음 조회까지의 대기 시간입니다.
+  Gmail 전용 연결은 증분 조회로 통신 상태를 확인하며 별도 헬스체크 요청을 보내지 않습니다.
   기존 중첩 조회를 유지하고 `MCP_GMAIL_REPAIR_MINUTES=60` 범위를 별도로 대조합니다. Pub/Sub를 사용하지 않습니다.
-- `MCP_POLL_SECONDS=60`은 나머지 구독 불가 스트림의 기본값입니다. `MCP_RECONCILE_SECONDS=300`마다
-  과거 누락을 대조합니다. 첫 검사는 주기의 50~100% 사이로 분산합니다. 소스 JSON에 양의 정수
+- `MCP_POLL_SECONDS=60`은 나머지 구독 불가 스트림의 기본값입니다. `MCP_RECONCILE_SECONDS=1800`마다
+  누락을 대조합니다. 별도 일일 검사는 없습니다. 소스 JSON에 양의 정수
   `poll_seconds`, `reconcile_seconds`를 지정하여 개별 조정할 수 있습니다.
 - `MCP_HEARTBEAT_SECONDS=10`, `MCP_HEARTBEAT_TIMEOUT=8`. 구독·장주기 연결은 tools/list로 통신을
-  확인합니다. 단주기 수집은 조회 결과를 활용합니다. OAuth 갱신 시 재접속합니다.
+  확인합니다. 단주기 폴링과 Gmail 전용 세션은 조회 결과를 활용합니다. Gmail은 폴링 주기로 인증 변경을 검사합니다. OAuth 갱신 시 재접속합니다.
   통신 성공이 구독 전달이나 DB 저장 성공을 보장하지 않습니다.
 - MCP 2026-07-28의 subscriptions/listen과 Resource 목록, 승인 URI를 확인합니다.
   고객사에서 문의 리소스를 제공한다면 해당 스트림의 `change_uri`를 지정합니다. 모의 고객사와
@@ -673,10 +674,47 @@ docker compose logs -f mcp
   subscription_fallback, disconnected, sync_failed, sync_complete, reconciled, audit_failed를 확인합니다.
   tool_requests는 도구 탐색과 호출 횟수입니다. count는 조회 처리 건수이며 최종 티켓 수와 다릅니다.
   contract_or_cursor 오류는 원본 보존 기간, 커서와 응답 형식을 확인합니다. 체크포인트를 임의로 삭제하지 않습니다.
-- Discord 최근 1시간, 모의 고객사 최근 100개 위치, Gmail 설정 구간, Notion 승인 보기만 대조합니다.
-  기존 capture_outbox 이벤트 ID와 비교하며 과거 보정이 정상 커서를 되돌리지 않습니다.
-  Notion 기존 페이지 수정은 계속 집계만 합니다. 원본 삭제, 보존 기간 초과, 필터 이탈 또는
-  historical_range_unavailable인 임의 커서에서는 해당 범위의 완전성을 보장할 수 없습니다.
+### 정합성 대조와 복구 (#314)
+
+배포 전에 기존 DB에 `capture_schema.sql`의 `voc.collection_audit` 생성을 적용하고 수집기 계정의
+조회·삽입·갱신 권한을 확인합니다. 새 이미지에는 `mcp_audit.py`가 포함됩니다. 이미 지정한 환경변수와
+소스별 설정은 새 기본값보다 우선합니다. 기존 API 수집기와 `--once`에는 주기 설정을 적용하지 않습니다.
+
+- 정상 수집은 `collector_checkpoint`를 전진시킵니다. 별도 검증은 원본 ID와 `capture_outbox`를 대조하고
+  누락분을 저장한 뒤 `collection_audit`에 진행 위치를 남깁니다. 그 사이에 중단되면 같은 구간을 다시
+  읽고 이벤트 ID로 중복을 막습니다. 한 스트림에는 하나의 수집기만 실행합니다.
+- 기본 30분마다 최근 구간과 과거 한 조각을 검증합니다. 최근 구간은 직전 성공 위치에 겹침을 적용합니다.
+  진행 중인 과거 순환의 종료점은 고정하고 도달하면 다음 회차부터 다시 시작합니다. 첫 실행은 주기만큼
+  대기하며 작업 시간과 공급자 지연만큼 다음 실행이 늦어질 수 있습니다. 재연결은 진행 중인 마감 시각을
+  유지하며 프로세스 재시작 시 저장된 검증 위치를 읽습니다.
+- 고객사 모의 서버는 최근 100개 위치를 겹쳐 조회하고 과거는 처음부터 순환합니다. 한 구간당 최대
+  10페이지, 페이지당 최대 100개입니다. 새 서버는 ID만 비교하고 누락 ID의 본문만 묶어 읽습니다.
+  이전 서버는 기존 페이지 응답을 이용합니다. 숫자 오프셋 연산은 추가 전용 모의 계약에만 적용합니다.
+- DIRECT Discord는 원본 메시지 순서를 이용합니다. 팀 폼은 #406의 최초 접수 및 변경 스레드 우선
+  처리를 유지하고 활성 스레드의 후속 메시지를 최초 메시지 다음부터 대조합니다. 최근 겹침은 1시간입니다.
+  삭제된 스레드와 이미 원본이 사라진 문의의 재구성은 보장하지 않습니다.
+- Gmail은 수신 시각 기준으로 최근 최소 60분을 겹쳐 조회합니다. 과거는 최신 시각에서 역순으로
+  이동하며 첫 범위 폭은 24시간입니다. 검색 결과가 많으면 본문 조회 전에 폭을 절반씩 줄이고,
+  빈 범위는 폭을 늘립니다. 페이지 토큰은 개별 검색에서만 사용합니다. 이 작업도 동일한 30분 주기입니다.
+- Notion은 승인된 View에서만 유효한 페이지 토큰을 사용합니다. 완전한 보기를 읽은 후에만 스냅샷을
+  저장하므로 같은 스트림의 조회를 직렬화합니다. 기존 페이지 수정은 집계만 합니다.
+- 동시 요청 기본 상한 8개 안에서 대조용 요청은 전체 한 번에 1개만 실행합니다. 상한을 1로 설정하면
+  실행 중인 하나의 API 응답을 기다릴 수 있습니다. DB 처리 중에는 요청 슬롯을 점유하지 않습니다.
+- `audit_range`와 `audit_range_failed`의 범위는 모의 오프셋 또는 초 단위 시각입니다.
+  `partial`은 다음 조각 대기, `complete`는 해당 구간 완료, `retry`는 같은 구간 재시도,
+  `unknown`은 원본 범위 확인 불가입니다. 임의 커서의 과거 조회 계약이 없으면
+  `historical_range_unavailable`과 `unknown..unknown`을 남깁니다. `capture_issue`는 이전 실패 기록도
+  보존합니다. 공급자의 보존 기간, 권한, 남은 원본을 확인한 뒤 재검증하고 운영 커서를 임의 수정하지 않습니다.
+
+아래 조회로 원문이나 커서를 노출하지 않고 검증 상태와 과거 실패 구간을 확인합니다.
+
+```sql
+SELECT channel, lane, status, count(*), min(last_success_at), max(updated_at)
+FROM voc.collection_audit GROUP BY channel, lane, status;
+SELECT channel, reason, reference, recorded_at FROM voc.capture_issue
+WHERE reason LIKE 'audit\_%' OR reason = 'historical_range_unavailable'
+ORDER BY recorded_at DESC LIMIT 20;
+```
 
 ### Discord Gateway 사용
 

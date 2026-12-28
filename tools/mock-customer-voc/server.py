@@ -38,8 +38,13 @@ class VoC(BaseModel, frozen=True):
     body: str
 
 
+class Reference(BaseModel, frozen=True):
+    source_id: str
+    channel: Channel
+
+
 class VoCPage(BaseModel):
-    items: tuple[VoC, ...]
+    items: tuple[VoC | Reference, ...]
     next_cursor: str
     has_more: bool
 
@@ -129,11 +134,27 @@ def create_mcp_server() -> FastMCP:
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def collect_voc(
-        channel: AllowedChannel, cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE
+        channel: AllowedChannel, cursor: str | None = None, limit: PageSize = DEFAULT_PAGE_SIZE,
+        ids_only: bool = False, source_ids: list[str] | None = None,
     ) -> VoCPage:
         """Read one channel's VoC and resume using its next_cursor."""
-        records = tuple(VoC(**row) for row in inbox.records(channel))
-        return read_page(channel, records, cursor, limit)
+        offset = 0
+        if cursor is not None:
+            prefix, _, digits = cursor.partition(":")
+            if (prefix != channel or not digits.isascii() or not digits.isdecimal()
+                    or len(digits) > 18 or str(int(digits)) != digits):
+                raise ValueError("Invalid cursor")
+            offset = int(digits)
+        if source_ids is not None:
+            if ids_only or cursor is not None or not 1 <= len(source_ids) <= 100:
+                raise ValueError("Use 1-100 IDs without a cursor")
+            records = inbox.by_ids(channel, source_ids)
+            return VoCPage(items=tuple(VoC(**row) for row in records),
+                           next_cursor=f"{channel}:0", has_more=False)
+        records, more = inbox.page(channel, offset, limit, ids_only)
+        model = Reference if ids_only else VoC
+        return VoCPage(items=tuple(model(**row) for row in records),
+                       next_cursor=f"{channel}:{offset+len(records)}", has_more=more)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def get_cursor(channel: AllowedChannel) -> CursorStatus:

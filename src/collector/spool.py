@@ -224,6 +224,35 @@ class CaptureStore:
                 WHERE company_id=%s AND channel='discord' AND connection_id=%s AND event_id=ANY(%s::text[])
             """, (scope.company, scope.connection, ids))}
 
+    def save_repair(self, scope, events):
+        # A live page may have committed during a slow historical read. Serialize
+        # only the short DB write and never replace or rewind its checkpoint.
+        with self.connect() as db:
+            if self._read(db, scope, lock=True) is None:
+                raise ValueError("Missing live checkpoint")
+            return sum(self._insert(db, event) for event in events)
+
+    def audit_progress(self, scope, lane):
+        with self.connect() as db:
+            row = db.execute("SELECT progress FROM voc.collection_audit WHERE " + _SCOPE +
+                             " AND lane=%s", (*scope, lane)).fetchone()
+            return row[0] if row else {}
+
+    def save_audit(self, scope, lane, progress, status, issue=None):
+        # Only after outbox commit. A crash in between replays an idempotent lookup.
+        with self.connect() as db:
+            db.execute("""
+                INSERT INTO voc.collection_audit AS a
+                    (company_id, channel, connection_id, scope_id, lane, progress, status, last_success_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN clock_timestamp() END)
+                ON CONFLICT (company_id,channel,connection_id,scope_id,lane) DO UPDATE SET
+                    progress=excluded.progress, status=excluded.status, updated_at=clock_timestamp(),
+                    last_success_at=coalesce(excluded.last_success_at,a.last_success_at)
+            """, (*scope, lane, Jsonb(progress), status, status == "complete"))
+            if issue:
+                db.execute("INSERT INTO voc.capture_issue VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                           (*scope, *issue, now()))
+
     def existing_mcp_events(self, scope, ids):
         if not ids:
             return set()

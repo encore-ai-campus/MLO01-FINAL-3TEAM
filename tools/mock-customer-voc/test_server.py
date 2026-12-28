@@ -137,6 +137,13 @@ class MockCustomerIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 "channel": channel, "initial_cursor": f"{channel}:0",
                 "latest_cursor": f"{channel}:50", "total_count": 50,
             })
+            page = await self.call(client, "collect_voc", channel=channel, ids_only=True, limit=50)
+            self.assertEqual(len(page["items"]), 50)
+            self.assertEqual(set(page["items"][0]), {"channel", "source_id"})
+            requested = [page["items"][i]["source_id"] for i in (0, 48)]
+            subset = await self.call(client, "collect_voc", channel=channel, source_ids=requested)
+            self.assertCountEqual([r["source_id"] for r in subset["items"]], requested)
+            self.assertTrue(all(r["body"] for r in subset["items"]))
             records = []
             cursor = status["initial_cursor"]
             for index in range(5):
