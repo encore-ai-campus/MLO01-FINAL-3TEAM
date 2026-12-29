@@ -9,6 +9,7 @@ module DiscordNotice
   class Error < StandardError; end
   CONFIG = YAML.safe_load(File.read(File.join(__dir__, "events.yaml"))).freeze
   TARGET = "develop"
+  SIGNAL_WORKFLOW = ".github/workflows/discord-pr-signal.yml"
   RELEASE_WORKFLOW = ".github/workflows/develop-local.yml"
   PUBLISH_WORKFLOW = ".github/workflows/ghcr-web-pilot.yml"
   PUBLISH_STAGES = {
@@ -87,23 +88,50 @@ module DiscordNotice
     end
   end
 
+  # The signal supplies no user-controlled fields to Discord. Rebuild the
+  # message from GitHub's PR metadata, even when workflow_run.pull_requests
+  # is empty. A push to develop alone is not evidence of a merged PR.
+  def pr_notice(run, repo, lookup)
+    return unless run["name"] == "Discord PR signal" && run["run_attempt"] == 1 && run["conclusion"] == "success"
+    source = run.dig("head_repository", "full_name")
+    branch = run["head_branch"]
+    return if source.to_s.empty? || branch.to_s.empty?
+    revision = sha(run["head_sha"])
+    opening = run["event"] == "pull_request"
+    return unless opening || (run["event"] == "push" && source == repo && branch == TARGET)
+    match = lambda do |pr|
+      next false unless pr.dig("base","repo","full_name") == repo && pr.dig("base","ref") == TARGET
+      if opening
+        pr["state"] == "open" && pr.dig("head","repo","full_name") == source &&
+          pr.dig("head","ref") == branch && pr.dig("head","sha") == revision
+      else
+        pr["state"] == "closed" && pr["merged_at"] && pr["merge_commit_sha"] == revision
+      end
+    end
+    matches = lookup.call(repo, revision).select(&match)
+    return unless matches.size == 1
+    pr = matches.first
+    n = number(pr["number"])
+    unless opening
+      # The commit-to-PR listing omits the merger.
+      pr = read_api("/repos/#{repo}/pulls/#{n}")
+      return unless match.call(pr) && pr["merged"] == true && number(pr["number"]) == n
+    end
+    card(opening ? "opened" : "merged", repo, "#{github(repo)}/pull/#{n}", {
+      "pr"=>"##{n}", "title"=>pr["title"], "author"=>pr.dig("user","login"),
+      "merger"=>pr.dig("merged_by","login"), "branches"=>"#{pr.dig("head","ref")} → #{TARGET}"
+    })
+  end
+
   def event(name, e, repo, jobs = nil, pulls: method(:commit_pulls))
     base = github(repo)
     return unless e.dig("repository", "full_name") == repo
     case name
-    when "pull_request_target"
-      pr = e.fetch("pull_request")
-      return unless pr.dig("base", "ref") == TARGET
-      kind = if e["action"] == "opened" then "opened"
-             elsif e["action"] == "closed" && pr["merged"] == true then "merged" end
-      return unless kind
-      n = number(pr["number"])
-      card(kind, repo, "#{base}/pull/#{n}", {"pr"=>"##{n}", "title"=>pr["title"], "author"=>pr.dig("user","login"),
-        "merger"=>pr.dig("merged_by","login"), "branches"=>"#{pr.dig("head","ref")} → #{pr.dig("base","ref")}"})
     when "workflow_run"
       run = e.fetch("workflow_run")
       return unless e["action"] == "completed" && run["status"] == "completed" && !run["conclusion"].to_s.empty?
       path = run["path"] || e.dig("workflow","path")
+      return pr_notice(run, repo, pulls) if path == SIGNAL_WORKFLOW
       publishing = path == PUBLISH_WORKFLOW
       return unless path == RELEASE_WORKFLOW || publishing
       if publishing

@@ -1,0 +1,17 @@
+name: Discord PR signal
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened]
+  push:
+    branches: [develop]
+
+# Never handle webhook credentials, PR files, or artifacts in a PR workflow.
+# The default-branch workflow verifies the PR via GitHub before sending.
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "PR event received"
