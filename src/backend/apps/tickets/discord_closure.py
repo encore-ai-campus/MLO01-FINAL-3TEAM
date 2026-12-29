@@ -25,7 +25,7 @@ def claim():
             WITH candidate AS (
                 SELECT t.ticket_id,t.company_id,b.source_company_id,b.source_connection_id AS connection_id,
                        b.context_json->>'channel_id' AS thread_id,b.context_json->>'form_parent' AS parent_id,
-                       t.discord_close_notice_id
+                       t.discord_close_notice_id,t.agent_state
                 FROM public.ticket t JOIN voc.bronze_message b ON b.event_id=t.source_event_id
                 JOIN voc.ticket_source_connection r ON (
                     b.source_company_id,b.source_channel_type,b.source_connection_id,b.context_json->>'form_parent',
@@ -92,7 +92,7 @@ def close_thread(job):
     try:
         if not notice_sent:
             result = delivery.request_json(f"{url}/messages", json.dumps({
-                "content": NOTICE, "nonce": thread_id, "enforce_nonce": True, "allowed_mentions": {"parse": []},
+                "content": ("72시간 동안 답변이 없어 문의가 만료되었습니다." if job.get("agent_state") == "EXPIRED" else NOTICE), "nonce": thread_id, "enforce_nonce": True, "allowed_mentions": {"parse": []},
             }).encode(), "application/json", authorization)
             if result.get("channel_id") != thread_id or not result.get("id"):
                 raise delivery.DeliveryError("unknown")

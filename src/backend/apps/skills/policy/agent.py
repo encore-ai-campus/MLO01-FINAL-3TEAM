@@ -157,7 +157,8 @@ def line_ids(ids, allowed):
     return list(dict.fromkeys(ids))
 
 
-def single_answer(question, sources, *, peer=None, audit=None):
+def single_answer(question, sources, *, peer=None, audit=None, generate=None):
+    generate = generate or run_skill
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
         return {**empty, "answer": REVIEW_MESSAGE}
@@ -179,7 +180,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     if len(materials) > 1:
         selection_schema = {"type": "object", "required": ["evidence"], "additionalProperties": False,
                             "properties": {"evidence": ref_schema}}
-        selected = run_skill(INSTRUCTIONS.with_name("select_evidence.md"),
+        selected = generate(INSTRUCTIONS.with_name("select_evidence.md"),
                              {**request, "자료": materials}, selection_schema)
         ids = line_ids(selected.get("evidence"), evidence)
         if not ids:
@@ -196,7 +197,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     schema = {"type": "object", "additionalProperties": False, "required": ["claims"],
               "properties": {"claims": {"type": "array", "maxItems": 1, "items": claim_schema}}}
     payload = {**request, "자료": display}
-    draft = run_skill(INSTRUCTIONS, payload, schema)
+    draft = generate(INSTRUCTIONS, payload, schema)
     if audit is not None:
         audit["generation"] = [{**evidence[source], "number": number}
                                for number, source in enumerate(source_ids, 1)]
@@ -205,7 +206,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     if not isinstance(claims, list) or len(claims) > 1:
         raise ValueError("invalid_policy_claims")
     if not claims:
-        clarification = run_skill(INSTRUCTIONS.with_name("clarify.md"), payload, {
+        clarification = generate(INSTRUCTIONS.with_name("clarify.md"), payload, {
             "type": "object", "required": ["question"], "additionalProperties": False,
             "properties": {"question": {"type": "string", "maxLength": 160}}}).get("question")
         if (isinstance(clarification, str) and 1 <= len(clarification.strip()) <= 160
@@ -267,7 +268,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     review = {**request, "답변": text, "자료": [{**row, "번호": n} for n, row in enumerate(nominated, 1)]}
     if alternatives:
         review["다른 조건의 행"] = alternatives
-    verdict = run_skill(VERIFY, review, verdict_schema)
+    verdict = generate(VERIFY, review, verdict_schema)
     ids = [review_ids[n - 1] for n in line_ids(verdict.get("lines"), review_numbers)]
     cited = [evidence[i]["text"] for i in ids]
     if (not ids or not numbers(text) <= numbers(" ".join(cited))

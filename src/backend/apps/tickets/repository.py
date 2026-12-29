@@ -67,7 +67,7 @@ def customer_deleted_discord_thread(cursor, company_id, ticket_id):
 
 def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False):
     customer_fields = ", c.name AS customer_name, c.email AS customer_email" if for_page else ""
-    cursor.execute("SELECT " + TICKET_COLUMNS + f""", t.customer_id AS internal_customer_id,t.channel_id,t.assignee_id,t.assigned_team_id,t.csv_import_kind,
+    cursor.execute("SELECT " + TICKET_COLUMNS + f""", t.customer_id AS internal_customer_id,t.channel_id,t.assignee_id,t.assigned_team_id,t.csv_import_kind,t.agent_state,
                          t.inquiry_target_id,t.previous_ticket_id,t.inquiry_late,({CLOSE_AT_SQL}) AS close_at,
                          display.title_message_id,display.title_analysis_state,display.title_analysis_version,
                          EXISTS (
@@ -82,6 +82,10 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
     ticket = next(iter(fetch_rows(cursor)), None)
     if ticket is None:
         return None
+    if for_page and include_memos and ticket["agent_state"] == "HANDOFF":
+        cursor.execute("""SELECT reason_code,handed_at,question_count FROM voc.agent_handoff
+                          WHERE ticket_id=%s""", (str(ticket_id),))
+        ticket["handoff"] = next(iter(fetch_rows(cursor)), None)
     customer_id = ticket.pop("internal_customer_id")
     cursor.execute(f"""
         SELECT t.ticket_id,t.ticket_number,m.sender_type,m.message_type,d.body,m.created_at,m.delivery_status,
@@ -92,7 +96,7 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
                linked.ticket_id AS linked_ticket_id,linked.ticket_number AS linked_ticket_number,
                coalesce(source.occurred_at,source.received_at) AS source_received_at,
                {"m.staff_user_id,m.reply_source_event_id," if for_page else ""}
-               CASE WHEN m.sender_type='customer' THEN c.name ELSE s.name END AS author_name
+               CASE WHEN m.sender_type='customer' THEN c.name WHEN m.sender_type='agent' THEN 'Agent' ELSE s.name END AS author_name
         FROM visible_ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id
         JOIN voc.ticket_message_display d USING(ticket_message_id)
         JOIN customer c ON c.customer_id=t.customer_id AND c.company_id=t.company_id
@@ -100,6 +104,7 @@ def detail(cursor, company_id, ticket_id, include_memos=False, *, for_page=False
         LEFT JOIN voc.silver_message source ON source.event_id=m.source_event_id AND source.schema_version=4
         LEFT JOIN visible_ticket linked ON linked.ticket_id=m.linked_ticket_id AND linked.company_id=t.company_id
         WHERE t.company_id=%s AND t.ticket_id=%s AND (%s OR m.message_type<>'memo')
+          AND (m.sender_type<>'agent' OR m.delivery_status='sent')
           AND (m.linked_ticket_id IS NULL OR m.delivery_status IS DISTINCT FROM 'failed')
         ORDER BY m.created_at,m.ticket_message_id
         """, (company_id, str(ticket_id), include_memos))
@@ -376,7 +381,7 @@ def _id_filter(conditions, params, column, entries):
             clauses.append(column + " = ANY(%s::uuid[])")
             params.append(ids)
         if "unassigned" in entries:
-            clauses.append(column + " IS NULL")
+            clauses.append(f"({column} IS NULL AND t.agent_closed_at IS NULL)")
         conditions.append("(" + " OR ".join(clauses) + ")")
 
 
@@ -420,7 +425,7 @@ def list_tickets(cursor, company_id, assignee_id, query):
         SELECT FROM voc.ticket_message_display source
         WHERE source.ticket_message_id=display.title_message_id AND source.title IS NOT NULL
     ) AS title_softened"""
-    cursor.execute("SELECT " + TICKET_COLUMNS + ", " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
+    cursor.execute("SELECT " + TICKET_COLUMNS + ", t.agent_closed_at IS NOT NULL AS agent_ended, " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
                    + ", t.ticket_number ASC LIMIT %s OFFSET %s",
                    [*params, query.page_size, (page - 1) * query.page_size])
     return {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}

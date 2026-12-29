@@ -18,18 +18,20 @@ _EVIDENCE_FIELDS = (
 )
 
 
-def search(company_id, question):
+def search(company_id, question, *, worker_snapshot=None):
     """Return active shared evidence to the policy skill, never a customer response."""
-    with read_snapshot() as cursor:
-        versions = repository.customer_versions(cursor, company_id, timezone.localdate())
+    snapshot = worker_snapshot or read_snapshot
+    tables = repository.WorkerTables if worker_snapshot else repository.WebTables
+    with snapshot() as cursor:
+        versions = repository.customer_versions(cursor, company_id, timezone.localdate(), tables=tables)
     if not versions:
         return []
     # Do not hold a database transaction during model or index calls.
     hits = semantic.search(question, company_id, "policy", versions=versions)
-    with read_snapshot() as cursor:
+    with snapshot() as cursor:
         _, sources, _ = repository.answer_candidates(
             cursor, company_id, question, timezone.localdate(), hits, semantic.MODEL,
-            semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT, customer_versions=versions,
+            semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT, customer_versions=versions, tables=tables,
         )
     return [{field: source[field] for field in _EVIDENCE_FIELDS} for source in sources]
 
@@ -43,17 +45,19 @@ def titles(company_id):
         return repository.active_titles(cursor, company_id, today, customer_versions=versions)
 
 
-def still_allowed(company_id, sources):
+def still_allowed(company_id, sources, *, worker_snapshot=None):
     """Recheck server-retained evidence after generation. #320 owns the send lock."""
     expected = {(str(s["section_id"]), str(s["version_id"])) for s in sources}
     if not expected:
         return False
-    with read_snapshot() as cursor:
+    snapshot = worker_snapshot or read_snapshot
+    tables = repository.WorkerTables if worker_snapshot else repository.WebTables
+    with snapshot() as cursor:
         today = timezone.localdate()
-        versions = repository.customer_versions(cursor, company_id, today)
+        versions = repository.customer_versions(cursor, company_id, today, tables=tables)
         if not versions:
             return False
         rows = repository.active_sections(
-            cursor, company_id, [section for section, _ in expected], today, customer_versions=versions,
+            cursor, company_id, [section for section, _ in expected], today, customer_versions=versions, tables=tables,
         )
     return expected == {(str(s["section_id"]), str(s["version_id"])) for s in rows}

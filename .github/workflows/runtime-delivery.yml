@@ -24,6 +24,17 @@ jobs:
             prom/prometheus:v3.5.1 check config /etc/prometheus/prometheus.yml
       - if: github.event_name == 'pull_request'
         run: python3 src/infra/registry/promote_runtime.py test
+      - name: Verify Agent image with isolated PostgreSQL roles and simulated services
+        if: github.event_name == 'pull_request'
+        env:
+          AGENT_TEST_IMAGE: local/agent:tested
+          AGENT_IMAGE_ONLY: '1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/agent-qa"
+          source "$RUNNER_TEMP/agent-qa/bin/activate"
+          python -m pip install 'psycopg[binary]==3.3.9'
+          docker pull pgvector/pgvector:pg16
+          bash src/collector/test_agent_schema.sh
   publish:
     needs: validate
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'

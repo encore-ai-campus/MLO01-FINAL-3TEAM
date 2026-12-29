@@ -8,8 +8,7 @@ import psycopg2
 from django.db import connection
 
 
-# Add requirements with the code that needs them. Optional #320 approval is
-# deliberately absent: customer_policy returns no evidence until it is installed.
+# Customer policy retrieval requires the shared document_kind column.
 REQUIRED = {
     "document": "document_id company_id title category document_kind",
     "pdf_import_job": (

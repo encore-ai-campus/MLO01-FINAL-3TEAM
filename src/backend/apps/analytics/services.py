@@ -159,6 +159,7 @@ def summary_context(cursor, filters, history, first_answer):
             ("신규 접수", received["received"], "건", "비교 기간 대비 " + difference(received["received"] - received["previous"])),
             ("답변완료", shown(completed), units(completed), comparison),
             ("해결", received["resolved"], "건", "자동 해결 또는 티켓 연결"),
+            ("미응답 만료", received["expired"], "건", "추가 질문 후 72시간 동안 고객 응답 없음"),
             ("24시간 이상 미처리", received["aged"], "건", f'전체 미처리 {pending["total"]}건 중 {pct(received["aged"], pending["total"]) or 0}%'),
             sentiment_metric,
         ],

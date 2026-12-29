@@ -182,9 +182,10 @@ class CollectionTests(unittest.TestCase):
 
         async def inspect_modal():
             modal = Inquiry(service)
-            self.assertEqual([item.text for item in modal.children], ["문의 유형", "제목", "문의 내용"])
+            self.assertEqual([item.text for item in modal.children], ["문의 유형", "제목", "문의 내용", "첨부파일"])
             self.assertEqual([(item.label, item.value) for item in modal.category.options], options)
-            self.assertTrue(all(item.required for item in (modal.category, modal.subject, modal.details)))
+            self.assertTrue(modal.category.required and modal.subject.required)
+            self.assertFalse(modal.details.required or modal.files.required)
             self.assertEqual((modal.category.min_values, modal.category.max_values), (1, 1))
 
         asyncio.run(inspect_modal())
@@ -197,6 +198,41 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(event["context"]["form_category_id"], shipping)
         self.assertIsNone(service.followup(message, message, "discord_history", "12"))
         self.assertIsNone(service.followup(dict(message, author={"id": "2099"}), message, "discord_history", "11"))
+
+    def test_attachment_only_followup(self):
+        form = sources.DiscordForms(None, self.store, 10)
+        form.guild_id = "3003"
+        form.parent = Mock()
+        form.threads = {"11": ("1001", "2002", None)}
+        msg = dict(self.message(1002), content="   ", attachments=[{"id": "55"}])
+        for extra in ({"attachments": []}, {"author": {"id": "2003"}},
+                      {"author": {"id": "2002", "bot": True}}, {"webhook_id": "42"}):
+            self.assertIsNone(form.followup(msg | extra, msg, "discord_history", "11"))
+        event = form.followup(msg, msg, "discord_history", "11")
+        self.assertTrue(event["context"]["attachment_only"])
+        self.assertEqual(event["raw"]["content"], "   ")
+        mixed = msg | {"content": "본문"}
+        self.assertNotIn("attachment_only", form.followup(mixed, mixed, "discord_history", "11")["context"])
+
+    def test_attachment_only_modal(self):
+        raw = dict(self.message(1001), author={"id": "9", "bot": True}, content="", attachments=[{"id": "55"}])
+        client = Mock()
+        client.http.get_message = AsyncMock(return_value=raw)
+        form = sources.DiscordForms(client, self.store, 10)
+        form.guild_id = "3003"
+        thread = Mock(id=11, send=AsyncMock(return_value=Mock(id=1001)), add_user=AsyncMock())
+        form.parent = Mock(create_thread=AsyncMock(return_value=thread))
+        form.parent.guild.id = 3003
+        form.parent.name = "접수"
+        interaction = Mock(guild_id=3003, channel_id=10, user=Mock(id=2002, display_name="문의자"),
+                           response=AsyncMock(), followup=AsyncMock())
+        asyncio.run(form.submit(interaction, "제목", ""))
+        thread.send.assert_not_awaited()
+        file = Mock()
+        asyncio.run(form.submit(interaction, "제목", "", attachments=[Mock(to_file=AsyncMock(return_value=file))]))
+        self.assertTrue(self.store.pending()["context"]["attachment_only"])
+        self.assertEqual(thread.send.await_args.kwargs["files"], [file])
+        file.close.assert_called_once()
 
     def test_team_form_scope_and_category_resolution(self):
         parent = int(TEAM_DISCORD_CHANNEL)
@@ -309,8 +345,8 @@ class CollectionTests(unittest.TestCase):
 
         async def submit():
             modal = Inquiry(form)
-            self.assertEqual([item.text for item in modal.children], ["제목", "문의 내용"])
-            self.assertTrue(modal.subject.required and modal.details.required)
+            self.assertEqual([item.text for item in modal.children], ["제목", "문의 내용", "첨부파일"])
+            self.assertTrue(modal.subject.required and not modal.details.required)
             modal.subject._refresh_state(interaction, {"value": "  배송 문의 #123! "})
             modal.details._refresh_state(interaction, {"value": "  문의 본문 "})
             await modal.on_submit(interaction)
@@ -366,7 +402,7 @@ class CollectionTests(unittest.TestCase):
             interaction = Mock(guild_id=guild, channel_id=parent, response=AsyncMock())
             await open_form(interaction)
             modal = interaction.response.send_modal.await_args.args[0]
-            self.assertEqual([field.text for field in modal.children], ["제목", "문의 내용"])
+            self.assertEqual([field.text for field in modal.children], ["제목", "문의 내용", "첨부파일"])
             await client.on_socket_raw_receive(frame(str(parent), 2))
             await client.on_socket_raw_receive(frame("12", 3))
             await client.on_socket_raw_receive(frame("11", 4, "other"))

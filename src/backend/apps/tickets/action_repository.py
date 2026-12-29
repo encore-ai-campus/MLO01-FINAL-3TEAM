@@ -35,6 +35,7 @@ def lock_ticket(cursor, actor, ticket_id):
                {PROCESSING_STATUS_SQL} AS processing_status, t.assignee_id, t.csv_import_kind, t.assigned_team_id, t.inquiry_state, t.inquiry_target_id, t.inquiry_late, c.type AS channel
         FROM ticket t JOIN channel c ON c.channel_id=t.channel_id AND c.company_id=t.company_id
         WHERE t.ticket_id=%s AND t.company_id=%s
+          AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
           AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
         FOR UPDATE OF t
     """, (ticket_id, actor["company_id"]))

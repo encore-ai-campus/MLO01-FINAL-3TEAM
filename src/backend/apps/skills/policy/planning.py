@@ -47,7 +47,7 @@ def comparison_peers(question):
     return dict(zip(parts, reversed(parts)))
 
 
-def plan_question(question):
+def plan_question(question, *, generate=None):
     compared = comparison_parts(question)
     if compared:
         return dict.fromkeys(compared, "policy")
@@ -77,7 +77,7 @@ def plan_question(question):
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
     try:
-        parts = run_skill(PLAN, {"질문": question}, SCHEMA).get("parts")
+        parts = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA).get("parts")
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS + 1:
             raise ValueError("invalid question count")
         plan = {}
@@ -103,4 +103,6 @@ def plan_question(question):
             return {part: read_operation(part) for part in plan}
         return plan
     except (OSError, HTTPException, ValueError):
+        if generate is not None:
+            raise
         return {part: read_operation(part) for part in sentences or [question]}

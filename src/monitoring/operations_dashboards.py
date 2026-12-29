@@ -268,6 +268,17 @@ FROM events GROUP BY 1,2 ORDER BY 1,2
         moved(diagnostics[0],101,(0,55,24,6)),moved(diagnostics[1],102,(0,61,24,8)),
         moved(diagnostics[2],103,(0,69,8,4))]),
         moved(p[24],24,(0,40,24,3))])
+    for index, (metric, title, unit) in enumerate((
+        ("tickets", "티켓 상태", "short"), ("handoffs", "상담사 이관 사유", "short"),
+        ("workers", "정상 Worker", "short"), ("oldest_seconds", "최장 대기", "s"),
+        ("latency_seconds", "처리 지연 p50 · p95 · p99", "s"), ("tokens", "토큰", "short"),
+        ("cache_ratio", "캐시 적중률 (— 수집 불가)", "percentunit"),
+        ("calls", "모델 호출 결과", "short"), ("runs", "실행 결과", "short"),
+        ("deliveries", "발송 상태", "short"), ("retries", "발송 재시도", "short"),
+        ("questions", "평균 추가 질문", "short"), ("watch_seconds", "감시 지연", "s"),
+    )):
+        core.append(prom(8100+index, "Agent Operations · "+title, (0,44+index*6,24,6),
+                         "voc_agent_"+metric, unit=unit, legend="{{kind}}"))
     return dashboard("pipeline",core)
 
 

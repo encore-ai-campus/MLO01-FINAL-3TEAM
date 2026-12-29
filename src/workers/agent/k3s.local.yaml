@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: agent-worker}
+  template:
+    metadata:
+      labels: {app: agent-worker}
+    spec:
+      automountServiceAccountToken: false
+      hostNetwork: true  # local loopback vLLM only
+      containers:
+        - name: worker
+          image: voc-agent:local
+          imagePullPolicy: Never
+          command: [python, -m, workers.agent.runtime, --socket, /socket, --database, agent_test, --build, local]
+          env:
+            - {name: PGHOST, value: /socket}
+            - {name: PGDATABASE, value: agent_test}
+          envFrom:
+            - secretRef: {name: agent-test-worker-db}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: socket, mountPath: /socket, readOnly: true}
+      volumes:
+        - name: socket
+          hostPath: {path: /tmp/voc-agent-test-db, type: Directory}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-watch
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agent-watch}
+  template:
+    metadata:
+      labels: {app: agent-watch}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: watch
+          image: voc-agent:local
+          imagePullPolicy: Never
+          command: [python, -m, workers.agent.maintenance, watch]
+          env:
+            - {name: PGHOST, value: /socket}
+            - {name: PGDATABASE, value: agent_test}
+          envFrom:
+            - secretRef: {name: agent-test-watch-db}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: socket, mountPath: /socket, readOnly: true}
+      volumes:
+        - name: socket
+          hostPath: {path: /tmp/voc-agent-test-db, type: Directory}
