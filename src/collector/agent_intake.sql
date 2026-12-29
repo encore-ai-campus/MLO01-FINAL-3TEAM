@@ -10,7 +10,7 @@ CREATE OR REPLACE FUNCTION voc.agent_intake() RETURNS trigger LANGUAGE plpgsql A
 BEGIN
     IF NEW.csv_import_kind IS NULL AND NEW.agent_state IS NULL AND EXISTS (
         SELECT FROM voc.agent_watch w JOIN voc.silver_message s ON s.received_at>=w.enabled_at
-        WHERE w.service='discord-agent' AND s.event_id=NEW.source_event_id
+        WHERE w.service='discord-agent' AND w.intake_enabled AND s.event_id=NEW.source_event_id
           AND s.schema_version=4 AND s.message_kind='customer_inquiry' AND s.source_channel_type='discord'
     ) THEN
         NEW.agent_state := 'PENDING';

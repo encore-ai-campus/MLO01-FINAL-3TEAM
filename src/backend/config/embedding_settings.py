@@ -1,14 +1,6 @@
 """Embedding configuration shared by the web app and the Agent worker."""
 import os
-from pathlib import Path
-
-
-def secret(name, filename):
-    value = os.environ.get(name)
-    if value:
-        return value
-    path = Path("/run/secrets") / filename
-    return path.read_text().strip() if path.is_file() else ""
+from .service_settings import secret
 
 
 EMBEDDING_DOCUMENT_URL = os.getenv("VOC_EMBEDDING_DOCUMENT_URL", "")

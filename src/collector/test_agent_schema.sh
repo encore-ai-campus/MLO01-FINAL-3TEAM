@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs only against a private Unix socket of a disposable, networkless database.
 set -euo pipefail
-unset DOCKER_CONTEXT
+unset DOCKER_CONTEXT DATABASE_URL VOC_LLM_PROVIDER AGENT_DEPLOYED OPENAI_BASE_URL
 export DOCKER_HOST=unix:///var/run/docker.sock
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD"
@@ -38,7 +38,18 @@ PY
 }
 
 database=postgres
-psql_local -c 'CREATE ROLE voc_live_classifier NOLOGIN; CREATE ROLE voc_agent_worker NOLOGIN;'
+psql_local -c 'CREATE ROLE voc_live_classifier NOLOGIN; CREATE ROLE voc_agent_worker NOLOGIN; CREATE ROLE voc_agent_watch NOLOGIN; CREATE ROLE voc_agent_delivery NOLOGIN;'
+if [[ ${AGENT_IMAGE_ONLY:-0} == 1 ]]; then
+    : "${AGENT_TEST_IMAGE:?image required}"
+    psql_local -c 'CREATE DATABASE worker_test'
+    database=worker_test
+    while read -r f; do
+        psql_local < "$f"
+    done < collector/schema-order.txt
+    sed 's/^ROLLBACK;/COMMIT;/' collector/test_discord_form_intake.sql | psql_local
+    python -m workers.agent.check_deployment "$socket_dir/socket"
+    exit 0
+fi
 for mode in fresh legacy; do
     database=postgres
     psql_local -c "CREATE DATABASE $mode"
@@ -116,6 +127,12 @@ PY
     docker exec -i -e MONITOR_READER_PASSWORD=disposable "$db" psql -h /var/run/postgresql -Xq -U postgres \
         -d "$database" -v ON_ERROR_STOP=1 < monitoring/schema.sql
     psql_local -c 'SET ROLE voc_monitor_reader; SELECT count(*) FROM voc_monitor.agent_metrics' > /dev/null
+    if [[ $mode == fresh ]]; then
+        database=postgres
+        psql_local -c 'CREATE DATABASE worker_test TEMPLATE fresh'
+        database=$mode
+        PYTHONPATH="$PWD:$PWD/backend" python -m workers.agent.check_deployment "$socket_dir/socket"
+    fi
     python -m workers.agent.check_recovery "$socket_dir/socket" "$database"
     PYTHONPATH="$PWD:$PWD/backend" python -m workers.agent.check_runtime "$socket_dir/socket" "$database"
 done

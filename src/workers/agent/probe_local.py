@@ -1,24 +1,17 @@
 """Run synthetic tool-selection cases through the actual graph and the configured vLLM."""
 import hashlib
 import json
-import os
 import time
 from functools import lru_cache
 from pathlib import Path
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .domain import Conversation, Evidence
+from .endpoint import Endpoint
 from .worker import Job, Ports, build_worker
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
-
-
-BASE = (os.getenv("OPENAI_BASE_URL", "").strip() or "http://127.0.0.1:18317/v1").rstrip("/")
-MODEL = "gemma-4-E4B-it"
-CLIENT = build_opener(ProxyHandler({}), NoRedirect())
+ENDPOINT = Endpoint()
+BASE, MODEL, CLIENT = ENDPOINT.base, ENDPOINT.model, ENDPOINT.client
 
 
 @lru_cache(maxsize=1)
@@ -42,7 +35,7 @@ TOOLS = [
 
 
 def main():
-    with CLIENT.open(BASE + "/models", timeout=10) as response:
+    with CLIENT.open(ENDPOINT.request("/models"), timeout=10) as response:
         models = json.load(response)["data"]
     assert MODEL in [m["id"] for m in models]
     digest = lambda data: hashlib.sha256(data.encode()).hexdigest()
@@ -55,11 +48,10 @@ def main():
                        chat_template_kwargs={"enable_thinking": False},
                        messages=[{"role": "system", "content": instructions()},
                                  {"role": "user", "content": conversation.turns[-1][1]}])
-        request = Request(BASE + "/chat/completions", json.dumps(payload).encode(),
-                          {"Content-Type": "application/json"})
+        request = ENDPOINT.request("/chat/completions", payload)
         start = time.monotonic()
         with CLIENT.open(request, timeout=300) as response:
-            result = json.load(response)
+            result = ENDPOINT.decode(response)
         calls = result["choices"][0]["message"].get("tool_calls") or []
         observations.append({"ms": round(1000 * (time.monotonic() - start)),
                              "tools": [c["function"]["name"] for c in calls], "usage": result["usage"]})

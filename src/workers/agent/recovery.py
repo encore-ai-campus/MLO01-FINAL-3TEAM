@@ -67,7 +67,7 @@ def reconcile(db, company: UUID, ticket: UUID, key: UUID, bot_id: str, proof: Ev
                               SELECT agent_run_id FROM public.ticket_message WHERE ticket_message_id=%s
                           )""", (ticket, message_id))
             if pending:
-                db.execute("""SELECT voc.handoff_agent(%s,ticket_id,latest_revision,deferred_reason)
+                db.execute("""SELECT voc.agent_service_handoff(%s,ticket_id,latest_revision,deferred_reason)
                               FROM voc.agent_outbox WHERE ticket_id=%s AND deferred_reason IS NOT NULL""",
                            (company, ticket))
         return "sent"

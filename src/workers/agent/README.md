@@ -1,4 +1,6 @@
-# Discord Agent 로컬 검증
+# Agent 로컬 검증
+
+[Worker 3종 배포와 활성화·중지 절차](DEPLOYMENT.md)
 
 신규 접수는 기본 비활성이다. 실제 Discord나 운영 DB를 사용하지 않는다. 추론 Worker는 발송을 예약한다. 검증 스크립트는 Discord 통신을 모의 객체로 대체한다.
 
@@ -10,9 +12,17 @@ Agent는 티켓의 회사 ID와 질문으로 `apps.chat.customer_policy.search`�
 
 생성 후 `still_allowed`로 전체 근거를 확인하고, 발송 예약과 실제 발송·재시도 시점에도 문서 분류와 게시·시행 상태를 검사한다.
 
+## 배포 시 GPU 연결
+
+추론 Worker에 웹과 동일하게 `VOC_LLM_PROVIDER=aws_gpu`를 지정한다. `VOC_AWS_GPU_HOST`에는 Tailscale 호스트명만 넣고 https:// 및 /v1은 제외한다. `VOC_AWS_GPU_API_KEY`는 Secret으로 주입하거나 /run/secrets/voc_aws_gpu_api_key 파일로 마운트한다. 사설 CA 사용 시 `VOC_AWS_GPU_CA_FILE`에 마운트 경로를 지정한다. `VOC_AWS_GPU_MODEL`은 서버에 등록된 이름을 사용하며 기본값은 웹과 동일하다.
+
+AWS 모드에서는 OPENAI_BASE_URL을 무시하고 다른 제공자로 재시도하지 않는다. /v1/chat/completions에서 도구 호출과 JSON Schema 출력을 지원해야 한다. Agent는 입력 한도 확인용 POST /tokenize와 복구용 GET /health도 필요하다. 실제 환경에서 프록시 경로와 인증을 확인한 뒤 신규 문의를 활성화한다. 로컬 테스트는 제공자를 비우거나 local로 두고 기존 OPENAI_BASE_URL을 사용한다.
+
+이미지의 기본 명령은 오프라인 검사다. 실제 서비스는 추론(runtime, 배포 환경에서 DATABASE_URL 및 DB 역할 필요), 발송(maintenance delivery), 장애·만료 감시(maintenance watch)를 별도로 기동한다. 발송에는 VOC_AGENT_BOT_ID, VOC_DISCORD_REPLY_SOURCE_COMPANY, VOC_DISCORD_REPLY_PARENT_ID와 봇 자격 증명이 필요하다. 기존 수집 경로와 회사 매핑, 비공개 문의 스레드, DB 초기화 및 권한을 확인한다. voc.agent_watch 활성화 이전의 티켓은 기존 경로를 유지한다.
+
 ## 모델 호출 검증
 
-Worker는 판단과 정책 근거 검증을 포함한 각 생성 요청 직전에 같은 로컬 vLLM의 `/tokenize`로 대화·도구·지시문을 계산한다. 서버의 `max_model_len`에서 출력 예산을 뺀 길이까지 허용한다. 현재 설정은 4,096에서 512를 뺀 3,584토큰이다. 초과하면 생성을 건너뛰고 `CONTEXT_LIMIT`으로 이관한다. 토큰 계산도 호출 시간 제한에 포함된다.
+Worker는 판단과 정책 근거 검증을 포함한 각 생성 요청 직전에 같은 vLLM의 `/tokenize`로 대화·도구·지시문을 계산한다. 서버의 `max_model_len`에서 출력 예산을 뺀 길이까지 허용한다. 로컬 설정은 4,096에서 512를 뺀 3,584토큰이다. 초과하면 생성을 건너뛰고 `CONTEXT_LIMIT`으로 이관한다. 토큰 계산도 호출 시간 제한에 포함된다.
 
 `voc.agent_call.result_code`의 `INVALID_TOOL`은 도구 형식 또는 인자 검증 거부를 뜻한다. 한 번의 재시도까지 거부되면 답변을 발송하지 않고 `INFERENCE_FAILED`로 이관한다.
 

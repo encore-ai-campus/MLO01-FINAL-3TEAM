@@ -1,7 +1,6 @@
 """Private vLLM inference. Never fail over to another inference provider."""
 import json
 import os
-import re
 from functools import lru_cache
 from datetime import datetime
 from urllib.request import Request
@@ -9,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 
+from config.service_settings import AWS_GPU_HOST
 from config.timing import policy_stage
 from urllib3 import HTTPSConnectionPool
 from urllib3.exceptions import HTTPError
@@ -59,7 +59,7 @@ def generate(messages, schema, *, max_tokens=320):
         raise Unavailable("outside_hours")
     host = settings.VOC_AWS_GPU_HOST
     key = settings.VOC_AWS_GPU_API_KEY
-    if not key or not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
+    if not key or not AWS_GPU_HOST.fullmatch(host):
         raise Unavailable("gpu_not_configured")
     payload = {
         "model": settings.VOC_AWS_GPU_MODEL, "messages": messages, "stream": False,

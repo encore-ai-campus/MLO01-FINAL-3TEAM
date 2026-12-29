@@ -7,6 +7,7 @@ from worker_delivery import TARGETS, scoped_app
 LIVE = "voc-live"
 # One package can serve multiple workloads. Keep arguments and secrets in the cluster.
 SERVICES = {
+    **{key: (LIVE, key, key, "agent") for key in ("agent", "agent-delivery", "agent-watch")},
     **{key: (LIVE, key, key, family)
        for family, keys in {
            "collector": ("discord", "gmail", "db-worker"),

@@ -35,7 +35,7 @@ CANDIDATE = f"""
 def fail(db, company, ticket, key, revision, reason):
     db.execute("""UPDATE ticket_message SET delivery_status='failed',agent_error_code=%s
                   WHERE ticket_id=%s AND request_key=%s""", (reason, ticket, key))
-    if not db.execute("SELECT voc.handoff_agent(%s,%s,%s,%s)",
+    if not db.execute("SELECT voc.agent_service_handoff(%s,%s,%s,%s)",
                       (company, ticket, revision, reason)).fetchone()[0]:
         raise RuntimeError("handoff conflict")
     return "HANDOFF"
@@ -118,7 +118,7 @@ def dispatch(db, bot, request=delivery.request_json):
                     db.execute("UPDATE ticket SET agent_state='PENDING' WHERE ticket_id=%s",(ticket,))
                     db.execute("""UPDATE voc.agent_outbox SET delivery_due_at=NULL,active_run_id=NULL
                                   WHERE ticket_id=%s""",(ticket,))
-                    db.execute("""SELECT voc.handoff_agent(%s,ticket_id,latest_revision,deferred_reason)
+                    db.execute("""SELECT voc.agent_service_handoff(%s,ticket_id,latest_revision,deferred_reason)
                                   FROM voc.agent_outbox WHERE ticket_id=%s AND deferred_reason IS NOT NULL""",
                                (company,ticket))
                     return "STALE"

@@ -9,7 +9,7 @@ from uuid import uuid4
 def exercise(db, scalar, submit):
     assert db.info.dbname=="fresh" and db.info.host.startswith("/tmp/")
     spec = Path(__file__).with_name("compose.local.yaml").read_text().replace(
-        "voc-agent:local","voc-agent:integration-322").replace("agent_test","fresh").replace("network_mode: host","network_mode: none")
+        "voc-agent:local",os.getenv("AGENT_TEST_IMAGE","voc-agent:integration-322")).replace("agent_test","fresh").replace("network_mode: host","network_mode: none")
     project="w17-"+uuid4().hex[:10]
 
     def compose(*args):
