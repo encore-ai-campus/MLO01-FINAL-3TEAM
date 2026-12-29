@@ -30,6 +30,31 @@ python infra/registry/mcp_delivery.py discord "$IMAGE_DIGEST" v1 "$DB_PEER" ./ou
 - Deployment는 채널별 Recreate, ServiceAccount 토큰 미사용, 기본 인바운드 차단이다. CPU·메모리는 시작값이다. DNS, DB, Discord 내부 18767 또는 외부 HTTPS를 허용한다. 외부 HTTPS는 도메인별 제한이 필요하면 별도 egress 제어를 적용한다.
 - Discord Bot 라벨 app=discord를 확인하고 discord_service()의 ClusterIP와 정책을 검토한다. 기존 NetworkPolicy가 허용하는 경로와 Bot의 다른 수신 포트를 함께 점검한다. 비허용 Pod가 접속할 수 있거나 필요한 기존 통신이 막히면 전환하지 않는다.
 
+### #374 노드 배치와 전환 검증
+
+세 Client의 Deployment는 `kubernetes.io/hostname=vip-k3s-02`에 가중치 100을 주는
+`preferredDuringSchedulingIgnoredDuringExecution`을 사용한다. 가중치는 배치 점수에 반영되며
+실제 배치는 다른 점수와 자원, taint, 볼륨 제약에 따라 달라진다. 기존 Bot과 DB Worker는 변경하지 않는다.
+2번 노드가 복구돼도 이미 실행 중인 Pod는 자동 이동하지 않는다.
+
+1. 격리 K3s에서 세 채널의 비활성 설정과 활성 설정을 생성한다. 초기 replicas 0, 활성 시 1,
+   Recreate, nodeName·강제 선택 조건 없음, 채널별 Secret 분리를 확인한다.
+2. 두 노드가 모두 적합한 상태, 2번 노드를 신규 배치에서 제외한 상태, 제한을 해제한 상태에서
+   각각 시험 Pod를 새로 생성하고 노드명과 Ready 상태를 기록한다. 운영 노드에서는 이 시험을 하지 않는다.
+3. Gmail·Notion의 OAuth PVC가 단일 노드에 고정돼 있으면 다른 노드에서 재기동하지 못할 수 있다.
+   승인된 저장소로 재마운트, 테스트 토큰 갱신 및 재시작 후 읽기까지 확인한 뒤 전환한다.
+4. 합성 데이터가 티켓까지 처리된 후 lab runner에서 `python -m collector.k3s_lab.handoff transfer`를
+   실행한다. 기존 Gmail 인계 시험의 다음 배치까지 처리한 뒤 같은 모듈의 `verify`를 실행한다.
+   전환 전 세 채널의 event_id별 Bronze 원본, Silver 발신자·대화, 고객사·채널·티켓 ID를
+   해시로 비교한다. 새 이벤트는 허용하되 기존 이벤트 누락, 목적지 변경, 미완료 적재가 있으면 실패한다.
+   새 이벤트 수와 파일 원문은 아래 verify_archive 절차로 따로 대조한다.
+
+2026-12-29 격리 시험에서는 K3s v1.33.6+k3s1 두 노드에서 세 Deployment 모두 서버 측 dry-run을
+통과했다. 배치 시험에는 동일한 자원 요청과 배치 규칙을 유지한 pause 컨테이너를 사용했다.
+세 Pod 모두 2번 → 1번 → 2번으로 재배치됐다. OAuth PVC와 실계정은 이 시험에서 제외했다.
+별도 PostgreSQL 시험에서 기존 Discord·Gmail 5건의 이력을 유지하고 Notion 합성 페이지 1건을 추가했다.
+이후 페이지 수정과 재조회로 추가 발행된 이벤트는 0건이었다.
+
 ## 승인 계약
 
 Host(#391·#410 연동)는 고객사·채널·연결·스트림별 허용 Tool과 인자, 필드 경로, 인증 참조, 이력 범위, 승인자와 버전을 관리한다. 수집 Agent는 마스킹한 예시에서 후보와 근거만 제안한다. 실제 커서나 인증값은 전달하지 않는다. 관리 화면(#403)은 채널 중지를 요청하고 Host가 쓰기 소유자를 stopped로 전환한다. 변경 불가능한 버전별 설정을 사용한다. 동적 설정과 동시 적용하지 않는다.
@@ -133,3 +158,10 @@ develop 18ff72c와 동일한 기존 수집기, DB Worker 및 배포 코드로 �
 - 상태 검사 변경 후 누적 330 normal로 90건을 추가했다. 전체 처리 시간은 3.73초였다. 360 auth로 다시 90건을 투입했다. 인증 오류 해제와 Notion 재시작 후 42.77초에 시험이 완료됐다. Discord와 Gmail은 각각 30건을 처리했고 두 컨테이너의 재시작 횟수는 0이었다.
 - 세 Deployment와 NetworkPolicy는 로컬 K3s 서버 측 dry-run을 통과했다. 세 채널의 mcp_preflight와 합성 Discord 내부 mTLS 읽기를 확인했다. GitHub Actions 실행과 GHCR 게시, 운영 GitOps 반영은 수행하지 않았다.
 - DB Worker 재생성 전후 각각 verify_archive.py를 DB Worker의 python - 1084에 표준입력으로 전달했다. event_id와 원본 파일, Bronze, Silver, 티켓 메시지가 1,084건 모두 일치했다. Discord 362건은 한 티켓에 연결됐고 Gmail과 Notion은 각각 361건이었다. 세 Deployment가 각각 Ready 1개인 상태를 확인하고 실험 클러스터를 중지했다.
+
+## Gmail 신규 문의만 전환하는 경우
+
+- 계정 전환 시 기록한 수신 시작 시각을 Unix 밀리초 정수 `gmail_since_ms`로 고정하고 policy의 `history`를 `since`로 지정한다. 실시간, 중첩, 복구 조회 모두 VOC 라벨과 internalDate 경계를 검사한다. 기존 historyId는 복사하지 않는다.
+- 제목과 본문, 대화 ID는 Gmail MCP에서 읽는다. 신규 이벤트만 동일 계정의 gmail.readonly 권한으로 Gmail API metadata를 조회해 Message-ID, Reply-To, In-Reply-To, References를 보완한다. ID나 스레드가 다르면 저장하지 않는다. 발송 권한은 웹에만 둔다.
+- Gmail 배포에는 `mcp-client-gmail-oauth-key` Secret의 key와 전용 PVC를 분리한다. 임의의 Fernet 키를 한 번 생성하고 Pod 교체 시 유지한다. 키 파일을 MCP_GMAIL_KEY_FILE로 마운트한 상태에서 collector.mcp_auth._save로 초기 인증 파일을 기록한다. 기존 평문 파일을 그대로 마운트하지 않는다. 갱신 시 임시 파일에도 암호문만 쓴다. 키 분실 시 재인증이 필요하다.
+- 로컬 경로 PV를 사용하면 최초 배치 노드 장애 시 다른 노드로 자동 이동하지 않는다. 기존 수집기를 중단하기 전 같은 볼륨으로 Pod를 재생성하고 토큰 갱신, 계정과 VOC 조회, 전용 DB 역할의 preflight를 확인한다.

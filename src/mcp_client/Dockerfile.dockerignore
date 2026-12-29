@@ -25,6 +25,7 @@
 !collector/mcp_source.py
 !collector/mcp_schema.sql
 !collector/mcp_gmail.py
+!collector/gmail_metadata.py
 !collector/mcp_notion.py
 !collector/notion_oauth.py
 !collector/discord_mcp_server.py

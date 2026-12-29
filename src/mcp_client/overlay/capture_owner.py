@@ -30,7 +30,9 @@ def identity(source, history):
         if history != "include":
             raise ValueError("Discord requires existing intake history")
         return legacy_key("discord")
-    if source.gmail_legacy_mailbox and source.gmail_overlap_minutes > 0 and history == "include":
+    if source.gmail_legacy_mailbox and source.gmail_overlap_minutes > 0:
+        if history != ("since" if source.gmail_since_ms else "include"):
+            raise ValueError("Gmail history policy mismatch")
         validate_gmail(source)
         return legacy_key("gmail", source.gmail_legacy_mailbox)
     if source.notion_view and source.oauth_file and source.endpoint == PROVIDERS["notion"]:
@@ -128,7 +130,10 @@ def bindings(sources, policy):
         if key in keys:
             raise ValueError("duplicate physical source")
         keys.add(key)
-        approved = digest([asdict(s), entry["version"], entry["history"]])
+        settings = asdict(s)
+        if not settings["gmail_since_ms"]:
+            settings.pop("gmail_since_ms")  # Preserve hashes of pre-existing approvals.
+        approved = digest([settings, entry["version"], entry["history"]])
         result[s.scope] = Lease(key, "mcp", int(entry["generation"]), approved, entry["history"] == "baseline")
     if len(result) != len(policy):
         raise ValueError("unexpected approval entries")

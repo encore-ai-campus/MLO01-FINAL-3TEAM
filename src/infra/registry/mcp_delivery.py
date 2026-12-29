@@ -65,6 +65,11 @@ def render(channel, image, db_peer, *, namespace="voc-live", active=False, versi
                        "except": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}],
                        "ports": tcp(443)})
 
+    if channel == "gmail":
+        volumes.append(dict(name="oauth-key", secret=dict(secretName=name+"-oauth-key", defaultMode=0o440)))
+        mounts.append(dict(name="oauth-key", mountPath="/run/oauth-key", readOnly=True))
+        env.append(dict(name="MCP_GMAIL_KEY_FILE", value="/run/oauth-key/key"))
+
     def probe(mode):
         # A probe must not load the worker, SDKs or database driver under CPU pressure.
         check = ("import os,sys,time; p=sys.argv[1]; "
@@ -79,7 +84,12 @@ def render(channel, image, db_peer, *, namespace="voc-live", active=False, versi
                      readinessProbe=probe("ready"), livenessProbe=probe("live"), startupProbe=probe("live"),
                      securityContext=dict(allowPrivilegeEscalation=False, readOnlyRootFilesystem=True,
                                           capabilities={"drop": ["ALL"]}))
+    # Score eligible nodes only. A cordon or a volume constraint must allow fallback.
+    preference = {"weight": 100, "preference": {"matchExpressions": [
+        {"key": "kubernetes.io/hostname", "operator": "In", "values": ["vip-k3s-02"]}
+    ]}}
     pod = dict(containers=[container], volumes=volumes, automountServiceAccountToken=False,
+               affinity={"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [preference]}},
                securityContext=dict(runAsNonRoot=True, runAsUser=10001, fsGroup=10001,
                                     seccompProfile={"type": "RuntimeDefault"}),
                imagePullSecrets=[{"name": "vip-web-registry"}])
