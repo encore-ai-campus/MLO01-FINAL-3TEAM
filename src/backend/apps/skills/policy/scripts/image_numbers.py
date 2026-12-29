@@ -104,20 +104,42 @@ def close_digits(a, b):
     return any(long[:i]+long[i+1:] == short for i in range(len(long)-3))
 
 
+def _decimal_crops(image, span, matches):
+    # Tall line boxes may cross an adjacent row. A unique TSV word lets us
+    # isolate just the amount without guessing which printed group it was.
+    for match in matches:
+        token = match[1]
+        if not re.fullmatch(r"[1-9]\d{0,2}\.\d{3}", token) or span.text.count(token) != 1:
+            continue
+        words = [word for word in span.words if word[0] == token]
+        if len(words) != 1:
+            continue
+        _, x, y, w, h, _ = words[0]
+        if not (12 <= h <= 56 and 24 <= w <= 320):
+            continue
+        line = image.crop((max(0, x-3), max(0, y-2), min(image.width, x+w+2),
+                           min(image.height, y+h+3))).convert("L")
+        groups = list(printed_groups(line))
+        if len(groups) == 1 and groups[0][1] == re.sub(r"\d", "D", token.replace(".", ",")):
+            # Literal digits constrain this retry to punctuation only.
+            yield match, groups[0][0], token.replace(".", ",")
+
+
 def check_money(image, spans, review):
     candidates = []
     for i, span in enumerate(spans):
         matches = list(MONEY.finditer(span.text))
         if not matches:
             continue
-        if (span.rotated or not 12 <= span.height <= 64 or not 0 < span.right - span.left <= 3200
+        if (span.rotated or not 12 <= span.height <= 96 or not 0 < span.right - span.left <= 3200
                 or len(candidates) + len(matches) > MAX_AMOUNTS):
             review.add(i)
             continue
         line = image.crop((span.left, span.top, span.right, span.bottom)).convert("L")
-        groups = list(printed_groups(line))
+        groups = list(printed_groups(line)) if span.height <= 64 else []
         if len(groups) != len(matches):
             review.add(i)
+            candidates.extend((i, *item) for item in _decimal_crops(image, span, matches))
             continue
         candidates.extend((i, m, crop, pattern) for m, (crop, pattern) in zip(matches, groups))
     if not candidates:
