@@ -19,18 +19,39 @@
   `python -m config.db_release.runner check operators`로 확인한다. 이 두 DB의 DDL은
   각 서비스의 기존 초기화 및 Django 마이그레이션 경로에 남긴다.
 
+## PR 업그레이드 검사
+
+`Develop local release`의 platform 작업은 신규 설치 검사와 별도로 `vip_upgrade_ci`에
+PR 대상 커밋의 SQL과 플랫폼 구조를 복원한다. develop push에서는 직전 커밋을 사용한다.
+이전 버전의 파일명과 체크섬으로 이력을 채운 뒤 현재 PreSync 실행기로 새 버전만 적용한다.
+기존 버전 수정·삭제, 구조 변경에 필요한 버전 누락, 신규 설치와 업그레이드 결과의 차이가
+있으면 CI가 실패한다. 워커의 읽기 검사와 재실행까지 통과해야 한다.
+기준 커밋을 읽지 못하면 검사를 중단한다. 이 검사는 플랫폼 PostgreSQL 구조를 대상으로 한다.
+운영 데이터와 개별 권한은 별도 대상이며 Feature Store와 운영자 DB는 기존 검사를 유지한다.
+
 ## 도입 전 점검
 
-이 PR은 기본적으로 운영 변경을 꺼 둔다. 현재 운영에 누락된 기존 Agent·MCP 구성과
-모니터링 차이를 정리하기 전 활성화하면 배포가 차단된다. 기존 SQL 묶음에는 권한·데이터·
-제약 변경도 포함되어 있어 신규 DB 초기화 스크립트를 운영에 자동 재실행하지 않는다.
-[Agent 설치 절차](../../workers/agent/DEPLOYMENT.md)를 따르고 기존 제약 이름 및
-데이터 호환성을 점검한다. 운영과 같은 복제본에서 먼저 전환을 연습한다.
+신규 환경에서는 구조와 권한을 맞춘 다음 배포 변수를 켠다. 기존 환경은 운영 DB의
+변경 이력과 제약조건을 먼저 점검한다. 기존 초기화 SQL 전체를 운영에서 다시 실행하지 않는다.
 
-1. 운영 담당자는 백업·복구 가능 여부를 확인한 후 별도 권한으로 `db-release.yaml`을 적용한다.
-   이 파일은 전용 네임스페이스, Argo 컨트롤러의 Job 권한, 기본 통신 차단을 설정한다.
-   기존 앱 네임스페이스에는 Job 생성 권한을 추가하지 않는다. 클러스터 환경에 맞게
-   app=vip-schema Pod에서 DNS와 해당 DB의 TCP 포트로만 나가는 정책을 별도 허용한다.
+1. 백업과 복구 절차를 확인하고 관리자가 `db-release.yaml`을 별도로 적용한다.
+   클러스터 전역 Job 권한은 list와 watch로 제한한다. Job 생성·수정·삭제는
+   `vip-db-release`에서만 허용한다. 완료된 훅의 finalizer 제거에는 update가 필요하다.
+   신규 설치 시 `core.rb`는 Deployment와 Job을 추적한다. 기존 설치에서는
+   `argocd-cm`의 `resource.inclusions`에 batch/Job이 포함됐는지 확인하고
+   누락 시 기존 항목을 유지한 채 추가한다.
+
+   전용 네임스페이스는 기본 통신 차단 상태다. 아래 명령은 등록된 서비스 IP로
+   DNS와 두 DB에 필요한 정책을 출력한다. 플랫폼은 주 DB, Feature Store는
+   오프라인 PostgreSQL만 허용한다. 대상 레이블을 확인하고 검토한 결과를
+   관리자가 적용한다. Service IP가 바뀌면 다시 생성한다.
+
+   ```bash
+   python3 src/infra/web-delivery/db_network.py \
+     --dns-ip "$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')" \
+     --platform-ip "$(kubectl -n database get svc vip-voc -o jsonpath='{.spec.clusterIP}')"
+   ```
+
 2. vip-db-release에 읽기 전용 GHCR Secret `vip-web-registry`와 아래 Secret을 준비한다.
    각 Secret의 `dsn` 키는 대상 DB명·전용 계정과 TLS 설정을 갖춘 libpq 접속 문자열이다.
    사설 CA가 필요하면 같은 Secret에 CA를 추가하고 `/run/db/` 아래의 경로를 참조한다.
@@ -43,7 +64,8 @@
      테이블 생성 이전에 마이그레이션 계정 소유의 vip_release 기본 SELECT 권한과
      스키마 USAGE를 준비한다. 테이블이 이미 있으면 해당 테이블 권한도 확인한다.
    - `vip-db-feature-store`는 별도 Feature Store DB의 카탈로그 조회 계정이다.
-3. 대상 AppProject 각각의 현재 설정을 읽어 보완용 JSON Patch를 생성한다.
+3. 신규 웹 AppProject는 `application.yaml`, 워커는 `runtime_delivery.py`로 생성한다.
+   기존 AppProject는 각각의 현재 설정을 읽어 보완용 JSON Patch를 생성한다.
    기존 destination과 whitelist를 유지하며 별도 네임스페이스와 batch/Job만 추가한다.
    출력은 검토 후 관리자만 해당 프로젝트에 적용한다. Argo 컨트롤러가 기존 네임스페이스에서
    임의 Job을 생성할 권한이 없는지 확인한다. 신규 앱 설치나 프로젝트 재생성 시에도 확인한다.
@@ -59,7 +81,8 @@
    다음 develop 승격에서 기존 deployment.json에 PreSync Job을 함께 기록한다.
    첫 적용 전에는 두 승격 워크플로 모두 동일한 변수를 사용하는지 확인한다.
    기존 웹 훅을 실수로 제거하거나 웹과 런타임 설정이 다르면 승격을 거부한다.
-5. 전체 앱 동기화를 사용한다. [Argo CD 동기화 단계](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/)의
+5. 훅만 추가된 경우 앱이 Synced여도 훅이 실행되지 않을 수 있다. 동기화 결과에서
+   PreSync Job의 리비전과 Succeeded를 확인하고 필요하면 전체 앱 동기화를 사용한다. [Argo CD 동기화 단계](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/)의
    훅이 실행되지 않는 선택 동기화는 사용하지 않는다. 웹의 PreSync만 쓰기 계정을 사용한다.
    별도 워커 앱의 PreSync는 동일한 웹 digest로 최대 약 2분 동안 이력 일치를 기다린 뒤
    구조를 다시 검사한다. Feature Store는 별도로 구조를 확인한다. 실패한 Job은 재시도 전까지

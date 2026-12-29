@@ -8,9 +8,12 @@ spec:
   destinations:
     - namespace: voc-live
       server: https://kubernetes.default.svc
+    - namespace: vip-db-release
+      server: https://kubernetes.default.svc
   clusterResourceWhitelist: []
   namespaceResourceWhitelist:
     - {group: apps, kind: Deployment}
+    - {group: batch, kind: Job}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application

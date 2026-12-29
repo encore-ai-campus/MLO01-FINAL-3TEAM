@@ -82,7 +82,13 @@ kubectl -n voc-live exec deploy/ticket-embeddings -- python -B -c 'import intel_
 이전 리비전으로 직접 복구한다. /app 마운트와 로컬 이미지, 준비 상태를 다시 확인한다.
 게이트웨이 변수만 끄면 마지막 GitOps 항목이 유지되므로 자동 롤백되지 않는다.
 
-## 지식 문서 DB 사전 검사
+## DB 배포와 검사
+
+[PostgreSQL 배포 절차](DB_RELEASE.md)에 따라 전용 Job 권한, 통신 정책과 DB 연결을 준비한다.
+CI는 이전 버전에서 마이그레이션을 적용한 결과와 신규 설치 구조를 대조한다.
+아래 지식 문서 검사는 웹·워커 프로세스가 시작될 때도 유지한다.
+
+### 지식 문서 DB 사전 검사
 
 `Develop local release`의 platform 작업은 `schema-order.txt`를 테스트 DB에 적용하고
 `src/backend`에서 `python -m config.schema_preflight`를 실행한다. 실패하면 해당 커밋의

@@ -7,7 +7,7 @@ docs.reject!{|d| d["kind"].start_with?("ClusterRole") || d["metadata"]["name"].s
 docs.each do |d|
   case d["metadata"]["name"]
   when "argocd-cm"
-    d["data"]={"resource.respectRBAC"=>"normal","resource.inclusions"=>"- apiGroups: [apps]\n  kinds: [Deployment]\n  clusters: ['*']\n","timeout.reconciliation"=>"60s","timeout.reconciliation.jitter"=>"10s","application.resourceTrackingMethod"=>"annotation"}
+    d["data"]={"resource.respectRBAC"=>"normal","resource.inclusions"=>"- apiGroups: [apps]\n  kinds: [Deployment]\n  clusters: ['*']\n- apiGroups: [batch]\n  kinds: [Job]\n  clusters: ['*']\n","timeout.reconciliation"=>"60s","timeout.reconciliation.jitter"=>"10s","application.resourceTrackingMethod"=>"annotation"}
   end
 end
 def policy(kind,name,rules,ns=nil)

@@ -1,6 +1,7 @@
 """Render only image fields and explicitly managed monitoring configuration."""
 import json
 
+import db_presync
 import ghcr_pilot as gh
 from worker_delivery import TARGETS, scoped_app
 
@@ -56,6 +57,8 @@ def bootstrap(key):
     ns, name = SERVICES[key][:2]
     app = "vip-worker-" + key if key in TARGETS else "vip-" + key
     result = scoped_app(ns, name, app, "runtime/" + key)
+    if key in db_presync.PLATFORM or key == "feature-store":
+        result["items"][2] = db_presync.project_overlay(result["items"][2])
     _, _, _, application = result["items"]
     application["spec"]["syncPolicy"]["automated"]["selfHeal"] = True
     return result
