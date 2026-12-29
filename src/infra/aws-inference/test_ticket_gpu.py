@@ -83,6 +83,26 @@ class TestTicketGPU(unittest.TestCase):
             for secret in ("private", "test-key", "중립"):
                 self.assertNotIn(secret, str(log.call_args_list))
 
+    def test_busy_and_failed_inference_send_fixed_empty_503s(self):
+        payload = b'{"kind":"sentiment","version":"klue-v1","texts":["private"]}'
+        for acquired, reason in ((False, "slot_busy"), (True, "model_error")):
+            req = object.__new__(Handler)
+            req.path, req.rfile, req.server = "/try", BytesIO(payload), MagicMock()
+            req.headers = {"Authorization": "test-key", "Content-Length": str(len(payload))}
+            req.server.auth = b"test-key"
+            slot = req.server.slots["sentiment"]
+            slot.acquire.return_value = acquired
+            req.server.models.infer.side_effect = RuntimeError("private")
+            req.send_response, req.send_header, req.end_headers = MagicMock(), MagicMock(), MagicMock()
+            req.do_POST()
+            req.send_response.assert_called_once_with(503)
+            req.send_header.assert_any_call("X-VIP-GPU-Reason", reason)
+            req.send_header.assert_any_call("Content-Length", "0")
+            req.end_headers.assert_called_once_with()
+            self.assertEqual(slot.release.call_count, int(acquired))
+            self.assertEqual(req.server.models.infer.call_count, int(acquired))
+            self.assertNotIn("private", str(req.send_header.call_args_list))
+
     def test_klue_overlay(self):
         env = {"MODEL_VERSION": "klue-v1", "MODEL_BACKEND": "category_gemma:load", "VIP_CATEGORY_ENABLED": "1"}
         spec = {"nodeSelector": {"kubernetes.io/hostname": "vip-k3s-02"},

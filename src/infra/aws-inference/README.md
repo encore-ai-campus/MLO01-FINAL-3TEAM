@@ -4,6 +4,8 @@
 - 임베딩 API는 같은 T4에서 Qwen3-Embedding-0.6B를 실행한다. 기존 1,024차원 정규화와 작업별 프롬프트를 유지한다. SQL 변경과 재색인 작업은 없다.
 - 매일 09시 이상 18시 미만(KST)에만 AWS를 시도한다. TLS 연결 제한은 650ms, 전체 시도 한도는 일반 1.7초와 정책 검색 450ms다. 시간 초과, 인증 오류, 버전 불일치, 과부하, 출력 검증 실패 시 각 서비스의 Intel CPU가 처리한다. GPU에서는 감성과 임베딩을 각각 한 건씩 동시에 허용한다. 요청 본문과 벡터를 로그에 남기지 않는다.
 
+T4 번들을 갱신하면 인증된 요청의 503 응답에 `X-VIP-GPU-Reason` 헤더가 포함된다. 규정 검색에서 추론 API의 `stage=policy_gpu_fallback` 로그에 동시 연산 슬롯 부족은 `http_503_slot_busy`, 모델 실행·직렬화 오류는 `http_503_model_error`로 기록된다. 이전 번들이나 미등록 사유는 `http_503`으로 남는다. 이는 실제 CPU 연산의 성공 여부와 구분하며, 동일한 추적 ID의 `stage=policy_engine`에서 최종 결과를 확인한다.
+
 ## 설치
 
 1. [전용 Terraform 스택](../../../infra/aws/ticket-gpu/README.md)과 런타임을 준비한다. 저장소 루트에서 `bash src/infra/aws-inference/pack.sh "$STAGE"`로 비공개 절대 경로에 코드만 묶는다. 운영 KLUE 체크포인트와 Qwen3 체크포인트를 각각 `models/sentiment`, `models/embedding`에 복사한다. 모델·키·실제 주소·상태 파일은 Git에 두지 않는다.

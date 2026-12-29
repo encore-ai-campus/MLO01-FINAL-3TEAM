@@ -64,18 +64,21 @@ class PolicyGate:
     """Give overlapping policy queries a short head start on the shared GPU.
 
     The upstream GPU accepts one embedding request at a time. Avoid sending a
-    query while a document is in flight. Bound the delay on slow CPU paths.
+    query while another query or document is in flight. Share a single
+    wait budget across both checks so slow CPU paths cannot block admission.
     No inputs, responses or tenant-specific state are shared.
     """
 
     def __init__(self, max_wait=0.30):
         self._changed = threading.Condition()
-        self._queries = 0
+        self._queries = 0  # Includes waiters to prevent a new document cutting in.
+        self._running_queries = 0
         self._documents = 0
         self._max_wait = max_wait
 
     @contextmanager
     def admit(self, *, query):
+        admitted = False
         with self._changed:
             if query:
                 self._queries += 1
@@ -85,11 +88,18 @@ class PolicyGate:
         try:
             if query:
                 with self._changed:
-                    self._changed.wait_for(lambda: not self._documents, self._max_wait)
+                    self._changed.wait_for(
+                        lambda: not self._documents and not self._running_queries,
+                        self._max_wait,
+                    )
+                    self._running_queries += 1
+                    admitted = True
             yield
         finally:
             with self._changed:
                 if query:
+                    if admitted:
+                        self._running_queries -= 1
                     self._queries -= 1
                 else:
                     self._documents -= 1
@@ -146,7 +156,9 @@ class IntelGateway:
             body = {"model": self.expected, "text": texts[0]}
         # Ticket search runs off the web request path. Leave room for a cold
         # CPU query and one queued query, below the 45 s client deadline.
-        timeout = 40 if task is Task.TICKET_QUERY else (18 if doc else 3.5)
+        # Policy: GPU attempt (<= 450 ms) + CPU fallback share 5 s. The web
+        # client allows 6 s, including up to 300 ms waiting at PolicyGate.
+        timeout = 40 if task is Task.TICKET_QUERY else (18 if doc else 5)
         reply = self._request(ROUTES[task], body, timeout, trace_ids=trace_ids)
         try:
             if doc:
