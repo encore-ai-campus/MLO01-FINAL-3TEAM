@@ -10,6 +10,7 @@
       <div class="settings-actions"><a class="desk-button desk-button-solid" href="{{ retry_url }}">다시 등록</a></div>
     {% else %}
       <div data-pdf-import>
+        <p class="policy-received">원본 저장 완료</p>
         <div role="status" class="policy-library-tools">
           <strong data-phase>{{ job.label }}</strong>
           <span data-count>{% if job.total_pages %}{{ job.processed_pages }} / {{ job.total_pages }}쪽 · {{ job.percent }}%{% endif %}</span>

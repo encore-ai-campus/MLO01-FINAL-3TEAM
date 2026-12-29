@@ -1670,6 +1670,113 @@ class TicketTests(unittest.TestCase):
             self.assertNotIn("문서 초안이 등록되었습니다.", self.client.get(queued.url, follow=True).text)
         self.assertContainsHTML(change("delete", category), "카테고리가 삭제되었습니다.")
 
+    @override_settings(VOC_POLICY_UPLOAD_BUCKET="local-test-only")
+    def test_private_policy_upload(self):
+        from hashlib import sha256
+
+        import boto3
+        from botocore.config import Config
+
+        self.login()
+        library = reverse("policy:documents")
+        catalog = reverse("policy:categories")
+        category = "서명 업로드"
+        content = policy_file("문서 테스트")
+        fields = {"title": "테스트", "category": category, "document_kind": "customer", "effective_from": "2026-02-01"}
+        prepare = {"upload_step": "prepare", "filename": "문서.docx", "size": len(content),
+                   "sha256": sha256(content).hexdigest(), **fields}
+        self.assertEqual(self.client.post(library, prepare).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        self.assertEqual(self.client.post(library, prepare).status_code, 422)
+        self.client.post(catalog, {"action": "add", "name": category})
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
+        self.assertIn("data-direct-upload", self.client.get(library).text)
+        self.assertIn('data-upload-progress', self.client.get(library).text)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.cookies = self.client.cookies.copy()
+        self.assertEqual(csrf_client.post(library, prepare).status_code, 403)
+        with override_settings(VOC_POLICY_UPLOAD_BUCKET=""):
+            self.assertNotIn("data-direct-upload", self.client.get(library).text)
+            self.assertEqual(self.client.post(library, prepare).status_code, 400)
+        client = boto3.client("s3", region_name="ap-northeast-2", config=Config(signature_version="s3v4"),
+                              aws_access_key_id="local", aws_secret_access_key="local-test")
+        with patch("apps.chat.direct_upload._storage", return_value=client), \
+                patch.object(client, "get_object") as read, patch.object(client, "delete_object") as remove:
+            for invalid in ({"size": 0}, {"size": 20971521}, {"filename": "x.exe"}, {"sha256": "-"}):
+                self.assertEqual(self.client.post(library, {**prepare, **invalid}).status_code, 422)
+            response = self.client.post(library, prepare)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            post = response.json()
+            conditions = json.loads(b64decode(post["fields"]["policy"]))["conditions"]
+            self.assertIn(["content-length-range", len(content), len(content)], conditions)
+            key = post["fields"]["key"]
+            self.assertIn({"key": key}, conditions)
+            self.assertRegex(key, r"^policy-inbox/[0-9a-f-]{36}$")
+            complete = {**fields, "upload_step": "complete", "upload_ticket": post["ticket"]}
+            for change in ({"document_kind": "internal"}, {"title": "변경"}, {"upload_ticket": "wrong"}):
+                self.assertEqual(self.client.post(library, {**complete, **change}).status_code, 422)
+            with patch("django.core.signing.time.time", return_value=timezone.now().timestamp() + 310):
+                self.assertEqual(self.client.post(library, complete).status_code, 422)
+            read.assert_not_called()
+
+            def stored(data):
+                read.return_value = {"ContentLength": len(data), "Body": BytesIO(data)}
+
+            for bad in (b"short", bytes(len(content))):
+                stored(bad)
+                self.assertEqual(self.client.post(library, complete).status_code, 422)
+            from django.db import transaction
+
+            # A rolled back queue insert must not delete the source object.
+            stored(content)
+            with transaction.atomic():
+                self.assertEqual(self.client.post(library, complete).status_code, 302)
+                transaction.set_rollback(True)
+            remove.assert_not_called()
+            stored(content)
+            queued = self.client.post(library, complete)
+            self.assertIn("/imports/", queued.url)
+            remove.assert_called_once_with(Bucket="local-test-only", Key=key)
+            stored(content)
+            self.assertEqual(self.client.post(library, complete).status_code, 422)
+            self.assertTrue(pdf_imports.run_one())
+            item = self.client.get(queued.url, follow=True).context["item"]
+            self.assertEqual(item["document_kind"], "customer")
+            self.addCleanup(self.delete_test_policy, item["document_id"])
+            revise = reverse("policy:revise", args=[item["document_id"]])
+            revision = {k: v for k, v in prepare.items() if k not in ("title", "category")}
+            revision["expected"] = 2
+            ticket = self.client.post(revise, revision).json()["ticket"]
+            final = {"effective_from": fields["effective_from"], "upload_step": "complete",
+                     "upload_ticket": ticket, "expected": 2, "document_kind": "customer"}
+            read.reset_mock()
+            self.assertEqual(self.client.post(revise, {**final, "expected": 3}).status_code, 422)
+            self.assertEqual(self.client.post(library, {**complete, "upload_ticket": ticket}).status_code, 422)
+            self.login()  # Replacing the login invalidates the previous upload ticket.
+            self.assertEqual(self.client.post(revise, final).status_code, 422)
+            read.assert_not_called()
+            final["upload_ticket"] = self.client.post(revise, revision).json()["ticket"]
+            stored(content)
+            # Cleanup failure after commit must not turn an accepted upload into a retry.
+            remove.side_effect = OSError("offline")
+            with self.assertLogs("apps.chat.direct_upload", level="WARNING"):
+                revised = self.client.post(revise, final)
+            self.assertIn("/imports/", revised.url)
+            self.assertTrue(pdf_imports.run_one())
+            self.assertEqual(self.client.get(revised.url, HTTP_ACCEPT="application/json").json()["state"], "completed")
+
+    @override_settings(VOC_POLICY_UPLOAD_REGION="ap-northeast-2")
+    def test_policy_post_uses_regional_endpoint(self):
+        from apps.chat import direct_upload
+
+        with patch.dict(os.environ, AWS_ACCESS_KEY_ID="test", AWS_SECRET_ACCESS_KEY="test",
+                        AWS_EC2_METADATA_DISABLED="true"):
+            client = direct_upload._storage()
+            self.addCleanup(client.close)
+            post = client.generate_presigned_post(Bucket="local-test-only", Key="policy-inbox/test")
+            self.assertEqual(post["url"].rstrip("/"), "https://local-test-only.s3.ap-northeast-2.amazonaws.com")
+
     def test_policy_registration_tabs_and_revision_kind(self):
         from apps.chat import customer_policy
         self.login()

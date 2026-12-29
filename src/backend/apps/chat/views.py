@@ -36,7 +36,7 @@ from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
 from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, navigation, pdf_imports, repository, trace
+from . import access, direct_upload, navigation, pdf_imports, repository, trace
 
 
 class FileForm(forms.Form):
@@ -154,11 +154,29 @@ def documents(request, actor, document=None):
         document_formats = ["." + fmt for fmt in FORMATS if fmt not in IMAGE_FORMATS]
         image_formats = ["." + fmt for fmt in IMAGE_FORMATS] if images_ready else []
         form.fields["document"].widget.attrs["accept"] = ",".join(document_formats + image_formats)
+    direct = bool(settings.VOC_POLICY_UPLOAD_BUCKET)
+    step = request.POST.get("upload_step")
+    if step:
+        if not direct or step not in ("prepare", "complete") or request.FILES:
+            return JsonResponse({"error": "올바르지 않은 업로드 요청입니다."}, status=400)
+        form.fields["document"].required = False
+        if step == "prepare":
+            try:
+                if not form.is_valid():
+                    raise DocumentError(next(iter(form.errors.values()))[0])
+                meta = {**form.cleaned_data, "document_kind": kind}
+                post = direct_upload.prepare(request, actor, document, meta, images_ready)
+                return JsonResponse(post, headers={"Cache-Control": "no-store"})
+            except DocumentError as error:
+                return JsonResponse({"error": str(error)}, status=422)
     if request.method == "POST" and form.is_valid():
         fields = {**form.cleaned_data, "document_kind": kind}
         upload = fields["document"]
+        staged_job = None
         try:
-            if len(request.FILES.getlist("document")) != 1:
+            if step == "complete":
+                staged_job, upload = direct_upload.receive(request, actor, document, fields)
+            elif len(request.FILES.getlist("document")) != 1:
                 raise DocumentError("문서 파일 한 개를 선택해 주세요.")
             if upload.size > MAX_FILE:
                 raise DocumentError(FILE_SIZE_ERROR)
@@ -172,12 +190,16 @@ def documents(request, actor, document=None):
                 validate_image_header(fmt, content)
             if fmt == "pdf":
                 validate_pdf(content)
-            if fmt == "pdf" or fmt in IMAGE_FORMATS or settings.VOC_SPLIT_WEB_WORKERS:
+            if staged_job or fmt == "pdf" or fmt in IMAGE_FORMATS or settings.VOC_SPLIT_WEB_WORKERS:
                 with transaction.atomic(), connection.cursor() as cursor:
-                    actor, _, _ = access.verified_identity(request, cursor, lock=True)
+                    actor, _, current_visit = access.verified_identity(request, cursor, lock=True)
+                    if staged_job and current_visit != request.policy_visit:
+                        raise DocumentError(direct_upload.INVALID)
                     if not target and not repository.lock_category(cursor, actor["company_id"], fields["category"]):
                         raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
-                    job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content)
+                    job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content, job_id=staged_job)
+                    if staged_job:
+                        transaction.on_commit(lambda: direct_upload.discard(staged_job), robust=True)
                 return registration_redirect(request, reverse("policy:pdf_import", args=[job]), job)
             sections = parse_policy(upload.name, content)
         except DocumentError as error:
@@ -202,6 +224,7 @@ def documents(request, actor, document=None):
                                 else navigation.library(kind))
                     destination = navigation.with_parent(reverse("policy:preview", args=[version]), previous)
                     return registration_redirect(request, destination, version)
+    form.fields["document"].required = True
     query = request.GET.get("q", "").strip()[:200]
     page = page_number(request)
     with connection.cursor() as cursor:
@@ -212,7 +235,7 @@ def documents(request, actor, document=None):
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
                   "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
-                  "document_formats": document_formats, "image_formats": image_formats,
+                  "document_formats": document_formats, "image_formats": image_formats, "direct_upload": direct,
                   "query": query, "list_url": list_url, "target": target, "imports": imports,
                   "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)

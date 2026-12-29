@@ -82,7 +82,7 @@ esac
             checkout = Path(tmp, "checkout")
             (checkout / "ops").mkdir(parents=True)
             shutil.copyfile(ROOT / "ops/init-existing.sh", checkout / "ops/init-existing.sh")
-            for stack in ("bootstrap", "web", "gpu", "edge"):
+            for stack in ("bootstrap", "web", "gpu", "edge", "policy-upload"):
                 (checkout / stack).mkdir()
 
             def stub(name, code):
@@ -105,11 +105,15 @@ esac
                 return subprocess.run(["bash", "ops/init-existing.sh", stack], cwd=checkout,
                                       capture_output=True, text=True, env={**env, **overrides})
 
-            for stack in ("bootstrap", "web", "gpu", "edge"):
+            for stack in ("bootstrap", "web", "gpu", "edge", "policy-upload"):
                 result = run(stack)
                 self.assertEqual(result.returncode, 0)
                 self.assertIn(f"key={stack}/terraform.tfstate", result.stdout)
-                self.assertIn("expected_bucket_owner=111111111111", result.stdout)
+                if stack == "policy-upload":
+                    self.assertIn('allowed_account_ids=["111111111111"]', result.stdout)
+                    self.assertNotIn("expected_bucket_owner=", result.stdout)
+                else:
+                    self.assertIn("expected_bucket_owner=111111111111", result.stdout)
                 self.assertNotIn("migrate-state", result.stdout)
             for result in (run("../web"), run("web", SIZE="0"), run("web", ACCOUNT="222222222222"),
                            run("web", CI="true"), run("gpu", TF_WORKSPACE="dev"),

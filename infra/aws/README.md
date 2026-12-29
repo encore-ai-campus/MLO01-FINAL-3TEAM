@@ -1,6 +1,6 @@
 # V.I.P AWS 인프라
 
-팀 저장소에서 AWS 인프라 정의와 검증 코드를 관리한다. 네 스택은 기존 S3 상태를 각각 사용한다. 저장소의 예시 값은 모의 테스트 전용이다.
+팀 저장소에서 AWS 인프라 정의와 검증 코드를 관리한다. 각 스택은 독립된 S3 상태를 사용한다. 저장소의 예시 값은 모의 테스트 전용이다.
 
 ## 로컬 검증
 
@@ -41,6 +41,8 @@ bash infra/aws/ops/check.sh
 - **일정** 온프레미스 인증 추론과 재부팅 후 서비스 기동을 확인하기 전에는 `onprem_gpu_verified = false`를 유지한다. 활성화 시 매일 한국 시간 09시에 시작하고 18시에 정지한다. 호스트의 보조 정지 타이머는 별도다. 읽기 전용 `ops/gpu-status.sh`는 `TF_VAR_account`, `TF_VAR_environment`, `TF_VAR_project`, `GPU_ID`로 대상과 일정을 확인한다.
 
 ### 지식 문서 업로드와 WAF 본문 크기
+
+[S3 임시 업로드](policy-upload/README.md)는 아래 WAF 예외와 독립적으로 동작한다. 웹에 버킷을 지정하면 파일만 S3로 보내고 큐 저장 후 삭제한다.
 
 기본값 `policy_upload_size_exception=false`는 기존 AWS 관리형 규칙을 유지한다. [AWS 관리형 공통 규칙](https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-baseline.html)은 본문 8,192바이트 초과 요청을 차단한다. 애플리케이션의 파일 한도 20MiB와 별도이며 multipart 헤더도 요청 본문에 포함된다.
 

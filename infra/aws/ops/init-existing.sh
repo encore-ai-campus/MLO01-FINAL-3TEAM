@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 [[ $# == 1 ]] || exit 2
-case "$1" in bootstrap|web|edge|gpu) ;; *) exit 2;; esac
+case "$1" in bootstrap|web|edge|gpu|policy-upload) ;; *) exit 2;; esac
 [[ -z "${CI:-}" && -z "${TF_CLI_ARGS:-}" && -z "${TF_CLI_ARGS_init:-}" && -z "${TF_DATA_DIR:-}" ]] || exit 2
 [[ "${TF_WORKSPACE:-default}" == default ]] || exit 2
 for path in "$1/.terraform" "$1/terraform.tfstate" "$1/terraform.tfstate.d"; do
@@ -21,6 +21,13 @@ key="$1/terraform.tfstate"
 size=$(aws s3api head-object --bucket "$TF_VAR_bucket" --key "$key" \
   --expected-bucket-owner "$TF_VAR_account" --query ContentLength --output text)
 [[ "$size" =~ ^[1-9][0-9]*$ ]] || exit 1
+# The S3 backend accepts allowed_account_ids. Owner verification is done by head-object above.
+if [[ "$1" == "policy-upload" ]]; then
+  terraform -chdir="$1" init -input=false -lockfile=readonly \
+    -backend-config="bucket=$TF_VAR_bucket" -backend-config="key=$key" \
+    -backend-config="allowed_account_ids=[\"$TF_VAR_account\"]"
+  exit
+fi
 terraform -chdir="$1" init -input=false -lockfile=readonly \
   -backend-config="bucket=$TF_VAR_bucket" -backend-config="key=$key" \
   -backend-config="expected_bucket_owner=$TF_VAR_account" \
