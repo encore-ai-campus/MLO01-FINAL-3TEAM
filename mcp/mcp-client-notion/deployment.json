@@ -6,7 +6,7 @@
     "namespace": "voc-live"
   },
   "spec": {
-    "replicas": 1,
+    "replicas": 0,
     "strategy": {
       "type": "Recreate"
     },
@@ -142,7 +142,7 @@
           {
             "name": "config",
             "configMap": {
-              "name": "mcp-client-notion-v1"
+              "name": "mcp-client-notion-v2"
             }
           },
           {
