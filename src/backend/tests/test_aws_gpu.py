@@ -22,6 +22,7 @@ class GpuOnlyTests(SimpleTestCase):
                              (softening, "local_rewrite"), (softening, "canary_rewrite"),
                              (ollama.CLIENT, "open")]:
             self.enterContext(patch.object(target, name, side_effect=AssertionError(name)))
+        self.slot = self.enterContext(patch.object(ollama, "policy_slot"))
         self.http = self.enterContext(patch.object(runpod.CLIENT, "open"))
         self.clock = self.enterContext(patch.object(aws_gpu, "datetime"))
         self.clock.now.return_value = datetime(2026, 12, 18, 13, tzinfo=aws_gpu.SEOUL)
@@ -53,11 +54,20 @@ class GpuOnlyTests(SimpleTestCase):
         with ollama.skill_request():
             result = ollama.run_skill(PLAN, {}, {"type": "object"})
             self.assertEqual(ollama.skill_metadata(PLAN)["provider"], "AWS GPU")
+        self.slot.assert_called_once_with()
         self.assertEqual(result["answer"], "OK")
         request = self.http.call_args.args[0]
         self.assertEqual(request.full_url, "https://vip-l4.test.ts.net/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), "Bearer fixture")
         self.assertEqual(json.loads(request.data)["max_tokens"], 320)
+
+    def test_policy_coordination_failure_does_not_submit_or_fall_back(self):
+        self.slot.side_effect = aws_gpu.Unavailable("policy_gpu_coordination")
+        with ollama.skill_request():
+            with self.assertRaises(aws_gpu.Unavailable):
+                ollama.run_skill(PLAN, {}, {})
+            self.assertEqual(ollama.current_route.get().gpu_notice, aws_gpu.UNAVAILABLE)
+        self.http.assert_not_called()
 
     def test_softening_success(self):
         self.http.return_value = self.response({"body": "배송 일정을 확인해 주세요."})
@@ -96,11 +106,21 @@ class GpuOnlyTests(SimpleTestCase):
 
     def test_outage(self):
         self.http.side_effect = TimeoutError()
-        result = list(views.answer_events(None, 1, "배송 규정은?"))[-1]["result"]
+        # A single question now reaches the GPU for the first time at composition.
+        row = {"section_id": "s", "title": "배송", "heading_path": "기한", "version_no": 1,
+               "source_positions": ["1행"], "body_text": "배송은 2일 이내입니다."}
+        with patch.object(views, "policy_matches", return_value={"배송은 며칠 걸리나요?": ([], [row], "keyword")}):
+            result = list(views.answer_events(None, 1, "배송은 며칠 걸리나요?"))[-1]["result"]
         self.assertEqual(result["answer"], aws_gpu.UNAVAILABLE)
         self.assertEqual(self.http.call_count, 1)
         with self.assertRaises(aws_gpu.Unavailable):
             softening.request_softening(None, "배송 확인")
+
+    def test_planner_outage_on_compound_question(self):
+        self.http.side_effect = TimeoutError()
+        result = list(views.answer_events(None, 1, "배송 기한과 환불 기한을 비교해줘"))[-1]["result"]
+        self.assertEqual(result["answer"], aws_gpu.UNAVAILABLE)
+        self.assertEqual(self.http.call_count, 1)
 
     def test_no_silent_completion(self):
         for response in (self.response({}, "length"), self.response([]), BytesIO(b"{}")):

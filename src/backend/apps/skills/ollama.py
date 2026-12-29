@@ -1,7 +1,7 @@
 """Route counselor skills to a warm Gemma worker, with local Ollama fallback."""
 import json
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
@@ -12,6 +12,7 @@ from django.conf import settings
 from config.timing import policy_stage
 
 from . import aws_gpu, runpod
+from .policy.capacity import policy_slot
 
 CLIENT = build_opener(ProxyHandler({}))
 MODEL = "qwen2.5:1.5b"
@@ -57,7 +58,6 @@ def skill_metadata(path):
 
 _POLICY_SKILLS = {
     "question_plan.md": "llm_plan",
-    "select_evidence.md": "llm_select",
     "compose.md": "llm_compose",
     "clarify.md": "llm_clarify",
     "verify_answer.md": "llm_verify",
@@ -80,7 +80,9 @@ def _invoke(path, data, schema):
         if route.gpu_notice:
             raise aws_gpu.Unavailable("gpu_unavailable")
         try:
-            result = aws_gpu.generate(messages, schema)
+            policy = path.parent.name == "policy" or path.parent.parts[-2:] == ("policy", "counselor")
+            with policy_slot() if policy else nullcontext():
+                result = aws_gpu.generate(messages, schema)
         except aws_gpu.Unavailable as error:
             route.gpu_notice = error.notice
             raise

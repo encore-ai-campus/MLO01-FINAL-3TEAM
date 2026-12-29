@@ -6,6 +6,7 @@
       {% csrf_token %}<label for="policy-question">질문 또는 키워드</label>
       <div><input id="policy-question" name="question" maxlength="400" placeholder="예: 사용한 이용권 환불" required>
       <button type="submit">검색</button></div>
+      <button type="button" data-new-question hidden>새 질문</button>
     </form>
     <div class="policy-content">
       <blockquote class="policy-question-echo" data-question-echo aria-label="보낸 질문" hidden></blockquote>

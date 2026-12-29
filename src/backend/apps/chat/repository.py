@@ -4,7 +4,7 @@ from pathlib import Path
 
 from config.timing import policy_stage
 from apps.skills.policy.keywords import keywords
-from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
+from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates, search_text
 from config.database import fetch_rows
 from .original_column import original_column
 
@@ -374,6 +374,8 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *, 
                concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
         FROM {tables.chunks} c
     """ + _active_chunks(tables) + eligible, (company, model, revision, *params))
+    if customer_versions is _STAFF and tables is WebTables:
+        question = search_text(question)
     return bm25_chunks(question, cursor, limit, company=company)
 
 
@@ -391,7 +393,7 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
-                      audit=None, customer_versions=_STAFF, tables=WebTables):
+                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None):
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
                            customer_versions=customer_versions, tables=tables) if hits else []
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
@@ -399,8 +401,11 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     lexical = []
     if dense:
         with policy_stage("bm25_and_lookup"):
-            lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
-                                          customer_versions=customer_versions, tables=tables)
+            # Only a staff search may reuse prefetched IDs. Revalidate them in this snapshot.
+            lexical_hits = staff_lexical_hits if customer_versions is _STAFF and tables is WebTables else None
+            if lexical_hits is None:
+                lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
+                                              customer_versions=customer_versions, tables=tables)
             lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
                                      customer_versions=customer_versions, tables=tables) if lexical_hits else []
         with policy_stage("fusion"):
@@ -428,7 +433,7 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     if audit is not None:
         parsed_ids = list(dict.fromkeys(row["section_id"] for row in [*items, *dense, *lexical]))
         audit["parsed"] = active_sections(
-            cursor, company, parsed_ids, today, customer_versions=customer_versions
+            cursor, company, parsed_ids, today, customer_versions=customer_versions, tables=tables
         ) if parsed_ids else []
         audit["search"] = (
             [{"kind": kind, "rank": rank, **row} for kind, rows in (("semantic", dense), ("bm25", lexical))

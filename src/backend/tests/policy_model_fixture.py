@@ -8,8 +8,6 @@ def select_policy_row(expected):
         heading, facts = expected[data["질문"]]
         for row in data["자료"]:
             if (not heading or row["조항"] == heading) and all(fact in row["원문"] for fact in facts):
-                if path.name == "select_evidence.md":
-                    return {"evidence": [row["번호"]]}
                 return {"claims": [{"text": row["원문"], "lines": [row["번호"]]}]}
-        return {"evidence": []} if path.name == "select_evidence.md" else {"claims": []}
+        return {"claims": []}
     return respond

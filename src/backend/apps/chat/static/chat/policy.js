@@ -14,6 +14,40 @@ if (widget) {
   let requestId = 0;
   let controller;
   let searchResult;
+  let context;
+  const reset = form.querySelector('[data-new-question]');
+  const submit = form.querySelector('[type="submit"]');
+  const label = form.querySelector('label');
+  const placeholder = input.placeholder;
+
+  function setContext(next) {
+    context = next;
+    reset.hidden = !context;
+    label.textContent = context ? '추가 조건 입력' : '질문 또는 키워드';
+    submit.textContent = context ? '다시 검색' : '검색';
+    input.maxLength = context?.remaining || 400;
+    input.placeholder = context ? '개인정보 없이 조건만 입력하세요' : placeholder;
+    if (next) {
+      questionEcho.textContent = '“' + context.question + '”';
+      input.value = '';
+      if (!panel.hidden) input.focus();
+    }
+  }
+
+  reset.addEventListener('click', () => {
+    controller?.abort();
+    requestId += 1;
+    finish(requestId);
+    setContext(null);
+    input.value = '';
+    questionEcho.hidden = true;
+    status.textContent = '';
+    searchResult = null;
+    response.replaceChildren();
+    results.replaceChildren();
+    alternatives.hidden = true;
+    input.focus();
+  });
 
   const stageLabels = {
     plan: '질문 분석 중 · 무엇을 확인할지 정리하고 있어요.',
@@ -62,6 +96,14 @@ if (widget) {
     const answer = element('p', data.answer);
     answer.className = 'policy-answer';
     parent.append(answer);
+    if (data.followup?.prompt) parent.append(element('p', data.followup.prompt));
+    if (data.followup && parent !== response) {
+      const add = element('button', '이 항목에 조건 추가');
+      add.type = 'button';
+      add.className = 'desk-button';
+      add.addEventListener('click', () => setContext(data.followup));
+      parent.append(add);
+    }
     if (!data.quotes.length) return;
     parent.append(element('strong', '관련 조항'));
     const sections = new Map();
@@ -139,6 +181,7 @@ if (widget) {
   }
 
   async function readSection(section, question) {
+    setContext(null);
     const id = begin(question, '선택하신 조항에서 이 질문의 근거를 확인할게요.');
     response.replaceChildren();
     try {
@@ -166,6 +209,7 @@ if (widget) {
       back.className = 'desk-button';
       back.addEventListener('click', () => {
         if (searchResult) {
+          setContext(searchResult.data.followup);
           renderAnswer(searchResult.data);
           questionEcho.textContent = '“' + searchResult.question + '”';
         }
@@ -188,7 +232,10 @@ if (widget) {
     event.preventDefault();
     const question = input.value.trim();
     if (!question) return;
-    const id = begin(question, '질문하신 내용을 사내 규정에서 확인할게요.');
+    const params = new URLSearchParams({question});
+    if (context) params.set('continuation', context.token);
+    const combined = context ? '(' + question + ') ' + context.question : question;
+    const id = begin(combined, '질문하신 내용을 사내 규정에서 확인할게요.');
     searchResult = null;
     results.replaceChildren();
     alternatives.open = false;
@@ -198,14 +245,16 @@ if (widget) {
       const data = await request(widget.dataset.search, {
         method: 'POST', headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value,
           Accept: window.ReadableStream ? 'application/x-ndjson' : 'application/json'},
-        body: new URLSearchParams({question}), signal: controller.signal,
+        body: params, signal: controller.signal,
       }, label => { if (id === requestId) progress.textContent = label; });
       if (id !== requestId) return;
       status.textContent = '';
-      searchResult = {data, question};
+      searchResult = {data, question: combined};
+      if (context) input.value = '';
+      setContext(data.followup);
       renderAnswer(data);
       content.scrollTop = 0;
-      for (const part of data.parts || [{...data, question}]) {
+      for (const part of data.parts || [{...data, question: combined}]) {
         if (!part.unavailable || !part.items?.length) continue;
         alternatives.hidden = false;
         if (data.parts) results.append(element('h3', part.question));

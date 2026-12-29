@@ -47,6 +47,15 @@ def comparison_peers(question):
     return dict(zip(parts, reversed(parts)))
 
 
+# Only ambiguous multi-intent requests need a generated plan. Do not split a
+# background sentence away from the actual question or rewrite a single query.
+COMPOUND = re.compile(
+    r"[?？]\s*\S|[\n;,，·/]|그리고|또한|아울러|동시에|각각|비교|차이|(?:및|또는)\s"
+    r"|(?:과|와|이랑|하고|이거나|인지|이며|이고|는데요)\s+|(?:알려|설명해|해)\s*주고"
+)
+INTERROGATIVE = re.compile(r"언제|어디|얼마|어떻|어떻게|몇\s|무엇|누구|어떤|왜\s")
+
+
 def plan_question(question, *, generate=None):
     compared = comparison_parts(question)
     if compared:
@@ -76,6 +85,9 @@ def plan_question(question, *, generate=None):
                 sentence = f"{sentence} (앞서 문의한 내용: {previous})"
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
+    if (generate is None and len(question) <= 160 and not COMPOUND.search(question)
+            and len(INTERROGATIVE.findall(question)) <= 1):
+        return {question: read_operation(question)}
     try:
         parts = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA).get("parts")
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS + 1:
