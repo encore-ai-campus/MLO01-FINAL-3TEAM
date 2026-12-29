@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-agent@sha256:4a3ea192ad5b17a3b2248ce37b4316cbd5512ff5aa0d103face02991b2935677",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-agent@sha256:b63e39786a2e63d3b8c746167439c0aff1878dc8207a88eb4bae234cdb38ada8",
             "imagePullPolicy": "IfNotPresent",
             "name": "agent"
           }

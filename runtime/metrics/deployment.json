@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-metrics@sha256:fe9f5380b22fabf2ce32b099ca36b889bbe871c284dbdf0d90a45851135b9995",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-metrics@sha256:bc52b87e350ca45ea3ed03a9fd6ec9e8c5a1ceec966840dde868313101ad07d5",
             "imagePullPolicy": "IfNotPresent",
             "name": "metrics"
           }

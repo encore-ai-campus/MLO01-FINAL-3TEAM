@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-flink@sha256:577422f1dc03d4d1f2a841a9d00e620912c1761ae92754811292feec89e2ffd4",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-flink@sha256:86abb9573c89be95234d0d3fa533a8125f6db5b5439de4c603a0a02455c77159",
             "imagePullPolicy": "IfNotPresent",
             "name": "taskmanager"
           }

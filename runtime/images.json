@@ -1,57 +1,57 @@
 {
   "agent": {
-    "digest": "sha256:4a3ea192ad5b17a3b2248ce37b4316cbd5512ff5aa0d103face02991b2935677",
-    "revision": "68d29ea0703b7b16c7ccc65bb3545e99732a893e",
-    "source": "415cca27f68bdeb88b177bbd5cfe419545775176f8a7e50568ff4680625bccbb"
+    "digest": "sha256:b63e39786a2e63d3b8c746167439c0aff1878dc8207a88eb4bae234cdb38ada8",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "1211c8057a24ce66030abf38a6615cbd0ef6b06f483ac8dcdce663c3f51e1a1c"
   },
   "classification": {
-    "digest": "sha256:fc2d888108530f5a3b824e9b4cd77f6b0b7243673157e28d51e989ba218c3f9f",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "cdd77c44d5d6695f77e31759036676cdf7c48112494d1442203845f0cdc83fa8"
+    "digest": "sha256:cbde8c86b5b11e9e8a6cd6fbc286f9f70162086abfde901f2d8f1d95447b65c6",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "ba6594e2fdf7824bc46b18fbacb101b6ce45af4d90d7f2cb68443f0f191de3a4"
   },
   "collector": {
-    "digest": "sha256:5ec93daa392c30ced5710c2b815bf151dfe2e6b0203e5d106b9b76eb9882c020",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "5364684570f573feae946b33c95b651dd6ab877b2e524e6c3b819ad59d1d0cf8"
+    "digest": "sha256:7ab3fc03bee2d0b90f732f4da62e7ce1fde40040acfa2db3249341ca8515107b",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "d6c9c7021e8428184f72ed7e48bf0b8112889054493f1dc6747fe590398fce9c"
   },
   "embedding": {
-    "digest": "sha256:cc7d9681e8930fded768dbaae0bb41c03c7d99694afb80e3e27ac3bf5c53c0ff",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "74b83a9f2c4b6bc8f2cc142c60eba8c013f4f401cc3ff38974f9107ad895c6c6"
+    "digest": "sha256:b4fc56df571c06ff2761fca107db553d21ba4dde7f4bf7b608bd00b6fb65116f",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "58f838f4a19f622b25151309bf726d57296306f23d39df76ea7465550b0493da"
   },
   "feature-store": {
-    "digest": "sha256:400833987bbbf6ebb680105f3c75232679c6e6c61664efdaada1f76172789529",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "a76c1c96ee4ce86d5da1f74f86df2823e78d3ac9851be16ce05251c48395cae8"
+    "digest": "sha256:36f7fea9a40c089c8c6834da5107b06b58e10fa9073825c033d4db8af7df316f",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "e576124ce46f89931aef1dd9e5a1715b89b1534449edb42e792ae1b617b15e58"
   },
   "flink": {
-    "digest": "sha256:577422f1dc03d4d1f2a841a9d00e620912c1761ae92754811292feec89e2ffd4",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "ad35762041c0fb488e03c29e7205098c2b80f4679b0d415a5869cc8a5b05658b"
+    "digest": "sha256:86abb9573c89be95234d0d3fa533a8125f6db5b5439de4c603a0a02455c77159",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "faa1930ee415a3e0ba720d882dbb2249d60917e85981251b9a2a2564f898bf1a"
   },
   "gateway": {
-    "digest": "sha256:f10ac8be9d1383187bc990748ed8b4341fc1f7838f76b6dd8a03ffe9d90b2bb2",
-    "revision": "68d29ea0703b7b16c7ccc65bb3545e99732a893e",
-    "source": "22a0a81dc743b907982c3567445c1677b82c7bc4f4a2939ac4b8567005a726a9"
+    "digest": "sha256:c984ecbab7fc48a4d250f576534e613c79e62fc283ea09e84e1efee8ffc377f1",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "962cc4009d7050c2dc9d3f129e439d9a8d72377674f0b84b83dfe4ab29bc7e20"
   },
   "grafana": {
-    "digest": "sha256:f0f9d9bc390d60cab73608017cd832911ee80bfe0f3e77bcbaea124f52833586",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "5299f797fb3b9718d43bfc513363b12db6996a750980f2c5215361f5a11762ce"
+    "digest": "sha256:f4816dcb8284d863e7134a77cc83cb0fefa1cbc8817b9a3fe6737f931be6f7d8",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "40e9a9c0320a995e669a5203bd687c8580eb40524ba2cbd3ddcd0fe44c558f11"
   },
   "inference": {
-    "digest": "sha256:2e2c01462613c4e149b7325fa0cc8a50d65192f02b65ec70ea43b0355a6ba394",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "65b2b2e3f4f18d6b96c48d5f5fb637cd223b0b57754749918e6e8ff69068b112"
+    "digest": "sha256:b9d7578025bd1b89f0af98253edcf468e54cdae630724e60da181cc37736c9fb",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "a7cdcee65c5ae6ec5065bbd1978cd2b728d10779c027cf9fddd81136d03ceada"
   },
   "metrics": {
-    "digest": "sha256:fe9f5380b22fabf2ce32b099ca36b889bbe871c284dbdf0d90a45851135b9995",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "33ee54ad0ccf4a12ff746863f89307e8d77de13c04ca303757877ada2a653e5d"
+    "digest": "sha256:bc52b87e350ca45ea3ed03a9fd6ec9e8c5a1ceec966840dde868313101ad07d5",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "babd1a358762a7c2282e0dfe5131ed82ec6218629104baed533eeccc6ebdde25"
   },
   "prometheus": {
-    "digest": "sha256:1feedd379ca53d4b461d38ea132301b2367a312b1b86f5f109806a3dc58ea82e",
-    "revision": "fb5049ffc519b72528b464ddf3875444f4da13d6",
-    "source": "30cde6dc07162ab53080a874ff42d377595310c968e1995bad6ea69b56ff106a"
+    "digest": "sha256:7340c2a425a0b0be87ba8fee84075abd7a90fdb436fe4e5ffc905ffd050c88d2",
+    "revision": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
+    "source": "968f34a96ab6b4b65cc3c94f5264662866f90b99f7abcf0ca5c1a629ebb990f0"
   }
 }
