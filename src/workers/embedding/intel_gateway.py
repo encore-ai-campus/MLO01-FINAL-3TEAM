@@ -1,10 +1,12 @@
 """Single Intel backend. No local checkpoint, implicit reroute or provider retry."""
 import json
+import logging
 import math
 import threading
 import time
 from contextlib import contextmanager
 from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from prometheus_client import Counter, Gauge, Histogram
@@ -18,6 +20,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+LOG = logging.getLogger("ticket-embeddings")
 HTTP = build_opener(ProxyHandler({}), NoRedirect())
 MODEL = "Qwen/Qwen3-Embedding-0.6B"
 ROUTES = {Task.TICKET_QUERY: "/query", Task.POLICY_QUERY: "/v1/query/policy",
@@ -112,7 +115,9 @@ class IntelGateway:
         try:
             with HTTP.open(req, timeout=timeout) as response:
                 return json.loads(response.read(1024 * 1024))
-        except (OSError, ValueError, HTTPException):
+        except (OSError, ValueError, HTTPException) as error:
+            if isinstance(error, HTTPError):
+                error.close()
             raise RuntimeError("Intel embedding endpoint unavailable") from None
 
     def refresh(self):
@@ -164,15 +169,30 @@ class IntelGateway:
 
     def _send(self, task, texts, trace_ids=()):
         if task in (Task.POLICY_DOCUMENT, Task.POLICY_QUERY):
+            started = time.monotonic()
+            outcome = "error"
             with self.policy_gate.admit(query=task is Task.POLICY_QUERY):
-                return BACKEND.call(task, self._remote, task, texts, trace_ids)
+                admitted = time.monotonic()
+                try:
+                    result = BACKEND.call(task, self._remote, task, texts, trace_ids)
+                    outcome = "success"
+                    return result
+                finally:
+                    if task is Task.POLICY_QUERY and trace_ids:
+                        LOG.info("trace_id=%s stage=policy_gateway wait_ms=%.2f upstream_ms=%.2f outcome=%s",
+                                 trace_ids[0], (admitted-started)*1000, (time.monotonic()-admitted)*1000, outcome)
         return BACKEND.call(task, self._remote, task, texts, trace_ids)
 
-    def encode(self, key, texts, *, task, scopes=None, traces=None):
+    def encode(self, key, texts, *, task, scopes=None, traces=None, query_trace=None):
+        if task is Task.POLICY_QUERY and query_trace and (not self.key or key != self.key):
+            LOG.info("trace_id=%s stage=policy_gateway outcome=error reason=%s",
+                     query_trace, "unavailable" if not self.key else "revision")
         if not self.key:
             raise RuntimeError("Intel unavailable")
         if key != self.key:
             raise LookupError("Intel revision unavailable")
         if task is Task.TICKET:
             return GATEWAY.call(task, self.tickets.encode, key, texts, scopes or [None]*len(texts), traces)
+        if task is Task.POLICY_QUERY and query_trace:
+            return GATEWAY.call(task, self._send, task, texts, (query_trace,))
         return GATEWAY.call(task, self._send, task, texts)

@@ -25,6 +25,7 @@ class Span:
     bottom: float
     confidence: float | None = None  # Native PDF text has no OCR confidence.
     rotated: bool = False
+    words: tuple = ()  # token boxes only for standalone image cross-checks
 
     @property
     def height(self):
@@ -72,7 +73,7 @@ def ocr_cells(text, words):
     return matched if offset == len(words) else [(" | ".join(cells), words)]
 
 
-def read_ocr(image, dpi, *, language="kor", psm=6, timeout=60):
+def read_ocr(image, dpi, *, language="kor", psm=6, timeout=60, keep_words=False):
     buffer = BytesIO()
     # Use raw PGM/PPM for small scans. Keep large inputs compressed to bound memory.
     if image.mode in ("RGB", "L") and image.width * image.height <= RAW_PIXEL_LIMIT:
@@ -100,7 +101,9 @@ def read_ocr(image, dpi, *, language="kor", psm=6, timeout=60):
             spans.append(Span(value, min(int(r["left"]) for r in entries), min(int(r["top"]) for r in entries),
                               max(int(r["left"]) + int(r["width"]) for r in entries),
                               max(int(r["top"]) + int(r["height"]) for r in entries),
-                              min(float(r["conf"]) for r in entries)))
+                              min(float(r["conf"]) for r in entries),
+                              words=tuple((r["text"], int(r["left"]), int(r["top"]), int(r["width"]),
+                                           int(r["height"]), float(r["conf"])) for r in entries) if keep_words else ()))
     return spans
 
 

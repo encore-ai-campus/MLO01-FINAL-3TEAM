@@ -2,10 +2,12 @@ import asyncio
 import json
 from pathlib import Path
 from unittest.mock import patch
+from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.test import SimpleTestCase, override_settings
 
+from apps.semantic import client
 from apps.skills import aws_gpu, ollama
 from config import timing
 
@@ -60,3 +62,30 @@ class PolicyTimingTest(SimpleTestCase):
             with self.assertRaises(aws_gpu.Unavailable):
                 aws_gpu.generate([], {})
         self.assertEqual(metrics.policy["aws_llm_requests"]["calls"], 1)
+
+    @override_settings(EMBEDDING_QUERY_REVISION="qwen3.test", EMBEDDING_POLICY_QUERY_URL="http://test",
+                       EMBEDDING_API_TOKEN="private-token")
+    def test_policy_gateway_trace_per_call_and_no_query_or_credentials_in_logs(self):
+        metrics = timing.Queries(policy={})
+        token = timing.current.set(metrics)
+        self.addCleanup(timing.current.reset, token)
+        client._queries.clear()
+        self.addCleanup(client._queries.clear)
+        vector = [1.0] + [0.0] * 1023
+        response = dict(model=client.MODEL, revision="qwen3.test", items=[dict(id="0", vector=vector)])
+        with self.assertLogs("config.timing") as logs, patch.object(client, "request") as transport:
+            transport.side_effect = [response, client.Unavailable("private-request")]
+            for _ in range(2):
+                self.assertEqual(client.cached_query("private-question", "policy", "private-company"), vector)
+            with self.assertRaises(client.Unavailable):
+                client.encode("query", ["private-request"], kind="policy")
+        rows = [json.loads(r.getMessage()) for r in logs.records]
+        self.assertEqual([r["outcome"] for r in rows], ["success", "error"])
+        self.assertEqual(metrics.policy["vector_cache_hit"]["calls"], 1)
+        self.assertNotIn("private", str(rows))
+        self.assertEqual(len(set(metrics.embedding_traces)), 2)
+        for record, event, call in zip(rows, metrics.embedding_traces, transport.call_args_list, strict=True):
+            self.assertEqual(str(UUID(event)), event)
+            self.assertEqual(record["trace_id"], event)
+            self.assertEqual(call.kwargs["headers"]["X-VIP-Trace-ID"], event)
+            self.assertNotIn(event, str(call.args))

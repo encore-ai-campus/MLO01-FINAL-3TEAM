@@ -146,6 +146,20 @@ def search_text(question):
     return " ".join([question, *extra])
 
 
+_PARTIAL_CANCEL = re.compile(
+    r"(?:부분|일부(?:\s*(?:상품|품목))?만?|하나만|한\s*(?:개|건|품목|상품)만|[0-9]{1,4}\s*(?:개|건)만)\s*취소"
+)
+_RECEIPT = re.compile(r"영수증|매출\s*전표|결제\s*증빙|취소\s*증빙")
+
+
+def dense_search_text(question):
+    # A partial cancellation alone may concern a refund, not a receipt.
+    # Keep the user's wording; this hint is only used to encode a search vector.
+    if _PARTIAL_CANCEL.search(question) and _RECEIPT.search(question):
+        return question + " 결제 영수증 발급"
+    return question
+
+
 def _concepts(text):
     for pattern, word in _ALIASES:
         text = pattern.sub(word, text)

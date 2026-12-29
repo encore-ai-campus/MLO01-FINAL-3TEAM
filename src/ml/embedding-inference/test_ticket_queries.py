@@ -3,6 +3,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
+from uuid import uuid4
 
 from server import BaseEncoder, Encoder, Task, TicketQueries
 
@@ -59,6 +60,32 @@ class QueryTest(unittest.TestCase):
             cpu.assert_not_called()
             self.assertEqual(e.encode('r', ['x'], task=Task.TICKET), [[2]])
             cpu.assert_called_once_with("r", ["x"], task=Task.TICKET)
+
+    @patch.dict("os.environ", VIP_GPU_ENABLED="1", VIP_CLIENT_TOKEN="private" * 6)
+    def test_traced_query_fallback_reasons_are_distinct_and_redacted(self):
+        import gpu_route
+        e = Encoder('/unused')
+        e.key = 'qwen3:test'
+        for reason, active, capacity, failure in [
+            ("outside_schedule", False, True, None), ("capacity", True, False, None),
+            ("timeout", True, True, TimeoutError("private")),
+            ("transport", True, True, OSError("private")),
+            ("invalid_response", True, True, None),
+        ]:
+            event = str(uuid4())
+            trace = gpu_route.InferenceTrace(event)
+            with (self.subTest(reason=reason), patch.object(gpu_route, "active", return_value=active),
+                  patch.object(gpu_route, "CAPACITY") as slot,
+                  patch.object(gpu_route, "_post", side_effect=failure, return_value=[[0.0]]),
+                  patch.object(e.policy, "encode", return_value=[[1.0]]) as cpu,
+                  self.assertLogs("vip.gpu", level="INFO") as logs):
+                slot.acquire.return_value = capacity
+                self.assertEqual(e.encode(e.key, ["private"], task=Task.POLICY_QUERY, trace=trace), [[1.0]])
+                self.assertEqual(cpu.call_args.kwargs["query_trace"], event)
+                self.assertEqual(trace.backend, "intel")
+                self.assertIn("trace_id=" + event, logs.output[0])
+                self.assertIn("reason=" + reason, logs.output[0])
+                self.assertNotIn("private", str(logs.output))
 
     def test_scope(self):
         e = Encoder('/unused')

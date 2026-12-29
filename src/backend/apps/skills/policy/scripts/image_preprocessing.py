@@ -22,14 +22,14 @@ def uneven_paper(gray):
                     bright.append(value)
                     break
     bright.sort()
-    return median(bright) >= 120 and bright[-7] >= 210 and bright[-7] - bright[6] >= 70
+    return median(bright) >= 120 and bright[-7] >= 210 and bright[-7] - bright[6] >= 54
 
 
 def lighting_only(image):
     gray = image.convert("L")
     if not uneven_paper(gray):
         return image
-    # Optional worker dependency. No OpenCV import for ordinary scans or the web process.
+    # Load OpenCV in the worker only, never at web startup.
     try:
         import cv2
         import numpy as np

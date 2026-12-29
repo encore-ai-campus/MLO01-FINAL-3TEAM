@@ -141,7 +141,7 @@ class Encoder:
                 self.key, self.model, self.files = key, model, files
             return key
 
-    def encode(self, key, texts, *, task=Task.TICKET, query=False):
+    def encode(self, key, texts, *, task=Task.TICKET, query=False, query_trace=None):
         import numpy as np
 
         if query:  # Existing callers use query=True for a counselor's ticket search.
@@ -161,9 +161,15 @@ class Encoder:
                     raise LookupError("Checkpoint changed while the request was queued")
                 prompt = task.prompt if key.startswith("qwen3:") else ""
                 start = time.monotonic()
-                values = self.model.encode(batch, prompt=prompt, normalize_embeddings=True,
-                                           convert_to_numpy=True, show_progress_bar=False)
-                end = time.monotonic()
+                try:
+                    values = self.model.encode(batch, prompt=prompt, normalize_embeddings=True,
+                                               convert_to_numpy=True, show_progress_bar=False)
+                finally:
+                    end = time.monotonic()
+                    if task is Task.POLICY_QUERY and query_trace:
+                        logging.getLogger("embedding.engine").info(
+                            "trace_id=%s stage=policy_cpu queue_ms=%.2f inference_ms=%.2f",
+                            query_trace, (start-queued)*1000, (end-start)*1000)
             logging.getLogger("embedding.engine").info(
                 "task=%s size=%d queue_ms=%.2f inference_ms=%.2f",
                 task.name, len(batch), (start-queued)*1000, (end-start)*1000)

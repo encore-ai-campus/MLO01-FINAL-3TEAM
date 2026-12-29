@@ -7,9 +7,12 @@ import re
 from PIL import Image, ImageChops, ImageOps
 
 from .document import FILE_SIZE_ERROR, MAX_FILE, DocumentError, Sections, article_level, set_heading
+from .image_codes import check_codes
 from .image_numbers import cross_check
+from .scan_geometry import prepare_scan
 from .image_preprocessing import lighting_only
-from .ocr_common import RAW_PIXEL_LIMIT, lines, ocr_mark, read_ocr
+from .image_grid import grid_lines, prepare_grid, validate_grid
+from .ocr_common import RAW_PIXEL_LIMIT, ocr_mark, read_ocr
 from .parse_policy import IMAGE_FORMATS
 from .pdf_amounts import printed_commas
 
@@ -96,6 +99,8 @@ def parse_image(filename, content, *, preprocess=lighting_only):
     image = decode_image(filename, content)
     if preprocess is not None:
         image = preprocess(image)
+    image, geometry = prepare_scan(image)
+    image, grid = prepare_grid(image)
     sections, headings = Sections(), {}
     # A single byte per pixel is lossless only if all three channels agree.
     if image.mode == "RGB" and image.width * image.height <= RAW_PIXEL_LIMIT:
@@ -104,21 +109,25 @@ def parse_image(filename, content, *, preprocess=lighting_only):
             image = red
     # Dense 10 MP scans can exceed a minute on a single worker CPU.
     timeout = 120 if image.width * image.height >= LARGE_SCAN_PIXELS else 60
-    spans = read_ocr(image, 300, timeout=timeout)
+    spans = read_ocr(image, 300, timeout=timeout, keep_words=True)
+    validate_grid(grid, spans)
+    code_review = check_codes(image, spans)
     for span in [s for s in spans if AMOUNT.search(s.text)][:8]:
         verify_amount(image, span)
     review = cross_check(image, spans)
-    for row in lines(spans):
+    for row in grid_lines(grid, spans):
         body = " | ".join(span.text.strip() for span in row)
         level = article_level(body)
         if level:
             set_heading(headings, level, body)
         bounds = (min(w.left for w in row), min(w.top for w in row),
                   max(w.right for w in row), max(w.bottom for w in row))
-        locator = "이미지 영역 (%d,%d)-(%d,%d)px" % bounds
+        locator = "이미지 영역 (%d,%d)-(%d,%d)px" % geometry.locator(bounds)
         # Keep unresolved punctuation visible for review.
         marker = ocr_mark(row)
         if needs_review(body) or any(id(span) in review for span in row):
             marker = " (OCR · 수치 원문 확인)"
+        if any(id(span) in code_review for span in row):
+            marker = " (OCR · 코드 및 수치 원문 확인)"
         sections.add(tuple(headings.values()) or ("이미지",), locator + marker, body)
     return sections.finish()

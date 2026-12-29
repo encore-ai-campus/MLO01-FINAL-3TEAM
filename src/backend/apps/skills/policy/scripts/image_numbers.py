@@ -7,10 +7,33 @@ from PIL import Image, ImageOps
 from .document import DocumentError
 from .ocr_common import read_ocr
 
-MONEY = re.compile(r"(?<![\d.,])([1-9][\d,./]{3,12}\d)\s*원")
+MONEY = re.compile(r"(?<![\d.,])([1-9](?:\d{0,2}[ \t]+\d{3}|[\d,./]{3,12}\d))\s*원")
 ARTICLE = re.compile(r"^제\s*(\d{1,4})\s*조\s*[(（]")
 MISSING = re.compile(r"^제\s*조\s*[(（]")
 MAX_AMOUNTS = 48
+
+
+def split_tall_neighbors(boxes, symbols):
+    """A Korean stem or the won unit can be as narrow as a printed digit."""
+    # Only cut outside a visible comma bracketed by four aligned digits.
+    # A fourth trailing digit of the same height remains ambiguous.
+    for i in range(1, len(boxes) - 3):
+        if symbols[i-1:i+4] != list("D,DDD"):
+            continue
+        digits = [boxes[i-1], *boxes[i+1:i+4]]
+        top = min(b[2] for b in digits)
+        bottom = max(b[3] for b in digits)
+        height = bottom - top
+        if any(b[2] - top > 2 or bottom - b[3] > 2 for b in digits):
+            continue
+        for indices in (range(i-2, max(-1, i-5), -1), (i+4,)):
+            for j in indices:
+                if j >= len(boxes) or symbols[j] != "D":
+                    break
+                _, _, y1, y2 = boxes[j]
+                if y1 < top and y2 > bottom and y2 - y1 >= 1.15 * height:
+                    symbols[j] = " "
+                    break
 
 
 def printed_groups(line):
@@ -39,6 +62,7 @@ def printed_groups(line):
                 symbols.append("J")
                 continue
         symbols.append("D" if h >= 12 and .17 * h <= y-x <= .85 * h else " ")
+    split_tall_neighbors(boxes, symbols)
     for group in re.finditer(r"(?<![D,J])(?:D{1,3},|D{0,2}J)DDD(?:,DDD){0,2}(?![D,J])", "".join(symbols)):
         glyphs = boxes[group.start():group.end()]
         if max(r[3] for r in glyphs) - min(r[3] for r in glyphs) > .45 * line.height:
@@ -67,6 +91,10 @@ def recognize_batch(candidates, scale):
 
 def close_digits(a, b):
     """Allow one edit in the leading group only, with the same trailing digits."""
+    # A correctly grouped value must never lose a leading digit when a
+    # taller neighbouring glyph is split off. Ambiguity requires review.
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", a) and len(a) > len(b):
+        return False
     a, b = re.sub(r"\D", "", a), b.replace(",", "")
     if a[-3:] != b[-3:] or abs(len(a)-len(b)) > 1:
         return False
