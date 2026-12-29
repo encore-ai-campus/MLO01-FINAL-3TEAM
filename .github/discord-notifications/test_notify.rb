@@ -8,10 +8,21 @@ class DiscordNoticeTest < Minitest::Test
   URL = "https://discord.com/api/webhooks/#{'1' * 18}/#{'X' * 48}"
   RESPONSE = Struct.new(:code, :headers, :body) { def [](key); headers[key]; end }
 
-  def pr(action, merged)
-    {"action"=>action, "repository"=>{"full_name"=>REPO}, "pull_request"=>{"number"=>25, "title"=>"hello @everyone\nhttps://example.org/private",
-     "body"=>"never-send-body", "merged"=>merged, "user"=>{"login"=>"author"}, "merged_by"=>{"login"=>"merger"},
-     "head"=>{"ref"=>"feature/topic"}, "base"=>{"ref"=>"develop"}}}
+  def pr(merged = false, source: REPO)
+    {"number"=>25, "title"=>"hello @everyone\nhttps://example.org/private", "body"=>"never-send-body",
+     "user"=>{"login"=>"author"}, "merged"=>merged, "merged_by"=>{"login"=>"merger"},
+     "state"=>merged ? "closed" : "open", "merged_at"=>merged ? "2026-12-09T12:00:00Z" : nil,
+     "merge_commit_sha"=>merged ? SHA : nil,
+     "head"=>{"ref"=>"feature/topic", "sha"=>SHA, "repo"=>{"full_name"=>source}},
+     "base"=>{"ref"=>"develop", "repo"=>{"full_name"=>REPO}}}
+  end
+
+  def signal(event = "pull_request", source: REPO)
+    e = run_event("completed","success")
+    e["workflow_run"].update("name"=>"Discord PR signal", "path"=>D::SIGNAL_WORKFLOW,
+      "event"=>event, "head_branch"=>event == "push" ? "develop" : "feature/topic", "pull_requests"=>[],
+      "head_repository"=>{"full_name"=>source}, "run_attempt"=>1, "display_title"=>"untrusted-title")
+    e
   end
 
   def run_event(status, conclusion)
@@ -22,22 +33,62 @@ class DiscordNoticeTest < Minitest::Test
   end
 
   def test_pr_selection_and_minimum_fields
-    opened = D.event("pull_request_target", pr("opened", false), REPO)
-    assert_equal({"parse"=>[]}, opened["allowed_mentions"])
-    embed = opened["embeds"][0]
-    assert_equal "PR 생성", embed["title"]
-    assert_equal "https://github.com/team/project/pull/25", embed["url"]
-    refute_match(/never-send-body|@everyone|example\.org/, JSON.generate(opened))
-    assert_equal "PR 병합", D.event("pull_request_target", pr("closed", true), REPO)["embeds"][0]["title"]
-    assert_nil D.event("pull_request_target", pr("closed", false), REPO)
-    assert_nil D.event("pull_request_target", pr("synchronize", false), REPO)
-    assert_nil D.event("pull_request_target", pr("opened", false), "other/repo")
-    [["opened",false],["closed",true]].each do |action,merged|
-      other = pr(action,merged)
-      other["pull_request"]["head"]["ref"] = "develop"
-      other["pull_request"]["base"]["ref"] = "main"
-      assert_nil D.event("pull_request_target",other,REPO)
+    [REPO,"other/fork"].each do |source|
+      opened = D.event("workflow_run", signal(source: source), REPO, pulls: ->(repo,sha) {
+        assert_equal [REPO,SHA], [repo,sha]
+        [pr(source: source)]
+      })
+      assert_equal({"parse"=>[]}, opened["allowed_mentions"])
+      embed = opened["embeds"][0]
+      assert_equal "PR 생성", embed["title"]
+      assert_equal "https://github.com/team/project/pull/25", embed["url"]
+      refute_match(/never-send-body|@everyone|example\.org|untrusted-title/, JSON.generate(opened))
     end
+  end
+
+  def test_develop_push_rechecks_merger_by_pr_number
+    list = ->(*) { [pr(true).merge("merged_by"=>nil)] }
+    D.stub(:read_api, ->(path) {
+      assert_equal "/repos/team/project/pulls/25", path
+      pr(true)
+    }) do
+      embed = D.event("workflow_run",signal("push"),REPO,pulls: list)["embeds"].first
+      assert_equal "PR 병합", embed["title"]
+      assert_includes embed["fields"].map { |f| f[:value] }, "merger"
+    end
+    [{"merged"=>false},{"number"=>26},{"merge_commit_sha"=>"b"*40}].each do |changed|
+      D.stub(:read_api, pr(true).merge(changed)) do
+        assert_nil D.event("workflow_run",signal("push"),REPO,pulls: list)
+      end
+    end
+  end
+
+  def test_wrong_branch_ambiguous_and_unmerged_commits_never_announce
+    [["pull_request","head","sha","b"*40],["pull_request","head","ref","other"],
+     ["pull_request","head","repo",{"full_name"=>"other/fork"}],["pull_request","base","ref","main"],
+     ["push","base","ref","main"],["push","base","repo",{"full_name"=>"other/fork"}]].each do |event,key,field,value|
+      row = pr(event == "push")
+      row[key][field] = value
+      assert_nil D.event("workflow_run",signal(event),REPO,pulls: ->(*) { [row] })
+    end
+    [[],[pr, pr.merge("number"=>26)],[pr(true)]].each do |rows|
+      assert_nil D.event("workflow_run",signal,REPO,pulls: ->(*) { rows })
+    end
+    [[],[pr],[pr(true).merge("merged_at"=>nil)],[pr(true).merge("merge_commit_sha"=>"b"*40)]].each do |rows|
+      assert_nil D.event("workflow_run",signal("push"),REPO,pulls: ->(*) { rows })
+    end
+  end
+
+  def test_untrusted_run_and_repeat_attempts_are_ignored
+    [{"name"=>"spoof"},{"path"=>"elsewhere.yml"},{"event"=>"workflow_dispatch"},{"run_attempt"=>2},
+     {"status"=>"in_progress"},{"conclusion"=>"failure"},{"event"=>"push","head_branch"=>"main"}].each do |changes|
+      e = signal
+      e["workflow_run"].update(changes)
+      assert_nil D.event("workflow_run",e,REPO,pulls: ->(*) { flunk })
+    end
+    assert_nil D.event("workflow_run",signal("push", source: "other/fork"),REPO,pulls: ->(*) { flunk })
+    assert_nil D.event("workflow_run",signal,"other/repo",pulls: ->(*) { flunk })
+    assert_nil D.event("pull_request_target",signal,REPO,pulls: ->(*) { flunk })
   end
 
   def test_develop_push_and_feature_pr_only
@@ -166,14 +217,25 @@ class DiscordNoticeTest < Minitest::Test
     file = File.read(File.join(__dir__,"../workflows/discord-events.yml"))
     workflow = YAML.safe_load(file)
     triggers = workflow["on"] || workflow.fetch(true)
-    assert_equal %w[opened closed], triggers["pull_request_target"]["types"]
-    assert_equal ["develop"], triggers["pull_request_target"]["branches"]
+    refute triggers.key?("pull_request_target")
+    refute triggers.key?("pull_request")
+    path = File.join(__dir__, "../workflows/discord-pr-signal.yml")
+    marker = YAML.safe_load(File.read(path))
+    assert_equal "Discord PR signal", marker["name"]
+    assert_equal({}, marker["permissions"])
+    assert_equal({"pull_request"=>{"types"=>["opened"], "branches"=>["develop"]},
+                  "push"=>{"branches"=>["develop"]}}, marker["on"] || marker.fetch(true))
+    assert_equal [{"run"=>'echo "PR event received"'}], marker["jobs"]["signal"]["steps"]
+    refute_match(/secrets|checkout|artifacts?@|uses:/, File.read(path))
     assert_equal ["completed"], triggers["workflow_run"]["types"]
-    assert_equal ["Develop local release", "GHCR web pilot"], triggers["workflow_run"]["workflows"]
+    assert_equal ["Discord PR signal", "Develop local release", "GHCR web pilot"], triggers["workflow_run"]["workflows"]
     refute triggers["workflow_run"].key?("branches")
     refute_includes triggers["workflow_run"]["workflows"], workflow["name"]
     assert_equal({"contents"=>"read","actions"=>"read","pull-requests"=>"read"},workflow["permissions"])
     guard = workflow["jobs"]["notify"]["if"]
+    assert_includes guard, "github.run_attempt == 1"
+    assert_includes guard, "github.event.workflow_run.run_attempt == 1"
+    assert_includes guard, D::SIGNAL_WORKFLOW
     assert_includes guard, "github.event.workflow_run.head_branch == 'develop'"
     assert_includes guard, "github.ref_type == 'branch'"
     assert_includes guard, "github.ref_name == 'develop'"

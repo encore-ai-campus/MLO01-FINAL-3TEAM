@@ -17,6 +17,17 @@ PR 생성·병합 알림은 유지한다. PR 및 develop 검증 성공과 이미
 1. 팀 내부 Discord 서버 설정의 **연동 → 웹후크**에서 CI/CD 전용 텍스트 채널을 선택하고 URL을 복사한다. 기본 웹후크 URL을 그대로 사용한다. 주소에는 쓰기 권한이 있는 토큰이 들어 있으므로 채팅·커밋·이슈에 붙여넣지 않는다. [Discord 공식 안내](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
 2. 저장소의 **Settings → Secrets and variables → Actions**에서 `DISCORD_CICD_WEBHOOK_URL`을 Repository secret으로 등록한다. [GitHub 공식 안내](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
 3. 알림 워크플로가 기본 브랜치 `main`에 병합되면 **Actions → Discord notifications → Run workflow**에서 `main`을 선택해 연결을 확인한다. 같은 워크플로가 `develop`에도 병합된 뒤에는 `develop`을 선택해도 된다. 두 경우 모두 테스트 메시지 한 건만 보내며 CI나 배포는 시작하지 않는다. GitHub의 *Settings → Webhooks*에 URL을 추가할 필요는 없다.
+
+## PR 알림 적용과 검증
+
+[GitHub 공지](https://github.blog/changelog/2026-12-02-github-actions-will-block-pull-request-target-by-default-in-affected-public-repo/)에 따라 2026년 12월 2일부터 별도 허용 정책이 없는 공개 저장소에서는 `pull_request_target`이 차단된다. 실행 결과가 `startup_failure`이고 작업이 0개라면 웹후크 호출 전에 중단된 것이다. 이 구성은 저장소나 조직의 실행 정책을 변경하지 않는다.
+
+1. **기본 브랜치 `main`의 알림 파일을 먼저 반영한다.** [발송 워크플로](../.github/workflows/discord-events.yml)는 `workflow_run`에서 기본 브랜치의 알림 코드만 읽는다. 기존 `develop`의 작업이 완료돼도 기본 브랜치에 구버전이 남아 있으면 새 이벤트를 처리하지 못한다.
+2. **`develop`에 동일한 변경을 반영한다.** [PR 신호 워크플로](../.github/workflows/discord-pr-signal.yml)는 `develop` 대상 PR 생성과 `develop` 푸시만 받는다. 저장소 권한·시크릿·체크아웃·아티팩트 없이 실행한다. 신호가 처음 성공하면 발송기는 GitHub API의 커밋별 PR 목록을 조회한다. PR 생성은 열린 상태와 출발 저장소·브랜치·커밋을, 병합은 대상 저장소·브랜치와 병합 커밋을 확인한다. 대상이 하나로 확정된 경우에만 알린다.
+3. 다음 실제 `develop` 대상 PR에서 **Discord PR signal → Discord notifications** 실행과 PR 번호가 일치하는 생성·병합 메시지 각 한 건을 확인한다. 새 커밋 추가, 병합하지 않고 닫기, PR과 무관한 직접 푸시 및 신호 재실행은 PR 알림을 보내지 않는다. 뒤늦게 끝난 생성 신호의 PR이 이미 닫혔거나 다른 커밋으로 갱신됐어도 전송을 생략한다. 포크 승인 대기나 병합 충돌로 신호가 실행되지 않으면 생성 알림도 전송되지 않는다.
+
+로컬에서는 `ruby .github/discord-notifications/test_notify.rb`로 신호 필터와 발송 형식을 검증한다. 이 명령은 실제 Discord에 전송하지 않는다. 수동 연결 확인은 별도의 테스트 메시지를 한 건 발송하므로 PR 이벤트 대조와 구분한다.
+
 ## 운영 배포 확인기 설치
 
 1. `develop`에 승격 코드와 알림 코드를 병합한다. 두 Deployment를 함께 관리하는 VIP_SOFTENING_AUTO_PROMOTE 설정이 켜져 있어야 한다. 운영 관리자만 `voc-live`에 `vip-discord-webhook` Secret의 `url` 키를 CI/CD 전용 웹후크로 등록한다. GitHub Actions Secret이 클러스터에 자동 전달되지는 않는다. 고객 접수용 Discord 자격 증명을 사용하지 않는다.
