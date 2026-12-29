@@ -16,13 +16,13 @@ class CodeTests(TestCase):
     def test_review_preserves_unconfirmed_codes(self):
         for second in ("M7", "M8", "8", "M88"):
             row = self.candidate()
-            with patch.object(image_codes, "_batch", side_effect=[{0: ("M8", 92)}, {0: (second, 76)}]):
+            with patch.object(image_codes, "_batch", return_value={0: [("M8", 92), (second, 76)]}):
                 self.assertEqual(image_codes.check_codes(None, [row]), {id(row)})
             self.assertEqual(row.text, "제품 M8 표기" if second == "M8" else "제품 !/8 표기")
 
     def test_codes_are_not_limited_to_a_sample_product(self):
         row = self.candidate("코드 !/42 확인", "!/42")
-        with patch.object(image_codes, "_batch", return_value={0: ("AB42", 88)}):
+        with patch.object(image_codes, "_batch", return_value={0: [("AB42", 88), ("AB42", 88)]}):
             image_codes.check_codes(None, [row])
         self.assertEqual(row.text, "코드 AB42 확인")
 
@@ -31,6 +31,54 @@ class CodeTests(TestCase):
             for text in ("제품 148 원", "상자 148 개", "제품 148 표기 148", "분량 148", "제품 148일"):
                 self.assertFalse(image_codes.check_codes(None, [self.candidate(text, "148")]))
             call.assert_not_called()
+
+    def test_model_fragment_requires_context_and_consensus(self):
+        for text in ("제품 18 2세트", "상품 18 가격", "제품 18 39,000원"):
+            row = self.candidate(text, "18")
+            with patch.object(image_codes, "_batch", return_value={0: [("AB8", 81), ("AB8", 51), ("As", 90)]}):
+                self.assertEqual(image_codes.check_codes(None, [row]), {id(row)})
+                self.assertEqual(row.text, text.replace("18", "AB8"))
+        for more in (("AD8", 91), ("AB8", 48), ("AB7", 95)):
+            row = self.candidate("상품 18 가격", "18")
+            with patch.object(image_codes, "_batch", return_value={0: [("AB8", 92), more]}):
+                image_codes.check_codes(None, [row])
+                self.assertEqual(row.text, "상품 18 가격")
+
+    def test_conflicting_valid_codes_or_changed_digits_require_review(self):
+        for codes in (("AB8", "AB8", "CD8"), ("AB9", "AB9", "AB9")):
+            row = self.candidate()
+            votes = [(code, 95) for code in codes]
+            with patch.object(image_codes, "_batch", return_value={0: votes}):
+                self.assertEqual(image_codes.check_codes(None, [row]), {id(row)})
+            self.assertEqual(row.text, "제품 !/8 표기")
+
+    def test_quantity_and_narrow_digits_do_not_become_codes(self):
+        for text in ("제품 8 2세트", "상자 8 원", "제품 8.10", "제품 8월", "제품 8 mm"):
+            row = self.candidate(text, "8")
+            row.words = (("8", 24, 4, 10, 18, 10),)
+            self.assertEqual(list(image_codes.candidates([row])), [])
+
+    def test_attached_particle_requires_a_separate_box(self):
+        row = self.candidate("제품 !/8은 품절")
+        self.assertEqual(list(image_codes.candidates([row])), [])
+        row.words += (("은", 51, 4, 16, 18, 91),)
+        self.assertEqual(list(image_codes.candidates([row]))[0][2], (24, 4, 27, 18))
+        with patch.object(image_codes, "_batch", return_value={0: [("B8", 91), ("B8", 85)]}):
+            image_codes.check_codes(None, [row])
+        self.assertEqual(row.text, "제품 B8은 품절")
+
+    def test_batch_combines_scales_and_rejects_ambiguous_rows(self):
+        image = Image.new("L", (160, 90), 255)
+        ImageDraw.Draw(image).rectangle((30, 10, 50, 20), fill=0)
+        row = self.candidate()
+        # Two fragments in one band and one overlapping two bands must be ignored.
+        readings = [Span("AB8", 16, 10, 50, 42, 91),
+                    Span("A", 16, 88, 35, 125, 85), Span("B8", 33, 88, 55, 125, 82),
+                    Span("AB8", 16, 155, 50, 185, 94)]
+        with patch.object(image_codes, "read_ocr", return_value=readings) as reader:
+            image_codes.check_codes(image, [row])
+        reader.assert_called_once()
+        self.assertEqual(row.text, "제품 !/8 표기")
 
     def test_failure_and_page_budget(self):
         rows = [self.candidate() for _ in range(24)]

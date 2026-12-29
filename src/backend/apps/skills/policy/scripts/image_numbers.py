@@ -122,7 +122,13 @@ def check_money(image, spans, review):
         candidates.extend((i, m, crop, pattern) for m, (crop, pattern) in zip(matches, groups))
     if not candidates:
         return
-    first, second = (recognize_batch(candidates, scale) for scale in (1, 2))
+    first = recognize_batch(candidates, 1)
+    # The Korean pass, the digit geometry, and the English crop already
+    # agree. Keep the enlarged pass for any correction or uncertainty.
+    if all(first.get(j) == match[1] and re.fullmatch(pattern.replace("D", "[0-9]"), match[1])
+           for j, (_, match, _, pattern) in enumerate(candidates)):
+        return
+    second = recognize_batch(candidates, 2)
     for j in reversed(range(len(candidates))):
         i, m, _, pattern = candidates[j]
         number = first.get(j)
