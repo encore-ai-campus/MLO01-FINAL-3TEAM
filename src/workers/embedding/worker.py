@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -295,10 +296,21 @@ def query_handler(encoder):
     return Query
 
 
+class GatewayServer(ThreadingHTTPServer):
+    # server_close waits for in-flight requests after serve_forever exits.
+    daemon_threads = False
+
+    def terminate(self, signum, frame):
+        # BaseServer.shutdown must run outside the serve_forever thread.
+        threading.Thread(target=self.shutdown, daemon=True).start()
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     encoder = IntelGateway(os.getenv("REMOTE_EMBEDDING_BASE_URL", ""), os.getenv("VOC_EMBEDDING_REVISION", ""))
     if not encoder.base or not encoder.expected:
         LOG.warning("Intel URL or revision missing, leaving ticket jobs pending")
     threading.Thread(target=index_loop, args=(encoder,), daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", 8080), query_handler(encoder)).serve_forever()
+    with GatewayServer(("0.0.0.0", 8080), query_handler(encoder)) as server:
+        signal.signal(signal.SIGTERM, server.terminate)
+        server.serve_forever()

@@ -1,4 +1,4 @@
-"""Render only image fields and explicitly managed monitoring configuration."""
+"""Render images and the explicitly managed runtime settings."""
 import json
 
 import db_presync
@@ -49,8 +49,18 @@ def render(key, digests):
     if family == "gateway":
         c.update(workingDir="/opt/vip-gateway", env=[{"name": "REMOTE_EMBEDDING_BASE_URL",
                  "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"}])
-    return deployment(ns, name, {"spec": {"containers": [c],
-                                          "imagePullSecrets": [{"name": "vip-web-registry"}]}})
+    pod = {"containers": [c], "imagePullSecrets": [{"name": "vip-web-registry"}]}
+    obj = deployment(ns, name, {"spec": pod})
+    if key == "ticket-embeddings":
+        # The live TCP readiness probe has a separate owner. Gate it on the first
+        # successful check of the remote model revision and vector dimension.
+        c["startupProbe"] = {"httpGet": {"path": "/healthz", "port": 8080},
+                             "periodSeconds": 5, "timeoutSeconds": 2, "failureThreshold": 90}
+        c["lifecycle"] = {"preStop": {"exec": {"command": ["sleep", "10"]}}}
+        pod["terminationGracePeriodSeconds"] = 60
+        obj["spec"].update(minReadySeconds=10, strategy={
+            "type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}})
+    return obj
 
 
 def bootstrap(key):
