@@ -24,7 +24,7 @@
                 "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"
               }
             ],
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-gateway@sha256:8071392856a206a5025e4e016029058f6217b1d5bff8dbe8783bd69ff8ddc8a5",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-gateway@sha256:5e56e0a30e35d05e4e511919d71f189e136ff0bbd5299c5f47a83cc0a7e20dec",
             "imagePullPolicy": "IfNotPresent",
             "lifecycle": {
               "preStop": {
