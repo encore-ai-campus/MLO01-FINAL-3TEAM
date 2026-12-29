@@ -6,7 +6,7 @@
     "namespace": "voc-live"
   },
   "spec": {
-    "replicas": 1,
+    "replicas": 0,
     "strategy": {
       "type": "Recreate"
     },
@@ -138,7 +138,7 @@
           {
             "name": "config",
             "configMap": {
-              "name": "mcp-client-discord-v1"
+              "name": "mcp-client-discord-v2"
             }
           },
           {
