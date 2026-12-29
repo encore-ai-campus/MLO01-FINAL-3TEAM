@@ -12,7 +12,29 @@ voc-live에 아래 이름으로 준비한다. 이름은 이번 매니페스트�
 | agent-delivery | agent-delivery-db | voc_agent_delivery | agent-discord |
 | agent-watch | agent-watch-db | voc_agent_watch | 없음 |
 
-DBA가 위 세 NOLOGIN 그룹을 먼저 만든다. 플랫폼 DB 소유자가 src/collector/schema-order.txt 순서와 기존 마이그레이션 절차에 따라 스키마와 권한을 적용한다. 기존 설치는 agent_schema.sql, agent_intake.sql, agent_worker.sql 순서로 갱신한다. 그룹이 없을 때 건너뛴 권한은 그룹 생성 후 재적용한다. 각 전용 LOGIN에 CONNECT와 해당 그룹 하나만 INHERIT로 부여한다. 추론 계정은 SET ROLE voc_agent_worker도 가능해야 한다. 각 URL에는 같은 플랫폼 DB의 서비스 호스트, 포트, DB명, 전용 사용자와 인증 정보, 클러스터 TLS 옵션을 넣는다. 특수 문자는 URI 인코딩한다.
+### 기존 플랫폼 DB에 Agent를 처음 도입할 때
+
+**기존 티켓과 재문의 처리 로직까지 함께 갱신한다.** Agent 전용 SQL 3개만 실행하면 기존 티켓에 필요한 컬럼과 재문의 판정 조건이 누락된다.
+
+1. 배포 담당자는 대상 DB와 배포할 커밋을 확인하고, 자동 배포에서 아래 스키마 적용을 담당하는지 확인한다. 자동·수동 작업을 중복 실행하지 않는다.
+2. [기존 PostgreSQL 업그레이드 절차](../../collector/README.md#기존-postgresql-업그레이드)에 따라 DB를 사용하는 서비스를 중지하고 백업한다. DBA는 위 표의 NOLOGIN 그룹 3개를 스키마 적용 전에 만든다.
+3. 플랫폼 DB 소유자 권한으로 배포 커밋의 [schema-order.txt](../../collector/schema-order.txt)에 있는 **모든 SQL을 목록 순서대로 한 트랜잭션에서** 적용한다. 목록 앞부분의 `ticket_schema.sql`이 기존 티켓에 Agent 상태·메시지 버전·질문 횟수·기한·종료 시각을 추가한다. 이어서 `ticket_recontact_schema.sql`이 Agent 처리 중인 티켓을 재문의 후보에서 제외한다. 목록 마지막에 `agent_schema.sql`, `agent_intake.sql`, `agent_worker.sql`이 실행된다.
+4. 트랜잭션 성공을 확인하고 아래 읽기 전용 SQL로 점검한다. 첫 쿼리는 컬럼 오류 없이 실행되고 두 번째 쿼리는 두 값이 모두 true여야 한다. 실패하면 Worker 배포와 신규 접수 활성화를 보류한다.
+
+```sql
+SELECT agent_state, customer_message_revision, agent_question_count,
+       agent_deadline_at, agent_closed_at
+FROM public.ticket LIMIT 0;
+
+SELECT pg_get_functiondef('voc.mark_inquiry_intake()'::regprocedure) LIKE '%peer.agent_state%' AS intake_updated,
+       pg_get_functiondef('voc.inquiry_candidates(uuid)'::regprocedure) LIKE '%peer.agent_state%' AS candidates_updated;
+```
+
+모니터링 조회용 `src/monitoring/schema.sql`은 별도 모니터링 배포 절차로 적용한다. 최초 도입 시 신규 문의 접수는 아래의 별도 승인 단계까지 비활성 상태로 둔다.
+
+### 계정 및 서비스 설정
+
+그룹이 없을 때 건너뛴 권한은 그룹 생성 후 재적용한다. 각 전용 LOGIN에 CONNECT와 해당 그룹 하나만 INHERIT로 부여한다. 추론 계정은 SET ROLE voc_agent_worker도 가능해야 한다. 각 URL에는 같은 플랫폼 DB의 서비스 호스트, 포트, DB명, 전용 사용자와 인증 정보, 클러스터 TLS 옵션을 넣는다. 특수 문자는 URI 인코딩한다.
 
 - agent-gpu에 VOC_AWS_GPU_HOST(호스트명만), VOC_AWS_GPU_API_KEY, 선택적으로 VOC_AWS_GPU_MODEL과 VOC_AWS_GPU_CA_FILE을 설정한다. 별도 CA는 agent-gpu-ca를 /config/gpu에 마운트한다. 웹과 동일한 Tailscale DNS, TLS 및 인증으로 /v1/chat/completions 도구 호출과 JSON Schema, /tokenize, /health 지원을 확인한다.
 - agent-policy에 웹의 VOC_EMBEDDING_POLICY_QUERY_URL, VOC_EMBEDDING_INDEX_URL, VOC_EMBEDDING_QUERY_REVISION과 필요한 경우 VOC_EMBEDDING_API_TOKEN을 넣는다. 스케줄 가능한 노드의 /config/embedding/tokenizer.json이 해당 버전과 일치하고 UID 65532가 읽을 수 있어야 한다. hostPath 금지 환경은 최초 적용 전에 같은 위치에 읽기 전용 PVC 등을 연결한다.
