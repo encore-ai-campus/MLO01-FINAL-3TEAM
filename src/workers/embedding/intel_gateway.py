@@ -69,12 +69,13 @@ class PolicyGate:
     No inputs, responses or tenant-specific state are shared.
     """
 
-    def __init__(self, max_wait=0.30):
+    def __init__(self, max_wait=0.80, *, document_wait=0.30):
         self._changed = threading.Condition()
         self._queries = 0  # Includes waiters to prevent a new document cutting in.
         self._running_queries = 0
         self._documents = 0
         self._max_wait = max_wait
+        self._document_wait = document_wait
 
     @contextmanager
     def admit(self, *, query):
@@ -83,7 +84,7 @@ class PolicyGate:
             if query:
                 self._queries += 1
             else:
-                self._changed.wait_for(lambda: not self._queries, self._max_wait)
+                self._changed.wait_for(lambda: not self._queries, self._document_wait)
                 self._documents += 1
         try:
             if query:
@@ -157,7 +158,7 @@ class IntelGateway:
         # Ticket search runs off the web request path. Leave room for a cold
         # CPU query and one queued query, below the 45 s client deadline.
         # Policy: GPU attempt (<= 450 ms) + CPU fallback share 5 s. The web
-        # client allows 6 s, including up to 300 ms waiting at PolicyGate.
+        # client allows 6 s, including up to 800 ms waiting at PolicyGate.
         timeout = 40 if task is Task.TICKET_QUERY else (18 if doc else 5)
         reply = self._request(ROUTES[task], body, timeout, trace_ids=trace_ids)
         try:

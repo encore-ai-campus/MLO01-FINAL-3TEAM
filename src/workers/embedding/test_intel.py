@@ -346,6 +346,15 @@ class PolicyAdmissionTest(unittest.TestCase):
         self.gateway.key = REVISION
         self.addCleanup(self.gateway.tickets.close)
 
+    def test_query_and_document_wait_budgets_are_independent(self):
+        gate = self.gateway.policy_gate
+        with patch.object(gate._changed, "wait_for", return_value=False) as wait:
+            with gate.admit(query=True):
+                with gate.admit(query=False):
+                    self.assertEqual((gate._queries, gate._documents), (1, 1))
+            self.assertEqual([call.args[1] for call in wait.call_args_list], [.80, .30])
+        self.assertEqual((gate._queries, gate._running_queries, gate._documents), (0, 0, 0))
+
     def test_query_follows_running_document_before_next_batch(self):
         gate = self.gateway.policy_gate
         gate._max_wait = 2
@@ -406,7 +415,7 @@ class PolicyAdmissionTest(unittest.TestCase):
 
     def test_deadline_and_error_release(self):
         gate = self.gateway.policy_gate
-        gate._max_wait = 0
+        gate._max_wait = gate._document_wait = 0
         with patch.object(self.gateway, "_remote", side_effect=RuntimeError("unavailable")):
             for task in (Task.POLICY_DOCUMENT, Task.POLICY_QUERY):
                 with gate.admit(query=task is Task.POLICY_DOCUMENT):
