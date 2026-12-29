@@ -59,7 +59,7 @@
                   "wait",
                   "platform"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:5602ccfafe0dff8b48ff20afa0542dc73c5d884662f9a15372961c9878858d2a",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:03af601132c0a2753c1b2f8840a36feeea735017445eaa4c514d3c1db23d41d8",
                 "name": "migrate",
                 "resources": {
                   "limits": {
