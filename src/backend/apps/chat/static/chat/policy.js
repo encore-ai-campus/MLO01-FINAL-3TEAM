@@ -21,7 +21,7 @@ if (widget) {
   const mode = form.querySelector('.policy-mode');
   const modeHint = form.querySelector('#policy-mode-hint');
   const descriptions = {
-    auto: '질문에 맞춰 답변 길이를 정합니다.',
+    auto: '‘자세히’, ‘예외까지’ 등을 입력하면 상세로 답변합니다.',
     standard: '핵심 결론과 근거를 간결하게 안내합니다.',
     detailed: '근거가 있는 예외와 처리 절차도 함께 안내합니다.',
   };
@@ -105,7 +105,7 @@ if (widget) {
   }
 
   function showAnswer(data, parent) {
-    const answer = element('p', data.answer);
+    const answer = element('p', data.display_answer || data.answer);
     answer.className = 'policy-answer';
     parent.append(answer);
     if (data.followup?.prompt) parent.append(element('p', data.followup.prompt));
@@ -138,6 +138,8 @@ if (widget) {
 
   function renderAnswer(data) {
     response.replaceChildren();
+    questionEcho.hidden = Boolean(data.display_answer || data.greeting);
+    if (data.greeting) response.append(element('p', data.greeting));
     if (data.trace_url) {
       const trace = element('a', '근거 추적');
       trace.href = data.trace_url;
@@ -203,7 +205,8 @@ if (widget) {
       if (id !== requestId) return;
       const source = data.source;
       alternatives.hidden = true;
-      response.append(element('h3', '답변'), element('p', data.answer),
+      questionEcho.hidden = Boolean(data.display_answer);
+      response.append(element('h3', '답변'), element('p', data.display_answer || data.answer),
         element('h3', '근거'), element('p', source.title + ' · v' + source.version_no + ' · ' + source.effective_from + ' 시행'),
         element('small', source.heading_path + ' · ' + source.source_locator));
       if (data.partial) response.append(element('small', '선택한 조항의 일부를 바탕으로 발췌했습니다.'));

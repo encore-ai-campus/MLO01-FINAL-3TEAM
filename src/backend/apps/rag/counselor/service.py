@@ -9,7 +9,7 @@ from django.db import DatabaseError
 from django.utils import timezone
 
 from apps.accounts.services import current_actor
-from apps.chat import followup, repository, trace
+from apps.chat import followup, presentation, repository, trace
 from apps.semantic import client as semantic
 from apps.skills import aws_gpu
 from apps.skills.ollama import SkillRoute, skill_request
@@ -171,7 +171,7 @@ def traced_answer_events(session, actor, question, *, turn=0, salt=None, mode="s
                 result = trace_result(latest, question, event["result"], audit)
             if salt:
                 result = followup.offer(result, question, turn, salt)
-            event = {"result": result}
+            event = {"result": presentation.for_display(result, latest, question)}
         yield event
 
 
