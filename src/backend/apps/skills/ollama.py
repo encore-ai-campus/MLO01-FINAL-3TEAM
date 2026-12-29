@@ -80,7 +80,8 @@ def _invoke(path, data, schema):
         if route.gpu_notice:
             raise aws_gpu.Unavailable("gpu_unavailable")
         try:
-            with policy_slot() if path.parent.name == "policy" else nullcontext():
+            policy = path.parent.name == "policy" or path.parent.parts[-2:] == ("policy", "counselor")
+            with policy_slot() if policy else nullcontext():
                 result = aws_gpu.generate(messages, schema)
         except aws_gpu.Unavailable as error:
             route.gpu_notice = error.notice

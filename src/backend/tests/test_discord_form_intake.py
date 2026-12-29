@@ -36,6 +36,13 @@ class DiscordFormIntakeTests(SimpleTestCase):
         self.assertEqual(response.json(), {"event_id": "accepted"})
         self.assertEqual(self.queue.call_args.args[0]["occurred_at"], "2026-12-01T00:00:00+00:00")
 
+    def test_attachment_only_initial_and_followup(self):
+        for fields in ({}, {"message": "201", "title": ""}):
+            self.assertEqual(self.submit(self.body(**fields, content="", attachment_ids=["44"])).status_code, 202)
+        for ids in ([], ["44", "44"], [None], ["URL"], "45"):
+            self.assertEqual(self.submit(self.body(content="", attachment_ids=ids)).status_code, 422)
+        self.assertEqual(self.queue.call_count, 2)
+
     def test_modified_and_expired_signatures_never_queue(self):
         self.assertEqual(self.submit(self.body(), send_body=self.body(category="결제")).status_code, 401)
         self.assertEqual(self.submit(self.body(), freshness=-600).status_code, 401)

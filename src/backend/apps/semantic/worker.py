@@ -49,7 +49,7 @@ def source_text(ticket, section):
         if ticket:
             cur.execute(f"""
                 SELECT t.company_id::text, t.title, coalesce({CUSTOMER_INQUIRIES},'')
-                FROM public.visible_ticket t WHERE t.ticket_id=%s
+                FROM public.visible_ticket t WHERE t.ticket_id=%s AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
             """, (ticket,))
         else:
             cur.execute("""

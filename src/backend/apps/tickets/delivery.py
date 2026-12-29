@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import re
 from email import policy
@@ -18,8 +19,9 @@ TEAM_DISCORD_TOKEN = Path('/run/secrets/discord_token')
 
 
 class DeliveryError(Exception):
-    def __init__(self, status, *, http_status=None):
+    def __init__(self, status, *, http_status=None, retry_after=0):
         self.status = status
+        self.retry_after = retry_after
         self.http_status = http_status
 
 
@@ -28,7 +30,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request_json(url, data=None, content_type=None, authorization=None, *, method=None):
+def request_json(url, data=None, content_type=None, authorization=None, *, method=None, expect_list=False):
     headers = {'User-Agent': 'VoC-Flow/1.0'}
     if content_type:
         headers['Content-Type'] = content_type
@@ -37,12 +39,18 @@ def request_json(url, data=None, content_type=None, authorization=None, *, metho
     try:
         with build_opener(NoRedirect()).open(Request(url, data, headers, method=method), timeout=10) as response:
             result = json.load(response)
-            if not isinstance(result, dict):
+            if not isinstance(result, list if expect_list else dict):
                 raise DeliveryError('unknown')
             return result
     except HTTPError as exc:
         rejected = 400 <= exc.code < 500 and exc.code != 408
-        raise DeliveryError('failed' if rejected else 'unknown', http_status=exc.code) from None
+        delay = 0
+        if exc.code == 429:
+            try:
+                delay = math.ceil(float((exc.headers or {}).get('Retry-After', 0)))
+            except (ValueError, OverflowError):
+                pass
+        raise DeliveryError('failed' if rejected else 'unknown', http_status=exc.code, retry_after=delay) from None
     except (URLError, OSError, ValueError, HTTPException):
         raise DeliveryError('unknown') from None
 

@@ -18,6 +18,8 @@ from runtime_delivery import FAMILIES, SERVICES, image, render
 from worker_delivery import BRANCH
 
 INPUTS = {
+    "agent": ["workers/agent", "backend/config", "backend/apps/skills", "backend/apps/chat",
+              "backend/apps/semantic", "backend/apps/tickets/delivery.py", "backend/apps/tickets/gmail_reply.py"],
     "grafana": ["monitoring/Dockerfile.grafana", "monitoring/Dockerfile.grafana.dockerignore", "monitoring/grafana/dashboards",
                 "monitoring/grafana/liquid/index.html", "monitoring/grafana/provisioning/dashboards/voc.yml"],
     "prometheus": ["monitoring/Dockerfile.prometheus", "monitoring/Dockerfile.prometheus.dockerignore", "monitoring/production"],
@@ -31,6 +33,7 @@ INPUTS = {
     "feature-store": ["feature_store"],
 }
 SMOKE = {
+    "agent": "import workers.agent.runtime, workers.agent.delivery, workers.agent.maintenance, workers.agent.notice",
     "collector": "import collector.__main__, collector.postgres_queue, collector.sources",
     "classification": "import worker, online_features, rollout, feature_store",
     "metrics": "import exporter, runtime_snapshot",
@@ -59,7 +62,7 @@ def build(family, sha, ref):
     folder = Path("src") / INPUTS[family][0]
     dockerfile = folder if folder.is_file() else folder / "Dockerfile"
     folder = dockerfile.parent
-    context = Path("src") if family == "collector" else folder
+    context = Path("src") if family in ("collector", "agent") else folder
     run("docker", "buildx", "build", "--platform", "linux/amd64", "--load",
         "--provenance=false", "--sbom=false", "--label", "org.opencontainers.image.revision=" + sha,
         "--label", "org.opencontainers.image.source=https://github.com/" + gh.REPO,
@@ -75,6 +78,9 @@ def build(family, sha, ref):
         run(*cmd, "--entrypoint", "test", ref, "-s", "/opt/flink/usrlib/voc-standardizer.jar")
     else:
         run(*cmd, "--entrypoint", "python", ref, "-B", "-c", SMOKE[family])
+        if family == "agent":
+            run(*cmd, "--entrypoint", "python", ref, "-m", "unittest",
+                "workers.agent.test_worker", "workers.agent.test_endpoint", "workers.agent.test_db")
         if family == "collector":
             for role in ("discord", "gmail", "postgres-queue"):
                 run(*cmd, ref, role, "--help")

@@ -7,6 +7,7 @@ import re
 from PIL import Image, ImageChops, ImageOps
 
 from .document import FILE_SIZE_ERROR, MAX_FILE, DocumentError, Sections, article_level, set_heading
+from .image_numbers import cross_check
 from .image_preprocessing import lighting_only
 from .ocr_common import RAW_PIXEL_LIMIT, lines, ocr_mark, read_ocr
 from .parse_policy import IMAGE_FORMATS
@@ -14,6 +15,7 @@ from .pdf_amounts import printed_commas
 
 MAX_PIXELS = 12_000_000
 MAX_SIDE = 12_000
+LARGE_SCAN_PIXELS = 8_000_000
 
 
 def decode_image(filename, content):
@@ -100,9 +102,12 @@ def parse_image(filename, content, *, preprocess=lighting_only):
         red, green, blue = image.split()
         if not ImageChops.difference(red, green).getbbox() and not ImageChops.difference(red, blue).getbbox():
             image = red
-    spans = read_ocr(image, 300)
+    # Dense 10 MP scans can exceed a minute on a single worker CPU.
+    timeout = 120 if image.width * image.height >= LARGE_SCAN_PIXELS else 60
+    spans = read_ocr(image, 300, timeout=timeout)
     for span in [s for s in spans if AMOUNT.search(s.text)][:8]:
         verify_amount(image, span)
+    review = cross_check(image, spans)
     for row in lines(spans):
         body = " | ".join(span.text.strip() for span in row)
         level = article_level(body)
@@ -113,7 +118,7 @@ def parse_image(filename, content, *, preprocess=lighting_only):
         locator = "이미지 영역 (%d,%d)-(%d,%d)px" % bounds
         # Keep unresolved punctuation visible for review.
         marker = ocr_mark(row)
-        if needs_review(body):
+        if needs_review(body) or any(id(span) in review for span in row):
             marker = " (OCR · 수치 원문 확인)"
         sections.add(tuple(headings.values()) or ("이미지",), locator + marker, body)
     return sections.finish()

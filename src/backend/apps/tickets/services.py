@@ -15,6 +15,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 
 from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, softening, summary, summary_trace
+from .status import TERMINAL_STATUSES
 
 
 def review_inquiry_sentiment(token, ticket_id, message_id, *, sentiment, analysis_version):
@@ -145,7 +146,7 @@ class TicketDesk:
         source = repository.summary_source(self._cursor, self.actor["company_id"], ticket_id)
         if source is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        if source["status"] == "해결":
+        if source["status"] in TERMINAL_STATUSES:
             raise DeskError(409, "TICKET_CLOSED", "종료된 문의는 요약할 수 없습니다.")
         if not (source["body"] or "").strip():
             raise DeskError(422, "TICKET_BODY_EMPTY", "요약할 고객 문의 본문이 없습니다.")
@@ -166,10 +167,11 @@ class TicketDesk:
         )
         if result is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        result["can_conduct"] = can_conduct
         ticket = result["ticket"]
+        can_conduct = can_conduct and ticket.get("agent_state") in (None, "HANDOFF")
+        result["can_conduct"] = can_conduct
         result["can_decide_inquiry"] = can_conduct and recontact.can_decide(self.actor, ticket)
-        pending = ticket["status"] != "해결" and ticket["inquiry_state"] in ("classifying", "review")
+        pending = ticket["status"] not in TERMINAL_STATUSES and ticket["inquiry_state"] in ("classifying", "review")
         result["inquiry_pending"] = pending
         result["inquiry_candidates"] = (
             recontact.candidates(self._cursor, self.actor["company_id"], ticket_id)
@@ -181,7 +183,7 @@ class TicketDesk:
         if with_controls:
             sources = repository.original_attachment_sources(self._cursor, self.actor["company_id"], ticket_id)
             result["original_files"] = [file for source in sources for file in original_attachments.files(source)]
-            can_link = (result["can_decide_inquiry"] and ticket["status"] != "해결"
+            can_link = (result["can_decide_inquiry"] and ticket["status"] not in TERMINAL_STATUSES
                         and ticket["channel"] in ("gmail", "discord") and not ticket["inquiry_late"])
             original = next((message for message in result["messages"] if message["sender_type"] == "customer"), {})
             result["history_items"] = [{
@@ -192,7 +194,7 @@ class TicketDesk:
             }]
             result["history_items"].extend({
                 **item,
-                "can_link": can_link and item["status"] != "해결" and not item["inquiry_late"],
+                "can_link": can_link and item["status"] not in TERMINAL_STATUSES and not item["inquiry_late"],
                 "is_previous": item["ticket_id"] == ticket["previous_ticket_id"],
             } for item in result["customer_tickets"])
             result["has_linkable_ticket"] = any(row.get("can_link") for row in result["history_items"])

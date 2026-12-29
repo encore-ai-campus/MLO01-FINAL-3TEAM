@@ -4,16 +4,21 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 
 from .database import database_config
+from .service_settings import aws_gpu_settings, secret
+from .embedding_settings import (
+    EMBEDDING_DOCUMENT_URL,
+    EMBEDDING_TICKET_QUERY_URL,
+    EMBEDDING_TICKET_QUERY_FORMAT,
+    EMBEDDING_POLICY_QUERY_URL,
+    EMBEDDING_REVISION,
+    EMBEDDING_QUERY_REVISION,
+    EMBEDDING_INDEX_URL,
+    EMBEDDING_TOKENIZER_FILE,
+    EMBEDDING_QUERY_TOKENIZER_FILE,
+    EMBEDDING_API_TOKEN,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-
-def secret(name, filename):
-    value = os.environ.get(name)
-    if value:
-        return value
-    path = Path("/run/secrets") / filename
-    return path.read_text().strip() if path.is_file() else ""
 
 
 SECRET_KEY = secret("DJANGO_SECRET_KEY", "django_secret_key")
@@ -51,10 +56,12 @@ VOC_OLLAMA_URL = os.getenv("VOC_OLLAMA_URL", "http://127.0.0.1:11434")
 VOC_LLM_PROVIDER = os.getenv("VOC_LLM_PROVIDER", "runpod").strip().lower()
 if VOC_LLM_PROVIDER not in {"runpod", "aws_gpu"}:
     raise ImproperlyConfigured("Check VOC_LLM_PROVIDER (runpod or aws_gpu).")
-VOC_AWS_GPU_CA_FILE = os.getenv("VOC_AWS_GPU_CA_FILE", "").strip()
-VOC_AWS_GPU_HOST = os.getenv("VOC_AWS_GPU_HOST", "").strip().lower()
-VOC_AWS_GPU_API_KEY = secret("VOC_AWS_GPU_API_KEY", "voc_aws_gpu_api_key") if VOC_LLM_PROVIDER == "aws_gpu" else ""
-VOC_AWS_GPU_MODEL = os.getenv("VOC_AWS_GPU_MODEL", "google/gemma-4-E4B-it-qat-w4a16-ct")
+_gpu = aws_gpu_settings(VOC_LLM_PROVIDER)
+VOC_AWS_GPU_HOST = _gpu["VOC_AWS_GPU_HOST"]
+VOC_AWS_GPU_MODEL = _gpu["VOC_AWS_GPU_MODEL"]
+VOC_AWS_GPU_CA_FILE = _gpu["VOC_AWS_GPU_CA_FILE"]
+VOC_AWS_GPU_API_KEY = _gpu["VOC_AWS_GPU_API_KEY"]
+del _gpu
 VOC_RUNPOD_ENDPOINT_ID = os.getenv("VOC_RUNPOD_ENDPOINT_ID", "").strip()
 VOC_RUNPOD_API_KEY = secret("RUNPOD_API_KEY", "runpod_api_key")
 VOC_RUNPOD_READ_API_KEY = secret("RUNPOD_READ_API_KEY", "runpod_read_api_key")
@@ -63,16 +70,6 @@ VOC_RUNPOD_TRANSPORT = os.getenv("VOC_RUNPOD_TRANSPORT", "queue").strip().lower(
 VOC_SOFTENING_CANARY_URL = os.getenv("VOC_SOFTENING_CANARY_URL", "").strip()
 VOC_SOFTENING_CANARY_MODEL = os.getenv("VOC_SOFTENING_CANARY_MODEL", "").strip()
 VOC_SOFTENING_CANARY_API_KEY = secret("VOC_SOFTENING_CANARY_API_KEY", "softening_canary_api_key")
-EMBEDDING_DOCUMENT_URL = os.getenv("VOC_EMBEDDING_DOCUMENT_URL", "")
-EMBEDDING_TICKET_QUERY_URL = os.getenv("VOC_EMBEDDING_TICKET_QUERY_URL", "")
-EMBEDDING_TICKET_QUERY_FORMAT = os.getenv("VOC_EMBEDDING_TICKET_QUERY_FORMAT", "common")
-EMBEDDING_POLICY_QUERY_URL = os.getenv("VOC_EMBEDDING_POLICY_QUERY_URL", "")
-EMBEDDING_REVISION = os.getenv("VOC_EMBEDDING_REVISION", "")
-EMBEDDING_QUERY_REVISION = os.getenv("VOC_EMBEDDING_QUERY_REVISION", "")
-EMBEDDING_INDEX_URL = os.getenv("VOC_EMBEDDING_INDEX_URL", "")
-EMBEDDING_TOKENIZER_FILE = os.getenv("VOC_EMBEDDING_TOKENIZER_FILE", "/config/embedding/tokenizer.json")
-EMBEDDING_QUERY_TOKENIZER_FILE = os.getenv("VOC_EMBEDDING_QUERY_TOKENIZER_FILE", "")
-EMBEDDING_API_TOKEN = secret("VOC_EMBEDDING_API_TOKEN", "embedding_api_token")
 EMBEDDING_DOCUMENT_BATCH = int(os.getenv("VOC_EMBEDDING_DOCUMENT_BATCH", "1"))
 if not 1 <= EMBEDDING_DOCUMENT_BATCH <= 4 or EMBEDDING_TICKET_QUERY_FORMAT not in ("common", "legacy"):
     raise ImproperlyConfigured("Check VOC_EMBEDDING_DOCUMENT_BATCH (1..4) and TICKET_QUERY_FORMAT (common/legacy).")

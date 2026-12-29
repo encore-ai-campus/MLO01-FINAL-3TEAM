@@ -60,7 +60,7 @@ def passages(source, prefer_hits):
     return list(dict.fromkeys(rows))
 
 
-def collect_evidence(question, sources, peer=None):
+def collect_evidence(question, sources, peer=None, *, counselor=False):
     candidates = []
     for source in sources:
         if needs_review(source):
@@ -75,7 +75,8 @@ def collect_evidence(question, sources, peer=None):
         for index in selected:
             location, text = rows[index - 1]
             candidates.append((source, location, text, (location, text) in hits))
-    ranked = bm25_chunks(search_text(question), [(i, i, source["heading_path"] + " " + text)
+    ranking_query = search_text(question) if counselor else question
+    ranked = bm25_chunks(ranking_query, [(i, i, source["heading_path"] + " " + text)
                                     for i, (source, _, text, _) in enumerate(candidates)], 30)
     leaders = [i for i in ranked if candidates[i][0] is sources[0]][:3]
     order = dict.fromkeys([*leaders, *ranked[:5], *(i for i, row in enumerate(candidates) if row[3]), *ranked, *range(len(candidates))])
@@ -239,12 +240,27 @@ def focused_evidence(question, evidence):
     return dict(enumerate(rows, 1))
 
 
-def single_answer(question, sources, *, peer=None, audit=None):
+def useful_detail(clarification, question, materials):
+    if not isinstance(clarification, str) or not DETAIL.search(clarification) or UNSAFE_DETAIL.search(clarification):
+        return False
+    topic = re.search(r"(?:어느|어떤|무슨)\s+([가-힣]{2})", clarification)
+    if topic and not any(topic[1] in item["원문"] for item in materials):
+        return False
+    new_terms = set(terms(clarification)) - set(terms(question))
+    return bool(new_terms & set(terms(" ".join(item["원문"] for item in materials))))
+
+
+def single_answer(question, sources, *, peer=None, audit=None, generate=None):
+    # The customer worker injects its generator, including its own model,
+    # retry policy and prompts. Only the web counselor uses the short path.
+    counselor = generate is None
+    compose = INSTRUCTIONS.parent / "counselor" / "compose.md" if counselor else INSTRUCTIONS
+    generate = generate or run_skill
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
         return {**empty, "answer": REVIEW_MESSAGE}
     with policy_stage("evidence"):
-        evidence = collect_evidence(question, sources, peer)
+        evidence = collect_evidence(question, sources, peer, counselor=counselor)
     codes = set(ITEM_CODE.findall(question))
     if len(codes) == 1:
         code = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(next(iter(codes))) + r"(?![A-Za-z0-9-])", re.I)
@@ -254,42 +270,52 @@ def single_answer(question, sources, *, peer=None, audit=None):
     if not evidence:
         return empty
 
-    condition = missing_condition(question, evidence)
-    if condition:
-        return {"answer": condition, "quotes": []}
+    if counselor:
+        condition = missing_condition(question, evidence)
+        if condition:
+            return {"answer": condition, "quotes": []}
+        if not peer:
+            evidence = focused_evidence(question, evidence)
 
-    if not peer:
-        evidence = focused_evidence(question, evidence)
     materials = [{"번호": i, "문서명": row["title"], "조항": row["heading_path"], "원문": row["text"]}
                  for i, row in evidence.items()]
     request = {"질문": question}
     ref_schema = {"type": "array", "maxItems": 3, "items": {"type": "integer", "enum": list(evidence)}}
-    # Compose and cite in one call. Only the independent verifier renumbers
-    # its subset of evidence, then maps those references back to original IDs.
+    if not counselor and len(materials) > 1:
+        selection_schema = {"type": "object", "required": ["evidence"], "additionalProperties": False,
+                            "properties": {"evidence": ref_schema}}
+        selected = generate(INSTRUCTIONS.with_name("select_evidence.md"),
+                             {**request, "자료": materials}, selection_schema)
+        ids = line_ids(selected.get("evidence"), evidence)
+        if not ids:
+            return empty
+        materials = [row for row in materials if row["번호"] in ids]
+    source_ids = [row["번호"] for row in materials]
+    # Each model call sees a contiguous numbering. Resolve its local references back
+    # to the server's identifiers before checking or displaying a citation.
+    display = [{**row, "번호": n} for n, row in enumerate(materials, 1)]
+    displayed_ids = range(1, len(display) + 1)
+    ref_schema = {**ref_schema, "items": {"type": "integer", "enum": list(displayed_ids)}}
     claim_schema = {"type": "object", "required": ["text", "lines"], "additionalProperties": False, "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 350}, "lines": ref_schema}}
     schema = {"type": "object", "additionalProperties": False, "required": ["claims"],
               "properties": {"claims": {"type": "array", "maxItems": 1, "items": claim_schema}}}
-    payload = {**request, "자료": materials}
-    draft = run_skill(INSTRUCTIONS, payload, schema)
+    payload = {**request, "자료": display}
+    draft = generate(compose, payload, schema)
     if audit is not None:
-        audit["generation"] = [{**row, "number": i} for i, row in evidence.items()]
-        audit["model"] = skill_metadata(INSTRUCTIONS)
+        audit["generation"] = [{**evidence[source], "number": number}
+                               for number, source in enumerate(source_ids, 1)]
+        audit["model"] = skill_metadata(compose)
     claims = draft.get("claims")
     if not isinstance(claims, list) or len(claims) > 1:
         raise ValueError("invalid_policy_claims")
     if not claims:
-        clarification = run_skill(INSTRUCTIONS.with_name("clarify.md"), payload, {
+        clarification = generate(compose.with_name("clarify.md"), payload, {
             "type": "object", "required": ["question"], "additionalProperties": False,
             "properties": {"question": {"type": "string", "maxLength": 160}}}).get("question")
-        # Ask for a discriminator, never the requested fact itself.
-        topic = re.search(r"(?:어느|어떤|무슨)\s+([가-힣]{2})", clarification or "") if isinstance(clarification, str) else None
-        if (isinstance(clarification, str) and DETAIL.search(clarification)
-                and (not topic or any(topic[1] in item["원문"] for item in materials))
-                and not UNSAFE_DETAIL.search(clarification)
-                and (set(terms(clarification)) - set(terms(question))) & set(terms(
-                    " ".join(item["원문"] for item in materials)))
-                and 1 <= len(clarification.strip()) <= 160
+        if counselor and not useful_detail(clarification, question, materials):
+            return empty
+        if (isinstance(clarification, str) and 1 <= len(clarification.strip()) <= 160
                 and clarification.strip().endswith(("?", "？")) and numbers(clarification) <= numbers(question)
                 and len(re.split(r"[.!?。！？]\s*\S", clarification.strip())) == 1):
             return {"answer": clarification.strip(), "quotes": []}
@@ -298,7 +324,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
         raise ValueError("invalid_policy_claim")
     text = re.sub(r"(?:\s*\[\d+\])+\s*$", "", claim["text"]).strip()
-    ids = line_ids(claim.get("lines"), evidence)
+    ids = [source_ids[n - 1] for n in line_ids(claim.get("lines"), displayed_ids)]
     if not 1 <= len(text) <= 350 or not ids:
         return empty
     # A numeric claim needs a coherent source. Prefer one complete row when possible.
@@ -337,7 +363,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
                and EXCEPTION.match(evidence[i]["text"]))]
     if not complete and len({evidence[i]["section_id"] for i in ids}) > 1 and values:
         return empty
-    if len(ids) == 1:
+    if counselor and len(ids) == 1:
         original = evidence[ids[0]]["text"]
         if ("|" not in original and len(original) <= 350
                 and any(anchor not in text for anchor in TIME_ANCHOR.findall(original))):
@@ -355,7 +381,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     review = {**request, "답변": text, "자료": [{**row, "번호": n} for n, row in enumerate(nominated, 1)]}
     if alternatives:
         review["다른 조건의 행"] = alternatives
-    verdict = run_skill(VERIFY, review, verdict_schema)
+    verdict = generate(VERIFY, review, verdict_schema)
     ids = [review_ids[n - 1] for n in line_ids(verdict.get("lines"), review_numbers)]
     cited = [evidence[i]["text"] for i in ids]
     if (not ids or not numbers(text) <= numbers(" ".join(cited))
@@ -369,8 +395,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
         reversed_polarity = bool(NEGATION.search(original)) != bool(NEGATION.search(text))
         repeats_query = not (set(terms(text)) - set(terms(question))) or text.endswith(("?", "？"))
         changed_bound = bool(values and quantity_relations(text) != quantity_relations(original))
-        # The verifier may have reduced several nominations to a single clause.
-        missing_anchor = any(anchor not in text for anchor in TIME_ANCHOR.findall(original))
+        missing_anchor = counselor and any(anchor not in text for anchor in TIME_ANCHOR.findall(original))
         if structured or reversed_polarity or repeats_query or changed_bound or missing_anchor:
             if len(original) > 500:
                 return empty

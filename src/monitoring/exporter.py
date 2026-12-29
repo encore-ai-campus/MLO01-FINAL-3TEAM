@@ -94,10 +94,22 @@ def runtime_metrics(rows):
         pass
 
 
+def agent_metrics(rows):
+    try:
+        with capture_connection() as cn:
+            for metric, label, value in cn.execute("SELECT metric,label,value FROM voc_monitor.agent_metrics"):
+                if value is not None:
+                    sample(rows, "agent_" + metric, value, kind=label)
+    except (OSError, psycopg.Error):
+        return False
+    return True
+
+
 def scrape():
     rows = []
     capture_metrics(rows)
     runtime_metrics(rows)
+    sample(rows, "observation_available", int(agent_metrics(rows)), metric="agent")
     sample(rows, "observation_available", int(queue_metrics(rows)), metric="postgres_queue")
     sample(rows, "observation_available", int(flink_metrics(rows)), metric="flink")
     return "\n".join(rows) + "\n"

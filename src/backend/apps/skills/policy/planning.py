@@ -56,7 +56,7 @@ COMPOUND = re.compile(
 INTERROGATIVE = re.compile(r"언제|어디|얼마|어떻|어떻게|몇\s|무엇|누구|어떤|왜\s")
 
 
-def plan_question(question):
+def plan_question(question, *, generate=None):
     compared = comparison_parts(question)
     if compared:
         return dict.fromkeys(compared, "policy")
@@ -85,11 +85,11 @@ def plan_question(question):
                 sentence = f"{sentence} (앞서 문의한 내용: {previous})"
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
-    if (len(question) <= 160 and not COMPOUND.search(question)
+    if (generate is None and len(question) <= 160 and not COMPOUND.search(question)
             and len(INTERROGATIVE.findall(question)) <= 1):
         return {question: read_operation(question)}
     try:
-        parts = run_skill(PLAN, {"질문": question}, SCHEMA).get("parts")
+        parts = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA).get("parts")
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS + 1:
             raise ValueError("invalid question count")
         plan = {}
@@ -115,4 +115,6 @@ def plan_question(question):
             return {part: read_operation(part) for part in plan}
         return plan
     except (OSError, HTTPException, ValueError):
+        if generate is not None:
+            raise
         return {part: read_operation(part) for part in sentences or [question]}

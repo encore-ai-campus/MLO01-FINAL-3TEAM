@@ -263,10 +263,29 @@ _STAFF = object()
 _CUSTOMER = " AND d.document_kind='customer' "
 
 
-def customer_versions(cursor, company, today):
-    cursor.execute("""
-        SELECT v.version_id FROM knowledge.document_version v
-        JOIN knowledge.document d USING(company_id, document_id)
+# Keep the same retrieval and ranking code for both connections. The independent
+# worker role can read only shared projections, never the base document tables.
+class WebTables:
+    documents = DOCUMENTS
+    versions = "knowledge.document_version"
+    sections = "knowledge.section"
+    items = "voc.embedding_item"
+    chunks = "voc.embedding_chunk"
+
+
+class WorkerTables:
+    documents = "knowledge.agent_documents"
+    versions = "knowledge.agent_versions"
+    sections = """(SELECT version_id,section_id,section_order,heading_path,body_text,
+                          source_positions,source_locator FROM knowledge.agent_sections)"""
+    items = "knowledge.agent_items"
+    chunks = "knowledge.agent_chunks"
+
+
+def customer_versions(cursor, company, today, *, tables=WebTables):
+    cursor.execute(f"""
+        SELECT v.version_id FROM {tables.versions} v
+        JOIN {tables.documents} d USING(company_id, document_id)
         WHERE v.company_id=%s
     """ + ACTIVE + _CUSTOMER, (company, today, today))
     return [row[0] for row in cursor]
@@ -282,7 +301,7 @@ def _eligible(today, customer_versions):
     return ACTIVE + _CUSTOMER + " AND v.version_id=ANY(%s::uuid[]) ", (today, today, list(customer_versions))
 
 
-def search(cursor, company, question, today, *, customer_versions=_STAFF):
+def search(cursor, company, question, today, *, customer_versions=_STAFF, tables=WebTables):
     terms = keywords(question)
     if not terms:
         return []
@@ -290,8 +309,8 @@ def search(cursor, company, question, today, *, customer_versions=_STAFF):
     cursor.execute(f"""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from, s.heading_path, s.source_locator,
                left(s.body_text, 140) AS excerpt
-        FROM {DOCUMENTS} d JOIN knowledge.document_version v USING(company_id,document_id)
-        JOIN knowledge.section s USING(version_id)
+        FROM {tables.documents} d JOIN {tables.versions} v USING(company_id,document_id)
+        JOIN {tables.sections} s USING(version_id)
         CROSS JOIN LATERAL (
           SELECT sum((strpos(lower(d.title), term)>0)::int * 3 + (strpos(lower(d.category), term)>0)::int * 2
                    + (strpos(lower(s.heading_path), term)>0)::int * 3 + (strpos(lower(s.body_text), term)>0)::int) AS score
@@ -303,15 +322,15 @@ def search(cursor, company, question, today, *, customer_versions=_STAFF):
     return fetch_rows(cursor)
 
 
-def active_sections(cursor, company, sections, today, *, customer_versions=_STAFF):
+def active_sections(cursor, company, sections, today, *, customer_versions=_STAFF, tables=WebTables):
     eligible, params = _eligible(today, customer_versions)
     cursor.execute(f"""
         SELECT s.section_id, d.title, d.category, v.version_no, v.effective_from,
                v.version_id, v.original_name, v.source_format, s.heading_path, s.source_locator, s.body_text, s.source_positions
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id, rank)
-        JOIN knowledge.section s ON s.section_id=hit.id
-        JOIN knowledge.document_version v USING(version_id)
-        JOIN {DOCUMENTS} d USING(company_id,document_id) WHERE d.company_id=%s
+        JOIN {tables.sections} s ON s.section_id=hit.id
+        JOIN {tables.versions} v USING(version_id)
+        JOIN {tables.documents} d USING(company_id,document_id) WHERE d.company_id=%s
     """ + eligible + " ORDER BY hit.rank", (sections, company, *params))
     return fetch_rows(cursor)
 
@@ -321,12 +340,12 @@ def active_section(cursor, company, section, today, *, customer_versions=_STAFF)
     return next(iter(rows), None)
 
 
-def active_titles(cursor, company, today, *, customer_versions=_STAFF):
+def active_titles(cursor, company, today, *, customer_versions=_STAFF, tables=WebTables):
     eligible, params = _eligible(today, customer_versions)
-    cursor.execute("""
-        SELECT d.title FROM knowledge.document d
+    cursor.execute(f"""
+        SELECT d.title FROM {tables.documents} d
         WHERE d.company_id=%s AND EXISTS (
-            SELECT 1 FROM knowledge.document_version v
+            SELECT 1 FROM {tables.versions} v
             WHERE v.company_id=d.company_id AND v.document_id=d.document_id
     """ + eligible + ") ORDER BY d.title, d.document_id", (company, *params))
     return [row[0] for row in cursor]
@@ -338,56 +357,57 @@ def active_versions(cursor, company, today):
     return [row[0] for row in cursor]
 
 
-ACTIVE_CHUNKS = f"""
-    JOIN voc.embedding_item i USING(item_id)
-    JOIN knowledge.section s USING(section_id)
-    JOIN knowledge.document_version v USING(version_id)
-    JOIN {DOCUMENTS} d USING(company_id,document_id)
+def _active_chunks(tables):
+    return f"""
+    JOIN {tables.items} i USING(item_id)
+    JOIN {tables.sections} s USING(section_id)
+    JOIN {tables.versions} v USING(version_id)
+    JOIN {tables.documents} d USING(company_id,document_id)
     WHERE d.company_id=%s AND i.encoded_generation=i.generation AND c.model_name=%s AND c.model_revision=%s
 """
 
 
-def lexical_chunks(cursor, company, question, today, model, revision, limit, *, customer_versions=_STAFF):
+def lexical_chunks(cursor, company, question, today, model, revision, limit, *, customer_versions=_STAFF, tables=WebTables):
     eligible, params = _eligible(today, customer_versions)
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT c.chunk_id::text,s.section_id,
                concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
-        FROM voc.embedding_chunk c
-    """ + ACTIVE_CHUNKS + eligible, (company, model, revision, *params))
-    query = search_text(question) if customer_versions is _STAFF else question
-    return bm25_chunks(query, cursor, limit, company=company)
+        FROM {tables.chunks} c
+    """ + _active_chunks(tables) + eligible, (company, model, revision, *params))
+    if customer_versions is _STAFF and tables is WebTables:
+        question = search_text(question)
+    return bm25_chunks(question, cursor, limit, company=company)
 
 
-def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF):
+def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF, tables=WebTables):
     eligible, params = _eligible(today, customer_versions)
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
                ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span,
                c.chunk_id, substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS chunk_text
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
-        JOIN voc.embedding_chunk c ON c.chunk_id=hit.id
-    """ + ACTIVE_CHUNKS + eligible + " ORDER BY hit.rank LIMIT %s",
+        JOIN {tables.chunks} c ON c.chunk_id=hit.id
+    """ + _active_chunks(tables) + eligible + " ORDER BY hit.rank LIMIT %s",
                    (hits, company, model, revision, *params, limit))
     return fetch_rows(cursor)
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
-                      audit=None, customer_versions=_STAFF, staff_lexical_hits=None):
+                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None):
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
-                           customer_versions=customer_versions) if hits else []
+                           customer_versions=customer_versions, tables=tables) if hits else []
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
     lexical = []
     if dense:
         with policy_stage("bm25_and_lookup"):
-            # Prefetched IDs are only hints. Rejoin them under the new snapshot
-            # before exposing any text. Customer queries always use their own scope.
-            lexical_hits = staff_lexical_hits if customer_versions is _STAFF else None
+            # Only a staff search may reuse prefetched IDs. Revalidate them in this snapshot.
+            lexical_hits = staff_lexical_hits if customer_versions is _STAFF and tables is WebTables else None
             if lexical_hits is None:
                 lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
-                                              customer_versions=customer_versions)
+                                              customer_versions=customer_versions, tables=tables)
             lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
-                                     customer_versions=customer_versions) if lexical_hits else []
+                                     customer_versions=customer_versions, tables=tables) if lexical_hits else []
         with policy_stage("fusion"):
             ranked = hybrid_candidates(dense, lexical, question=question) if lexical else dense[:6]
         for match in dense + lexical:
@@ -395,11 +415,11 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
         items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
         method = "hybrid" if lexical else "semantic"
     else:
-        items = search(cursor, company, question, today, customer_versions=customer_versions)
+        items = search(cursor, company, question, today, customer_versions=customer_versions, tables=tables)
         method = "keyword"
     # A matching chunk can end before the condition or exception in the same clause.
     ids = [item["section_id"] for item in items[:6]]
-    sources = active_sections(cursor, company, ids, today, customer_versions=customer_versions) if ids else []
+    sources = active_sections(cursor, company, ids, today, customer_versions=customer_versions, tables=tables) if ids else []
     for source in sources:
         source["hit_spans"] = sorted(spans.get(source["section_id"], ()))
         hit = dense_ranks.get(source["section_id"])
@@ -413,7 +433,7 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     if audit is not None:
         parsed_ids = list(dict.fromkeys(row["section_id"] for row in [*items, *dense, *lexical]))
         audit["parsed"] = active_sections(
-            cursor, company, parsed_ids, today, customer_versions=customer_versions
+            cursor, company, parsed_ids, today, customer_versions=customer_versions, tables=tables
         ) if parsed_ids else []
         audit["search"] = (
             [{"kind": kind, "rank": rank, **row} for kind, rows in (("semantic", dense), ("bm25", lexical))

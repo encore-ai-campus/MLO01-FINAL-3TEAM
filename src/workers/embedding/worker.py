@@ -31,16 +31,18 @@ QUEUE = """
            EXTRACT(epoch FROM clock_timestamp()-q.queued_at)*1000 AS wait_ms FROM queued q
     LEFT JOIN public.ticket_message m ON m.source_event_id=q.event_id
     LEFT JOIN public.visible_ticket t ON t.ticket_id=m.ticket_id AND t.company_id=q.company_id
+        AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')
     ORDER BY q.queued_at,q.event_id
 """
 BACKFILL = """
-    (SELECT ticket_id FROM public.visible_ticket WHERE embedding_model IS NULL OR embedding IS NULL
+    (SELECT ticket_id FROM public.visible_ticket WHERE (agent_state IS NULL OR agent_state='HANDOFF')
+        AND (embedding_model IS NULL OR embedding IS NULL)
      ORDER BY created_at DESC,ticket_id LIMIT %(limit)s)
     UNION ALL
-    (SELECT ticket_id FROM public.visible_ticket WHERE embedding_model < %(model)s AND embedding IS NOT NULL
+    (SELECT ticket_id FROM public.visible_ticket WHERE (agent_state IS NULL OR agent_state='HANDOFF') AND embedding_model < %(model)s AND embedding IS NOT NULL
      LIMIT %(limit)s)
     UNION ALL
-    (SELECT ticket_id FROM public.visible_ticket WHERE embedding_model > %(model)s AND embedding IS NOT NULL
+    (SELECT ticket_id FROM public.visible_ticket WHERE (agent_state IS NULL OR agent_state='HANDOFF') AND embedding_model > %(model)s AND embedding IS NOT NULL
      LIMIT %(limit)s)
     LIMIT %(limit)s
 """
@@ -54,13 +56,47 @@ def next_batch(db, key):
     else:
         ids = [r["ticket_id"] for r in db.execute(BACKFILL, {"model": key, "limit": BATCH})]
     if ids:
-        rows = db.execute("""SELECT t.ticket_id,t.company_id,t.embedding_revision,voc.ticket_embedding_text(t.ticket_id) AS body
+        rows = db.execute("""SELECT t.ticket_id,t.company_id,t.embedding_revision,t.agent_state,voc.ticket_embedding_text(t.ticket_id) AS body
                              FROM unnest(%s::uuid[]) WITH ORDINALITY AS wanted(id,pos)
-                             JOIN public.visible_ticket t ON t.ticket_id=wanted.id ORDER BY wanted.pos""",
+                             JOIN public.visible_ticket t ON t.ticket_id=wanted.id
+                             WHERE t.agent_state IS NULL OR t.agent_state='HANDOFF' ORDER BY wanted.pos""",
                           (ids,)).fetchall()
     else:
         rows = []
     return jobs, rows
+
+
+def ticket_vectors(encoder, key, rows, *, traces=None):
+    """Preserve tenant scopes and order across bounded batches of long handoffs."""
+    import math
+    if not any(r.get("agent_state") == "HANDOFF" and len(r["body"]) > 512 for r in rows):
+        return encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET,
+                              scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows],
+                              **({"traces": traces} if traces else {})) if rows else []
+    result = []
+    for index, row in enumerate(rows):
+        text = row["body"]
+        scope = (str(row["company_id"]), str(row["ticket_id"]))
+        width = 512 if row.get("agent_state") == "HANDOFF" else max(1,len(text))
+        total = None
+        for offset in range(0, len(text), BATCH * width):
+            parts = [text[i:i+width] for i in range(offset, min(offset+BATCH*width, len(text)), width)]
+            vectors = encoder.encode(key, parts, task=Task.TICKET, scopes=[scope]*len(parts),
+                                     **({"traces": [traces[index]] * len(parts)} if traces else {}))
+            for part, vector in zip(parts, vectors, strict=True):
+                if len(text) <= width:
+                    total = vector
+                    break
+                if total is None:
+                    total = [0.] * len(vector)
+                total = [a + len(part)*v for a,v in zip(total, vector, strict=True)]
+        if len(text) > width:
+            norm = math.hypot(*total)
+            if not norm:
+                raise ValueError("zero aggregate embedding")
+            total = [v/norm for v in total]
+        result.append(total)
+    return result
 
 
 def store_batch(db, encoder, key, jobs, rows):
@@ -78,9 +114,7 @@ def store_batch(db, encoder, key, jobs, rows):
                 continue
             by_ticket.setdefault(job["ticket_id"], []).append(event)
     metadata = {"traces": [by_ticket.get(row["ticket_id"], ()) for row in rows]} if by_ticket else {}
-    vectors = encoder.encode(key, [r["body"] for r in rows], task=Task.TICKET,
-                             scopes=[(str(r["company_id"]), str(r["ticket_id"])) for r in rows],
-                             **metadata) if rows else []
+    vectors = ticket_vectors(encoder, key, rows, **metadata)
     encoded = time.monotonic()
     with db.transaction():
         for row, vector in zip(rows, vectors, strict=True):

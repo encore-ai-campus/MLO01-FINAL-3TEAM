@@ -63,6 +63,8 @@ class AssignmentTests(unittest.TestCase):
                        "ticket_recontact_schema.sql", "ticket_recontact_activation.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.cursor.execute((collector.parent / "workers/classification/schema.sql").read_text(encoding="utf-8"))
+        for schema in ("capture_schema.sql","knowledge_schema.sql","embedding_schema.sql","agent_schema.sql","agent_intake.sql"):
+            cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
 
     @staticmethod
@@ -176,9 +178,12 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("INSERT INTO voc.ticket_source_connection VALUES (%s,'discord',%s,%s,%s,%s,now())",
                             (self.tenant, self.guild, self.parent, self.company, channel))
 
-    def discord_message(self, message, room, *, root=None, category=None, include_category=True):
+    def discord_message(self, message, room, *, root=None, category=None, include_category=True,
+                        received=None, body="문의 본문", attachment=False):
         event = str(uuid4())
         context = {"channel_id": room, "is_thread": bool(root)}
+        if attachment:
+            context["attachment_only"] = True
         if root:
             context.update(form_parent=self.parent, form_root=root, form_requester="42")
             if root == message:
@@ -186,18 +191,130 @@ class AssignmentTests(unittest.TestCase):
             if include_category:
                 context["form_category_id"] = category or self.categories[0]
         self.cursor.execute("""
-            INSERT INTO voc.bronze_message VALUES (%s,%s,'discord',%s,%s,'discord_gateway',now(),%s,'{}')
-        """, (event, self.tenant, self.guild, message, Json(context)))
+            INSERT INTO voc.bronze_message VALUES (%s,%s,'discord',%s,%s,'discord_gateway',coalesce(%s::timestamptz,now()),%s,'{}')
+        """, (event, self.tenant, self.guild, message, received, Json(context)))
         self.cursor.execute("INSERT INTO voc.standardize_outbox(event_id) VALUES (%s)", (event,))
         self.cursor.execute("""
             INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,source_connection_id,
                 source_message_id,source_conversation_id,source_channel_id,message_kind,sender_ref,body_text,body_version,
-                received_at,source_metadata_json) VALUES (4,%s,%s,'discord',%s,%s,%s,%s,'unknown','42','문의 본문',1,now(),'{}')
-        """, (event, self.tenant, self.guild, message, room, room))
+                received_at,source_metadata_json) VALUES (4,%s,%s,'discord',%s,%s,%s,%s,'unknown','42',%s,1,coalesce(%s::timestamptz,now()),'{}')
+        """, (event, self.tenant, self.guild, message, room, room, body, received))
         self.assertEqual(self.insert("SELECT verified_message_kind FROM voc.standardize_outbox WHERE event_id=%s", event),
                          "customer_inquiry" if root else None)
         self.cursor.execute("UPDATE voc.silver_message SET message_kind='customer_inquiry' WHERE event_id=%s", (event,))
         return event
+
+    def enable_agent_fixture(self):
+        self.enable_discord()
+        self.cursor.execute("""UPDATE voc.ticket_source_connection SET auto_customer_start_at='2025-12-22 12:00+09'
+                               WHERE company_id=%s AND source_channel_type='discord'""", (self.company,))
+        self.cursor.execute("""INSERT INTO voc.agent_watch(service,enabled_at,last_checked_at)
+                               VALUES('discord-agent','2025-12-22 13:00+09',now())""")
+        self.addCleanup(self.cursor.execute, "DELETE FROM voc.agent_watch")
+
+    def test_attachment_reason_is_staff_page_only(self):
+        self.enable_agent_fixture()
+        event = self.discord_message("8661","86610",root="8661",received="2025-12-22 14:00+09",attachment=True)
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s",event)
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(page.text.count("첨부 파일 확인 필요"),1)
+        api = self.client.get(f"/api/tickets/{ticket}")
+        self.assertEqual(api.status_code,200)
+        self.assertNotIn("ATTACHMENT_REQUIRED",api.text)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type<>'customer'",ticket),0)
+
+    def test_agent_queue_failure_and_concurrent_handoff(self):
+        self.enable_agent_fixture()
+        event = self.discord_message("980", "9800", root="980", received="2025-12-22 14:00+09")
+        ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event)
+        self.cursor.execute("""
+            CREATE OR REPLACE FUNCTION pg_temp.fail_queue() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'injected failure'; END $$;
+            CREATE TRIGGER inject_failure BEFORE INSERT ON voc.ticket_analysis_outbox
+            FOR EACH ROW EXECUTE FUNCTION pg_temp.fail_queue()
+        """)
+        try:
+            with self.assertRaisesRegex(psycopg2.Error, "injected failure"):
+                self.cursor.execute("SELECT voc.handoff_agent(%s,%s,1,'CUSTOMER_REQUEST')", (self.company, ticket))
+        finally:
+            self.cursor.execute("DROP TRIGGER inject_failure ON voc.ticket_analysis_outbox")
+        self.assertEqual(self.insert("SELECT agent_state FROM ticket WHERE ticket_id=%s", ticket), "PENDING")
+        self.assertEqual(self.insert("SELECT count(*) FROM voc.agent_handoff WHERE ticket_id=%s", ticket), 0)
+        self.assertEqual(self.insert("SELECT count(*) FROM voc.model_text_history WHERE event_id=%s", event), 0)
+        gate = Barrier(3, timeout=5)
+
+        def handoff(reason):
+            with closing(psycopg2.connect(self.dsn)) as cn, cn.cursor() as cur:
+                cn.autocommit = True
+                gate.wait()
+                for revision in (1, 2):
+                    cur.execute("SELECT voc.handoff_agent(%s,%s,%s,%s)", (self.company, ticket, revision, reason))
+                    if cur.fetchone()[0]:
+                        return reason
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(handoff, r) for r in ("CUSTOMER_REQUEST", "UNRESOLVED")]
+            gate.wait()
+            follow = self.discord_message("981", "9800", root="980", received="2025-12-22 14:01+09")
+            reasons = [r.result(timeout=10) for r in results]
+        self.assertEqual(reasons.count(None), 1)
+        self.assertIn(self.insert("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s", ticket), reasons)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE source_event_id=%s", follow), 1)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_message WHERE ticket_id=%s", ticket), 2)
+
+    def test_agent_handoff_releases_form_despite_softening_failure(self):
+        from apps.semantic.worker import source_text
+        self.enable_agent_fixture()
+        for i, state in enumerate(("CLOSED", "EXPIRED", "PENDING")):
+            root = str(900+i)
+            event = self.discord_message(root, root+"0", root=root, received="2025-12-22 14:00+09", body="처음")
+            ticket = self.insert("SELECT ticket_id FROM ticket WHERE source_event_id=%s", event)
+            if state != "PENDING":
+                self.cursor.execute("UPDATE ticket SET agent_state=%s,agent_closed_at=now() WHERE ticket_id=%s",
+                                    (state, ticket))
+            for _ in range(2):
+                self.assertFalse(assign_form_tickets(self.company))
+                self.cursor.execute("SELECT voc.queue_ticket_embedding(%s)", (ticket,))
+                self.assertIsNone(source_text(ticket, None))
+                self.assertEqual(self.insert("SELECT count(*) FROM voc.embedding_item WHERE ticket_id=%s", ticket), 0)
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn('id="detail-self-assign"', page.text)
+        self.assertIn(self.client.post(f"/tickets/{ticket}/close/").status_code,(403,404,409))
+        from unittest.mock import patch
+        with patch("apps.tickets.delivery.request_json") as network:
+            reply = self.client.post(f"/api/tickets/{ticket}/messages", {
+                "message_type":"reply","body":"강제 답변","request_key":str(uuid4())},content_type="application/json")
+            self.assertIn(reply.status_code,(403,404,409))
+            network.assert_not_called()
+        from django.urls import reverse
+        response = self.client.post(reverse("tickets:self-assign", args=[ticket]), {"assignment_reason":"강제 인수"})
+        self.assertIn(response.status_code, (403,404,409,422))
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s",ticket))
+        for i in range(5):
+            self.discord_message(str(950+i), root+"0", root=root, received=f"2025-12-22 14:0{i+1}+09",
+                                 body="부정" * 1800)
+        self.cursor.execute("""INSERT INTO ticket_message(ticket_id,body,sender_type,message_type,created_at)
+                               VALUES (%s,'내부','staff','memo',now())""", (ticket,))
+        run = self.insert("""INSERT INTO voc.agent_run(ticket_id,revision,worker_id,build_revision,outcome,started_at,finished_at)
+                             VALUES(%s,6,gen_random_uuid(),'fixture','ASK',now(),clock_timestamp()) RETURNING run_id""", ticket)
+        self.cursor.execute("""INSERT INTO ticket_message(ticket_id,body,sender_type,message_type,created_at,
+                               agent_run_id,agent_kind,request_key,delivery_status,sent_at,provider_message_id)
+                               SELECT %s,'추가질문','agent','reply',now(),run_id,'ASK',gen_random_uuid(),'sent',now(),'79'
+                               FROM voc.agent_run WHERE run_id=%s""", (ticket,run))
+        self.discord_message("960", root+"0", root=root, received="2025-12-22 18:00+09", body="마지막")
+        self.cursor.execute("""UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',
+                               sentiment='부정',softening_state='failed' WHERE event_id=%s""", (event,))
+        self.assertEqual(self.cursor.rowcount, 1)
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(page.text.count("data-agent-handoff"), 1)
+        self.assertIn("GPU_OUTSIDE_HOURS", page.text)
+        self.assertIn("<strong>Agent</strong>", page.text)
+        self.assertEqual(source_text(ticket, None)[2], "\n".join(["처음"]+["부정"*1800]*5+["마지막"]))
+        self.assertTrue(assign_form_tickets(self.company))
+        self.assertFalse(assign_form_tickets(self.company))
+        self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", ticket), self.categories[0])
+        self.assertIsNotNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket))
 
     def test_thread_only_projection_and_form_assignment(self):
         self.enable_discord()

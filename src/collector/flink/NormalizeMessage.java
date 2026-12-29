@@ -158,7 +158,16 @@ public class NormalizeMessage extends ScalarFunction {
             && author.path("bot").asBoolean(false);
         out.put("message_kind", automated && !formStarter ? "other" : verifiedKind);
         out.putNull("title");
-        out.put("body_text", text(message, "content").strip());
+        String body = text(message, "content").strip();
+        // Preserve the original Bronze payload. Only trusted form intake marks attachment-only events.
+        if (body.isEmpty() && thread && context.path("attachment_only").isBoolean()
+                && context.path("attachment_only").asBoolean() && context.hasNonNull("form_root")
+                && (formStarter || (!automated && context.path("form_requester").isTextual()
+                    && text(context, "form_requester").equals(text(author, "id"))))
+                && message.path("attachments").isArray() && message.path("attachments").size() > 0) {
+            body = "[첨부파일]";
+        }
+        out.put("body_text", body);
         occurredAt(out, message, "timestamp", false);
         out.putObject("source_metadata");
     }

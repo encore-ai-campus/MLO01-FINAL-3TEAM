@@ -11,7 +11,6 @@ from django.db import connection, transaction
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from psycopg2.extras import Json
 
 from config.http import DeskError
 
@@ -52,7 +51,12 @@ def parse_submission(body):
                     or not all(valid_id(data[key]) for key in ("thread", "root", "actor"))):
                 raise ValueError
             return data
-        if not isinstance(data, dict) or set(data) != {
+        if isinstance(data, dict) and "attachment_ids" in data:
+            ids = data["attachment_ids"]
+            if (not isinstance(ids, list) or not 1 <= len(ids) <= 10
+                    or not all(valid_id(item) for item in ids) or len(set(ids)) != len(ids)):
+                raise ValueError
+        if not isinstance(data, dict) or set(data) - {"attachment_ids"} != {
             "guild", "parent", "thread", "root", "message", "sender", "name",
             "category", "title", "content", "occurred_at",
         }:
@@ -64,7 +68,7 @@ def parse_submission(body):
         if data["thread"] == CHANNEL_ID or data["category"] not in CATEGORIES:
             raise ValueError
         initial = data["root"] == data["message"]
-        for key, limit, required in (("name", 100, True), ("title", 50, initial), ("content", 1800 if initial else 4000, True)):
+        for key, limit, required in (("name", 100, True), ("title", 50, initial), ("content", 1800 if initial else 4000, not data.get("attachment_ids"))):
             value = data[key]
             if not isinstance(value, str) or len(value) > limit or "\0" in value or (required and not value.strip()):
                 raise ValueError
@@ -110,7 +114,7 @@ def record_deletion(cursor, source_company, data):
         FROM root ON CONFLICT (event_id) DO NOTHING)
         SELECT EXISTS(SELECT FROM root)
         """, (source_event_id(source_company, data["root"]), data["root"], data["thread"], CHANNEL_ID,
-              data["actor"], event_id, source_id, Json(raw)))
+              data["actor"], event_id, source_id, json.dumps(raw)))
     if not cursor.fetchone()[0]:
         raise DeskError(409, "FORM_THREAD_UNAVAILABLE", "최초 폼 접수와 문의 스레드를 확인해 주세요.")
     return event_id
@@ -166,6 +170,11 @@ def queue_submission(data):
             "type": 0, "timestamp": data["occurred_at"], "content": data["content"],
             "author": {"id": data["sender"], "username": data["name"], "bot": False},
         }
+        if data.get("attachment_ids"):
+            context["attachment_ids"] = data["attachment_ids"]
+            message["attachments"] = [{"id": ident} for ident in data["attachment_ids"]]
+            if not data["content"].strip():
+                context["attachment_only"] = True
         event_id = source_event_id(source_company, data["message"])
         cursor.execute("""
             WITH saved AS (
@@ -177,7 +186,7 @@ def queue_submission(data):
             )
             INSERT INTO voc.standardize_outbox(event_id,target_schema_version,verified_message_kind)
             SELECT event_id,4,'customer_inquiry' FROM saved
-            """, (event_id, source_company, GUILD_ID, data["message"], Json(context), Json(message)))
+            """, (event_id, source_company, GUILD_ID, data["message"], json.dumps(context), json.dumps(message)))
         if not cursor.rowcount:
             # Discord account names can change between delivery attempts.
             cursor.execute("""
@@ -186,7 +195,7 @@ def queue_submission(data):
                     WHERE event_id=%s AND context_json - 'form_requester_name' = %s::jsonb - 'form_requester_name'
                       AND raw_payload_json->>'content'=%s
                 )
-                """, (event_id, Json(context), message["content"]))
+                """, (event_id, json.dumps(context), message["content"]))
             if not cursor.fetchone()[0]:
                 raise DeskError(409, "FORM_EVENT_CONFLICT", "같은 Discord 메시지가 다른 내용으로 접수됐습니다.")
     return event_id
