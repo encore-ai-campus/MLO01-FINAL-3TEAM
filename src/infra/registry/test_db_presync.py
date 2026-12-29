@@ -37,7 +37,15 @@ class HookTests(unittest.TestCase):
                 project = bootstrap(key)["items"][2]
                 updated = hooks.project_overlay(project)
                 self.assertEqual(hooks.project_overlay(updated), updated)
-                self.assertEqual(len(project["spec"]["namespaceResourceWhitelist"]), 1)
+                self.assertEqual(updated, project)
+                self.assertEqual(project["spec"]["namespaceResourceWhitelist"],
+                                 [{"group": "apps", "kind": "Deployment"}, {"group": "batch", "kind": "Job"}])
+                self.assertEqual(project["spec"]["destinations"][1],
+                                 {"namespace": hooks.NAMESPACE, "server": "https://kubernetes.default.svc"})
+            elif key in promote_runtime.SERVICES:
+                spec = bootstrap(key)["items"][2]["spec"]
+                self.assertEqual(len(spec["destinations"]), 1)
+                self.assertEqual(spec["namespaceResourceWhitelist"], [{"group": "apps", "kind": "Deployment"}])
         self.assertEqual(chosen, (hooks.PLATFORM - {"web"}) | {"feature-store"})
         with self.assertRaises(ValueError):
             hooks.project_overlay(bootstrap("grafana")["items"][2])

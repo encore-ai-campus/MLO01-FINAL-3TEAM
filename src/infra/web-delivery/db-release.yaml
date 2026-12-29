@@ -12,7 +12,8 @@ metadata: {name: vip-db-hooks, namespace: vip-db-release}
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+    # Argo CD updates a completed hook to remove its finalizer.
+    verbs: ["create", "get", "list", "watch", "patch", "delete", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -27,3 +28,19 @@ metadata: {name: default-deny, namespace: vip-db-release}
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
+---
+# The cluster cache watches Job status. All Job mutations stay in vip-db-release.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: vip-schema-job-observe}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: vip-schema-job-observe}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vip-schema-job-observe}

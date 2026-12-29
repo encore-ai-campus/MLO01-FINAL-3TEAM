@@ -79,7 +79,7 @@ jobs:
       VOC_TASK9_TEST_DSN: postgresql://postgres:fixture@localhost/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 0}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with: {python-version: '3.12'}
       - name: Prepare platform and ticket database
@@ -98,6 +98,12 @@ jobs:
         run: python -m config.schema_preflight
       - name: Verify complete database contracts and transactional upgrades
         run: bash src/infra/web-delivery/verify-db-ci.sh
+      - name: Verify platform upgrade from the target commit
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          PYTHONPATH=src/backend python -m unittest discover -s src/infra/web-delivery -p 'test_db_*.py'
+          bash src/infra/web-delivery/verify-upgrade.sh
       - name: Test Django and browser logic
         run: |
           (cd src/backend && python manage.py test && node --test tests/*.mjs)
