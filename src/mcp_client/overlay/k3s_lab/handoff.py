@@ -12,6 +12,7 @@ from collector.mcp_gmail import legacy_event
 from collector.mcp_source import configured_source
 from collector.sources import save_gmail_page
 from collector.spool import CaptureStore, Scope, Checkpoint
+from .history import check_preserved, snapshot
 from .setup import DSN, SRC
 
 MAIL = "help@example.invalid"
@@ -29,6 +30,7 @@ def handoff(db):
     size, = db.execute("SELECT size FROM lab_load WHERE fault=''").fetchone()
     row, = json.loads((SRC/"mcp-gmail.example.json").read_text())
     source = configured_source(dict(row, company=COMPANY, gmail_label="VOC", gmail_legacy_mailbox=MAIL))
+    history = snapshot(db)
     transfer(db, 1, "stopped")
     state, = db.execute("SELECT position FROM voc.collector_checkpoint WHERE connection_id='direct-gmail'").fetchone()
     time.sleep(6)
@@ -63,12 +65,13 @@ def handoff(db):
                      FROM voc.capture_outbox WHERE channel='gmail' AND captured_at >= %s""",
                      (release, release)).fetchone()
     assert count == 60
-    Path("/tmp/handoff.json").write_text(json.dumps(dict(previous=state, size=size)))
+    Path("/tmp/handoff.json").write_text(json.dumps(dict(previous=state, size=size, history=history)))
     print(f"legacy count={count}, capture P95={p95:.3f}s, stale write rejected")
 
 
 def verify(db):
     saved = json.loads(Path("/tmp/handoff.json").read_text())
+    check_preserved(saved["history"], snapshot(db))
     size = saved["size"]
     assert db.execute("SELECT writer,generation FROM voc.capture_owner WHERE source_key=%s",
                       (KEY,)).fetchone() == ("mcp", 5)

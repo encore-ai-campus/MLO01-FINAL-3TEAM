@@ -1,5 +1,6 @@
 """Prepare a fresh, isolated Docker context. Never modify the runtime checkout."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,8 +33,11 @@ def prepare(root):
     # Normalize the checkout before applying the MCP-only changes on Windows.
     for path in (root / "collector").glob("*.py"):
         path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    # Inside a checkout Git can silently skip every patch outside the cwd prefix.
+    # Treat this fresh context as standalone, including when built under .local/.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent))
     subprocess.run(["git", "apply", "--no-index", "-p2", str(HERE / "collector.patch")],
-                   cwd=root, check=True)
+                   cwd=root, env=env, check=True)
 
 
 if __name__ == "__main__":

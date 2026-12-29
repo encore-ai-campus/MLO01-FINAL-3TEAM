@@ -311,3 +311,116 @@ index b5ddd40..24aa046 100644
                  print(f"serial idle 20 calls {baseline:.3f}s, 3 changed calls {elapsed:.3f}s, website {web_time:.3f}s")
                  blocked.set()
                  await until(lambda: "10001" in self.events())
+diff --git a/src/collector/mcp_source.py b/src/collector/mcp_source.py
+--- a/src/collector/mcp_source.py
++++ b/src/collector/mcp_source.py
+@@ -39,4 +39,5 @@
+     gmail_legacy_mailbox: str | None = field(default=None, repr=False)
+     gmail_overlap_minutes: int = 10
++    gmail_since_ms: int = 0
+     change_uri: str | None = None
+     poll_seconds: int | None = None
+@@ -92,4 +93,7 @@
+                     or not re.fullmatch(r"[^@\s]+@[^@\s]+", mailbox)):
+                 raise MCPContractError("Gmail migration requires the existing company, mailbox, OAuth and VOC label")
++        if (type(self.gmail_since_ms) is not int or self.gmail_since_ms < 0
++                or (self.gmail_since_ms and not self.gmail_legacy_mailbox)):
++            raise MCPContractError("gmail_since_ms requires a Gmail mailbox and Unix milliseconds")
+         if type(self.gmail_overlap_minutes) is not int or self.gmail_overlap_minutes < 0:
+             raise MCPContractError("gmail_overlap_minutes must be a nonnegative integer")
+diff --git a/src/collector/mcp_gmail.py b/src/collector/mcp_gmail.py
+--- a/src/collector/mcp_gmail.py
++++ b/src/collector/mcp_gmail.py
+@@ -148,4 +148,8 @@
+         since, until = window
+         query = f"before:{until}" + (f" after:{since - 1}" if since else "")
++    floor = source.gmail_since_ms
++    if floor:
++        since = max(since, floor // 1000)
++        query = f"label:VOC after:{since - 1}" + (f" before:{until}" if window else "")
+     label_id = await resolve_label(client, source.gmail_label)
+     search = await read_tool(client, "search_threads")
+@@ -164,5 +168,5 @@
+             messages = await thread_messages(client, detail, row.get("id"))
+             for message in messages:
+-                if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
++                if eligible(message, label_id, max(since * 1000, floor), legacy=bool(source.gmail_legacy_mailbox)):
+                     if window and int(message["internalDate"]) >= until * 1000:
+                         continue
+@@ -176,4 +180,7 @@
+             existing = await asyncio.to_thread(store.existing_mcp_events, source.scope, list(events))
+         pending = [event for key, event in events.items() if key not in existing]
++        if floor:
++            from .gmail_metadata import attach_headers
++            await attach_headers(source, pending)
+         if window:
+             if pending:
+diff --git a/src/collector/mcp_audit.py b/src/collector/mcp_audit.py
+--- a/src/collector/mcp_audit.py
++++ b/src/collector/mcp_audit.py
+@@ -67,4 +67,5 @@
+     overlap = max(s.gmail_overlap_minutes, seconds("MCP_GMAIL_REPAIR_MINUTES", 60)) * 60
+ 
++    floor = s.gmail_since_ms // 1000
+     stats = {"split": lane == "history"}
+ 
+@@ -74,5 +75,5 @@
+ 
+     if lane == "recent":
+-        return await run_window(s, store, s.scope, lane, "unix", 0, upper, overlap, read)
++        return await run_window(s, store, s.scope, lane, "unix", floor, upper, overlap, read)
+     # Search backwards, never reuse a Gmail pageToken outside its original query.
+     state = await asyncio.to_thread(store.audit_progress, s.scope, lane)
+@@ -81,5 +82,5 @@
+     try:
+         while True:
+-            start = max(0, stop - width)
++            start = max(floor, stop - width)
+             label = range_label("unix", start, stop)
+             try:
+@@ -100,6 +101,6 @@
+     else:
+         width = max(1, min(86400, width * 50 // stats["threads"]))
+-    progress = {"before": start, "width": width} if start else {}
+-    status = "partial" if start else "complete"
++    progress = {"before": start, "width": width} if start > floor else {}
++    status = "partial" if start > floor else "complete"
+     await asyncio.to_thread(store.save_audit, s.scope, lane, progress, status)
+     log(s, "audit_range", lane=lane, bounds=label, status=status, count=count)
+diff --git a/src/collector/mcp_auth.py b/src/collector/mcp_auth.py
+--- a/src/collector/mcp_auth.py
++++ b/src/collector/mcp_auth.py
+@@ -33,4 +33,16 @@
+ 
+ 
++def _oauth_cipher():
++    from cryptography.fernet import Fernet
++    return Fernet(Path(os.environ["MCP_GMAIL_KEY_FILE"]).read_bytes())
++
++
++def _read_oauth(path):
++    data = path.read_bytes()
++    if os.environ.get("MCP_GMAIL_KEY_FILE"):
++        data = _oauth_cipher().decrypt(data)
++    return json.loads(data)
++
++
+ def _save(path, credentials):
+     # Keep rotated refresh tokens together with the new access token.
+@@ -38,5 +50,8 @@
+         temporary = Path(out.name)
+         try:
+-            json.dump(credentials, out)
++            if os.environ.get("MCP_GMAIL_KEY_FILE"):
++                out.write(_oauth_cipher().encrypt(json.dumps(credentials).encode()).decode("ascii"))
++            else:
++                json.dump(credentials, out)
+             out.flush()
+             os.fsync(out.fileno())
+@@ -102,5 +117,5 @@
+ 
+ async def refresh_if_needed(source, path):
+-    data = json.loads(path.read_text(encoding="utf-8"))
++    data = _read_oauth(path)
+     if (data.get("company") != source.company or data.get("connection") != source.connection
+             or data.get("endpoint") != source.endpoint):

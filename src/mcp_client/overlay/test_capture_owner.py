@@ -4,18 +4,45 @@ import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import psycopg
 from psycopg.conninfo import make_conninfo
 
 from .capture_owner import CaptureStopped, Lease, bindings, legacy_key, preflight
+from .events import event_id
+from .k3s_lab.history import check_preserved, snapshot
 from .mcp_notion import sync_notion
 from .mcp_source import configured_source
 from .spool import CaptureStore, Checkpoint, Scope
 
 HERE = Path(__file__).parent
+
+
+class HistoryTests(unittest.TestCase):
+    def test_replay_and_new_event_preserve_existing_history(self):
+        db = Mock()
+        rows = []
+        for channel in ("discord", "gmail", "mcp"):
+            key = ("encore", channel, "fixture", "100")
+            rows.append([event_id(*key), *key, True, {"body": "test"}, "sender", "thread",
+                         uuid4(), uuid4(), uuid4()])
+        db.execute.return_value.fetchall.return_value = rows
+        before = snapshot(db)
+        check_preserved(before, snapshot(db))
+        check_preserved(before, {**before, "new": "another event"})
+        with self.assertRaisesRegex(AssertionError, "missing=1"):
+            check_preserved(before, dict(list(before.items())[1:]))
+        for index in (6, 7, 8, 9, 10, 11):
+            with self.subTest(field=index), self.assertRaisesRegex(AssertionError, "changed=1"):
+                db.execute.return_value.fetchall.return_value = [
+                    rows[0][:index] + ["changed"] + rows[0][index+1:], *rows[1:]]
+                check_preserved(before, snapshot(db))
+        for invalid in ([], rows + rows[:1], [rows[0][:-1] + [None]]):
+            db.execute.return_value.fetchall.return_value = invalid
+            with self.assertRaises(AssertionError):
+                snapshot(db)
 
 
 class ApprovalTests(unittest.TestCase):

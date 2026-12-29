@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +11,35 @@ import runtime_delivery as runtime
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_build_inside_a_checkout_applies_the_client_patch(self):
+        build = Path(__file__).resolve().parents[2] / "mcp_client" / "build.py"
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            context = Path(folder) / ".local" / "mcp"
+            subprocess.run([sys.executable, str(build), str(context)], check=True)
+            collector = context / "collector"
+            self.assertIn("self.lease.check(db)", (collector / "spool.py").read_text(encoding="utf-8"))
+            self.assertIn("verify=verification(endpoint)", (collector / "mcp_client.py").read_text(encoding="utf-8"))
+
+    def test_prefer_second_k3s_node_without_pinning(self):
+        peer = {"podSelector": {"matchLabels": {"app": "postgres"}}}
+        for channel in mcp.CHANNELS:
+            for active in (False, True):
+                with self.subTest(channel=channel, active=active):
+                    deployment, _ = mcp.render(channel, mcp.IMAGE+"@sha256:"+"a"*64, peer, active=active)
+                    spec = deployment["spec"]
+                    self.assertEqual(spec["replicas"], int(active))
+                    pod = spec["template"]["spec"]
+                    self.assertNotIn("nodeName", pod)
+                    self.assertNotIn("nodeSelector", pod)
+                    affinity = pod["affinity"]["nodeAffinity"]
+                    self.assertNotIn("requiredDuringSchedulingIgnoredDuringExecution", affinity)
+                    term, = affinity["preferredDuringSchedulingIgnoredDuringExecution"]
+                    self.assertEqual(term["weight"], 100)
+                    self.assertEqual(term["preference"]["matchExpressions"], [
+                        {"key": "kubernetes.io/hostname", "operator": "In", "values": ["vip-k3s-02"]}
+                    ])
+
     def test_independent_promotion(self):
         digests = {name: "sha256:"+"b"*64 for name in runtime.FAMILIES + ["web"]}
         legacy = {name: runtime.render(name, digests) for name in runtime.SERVICES}
