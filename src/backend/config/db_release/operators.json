@@ -1,0 +1,35 @@
+{
+ "column": {
+  "public.platform_operator_account.created_at": "sha256:1afb31bfef882d56c798154316b5f78a1f77f8efdedf17a9fb91413b9618e6ed",
+  "public.platform_operator_account.email": "sha256:165a6453029890cd524d0e1f82ee9965d3418539ebe10a9686b1137c42ea7a40",
+  "public.platform_operator_account.id": "sha256:a37b4ab5cabe5663bf88e2ad8ab9e1aa504fcef73b6420c3e6456e90847b2aa6",
+  "public.platform_operator_account.is_active": "sha256:483ecbef98e103deaedd5f64a4f38916f67fd2df65039e1d2120e84f158d89b1",
+  "public.platform_operator_account.password_hash": "sha256:263171c171d353dd2d030f71341f635adc978554c4659bc9d2536c70c10480b1",
+  "public.platform_operator_session.expires_at": "sha256:1afb31bfef882d56c798154316b5f78a1f77f8efdedf17a9fb91413b9618e6ed",
+  "public.platform_operator_session.operator_id": "sha256:8cd6cdffba42bda12c73a651b4728289ab13449895d9cf1ec9ab67fe6aeb84b8",
+  "public.platform_operator_session.token_hash": "sha256:45ba0d5a19a9c67f8cfed8f7089a428ab1854f1a3b02d582d83e54d29c14a5dd"
+ },
+ "constraint": {
+  "public.platform_operator_account.platform_operator_account_pkey": "sha256:9247e20da0bdea7a9c5d3f464e4410d111c71889cc737a7f3a06f49ac1298c47",
+  "public.platform_operator_session.platform_operator_se_operator_id_7eed7d64_fk_platform_": "sha256:abc989dd23257f7a70bef14c338af0baa93c9e56c06fc554dca60d671d2cbfce",
+  "public.platform_operator_session.platform_operator_session_pkey": "sha256:bbf2f35baa2cd5118939fcbb0c6cd1be6937d22af2fa2a843a999991280dd5e8"
+ },
+ "function": {},
+ "index": {
+  "public.platform_operator_account.operator_account_email_ci_unique": "sha256:3b4200f6bc24cdd604c4b9389b063efca68ee68676b264f2f37cb9e6b801af10",
+  "public.platform_operator_account.platform_operator_account_pkey": "sha256:6e143ec115160c5f88884549ded32c913a5ab8c15ceafd6524c6f90beefee294",
+  "public.platform_operator_session.platform_operator_session_expires_at_ed6393d4": "sha256:ef185bfd78514a35fd97a990c23900cf4643104b83a97a30d2e43a9fe6eb40c8",
+  "public.platform_operator_session.platform_operator_session_operator_id_7eed7d64": "sha256:feb7ef8ed4052812697647594affe43942c0a058bfb5b0f6c2f365e55df3ca6d",
+  "public.platform_operator_session.platform_operator_session_pkey": "sha256:2d3aeefc335892fa24baaa10968b515cca24da8ab904d775933a7cf5a282419c",
+  "public.platform_operator_session.platform_operator_session_token_hash_22e30756_like": "sha256:781a874471718b4a6c32dc26d09b92992b5496bbbef4d643026ee673c6e70354"
+ },
+ "relation": {
+  "public.platform_operator_account": "sha256:59c6ec0f84fc5c9710eb6a82dc3ab4a47f92c71f9eb4cc1eace50205687b68ed",
+  "public.platform_operator_account_id_seq": "sha256:47b455640acc00f21af3c79357e47b52e8e2bb1ee6886acd2bf6a4205008e289",
+  "public.platform_operator_session": "sha256:59c6ec0f84fc5c9710eb6a82dc3ab4a47f92c71f9eb4cc1eace50205687b68ed"
+ },
+ "schema": {
+  "public": "sha256:1c28f2eb0958c3d15db1f0f0e7f2b8998ca2b8f67ab426a1fbb3d561fe76fad9"
+ },
+ "trigger": {}
+}

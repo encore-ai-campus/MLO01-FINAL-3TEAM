@@ -105,3 +105,5 @@ GitHub Actions의 성공만으로 운영 배포 성공을 판단하지 않는다
 2. `unavailable`이면 DB 연결·인증·접근 권한을 점검한다. 누락 또는 불일치라면 해당 배포의 SQL과 대조하고 백업 후 승인된 마이그레이션만 적용한다. 변경이 불가능하면 직전 호환 이미지로 GitOps를 복구한다.
 3. 새 이미지가 실행 중이면 해당 Pod에서 `python -m config.schema_preflight`로 재검사한다. 기동 실패 시 kubelet의 재시작 결과를 확인하고 Argo CD가 재시도를 소진했을 때 동일 리비전을 다시 동기화한다.
 4. vip-web의 Healthy·Synced 상태, 웹 및 PDF 워커의 준비 상태, 지식 문서 관리 양쪽 문서함 조회를 확인한다.
+
+전체 PostgreSQL 구조 검사와 PreSync 도입은 [DB 배포 절차](DB_RELEASE.md)를 따른다.

@@ -18,6 +18,9 @@ MASKS = {
 
 
 def transition(key, live, desired):
+    if desired.get("kind") == "List":
+        deployment, = [d for d in desired["items"] if d["kind"] == "Deployment"]
+        desired = deployment
     ns, name, container, family = SERVICES[key]
     meta = live["metadata"]
     if (meta["namespace"], meta["name"]) != (ns, name):

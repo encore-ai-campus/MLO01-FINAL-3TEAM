@@ -1,0 +1,26 @@
+{
+ "column": {
+  "feature_store.offline_feature.as_of_at": "sha256:1afb31bfef882d56c798154316b5f78a1f77f8efdedf17a9fb91413b9618e6ed",
+  "feature_store.offline_feature.body_version": "sha256:c8e8782f0d3fd317629866278e1f19c716ec3b8eadbcdae9e6d1f8ca24c54dee",
+  "feature_store.offline_feature.copied_at": "sha256:3589760949fa97c41ffa0ae43de936e26b9b52545e7c413caec18e590c9556be",
+  "feature_store.offline_feature.event_id": "sha256:659b1b696eeedc4066a2bf67abf2de21142a9e0e93552f2e6f458bd15715efc6",
+  "feature_store.offline_feature.feature_key": "sha256:659b1b696eeedc4066a2bf67abf2de21142a9e0e93552f2e6f458bd15715efc6",
+  "feature_store.offline_feature.model_text": "sha256:ed127ff3917e42c9b22a62bc1df436b13762d3cf9aa2a9359006f96122eaf548",
+  "feature_store.offline_feature.release_id": "sha256:ed127ff3917e42c9b22a62bc1df436b13762d3cf9aa2a9359006f96122eaf548"
+ },
+ "constraint": {
+  "feature_store.offline_feature.offline_feature_pkey": "sha256:68a7c1e21fb19a1dde78eb3683ac21f4433a6df3eb1df3870baceb40ee82a800"
+ },
+ "function": {},
+ "index": {
+  "feature_store.offline_feature.feature_store_offline_identity": "sha256:af2effe859e0266d9472aa78e6c030d1aa761f075c0f29bcb6ba6509507bc53e",
+  "feature_store.offline_feature.offline_feature_pkey": "sha256:473e5b1303941c613b0629bb3ba868f6f79beb53547a28424a35ae1aaa993287"
+ },
+ "relation": {
+  "feature_store.offline_feature": "sha256:59c6ec0f84fc5c9710eb6a82dc3ab4a47f92c71f9eb4cc1eace50205687b68ed"
+ },
+ "schema": {
+  "feature_store": "sha256:1c28f2eb0958c3d15db1f0f0e7f2b8998ca2b8f67ab426a1fbb3d561fe76fad9"
+ },
+ "trigger": {}
+}

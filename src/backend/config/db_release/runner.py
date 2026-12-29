@@ -1,0 +1,193 @@
+"""Run only typed, additive migrations. Never replay bootstrap SQL against a live DB."""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import psycopg2
+from psycopg2 import sql
+
+from .catalog import SCOPES, compare, snapshot
+
+ROOT = Path(__file__).parent
+TYPES = {"text", "uuid", "integer", "bigint", "boolean", "date", "timestamptz", "jsonb"}
+DEFAULTS = {"empty_object": "'{}'::jsonb", "clock": "clock_timestamp()"}
+LOCK = 4220271
+
+
+class Blocked(Exception):
+    pass
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch("[a-z][a-z0-9_]{0,62}", value):
+        raise Blocked("invalid identifier")
+    return sql.Identifier(value)
+
+
+def column(name, kind):
+    if kind not in TYPES:
+        raise Blocked("unsupported type")
+    return sql.SQL("{} {}").format(identifier(name), sql.SQL(kind))
+
+
+def names(values):
+    if not isinstance(values, list) or not values or len(set(values)) != len(values):
+        raise Blocked("expected distinct names")
+    return sql.SQL(", ").join(map(identifier, values))
+
+
+def ddl(step):
+    schema, table = step["table"].split(".")
+    if schema not in ("public", "voc", "knowledge"):
+        raise Blocked("unmanaged schema")
+    target = sql.SQL("{}.{}").format(identifier(schema), identifier(table))
+    keys = set(step) - {"table", "op"}
+    if step["op"] == "add_nullable" and keys == {"name", "type"}:
+        return sql.SQL("ALTER TABLE ONLY {} ADD COLUMN IF NOT EXISTS {}").format(
+            target, column(step["name"], step["type"]))
+    if step["op"] == "create_index" and keys == {"name", "columns"}:
+        return sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} ({})").format(
+            identifier(step["name"]), target, names(step["columns"]))
+    if step["op"] != "create_table" or not {"columns", "primary_key"} <= keys or (
+            keys - {"columns", "primary_key", "defaults", "required", "choices"}):
+        raise Blocked("unsupported operation or options")
+    columns = step["columns"]
+    defaults, required, choices = step.get("defaults", {}), step.get("required", []), step.get("choices", {})
+    if (set(required) | set(choices) | set(defaults) | set(step["primary_key"])) - set(columns):
+        raise Blocked("unknown column")
+    parts = []
+    for name, kind in columns.items():
+        clause = column(name, kind)
+        if name in required:
+            clause += sql.SQL(" NOT NULL")
+        if name in defaults:
+            clause += sql.SQL(" DEFAULT ") + sql.SQL(DEFAULTS[defaults[name]])
+        if name in choices:
+            values = choices[name]
+            if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
+                raise Blocked("invalid choices")
+            clause += sql.SQL(" CHECK ({} IN ({}))").format(
+                identifier(name), sql.SQL(", ").join(map(sql.Literal, values)))
+        parts.append(clause)
+    parts.append(sql.SQL("PRIMARY KEY ({})").format(names(step["primary_key"])))
+    return sql.SQL("CREATE TABLE IF NOT EXISTS {} ({})").format(target, sql.SQL(", ").join(parts))
+
+
+def plan(directory):
+    items = []
+    for i, path in enumerate(sorted(directory.iterdir()), 1):
+        if not re.fullmatch(f"V{i:04d}__[a-z][a-z0-9_]*[.]json", path.name) or path.is_symlink():
+            raise Blocked("migration files must be consecutive from V0001")
+        body = path.read_bytes()
+        steps = json.loads(body)
+        if not isinstance(steps, list) or not steps:
+            raise Blocked("empty or malformed migration")
+        items.append((path.name, hashlib.sha256(body).hexdigest(), [ddl(step) for step in steps]))
+    if not items:
+        raise Blocked("missing migration series")
+    return items
+
+
+def contract(scope):
+    return json.loads((ROOT / (scope + ".json")).read_text())
+
+
+def verify(cur, scope, *, exact=False):
+    expected = contract(scope)
+    changes = list(compare(expected, snapshot(cur, scope)))
+    # A leftover historical CHECK can still reject traffic even if the new
+    # constraint exists. Ignore unrelated archive tables, never remove them.
+    issues = [r for r in changes if exact or r[0] in ("missing", "changed") or (
+        r[:2] == ("extra", "constraint") and r[2].rsplit(".", 1)[0] in expected["relation"])]
+    if issues:
+        for issue in issues[:25]:
+            print(*issue, file=sys.stderr)
+        raise Blocked(f"{scope} schema mismatch ({len(issues)})")
+    print(f"{scope} schema passed, {len(changes)} additional or renamed objects")
+
+
+def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations"):
+    if apply and scope != "platform":
+        raise Blocked("only platform accepts migrations")
+    migrations = plan(directory) if apply else []
+    with conn, conn.cursor() as cur:
+        if apply:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        else:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        cur.execute("SET LOCAL search_path = pg_catalog")
+        cur.execute("SET LOCAL lock_timeout='5s'")
+        cur.execute("SET LOCAL statement_timeout='30s'")
+        if apply:
+            # READ COMMITTED gives waiters a fresh history snapshot after the lock.
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            cur.execute("""CREATE TABLE IF NOT EXISTS vip_release.history (
+                version text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL
+                DEFAULT clock_timestamp())""")
+            cur.execute("SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE \"C\"")
+            done = cur.fetchall()
+            if done != [(name, digest) for name, digest, _ in migrations[:len(done)]]:
+                raise Blocked("unknown, reordered or modified migration history")
+            for name, digest, statements in migrations[len(done):]:
+                for statement in statements:
+                    cur.execute(statement)
+                cur.execute("INSERT INTO vip_release.history(version,checksum) VALUES (%s,%s)", (name, digest))
+        verify(cur, scope, exact=exact)
+    if apply:
+        print(f"committed {len(migrations)-len(done)} migrations")
+
+
+def wait_for_release(conn, *, attempts=24):
+    """Independent Argo applications must not race the web writer."""
+    wanted = [(name, digest) for name, digest, _ in plan(ROOT / "migrations")]
+    for attempt in range(attempts):
+        with conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            cur.execute("SET LOCAL lock_timeout='3s'")
+            cur.execute("SET LOCAL statement_timeout='10s'")
+            cur.execute("SELECT to_regclass('vip_release.history')")
+            if cur.fetchone()[0]:
+                cur.execute('SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE "C"')
+                if cur.fetchall() == wanted:
+                    verify(cur, "platform")
+                    return
+        if attempt + 1 < attempts:
+            time.sleep(5)
+    raise Blocked("platform migration is pending or revision differs")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("apply", "check", "ci", "export", "wait"))
+    parser.add_argument("scope", choices=SCOPES)
+    args = parser.parse_args()
+    dsn = (Path("/run/db/dsn").read_text().strip() if args.mode in ("apply", "check", "wait")
+           else os.environ["DATABASE_URL"])
+    if not dsn:
+        raise Blocked("empty database connection")
+    with closing(psycopg2.connect(dsn, connect_timeout=5, application_name="vip-db-release")) as conn:
+        if args.mode == "wait":
+            if args.scope != "platform":
+                raise Blocked("expected platform")
+            wait_for_release(conn)
+        elif args.mode == "export":
+            with conn, conn.cursor() as cur:
+                cur.execute("SET TRANSACTION READ ONLY")
+                print(json.dumps(snapshot(cur, args.scope), sort_keys=True, indent=1))
+        else:
+            run(conn, args.scope, args.mode == "apply", exact=args.mode == "ci")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except psycopg2.Error as exc:
+        sys.exit("DB release failed: " + (exc.pgcode or type(exc).__name__))
+    except Blocked as exc:
+        sys.exit(str(exc))

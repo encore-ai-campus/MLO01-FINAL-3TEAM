@@ -10,6 +10,7 @@ on:
       - "src/infra/web-delivery/**"
       - "src/backend/config/asgi.py"
       - "src/backend/config/schema_preflight.py"
+      - "src/backend/config/db_release/**"
       - "src/backend/tests/test_schema_preflight.py"
       - "src/backend/config/assets.py"
       - "src/backend/config/timing.py"
@@ -151,6 +152,7 @@ jobs:
       - name: Promote verified web digest to GitOps
         env:
           GH_TOKEN: ${{ github.token }}
+          VIP_DB_PRESYNC: ${{ vars.VIP_DB_PRESYNC }}
           VIP_SPLIT_WORKERS_AUTO_PROMOTE: ${{ vars.VIP_SPLIT_WORKERS_AUTO_PROMOTE }}
           VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
           VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE: ${{ vars.VIP_EMBEDDING_GATEWAY_AUTO_PROMOTE }}
