@@ -161,3 +161,44 @@ class QueueIsolationTests(unittest.TestCase):
         with patch.object(BaseEncoder, 'refresh', side_effect=['qwen3:a', 'qwen3:b']):
             with self.assertRaisesRegex(RuntimeError, 'checkpoints must match'):
                 self.engine.refresh()
+
+
+class DrainTest(unittest.TestCase):
+    def test_termination_waits_for_accepted_request(self):
+        from http.server import BaseHTTPRequestHandler
+        from urllib.request import urlopen
+        from server import InferenceServer
+
+        entered, resume = threading.Event(), threading.Event()
+
+        class Request(BaseHTTPRequestHandler):
+            def do_GET(self):
+                entered.set()
+                resume.wait(5)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"done")
+
+        srv = InferenceServer(("127.0.0.1", 0), Request)
+
+        def serve():
+            with srv:
+                srv.serve_forever(poll_interval=0.01)
+
+        def get():
+            with urlopen(f"http://127.0.0.1:{srv.server_port}/", timeout=5) as response:
+                return response.read()
+
+        with ThreadPoolExecutor(2) as pool:
+            serving = pool.submit(serve)
+            reply = pool.submit(get)
+            try:
+                self.assertTrue(entered.wait(2))
+                srv.terminate(None, None)
+                srv.shutdown()
+                self.assertFalse(serving.done())
+            finally:
+                resume.set()
+                srv.shutdown()
+            self.assertEqual(reply.result(timeout=2), b"done")
+            serving.result(timeout=2)

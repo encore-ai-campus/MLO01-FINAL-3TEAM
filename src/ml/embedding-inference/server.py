@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from collections import OrderedDict
@@ -235,6 +236,14 @@ def query_handler(encoder):
 
     return Query
 
+class InferenceServer(ThreadingHTTPServer):
+    # Keep the process alive until accepted requests finish on SIGTERM.
+    daemon_threads = False
+
+    def terminate(self, signum, frame):
+        threading.Thread(target=self.shutdown, daemon=True).start()
+
+
 if __name__ == "__main__":
     import torch
     logging.basicConfig(level=logging.INFO)
@@ -244,4 +253,6 @@ if __name__ == "__main__":
     if revision != os.environ["EXPECTED_REVISION"]:
         raise RuntimeError("Checkpoint revision mismatch: " + str(revision))
     LOG.info("Ready: %s", revision)
-    ThreadingHTTPServer(("0.0.0.0", 8080), query_handler(encoder)).serve_forever()
+    with InferenceServer(("0.0.0.0", 8080), query_handler(encoder)) as server:
+        signal.signal(signal.SIGTERM, server.terminate)
+        server.serve_forever()

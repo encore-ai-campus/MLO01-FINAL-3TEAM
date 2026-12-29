@@ -56,6 +56,11 @@ def render(key, digests):
         # successful check of the remote model revision and vector dimension.
         c["startupProbe"] = {"httpGet": {"path": "/healthz", "port": 8080},
                              "periodSeconds": 5, "timeoutSeconds": 2, "failureThreshold": 90}
+    if key == "embedding-api":
+        # One copy at rest, room for a second on the same checkpoint/GPU-authorized
+        # node. Preserve existing CPU thread count, memory limit and HTTP probes.
+        c["resources"] = {"requests": {"cpu": "2", "memory": "3Gi"}}
+    if key in ("ticket-embeddings", "embedding-api"):
         c["lifecycle"] = {"preStop": {"exec": {"command": ["sleep", "10"]}}}
         pod["terminationGracePeriodSeconds"] = 60
         obj["spec"].update(minReadySeconds=10, strategy={
