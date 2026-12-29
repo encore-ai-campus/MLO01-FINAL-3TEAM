@@ -131,6 +131,21 @@ _ALIASES = (
 _FILLER = frozenset(("관련", "규정", "기준", "어떻게", "무엇", "언제", "어디", "어떤", "알려", "문의", "절차", "경우"))
 
 
+# Expand only the retrieval vocabulary, never user-provided facts or citations.
+_SEARCH_TERMS = (
+    (re.compile(r"(?:분리|분할|나눠|나누어)\s*(?:배송|발송|출고)"), "분할 발송 상자 송장"),
+    (re.compile(r"(?:카드|결제|이용)\s*가능\s*(?:금액|잔액)"), "결제 한도 복원"),
+    # Do not broaden an explicit handover-record query to storage locations.
+    (re.compile(r"^(?!.*인도\s*(?:내역|기록|이력)).*택배\s*함"), "무인 보관함 인도"),
+    (re.compile(r"카드.*청구서|청구서.*카드"), "카드 명세서"),
+)
+
+
+def search_text(question):
+    extra = [text for pattern, text in _SEARCH_TERMS if pattern.search(question)]
+    return " ".join([question, *extra])
+
+
 def _concepts(text):
     for pattern, word in _ALIASES:
         text = pattern.sub(word, text)

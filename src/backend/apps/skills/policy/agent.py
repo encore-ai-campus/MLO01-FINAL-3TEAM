@@ -7,8 +7,9 @@ from textwrap import wrap
 from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
+from apps.skills.policy.keywords import keywords
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
-from apps.skills.policy.retrieval import EXCEPTION, bm25_chunks, terms
+from apps.skills.policy.retrieval import EXCEPTION, bm25_chunks, search_text, terms
 from config.timing import policy_stage
 from .scripts import document
 from .scripts.answer import BUDGET, source_window
@@ -17,6 +18,11 @@ INSTRUCTIONS = Path(__file__).with_name("compose.md")
 EDITION = re.compile(r"제\s*\d+\s*판\s*[·|]?\s*\d{4}[\s년./-].{0,22}시행\s*$")
 PDF_ROW = re.compile(r"^\d+쪽 · \d+행(?:\s*\(OCR.*\))?$")
 NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+
+
+# A short paraphrase must not drop the event that starts a period or
+# the point at which a restriction takes effect.
+TIME_ANCHOR = re.compile(r"\w+(?:일로부터|일부터|시점부터)|\S+\s+(?:이전|이후|전|후)(?:에는|에|부터|까지|(?=\s))")
 
 
 def numbers(text):
@@ -69,7 +75,7 @@ def collect_evidence(question, sources, peer=None):
         for index in selected:
             location, text = rows[index - 1]
             candidates.append((source, location, text, (location, text) in hits))
-    ranked = bm25_chunks(question, [(i, i, source["heading_path"] + " " + text)
+    ranked = bm25_chunks(search_text(question), [(i, i, source["heading_path"] + " " + text)
                                     for i, (source, _, text, _) in enumerate(candidates)], 30)
     leaders = [i for i in ranked if candidates[i][0] is sources[0]][:3]
     order = dict.fromkeys([*leaders, *ranked[:5], *(i for i, row in enumerate(candidates) if row[3]), *ranked, *range(len(candidates))])
@@ -146,6 +152,10 @@ def combine_answers(answers):
             "unavailable": confirmed < len(parts)}
 
 
+DETAIL = re.compile(r"어느|어떤|무슨|어디에서|중에|중\s*무엇|사용하신|이용하신|선택하신")
+UNSAFE_DETAIL = re.compile(
+    r"언제|몇\s*(?:시|명|일|회|퍼센트|년)|얼마|연락처|전화|주민|이메일|비밀|인증|계좌번호|카드번호|주소지|성함|https?://"
+)
 VERIFY = INSTRUCTIONS.with_name("verify_answer.md")
 UNSUPPORTED = "현재 시행 중인 규정에서 이 질문을 뒷받침하는 근거를 확인하지 못했습니다."
 REVIEW_MESSAGE = "검색한 규정에서 조항의 경계를 구분하기 어렵습니다. 원문을 확인해 주세요."
@@ -155,6 +165,78 @@ def line_ids(ids, allowed):
     if not isinstance(ids, list) or len(ids) > 3 or any(type(i) is not int or i not in allowed for i in ids):
         raise ValueError("invalid_policy_citation")
     return list(dict.fromkeys(ids))
+
+
+# A heading or a high search rank does not establish which condition applies.
+# Limit these checks to explicit parallel conditions in the retrieved sentences.
+SUBJECT = re.compile(r"^([가-힣]{2,8}(?: [가-힣]{2,8})?) ([가-힣]{2,10})[은는] ")
+VALUE = re.compile(r"(\d+)\s*(영업일|근무일|일|시간|시|분|원|개월|년|%)")
+PHASE = re.compile(r"^([가-힣 ]{2,20}) (전|후)(?:에는|에|은|는)? (.+)")
+
+
+def missing_condition(question, evidence):
+    if re.search(r"비교|각각|차이|모두|별로", question):
+        return None
+    groups, phases = {}, {}
+    for row in evidence.values():
+        text = row["text"]
+        subject = SUBJECT.match(text)
+        value = VALUE.search(text)
+        if subject and value and subject[2] in question:
+            choices = groups.setdefault((subject[2], value[2]), {})
+            choices[subject[1]] = value[1]
+        phase = PHASE.match(text)
+        if phase:
+            phases.setdefault(phase[1].split()[-1], {})[phase[2]] = (phase[1], phase[3])
+    for choices in groups.values():
+        if (len(set(choices.values())) == 2 and len(choices) == 2
+                and not any(label in question for label in choices)
+                and not any(UNSAFE_DETAIL.search(label) for label in choices)):
+            return f"{' 또는 '.join(choices)} 중 어느 경우에 해당하나요?"
+    for verb, pair in phases.items():
+        if len(pair) != 2 or verb in question:
+            continue
+        (first, before), (second, after) = pair["전"], pair["후"]
+        if first != second and verb not in (first, second):
+            continue
+        event = max(first, second, key=len)
+        common = set(terms(before)) & set(terms(after)) & set(terms(question))
+        if (len(common) >= 2 and not UNSAFE_DETAIL.search(event)
+                and bool(NEGATION.search(before)) != bool(NEGATION.search(after))):
+            return f"{event} 전과 후 중 어느 시점인가요?"
+    return None
+
+
+def focused_evidence(question, evidence):
+    """Disambiguate a repeated heading only with a unique literal in its body."""
+    if not evidence or re.search(r"비교|각각|차이|모두|별로", question):
+        return evidence
+    first = next(iter(evidence.values()))
+    heading = first["heading_path"]
+    tokens = [w for w in keywords(question) if len(w) >= 2]
+    shared = {word for word in tokens if word in heading}
+    # For paraphrases, require a search synonym in both the leading heading
+    # and its source text, plus at least two literal heading matches.
+    synonyms = set(search_text(question).split()) - set(question.split())
+    if len(shared) >= 2 and synonyms:
+        anchors = {w for w in synonyms if w in heading and w not in question
+                   and any(w in e["text"] and e["heading_path"] == heading for e in evidence.values())}
+        if len(anchors) >= 2:
+            rows = [e for e in evidence.values() if any(w in e["heading_path"] for w in anchors)]
+            return dict(enumerate(rows, 1))
+    if len(shared) < 3:
+        return evidence
+    # Keep every matching section, including its local exceptions. Variants
+    # of the same heading can have different prefixes or section numbers.
+    specific = [w for w in tokens if len(w) >= 3 and w not in heading]
+    matches = {row["heading_path"] for row in evidence.values()
+               if any(word in row["text"] for word in specific)}
+    if matches != {heading}:
+        return evidence
+    rows = [row for row in evidence.values() if all(word in row["heading_path"] for word in shared)]
+    if len({row["section_id"] for row in rows}) < 2:
+        return evidence
+    return dict(enumerate(rows, 1))
 
 
 def single_answer(question, sources, *, peer=None, audit=None):
@@ -172,34 +254,26 @@ def single_answer(question, sources, *, peer=None, audit=None):
     if not evidence:
         return empty
 
+    condition = missing_condition(question, evidence)
+    if condition:
+        return {"answer": condition, "quotes": []}
+
+    if not peer:
+        evidence = focused_evidence(question, evidence)
     materials = [{"번호": i, "문서명": row["title"], "조항": row["heading_path"], "원문": row["text"]}
                  for i, row in evidence.items()]
     request = {"질문": question}
     ref_schema = {"type": "array", "maxItems": 3, "items": {"type": "integer", "enum": list(evidence)}}
-    if len(materials) > 1:
-        selection_schema = {"type": "object", "required": ["evidence"], "additionalProperties": False,
-                            "properties": {"evidence": ref_schema}}
-        selected = run_skill(INSTRUCTIONS.with_name("select_evidence.md"),
-                             {**request, "자료": materials}, selection_schema)
-        ids = line_ids(selected.get("evidence"), evidence)
-        if not ids:
-            return empty
-        materials = [row for row in materials if row["번호"] in ids]
-    source_ids = [row["번호"] for row in materials]
-    # Each model call sees a contiguous numbering. Resolve its local references back
-    # to the server's identifiers before checking or displaying a citation.
-    display = [{**row, "번호": n} for n, row in enumerate(materials, 1)]
-    displayed_ids = range(1, len(display) + 1)
-    ref_schema = {**ref_schema, "items": {"type": "integer", "enum": list(displayed_ids)}}
+    # Compose and cite in one call. Only the independent verifier renumbers
+    # its subset of evidence, then maps those references back to original IDs.
     claim_schema = {"type": "object", "required": ["text", "lines"], "additionalProperties": False, "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 350}, "lines": ref_schema}}
     schema = {"type": "object", "additionalProperties": False, "required": ["claims"],
               "properties": {"claims": {"type": "array", "maxItems": 1, "items": claim_schema}}}
-    payload = {**request, "자료": display}
+    payload = {**request, "자료": materials}
     draft = run_skill(INSTRUCTIONS, payload, schema)
     if audit is not None:
-        audit["generation"] = [{**evidence[source], "number": number}
-                               for number, source in enumerate(source_ids, 1)]
+        audit["generation"] = [{**row, "number": i} for i, row in evidence.items()]
         audit["model"] = skill_metadata(INSTRUCTIONS)
     claims = draft.get("claims")
     if not isinstance(claims, list) or len(claims) > 1:
@@ -208,7 +282,14 @@ def single_answer(question, sources, *, peer=None, audit=None):
         clarification = run_skill(INSTRUCTIONS.with_name("clarify.md"), payload, {
             "type": "object", "required": ["question"], "additionalProperties": False,
             "properties": {"question": {"type": "string", "maxLength": 160}}}).get("question")
-        if (isinstance(clarification, str) and 1 <= len(clarification.strip()) <= 160
+        # Ask for a discriminator, never the requested fact itself.
+        topic = re.search(r"(?:어느|어떤|무슨)\s+([가-힣]{2})", clarification or "") if isinstance(clarification, str) else None
+        if (isinstance(clarification, str) and DETAIL.search(clarification)
+                and (not topic or any(topic[1] in item["원문"] for item in materials))
+                and not UNSAFE_DETAIL.search(clarification)
+                and (set(terms(clarification)) - set(terms(question))) & set(terms(
+                    " ".join(item["원문"] for item in materials)))
+                and 1 <= len(clarification.strip()) <= 160
                 and clarification.strip().endswith(("?", "？")) and numbers(clarification) <= numbers(question)
                 and len(re.split(r"[.!?。！？]\s*\S", clarification.strip())) == 1):
             return {"answer": clarification.strip(), "quotes": []}
@@ -217,7 +298,7 @@ def single_answer(question, sources, *, peer=None, audit=None):
     if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
         raise ValueError("invalid_policy_claim")
     text = re.sub(r"(?:\s*\[\d+\])+\s*$", "", claim["text"]).strip()
-    ids = [source_ids[n - 1] for n in line_ids(claim.get("lines"), displayed_ids)]
+    ids = line_ids(claim.get("lines"), evidence)
     if not 1 <= len(text) <= 350 or not ids:
         return empty
     # A numeric claim needs a coherent source. Prefer one complete row when possible.
@@ -256,6 +337,13 @@ def single_answer(question, sources, *, peer=None, audit=None):
                and EXCEPTION.match(evidence[i]["text"]))]
     if not complete and len({evidence[i]["section_id"] for i in ids}) > 1 and values:
         return empty
+    if len(ids) == 1:
+        original = evidence[ids[0]]["text"]
+        if ("|" not in original and len(original) <= 350
+                and any(anchor not in text for anchor in TIME_ANCHOR.findall(original))):
+            # Send the full condition to the independent verifier, not just a shortened claim.
+            text = original
+            values = quantities(text)
     nominated = [row for row in materials if row["번호"] in ids]
     review_ids = [row["번호"] for row in nominated]
     review_numbers = range(1, len(nominated) + 1)
@@ -281,7 +369,9 @@ def single_answer(question, sources, *, peer=None, audit=None):
         reversed_polarity = bool(NEGATION.search(original)) != bool(NEGATION.search(text))
         repeats_query = not (set(terms(text)) - set(terms(question))) or text.endswith(("?", "？"))
         changed_bound = bool(values and quantity_relations(text) != quantity_relations(original))
-        if structured or reversed_polarity or repeats_query or changed_bound:
+        # The verifier may have reduced several nominations to a single clause.
+        missing_anchor = any(anchor not in text for anchor in TIME_ANCHOR.findall(original))
+        if structured or reversed_polarity or repeats_query or changed_bound or missing_anchor:
             if len(original) > 500:
                 return empty
             text = original.replace(" | ", "\n") if structured else original

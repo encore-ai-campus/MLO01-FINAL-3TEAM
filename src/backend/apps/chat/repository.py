@@ -4,7 +4,7 @@ from pathlib import Path
 
 from config.timing import policy_stage
 from apps.skills.policy.keywords import keywords
-from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
+from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates, search_text
 from config.database import fetch_rows
 from .original_column import original_column
 
@@ -354,7 +354,8 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *, 
                concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
         FROM voc.embedding_chunk c
     """ + ACTIVE_CHUNKS + eligible, (company, model, revision, *params))
-    return bm25_chunks(question, cursor, limit, company=company)
+    query = search_text(question) if customer_versions is _STAFF else question
+    return bm25_chunks(query, cursor, limit, company=company)
 
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF):
@@ -371,7 +372,7 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
-                      audit=None, customer_versions=_STAFF):
+                      audit=None, customer_versions=_STAFF, staff_lexical_hits=None):
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
                            customer_versions=customer_versions) if hits else []
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
@@ -379,8 +380,12 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     lexical = []
     if dense:
         with policy_stage("bm25_and_lookup"):
-            lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
-                                          customer_versions=customer_versions)
+            # Prefetched IDs are only hints. Rejoin them under the new snapshot
+            # before exposing any text. Customer queries always use their own scope.
+            lexical_hits = staff_lexical_hits if customer_versions is _STAFF else None
+            if lexical_hits is None:
+                lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
+                                              customer_versions=customer_versions)
             lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
                                      customer_versions=customer_versions) if lexical_hits else []
         with policy_stage("fusion"):

@@ -22,7 +22,7 @@ class PolicyAgentTests(TestCase):
         self.assertIn("1. 대여 A\n2. 승인 B", catalog_answer(["대여 A", "승인 B"]))
 
     def test_unavailable_or_invalid_planner_falls_back_to_original_question(self):
-        q = "열람 조건을 알려줘"
+        q = "열람 조건과 반납 기한을 알려줘"
         for result in (OSError(), {"parts": [None]},
                        {"parts": [{"question": "12일 이후의 조건은?"}]}):
             with self.subTest(result=result), patch.object(planning, "run_skill",
@@ -45,6 +45,34 @@ class PolicyAgentTests(TestCase):
                     {"claims":[{"text":wrong,"lines":[1]}]}, {"lines":[1]}]):
                 self.assertFalse(agent.single_answer("기준을 알려주세요", [section(source)])["quotes"])
 
+    def test_single_intent_uses_exactly_two_steps_and_preserves_time_anchor(self):
+        for fact, short in (("시작일부터 5일입니다.", "5일입니다."),
+                            ("접수 후에는 변경할 수 없습니다.", "변경할 수 없습니다.")):
+            with self.subTest(fact=fact), patch.object(planning, "run_skill") as plan, patch.object(
+                    agent, "run_skill", side_effect=[{"claims": [{"text": short, "lines": [1]}]},
+                                                     {"lines": [1]}]) as model:
+                reply = agent.cited_answer("접수 기준을 알려주세요.", [section(fact, "추가 문의는 안내실로.")])
+                plan.assert_not_called()
+                self.assertEqual([call.args[0].name for call in model.call_args_list],
+                                 ["compose.md", "verify_answer.md"])
+                self.assertEqual(model.call_args_list[-1].args[1]["답변"], fact)
+                self.assertEqual(reply["answer"], fact)
+
+    def test_verified_subset_preserves_source_condition(self):
+        rule = "인계 후에는 주소를 수정할 수 없습니다."
+        with patch.object(agent, "run_skill", side_effect=[
+                {"claims": [{"text": "주소를 수정할 수 없습니다.", "lines": [1, 2]}]},
+                {"lines": [1]}]):
+            reply = agent.single_answer("인계 후 주소 변경은?", [section(rule, "주소 수정은 접수처로 문의하세요.")])
+        self.assertEqual(reply["answer"], rule)
+        self.assertEqual([quote["text"] for quote in reply["quotes"]], [rule])
+
+    def test_unstructured_multiple_intents_still_use_planner(self):
+        with patch.object(planning, "run_skill", return_value={"parts": [
+                {"question": "환불 기간"}, {"question": "교환 기준"}]}) as plan:
+            self.assertEqual(list(planning.plan_question("환불 기간과 교환 기준을 알려줘")), ["환불 기간", "교환 기준"])
+            plan.assert_called_once()
+
     def test_reviewer_can_refuse_wrong_scope_despite_matching_numeric_value(self):
         for q, raw, claim in [
                 ("환불 신청은 언제까지?", "카드 취소 후 4영업일에 명세 반영", "환불 신청은 4영업일입니다."),
@@ -58,23 +86,24 @@ class PolicyAgentTests(TestCase):
     def test_an_unrelated_document_cannot_be_used_as_a_second_numeric_citation(self):
         source = section("예약권 비용은 7,500원입니다.", name="대여")
         unrelated = section("예약 처리 순서입니다.", name="목록")
-        with patch.object(agent, "run_skill", side_effect=[{"evidence": [1,2]}, {"claims": [{"text": "예약권 비용은 7,500원입니다.", "lines": [1,2]}]}, {"lines":[1]}]):
+        with patch.object(agent, "run_skill", side_effect=[{"claims": [{"text": "예약권 비용은 7,500원입니다.", "lines": [1,2]}]}, {"lines":[1]}]):
             result = agent.single_answer("예약권 비용은 얼마인가요?", [source, unrelated])
             self.assertEqual([c["title"] for c in result["quotes"]], ["대여"])
 
     def test_reviewer_cannot_introduce_an_uncited_line(self):
-        with patch.object(agent, "run_skill", side_effect=[{"evidence":[1,2]}, {"claims":[{"text":"신청해 주세요.","lines":[1]}]}, {"lines":[2]}]):
+        with patch.object(agent, "run_skill", side_effect=[{"claims":[{"text":"신청해 주세요.","lines":[1]}]}, {"lines":[2]}]):
             with self.assertRaises(ValueError):
                 agent.single_answer("참여하려면?", [section("공방에 신청한다.", "해당 월은 휴관한다.")])
 
     def test_filtered_reference_numbers_resolve_to_the_original_row(self):
         def predict(path, data, schema):
             rows = data["자료"]
-            if path.name == "select_evidence.md":
-                return {"evidence": [rows[-1]["번호"]]}
-            self.assertEqual([r["번호"] for r in rows], [1])
             if path.name == "compose.md":
-                return {"claims": [{"text": rows[0]["원문"], "lines": [1]}]}
+                self.assertEqual([r["번호"] for r in rows], [1, 2, 3])
+                return {"claims": [{"text": rows[-1]["원문"], "lines": [3]}]}
+            self.assertEqual(path.name, "verify_answer.md")
+            self.assertEqual([r["번호"] for r in rows], [1])
+            self.assertEqual(rows[0]["원문"], "우편 접수한다.")
             return {"lines": [1]}
         source = section("방문 접수한다.", "전자 접수한다.", "우편 접수한다.")
         audit = {}
@@ -82,9 +111,9 @@ class PolicyAgentTests(TestCase):
             reply = agent.single_answer("접수 방법은?", [source], audit=audit)
         self.assertEqual(reply["quotes"][0]["id"], 3)
         self.assertEqual(reply["quotes"][0]["text"], reply["answer"])
-        self.assertEqual([(row["number"], row["text"]) for row in audit["generation"]],
-                         [(1, reply["answer"])])
-        self.assertEqual(audit["generation"][0]["location"], reply["quotes"][0]["location"])
+        self.assertEqual([row["number"] for row in audit["generation"]], [1, 2, 3])
+        self.assertEqual(audit["generation"][2]["text"], reply["answer"])
+        self.assertEqual(audit["generation"][2]["location"], reply["quotes"][0]["location"])
 
     def test_a_verified_but_reversed_prohibition_is_restored_from_the_source(self):
         rule = "파손된 보관함을 직접 열도록 요청하지 않는다."
@@ -99,11 +128,45 @@ class PolicyAgentTests(TestCase):
             reply = agent.single_answer("연결핀과 받침 수량은?", [section(rule)])
             self.assertEqual(reply["answer"].splitlines(), rule.split(" | "))
 
+    def test_focused_heading_requires_independent_body_and_heading_overlap(self):
+        rows = {1: {"section_id": "a", "heading_path": "해외 거래와 청구 반영", "text": "신용장 원본"},
+                2: {"section_id": "b", "heading_path": "수수료", "text": "취소 규정"},
+                3: {"section_id": "c", "heading_path": "해외 거래와 청구 반영", "text": "단, 예외"}}
+        question = "해외 거래 청구 반영 시 신용장 원본은?"
+        self.assertEqual(list(agent.focused_evidence(question, rows).values()), [rows[1], rows[3]])
+        self.assertEqual(agent.focused_evidence("해외 거래는?", rows), rows)
+        rows[2]["text"] = "신용장 청구"
+        self.assertEqual(agent.focused_evidence(question, rows), rows)
+
+    def test_payment_vocabulary_must_match_both_heading_and_text(self):
+        question = "결제 가능 금액이 돌아오면 환불이 끝난 건가요?"
+        rows = {1: {"section_id": "a", "heading_path": "결제 한도 복원과 환불", "text": "한도 복원 안내"},
+                2: {"section_id": "b", "heading_path": "결제 취소", "text": "다른 처리 절차"}}
+        self.assertEqual(agent.focused_evidence(question, rows), {1: rows[1]})
+        rows[1]["text"] = "한도 안내"
+        self.assertEqual(agent.focused_evidence(question, rows), rows)
+
+    def test_parallel_conditions_require_scope_before_generation(self):
+        for query, first, second, detail in (
+            ("환불은 며칠 걸리나요?", "카드 환불은 3영업일입니다.", "계좌 환불은 2영업일입니다.", "카드"),
+            ("상담은 몇 시까지인가요?", "주간 상담은 18시에 종료됩니다.", "야간 상담은 22시에 종료됩니다.", "주간"),
+            ("주소 수정이 가능한가요?", "발송 전에는 주소 수정이 가능합니다.",
+             "상품 발송 후에는 주소 수정이 불가합니다.", "상품 발송 전"),
+        ):
+            sources = [section(first), section(second, name="다른 지침")]
+            with patch.object(agent, "run_skill") as model:
+                reply = agent.single_answer(query, sources)
+                model.assert_not_called()
+            self.assertFalse(reply["quotes"])
+            self.assertIn(detail, reply["answer"])
+            self.assertIsNone(agent.missing_condition(f"({detail}) {query}", agent.collect_evidence(query, sources)))
+
     def test_missing_detail_can_be_asked_but_has_no_policy_citation(self):
         with patch.object(agent, "run_skill",side_effect=[{"claims":[]},{"question":"어느 열람실을 이용하시나요?"}]):
             result = agent.single_answer("몇 시까지예요?", [section("주 열람실과 별관의 개방 시간이 다르다.")])
             self.assertEqual(result, {"answer":"어느 열람실을 이용하시나요?", "quotes":[]})
-        for invalid in ("9일 뒤면 되나요?", "신청 가능합니다.", ""):
+        for invalid in ("9일 뒤면 되나요?", "신청 가능합니다.", "어느 문의처에 언제 신청하나요?",
+                        "어떤 문의처의 비밀번호인가요?", "어느 병원인가요?", ""):
             with patch.object(agent, "run_skill", side_effect=[{"claims":[]},{"question":invalid}]):
                 self.assertTrue(agent.single_answer("언제 신청하나요?",[section("자료 문의처")])["unavailable"])
 

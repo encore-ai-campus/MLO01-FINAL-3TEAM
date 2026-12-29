@@ -1,8 +1,11 @@
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from http.client import HTTPException
 from io import BytesIO
 from pathlib import Path
+from threading import BoundedSemaphore
 
 from asgiref.sync import sync_to_async
 
@@ -36,7 +39,7 @@ from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
 from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, direct_upload, navigation, pdf_imports, repository, trace
+from . import access, direct_upload, followup, navigation, pdf_imports, repository, trace
 
 
 class FileForm(forms.Form):
@@ -75,7 +78,11 @@ class DocumentCategoryForm(forms.Form):
 
 
 class QuestionForm(forms.Form):
-    question = forms.CharField(max_length=400)
+    question = forms.CharField(max_length=followup.MAX_LENGTH)
+
+
+class CounselorQuestionForm(QuestionForm):
+    continuation = forms.CharField(required=False, max_length=8192)
 
 
 @require_GET
@@ -483,6 +490,66 @@ def policy_hits(question, company, versions):
         return []
 
 
+# Bound background HTTP work per process. Saturated requests retain the
+# sequential path instead of queuing extra futures or opening DB connections.
+_SEARCH_THREADS = 4
+_search_pool = ThreadPoolExecutor(max_workers=_SEARCH_THREADS, thread_name_prefix="policy-vector")
+_search_slots = BoundedSemaphore(_SEARCH_THREADS)
+
+
+def _dense_hits(clauses, company, versions):
+    return {part: policy_hits(part, company, versions) for part in clauses}
+
+
+def _release_search_slot(_future):
+    _search_slots.release()
+
+
+def _start_dense(clauses, company, versions):
+    # A compound query would hold a snapshot for several full BM25 scans.
+    if len(clauses) != 1 or not versions or not _search_slots.acquire(blocking=False):
+        return None
+    try:
+        future = _search_pool.submit(copy_context().run, _dense_hits, clauses, company, versions)
+    except BaseException:
+        _search_slots.release()
+        raise
+    future.add_done_callback(_release_search_slot)
+    return future
+
+
+def policy_matches(request, company, clauses, audit):
+    # Only HTTP work runs on the worker. Never share a cursor across threads
+    # or wait on inference while a read-only transaction is open.
+    lexical = {}
+    with read_snapshot() as cursor:
+        if counselor(request, cursor)["company_id"] != company:
+            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+        today = timezone.localdate()
+        versions = repository.active_versions(cursor, company, today) if semantic.enabled("policy") else []
+        future = _start_dense(clauses, company, versions)
+        if future is not None:
+            with policy_stage("bm25_prefetch"):
+                lexical = {part: repository.lexical_chunks(cursor, company, part, today, semantic.MODEL,
+                                                           semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT)
+                           for part in clauses}
+
+    hits = future.result() if future is not None else _dense_hits(clauses, company, versions)
+    with read_snapshot() as cursor:
+        if counselor(request, cursor)["company_id"] != company:
+            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
+        today = timezone.localdate()
+        if versions and set(versions) != set(repository.active_versions(cursor, company, today)):
+            raise DeskError(409, "POLICY_SCOPE_CHANGED", "규정이 변경되었습니다. 다시 질문해 주세요.")
+        return {
+            part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
+                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+                                               staff_lexical_hits=lexical.get(part),
+                                               audit=audit[part] if audit is not None else None)
+            for part in clauses
+        }
+
+
 def progress_frames(events):
     try:
         for event in events:
@@ -502,11 +569,14 @@ async def async_frames(frames):
 
 
 @require_POST
+@sensitive_post_parameters("question", "continuation")
 def answer_question(request):
     with read_snapshot() as cursor:
         actor = counselor(request, cursor)
-        question = validate_form(QuestionForm, request)["question"]
-    events = traced_answer_events(request, actor, question)
+        data = validate_form(CounselorQuestionForm, request)
+    salt = followup.scope(actor, session_token(request))
+    question, turn = followup.resolve(data["question"], data["continuation"], salt)
+    events = traced_answer_events(request, actor, question, turn=turn, salt=salt)
     if "application/x-ndjson" in request.headers.get("Accept", ""):
         frames = progress_frames(events)
         return StreamingHttpResponse(async_frames(frames) if isinstance(request, ASGIRequest) else frames,
@@ -527,7 +597,7 @@ def trace_result(actor, question, result, audit):
     return {**result, "trace_url": url} if url else result
 
 
-def traced_answer_events(request, actor, question):
+def traced_answer_events(request, actor, question, *, turn=0, salt=None):
     audit = {}
     company = actor["company_id"]
     for event in answer_events(request, company, question, audit=audit):
@@ -536,7 +606,10 @@ def traced_answer_events(request, actor, question):
             if actor["company_id"] != company or not actor["can_lookup_policy"]:
                 raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
             with policy_stage("audit"):
-                event = {"result": trace_result(actor, question, event["result"], audit)}
+                result = trace_result(actor, question, event["result"], audit)
+            if salt:
+                result = followup.offer(result, question, turn, salt)
+            event = {"result": result}
         yield event
 
 
@@ -566,32 +639,17 @@ def answer_events(request, company, question, *, audit=None):
     if audit is not None:
         audit.update({part: {} for part in parts})
     yield {"stage": "search"}
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        if not clauses:
-            titles = repository.active_titles(cursor, company, timezone.localdate())
-            inventory = {"answer": catalog_answer(titles), "quotes": [], "items": [], "candidate_method": "catalog"}
-            yield_result = {**combine_answers(dict.fromkeys(parts, inventory)), "items": [],
-                            "method": "catalog", "candidate_method": "catalog"}
-        else:
-            versions = repository.active_versions(cursor, company, timezone.localdate()) if semantic.enabled("policy") else []
     if not clauses:
-        yield {"result": yield_result}
-        return
-    # Each question gets its own dense and lexical shortlist, including independent keyword fallback.
-    with policy_stage("search"):
-        hits = {part: policy_hits(part, company, versions) for part in clauses}
         with read_snapshot() as cursor:
             if counselor(request, cursor)["company_id"] != company:
                 raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-            today = timezone.localdate()
-            matches = {
-                part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
-                                                   semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                                   audit=audit[part] if audit is not None else None)
-                for part in clauses
-            }
+            titles = repository.active_titles(cursor, company, timezone.localdate())
+        inventory = {"answer": catalog_answer(titles), "quotes": [], "items": [], "candidate_method": "catalog"}
+        yield {"result": {**combine_answers(dict.fromkeys(parts, inventory)), "items": [],
+                          "method": "catalog", "candidate_method": "catalog"}}
+        return
+    with policy_stage("search"):
+        matches = policy_matches(request, company, clauses, audit)
     yield {"stage": "compose"}
     with policy_stage("compose"):
         peers = comparison_peers(question)
