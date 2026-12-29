@@ -228,3 +228,54 @@ class IntelTest(unittest.TestCase):
         for options in (dict(document_type="policy"), dict(ticket_scope=["bad", "id"])):
             with self.assertRaises(ValueError):
                 encode_request(self.gateway, Task.POLICY_DOCUMENT, self.body | options)
+
+
+class PolicyAdmissionTest(unittest.TestCase):
+    def setUp(self):
+        self.gateway = IntelGateway("http://intel:8080", REVISION)
+        self.gateway.key = REVISION
+        self.addCleanup(self.gateway.tickets.close)
+
+    def test_query_follows_running_document_before_next_batch(self):
+        gate = self.gateway.policy_gate
+        gate._max_wait = 2
+        entered = threading.Event()
+        order = []
+
+        def run(task, texts, trace_ids):
+            order.extend(texts)
+            return [texts]
+
+        def query():
+            with gate._changed:
+                entered.set()
+                return self.gateway.encode(REVISION, ["question"], task=Task.POLICY_QUERY)
+
+        with patch.object(self.gateway, "_remote", side_effect=run), ThreadPoolExecutor(2) as pool:
+            with gate.admit(query=False):
+                q = pool.submit(query)
+                self.assertTrue(entered.wait(1))
+                with gate._changed:
+                    self.assertEqual(gate._queries, 1)
+                d = pool.submit(self.gateway.encode, REVISION, ["next"], task=Task.POLICY_DOCUMENT)
+                self.assertFalse(q.done())
+            self.assertEqual(q.result(timeout=3), [["question"]])
+            self.assertEqual(d.result(timeout=3), [["next"]])
+        self.assertEqual(order, ["question", "next"])
+
+    def test_deadline_and_error_release(self):
+        gate = self.gateway.policy_gate
+        gate._max_wait = 0
+        with patch.object(self.gateway, "_remote", side_effect=RuntimeError("unavailable")):
+            for task in (Task.POLICY_DOCUMENT, Task.POLICY_QUERY):
+                with gate.admit(query=task is Task.POLICY_DOCUMENT):
+                    with self.assertRaises(RuntimeError):
+                        self.gateway.encode(REVISION, ["text"], task=task)
+                self.assertEqual((gate._queries, gate._documents), (0, 0))
+
+    def test_ticket_traffic_bypasses_policy_gate(self):
+        with patch.object(self.gateway.policy_gate, "admit") as call, \
+                patch.object(self.gateway, "_remote", return_value=[[1.]]):
+            for task in (Task.TICKET, Task.TICKET_QUERY):
+                self.gateway._send(task, ["ticket"])
+            call.assert_not_called()

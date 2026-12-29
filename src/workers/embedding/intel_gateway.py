@@ -1,7 +1,9 @@
 """Single Intel backend. No local checkpoint, implicit reroute or provider retry."""
 import json
 import math
+import threading
 import time
+from contextlib import contextmanager
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -55,10 +57,47 @@ GATEWAY = Calls("gateway", "gateway")
 BACKEND = Calls("backend", "intel")
 
 
+class PolicyGate:
+    """Give overlapping policy queries a short head start on the shared GPU.
+
+    The upstream GPU accepts one embedding request at a time. Avoid sending a
+    query while a document is in flight. Bound the delay on slow CPU paths.
+    No inputs, responses or tenant-specific state are shared.
+    """
+
+    def __init__(self, max_wait=0.30):
+        self._changed = threading.Condition()
+        self._queries = 0
+        self._documents = 0
+        self._max_wait = max_wait
+
+    @contextmanager
+    def admit(self, *, query):
+        with self._changed:
+            if query:
+                self._queries += 1
+            else:
+                self._changed.wait_for(lambda: not self._queries, self._max_wait)
+                self._documents += 1
+        try:
+            if query:
+                with self._changed:
+                    self._changed.wait_for(lambda: not self._documents, self._max_wait)
+            yield
+        finally:
+            with self._changed:
+                if query:
+                    self._queries -= 1
+                else:
+                    self._documents -= 1
+                self._changed.notify_all()
+
+
 class IntelGateway:
     def __init__(self, base, revision):
         if (base and not base.startswith(("http://", "https://"))) or (revision and not revision.startswith("qwen3:")):
             raise ValueError("Intel URL and pinned Qwen3 revision required")
+        self.policy_gate = PolicyGate()
         self.base = base.rstrip("/")
         self.expected = revision
         self.key = None
@@ -124,6 +163,9 @@ class IntelGateway:
             raise RuntimeError("Invalid Intel embedding response") from None
 
     def _send(self, task, texts, trace_ids=()):
+        if task in (Task.POLICY_DOCUMENT, Task.POLICY_QUERY):
+            with self.policy_gate.admit(query=task is Task.POLICY_QUERY):
+                return BACKEND.call(task, self._remote, task, texts, trace_ids)
         return BACKEND.call(task, self._remote, task, texts, trace_ids)
 
     def encode(self, key, texts, *, task, scopes=None, traces=None):
