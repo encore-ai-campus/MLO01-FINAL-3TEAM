@@ -6,20 +6,45 @@
     "namespace": "voc-embedding"
   },
   "spec": {
+    "minReadySeconds": 10,
+    "strategy": {
+      "rollingUpdate": {
+        "maxSurge": 1,
+        "maxUnavailable": 0
+      },
+      "type": "RollingUpdate"
+    },
     "template": {
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-embedding@sha256:819d0f91ccf01a2e69dc9c654a956895f1aff5c2e4b2a07e6876178ddefc6e81",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-embedding@sha256:b1cd732cae1f402e5c0c51deffed5df7598ac41535fc93c0d34e307bf2b63d6d",
             "imagePullPolicy": "IfNotPresent",
-            "name": "inference"
+            "lifecycle": {
+              "preStop": {
+                "exec": {
+                  "command": [
+                    "sleep",
+                    "10"
+                  ]
+                }
+              }
+            },
+            "name": "inference",
+            "resources": {
+              "requests": {
+                "cpu": "2",
+                "memory": "3Gi"
+              }
+            }
           }
         ],
         "imagePullSecrets": [
           {
             "name": "vip-web-registry"
           }
-        ]
+        ],
+        "terminationGracePeriodSeconds": 60
       }
     }
   }

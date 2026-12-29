@@ -1,57 +1,57 @@
 {
   "agent": {
-    "digest": "sha256:e6fa28f3ded2029be59b12e3f6846d062fa032612e6777b0e4d3aec35d7344a8",
-    "revision": "97e6dfe4833eda61db59b7b901a03ffcdf1bb57f",
-    "source": "93db95202149e71fe7a432ee9340e7aa21ac81128a5d68d4a2be7fd86e1d2d39"
+    "digest": "sha256:c8846e7d0eca9f6a47efb5b881a5a0155f71eb7c5cad420cba679567fe2acdae",
+    "revision": "163c985d072ac342e161f1e1ca3456c0406b475c",
+    "source": "v2:b86453f72cdef8618bb8050bd517a507d2ebf14883575694b6fd100cef343914"
   },
   "classification": {
     "digest": "sha256:d66938b0a8a09f08c093207ab7ced4d5958efd3226186d49bd32b9ff3197bd63",
     "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "4c659b4cab2a1a7cadbd040699bdda40f11dbec09dbfabb37e4df4cf6786ce64"
+    "source": "v2:9d96646300c81d550be02e683ae4d63d3057a06c58a83bacac060d2a146906ba"
   },
   "collector": {
     "digest": "sha256:4286d061666ae52b61f53388e0baddc22e8b65021d97c04fa41cffad3bfa56e0",
     "revision": "97e6dfe4833eda61db59b7b901a03ffcdf1bb57f",
-    "source": "b53ca2bcc8a8d64fa5d8ff5c4d7c957b6c839c8c11622ef6e3eb3c34cc0cddf5"
+    "source": "v2:704ff7712360fdc47fb6e4291fcb4353d86ef8db8dfee28cca88ccfad85faf4b"
   },
   "embedding": {
-    "digest": "sha256:819d0f91ccf01a2e69dc9c654a956895f1aff5c2e4b2a07e6876178ddefc6e81",
-    "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "2aedbf88be60d17ae2c5d71485028b66401033eae9778c1e9ed557bd40688703"
+    "digest": "sha256:b1cd732cae1f402e5c0c51deffed5df7598ac41535fc93c0d34e307bf2b63d6d",
+    "revision": "163c985d072ac342e161f1e1ca3456c0406b475c",
+    "source": "v2:01890da859646f1d11b572b6022ac92d8298410968ec137ef69d33ddd5bd84be"
   },
   "feature-store": {
     "digest": "sha256:94398158a8eb71b88c41fbeb2af8bb55c5f6efb10937f9e8665bb116403b8794",
     "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "15a8bbceaf4ee2843f00fee8d051e43eed47d946bfae03d3bb8d71c379dc6a97"
+    "source": "v2:565d2527ca27b886a873cf9a2b6638448a65c9b03bad1a3423a80557bb56cc12"
   },
   "flink": {
     "digest": "sha256:41b74211b9df6b27dbcbad8a46b93af49c2bdbaafd62c920620e66cf19fdb29b",
     "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "b9a50d60d6ecae536b6deaa54f8e2f5be6edf21664c42c19f9408a8fa509e3a7"
+    "source": "v2:53149ac4a0ebaa9e0f4d461a471d1c613e654e1cc297caa1c27e72d456e95880"
   },
   "gateway": {
-    "digest": "sha256:a973caf4ae7e0ee9d130e13746148c5c5efb0bd92c9a4916a7cafdca944410a4",
-    "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "7519223b16ba80511d9d01949b5ea8d4c6a9837814e2f92037f00f3f3825ac16"
+    "digest": "sha256:8071392856a206a5025e4e016029058f6217b1d5bff8dbe8783bd69ff8ddc8a5",
+    "revision": "163c985d072ac342e161f1e1ca3456c0406b475c",
+    "source": "v2:bf8682d041c7143b726c7b31698b549699f96d7c13aa0cbc8c37c142597e0f6b"
   },
   "grafana": {
     "digest": "sha256:e4f9bec4b9615653e1fa115310197d3e1e0d1fb38bcd99c0d7d67bb70bcaa925",
     "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "daaaca970240c97fd76fab64a5a5858e9c9140c1ec7264f62f6101b8bab6dabc"
+    "source": "v2:3f97b5f9b513dc9feeba61a5871bf47fbf530e57a6d1565dbf94d6c14bbeaa5e"
   },
   "inference": {
-    "digest": "sha256:28c4ee463b170bb810df1dee7f23c82da8e8b911dc4669264c0316f5395759ce",
-    "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "3dc0e073d6283d573bf9295ef61ce66457b17e246e8df63bbc9ab177dfb5aee6"
+    "digest": "sha256:13e7f70ef65b28a571cb88219296691a965b3919a456e00cc4a4e126f2f321f1",
+    "revision": "163c985d072ac342e161f1e1ca3456c0406b475c",
+    "source": "v2:4ede9953cb285f8580b4f456b6bffc4065d4e30e82e4dbb1b9dbabec723c4215"
   },
   "metrics": {
     "digest": "sha256:4de6810415ee7bc3268e018b771f1ccb0d9b4a3f1268021e9031a0b5f804ef33",
     "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "4c7e54b6567f8a25a4b93c3f966e6d9f7e3218623ae286b6b4f5140ddcad57cd"
+    "source": "v2:a26500190e0e5552b22c76ba629145ce697687e8c203670a22823af999066970"
   },
   "prometheus": {
     "digest": "sha256:d2e2fbd59061ec9f2e5bba56b44298b96ba2273da5f6ddcd4fb00c184cb301e9",
     "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "7efb45207604a0e0e532fc833567b384a50c7c9e9d089ec38fe131ddb07f61c1"
+    "source": "v2:71cc32f56516615a623bbd440eb727750330ffe24ae8e0978baa006a7b608c7e"
   }
 }
