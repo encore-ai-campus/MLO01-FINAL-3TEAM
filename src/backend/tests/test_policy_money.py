@@ -45,6 +45,15 @@ class MoneyBoundariesTests(TestCase):
         self.assertFalse(image_numbers.close_digits("150,000", "10,000"))
         self.assertFalse(image_numbers.close_digits("10,000", "150,100"))
 
+    def test_skip_enlargement_only_for_verified_digits_and_geometry(self):
+        for text, expected_calls in (("3,900원", 1), ("33,900원", 2)):
+            amount = Span(text, 0, 0, 148, 44)
+            with patch.object(image_numbers, "recognize_batch", return_value={0: text[:-1]}) as read:
+                review = image_numbers.cross_check(glyphs(), [amount])
+            self.assertEqual(read.call_count, expected_calls)
+            self.assertEqual(amount.text, text)
+            self.assertEqual(id(amount) in review, expected_calls == 2)
+
     def test_correct_missing_separator_only_with_two_consistent_reads(self):
         for original, first, second, expected in (
                 ("33900원", "3,900", "3,900", "3,900원"),

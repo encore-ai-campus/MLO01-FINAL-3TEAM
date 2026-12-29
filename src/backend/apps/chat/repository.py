@@ -383,6 +383,7 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
     eligible, params = _eligible(today, customer_versions)
     cursor.execute(f"""
         SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
+               CASE WHEN d.document_kind='customer' THEN v.version_id END AS shared_version,
                ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span,
                c.chunk_id, substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS chunk_text
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
@@ -411,6 +412,8 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
         with policy_stage("fusion"):
             ranked = hybrid_candidates(dense, lexical, question=question) if lexical else dense[:6]
         for match in dense + lexical:
+            # Ranking metadata stays local, including in the audit path.
+            match.pop("shared_version", None)
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
         items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
         method = "hybrid" if lexical else "semantic"

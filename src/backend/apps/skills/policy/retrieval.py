@@ -6,6 +6,8 @@ from hashlib import blake2b
 from sys import getsizeof
 from threading import Lock
 
+from .faq_ranking import prefer_faq
+
 
 EXCEPTION = re.compile(r"^(?:다만\s*[,，]?\s*|단\s*[,，]\s*|예외(?:적으로|\s*[:：]))")
 # Search vocabulary only. The document defines which days count for each rule.
@@ -202,10 +204,11 @@ def hybrid_candidates(dense, lexical, *, question=""):
             selected[last] = section
     if question:
         visible = {section: sources[section] for section in selected}
-        match = _specific_heading(question, visible)
-        if match is None:
-            match = _topic_heading(question, visible)
+        specific = _specific_heading(question, visible)
+        match = specific if specific is not None else _topic_heading(question, visible)
         if match is not None:
             selected.remove(match)
             selected.insert(0, match)
+        if specific is None:
+            prefer_faq(question, sources, selected, protected, dense, lexical)
     return [sources[section] for section in selected]
