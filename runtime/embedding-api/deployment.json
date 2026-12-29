@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-embedding@sha256:b4fc56df571c06ff2761fca107db553d21ba4dde7f4bf7b608bd00b6fb65116f",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-embedding@sha256:e98350e689224225791850e5502898b86c8206accdcf117e2cad340570c65baa",
             "imagePullPolicy": "IfNotPresent",
             "name": "inference"
           }

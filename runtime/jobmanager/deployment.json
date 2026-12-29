@@ -13,7 +13,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-flink@sha256:86abb9573c89be95234d0d3fa533a8125f6db5b5439de4c603a0a02455c77159",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-flink@sha256:b5bf76be871390207c4183cb1e7c8df1ffa6349b57fad341befa998204451470",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "jobmanager"
               }
@@ -59,7 +59,7 @@
                   "wait",
                   "platform"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:360e9fb2ad5f3758e2150d9752bc5d2e4067c3b73db272a0d09df7c2f7b756d8",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:5602ccfafe0dff8b48ff20afa0542dc73c5d884662f9a15372961c9878858d2a",
                 "name": "migrate",
                 "resources": {
                   "limits": {
