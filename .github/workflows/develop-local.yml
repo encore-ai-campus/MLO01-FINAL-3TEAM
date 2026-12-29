@@ -47,6 +47,7 @@ jobs:
           close_linked_issue 314 feature/314-reconciliation
           close_linked_issue 316 feature/316
           close_linked_issue 331 feature/331
+          close_linked_issue 374 feature/374
           close_linked_issue 406 feature/406
           close_linked_issue 419 feature/419
   classification:
