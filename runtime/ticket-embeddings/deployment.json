@@ -16,7 +16,7 @@
                 "value": "http://embedding-api.voc-embedding.svc.cluster.local.:8080"
               }
             ],
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-gateway@sha256:ee87580a02a55131f9dc489828434a3830c4a07d91a7d95aadc03f8de5e93b60",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-gateway@sha256:f10ac8be9d1383187bc990748ed8b4341fc1f7838f76b6dd8a03ffe9d90b2bb2",
             "imagePullPolicy": "IfNotPresent",
             "name": "ticket-embeddings",
             "workingDir": "/opt/vip-gateway"
