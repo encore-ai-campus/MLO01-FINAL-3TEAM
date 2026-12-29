@@ -3,6 +3,7 @@ if (dropZone) {
   const input = dropZone.querySelector('input[type="file"]');
   const status = dropZone.querySelector('[role="status"]');
   const prompt = dropZone.querySelector('[data-drop-prompt]');
+  const progress = dropZone.querySelector('[data-upload-progress]');
   const idlePrompt = prompt.textContent;
   const allowed = input.accept.split(',');
   let dragDepth = 0;
@@ -75,7 +76,7 @@ if (dropZone) {
     if (!hasFiles(event)) return;
     event.preventDefault();
     resetDrag();
-    if (dropZone.contains(event.target)) select(event.dataTransfer.files, true);
+    if (!input.disabled && dropZone.contains(event.target)) select(event.dataTransfer.files, true);
   });
   document.addEventListener('dragend', resetDrag);
   window.addEventListener('blur', resetDrag);
@@ -84,16 +85,94 @@ if (dropZone) {
   });
   input.addEventListener('change', () => select(input.files, false));
   const submit = input.form.querySelector('button[type="submit"]');
-  input.form.addEventListener('submit', event => {
+  function sendFile(url, body) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      xhr.timeout = 120000;
+      xhr.upload.onprogress = event => {
+        if (!event.lengthComputable || !event.total) return;
+        const percent = Math.floor(event.loaded * 100 / event.total);
+        progress.value = percent;
+        status.textContent = '파일 전송 중 · ' + percent + '%';
+      };
+      xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300);
+      xhr.onerror = xhr.ontimeout = xhr.onabort = reject;
+      xhr.send(body);
+    });
+  }
+
+  async function uploadDirect(file) {
+    progress.hidden = false;
+    progress.removeAttribute('value');
+    status.textContent = '파일 정보 확인 중';
+    const fields = new FormData(input.form);
+    fields.delete(input.name);
+    const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    const prepare = new FormData();
+    fields.forEach((value, name) => prepare.append(name, value));
+    prepare.set('upload_step', 'prepare');
+    prepare.set('filename', file.name);
+    prepare.set('size', String(file.size));
+    prepare.set('sha256', Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''));
+    const response = await fetch(input.form.action, {
+      method: 'POST', body: prepare, redirect: 'error', signal: AbortSignal.timeout(30000),
+    });
+    const post = await response.json();
+    if (!response.ok) return post.error || '문서 정보를 다시 확인해 주세요.';
+
+    const body = new FormData();
+    Object.entries(post.fields).forEach(([name, value]) => body.append(name, value));
+    body.append('file', file, 'document');
+    status.textContent = '파일 전송 중';
+    if (!await sendFile(post.url, body)) return '임시 저장에 실패했습니다. 다시 등록해 주세요.';
+    progress.removeAttribute('value');
+    status.textContent = '파일 전송 완료 · 원본 확인 및 저장 중';
+
+    // Submit the same metadata, without the file, through the usual CSRF-protected view.
+    const complete = document.createElement('form');
+    complete.method = 'post';
+    complete.action = input.form.action;
+    fields.set('upload_step', 'complete');
+    fields.set('upload_ticket', post.ticket);
+    fields.forEach((value, name) => {
+      const hidden = document.createElement('input');
+      hidden.type = 'hidden';
+      hidden.name = name;
+      hidden.value = value;
+      complete.append(hidden);
+    });
+    document.body.append(complete);
+    complete.submit();
+    complete.remove();
+  }
+
+  input.form.addEventListener('submit', async event => {
     if (submit.disabled) return event.preventDefault();
     if (!event.defaultPrevented && input.files[0]) {
       submit.disabled = true;
       status.textContent = '문서를 업로드하고 있습니다.';
+      status.removeAttribute('data-error');
+      if (!input.form.hasAttribute('data-direct-upload')) return;
+      event.preventDefault();
+      const file = input.files[0];
+      const controls = Array.from(input.form.elements).filter(control => !control.disabled);
+      const result = uploadDirect(file);
+      controls.forEach(control => { control.disabled = true; });
+      const error = await result.catch(() => '업로드에 실패했습니다. 인증과 연결 상태를 확인해 주세요.');
+      controls.forEach(control => { control.disabled = false; });
+      if (error) {
+        progress.hidden = true;
+        submit.disabled = false;
+        status.setAttribute('data-error', '');
+        status.textContent = error;
+      }
     }
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted && submit.disabled) {
       submit.disabled = false;
+      if (progress) progress.hidden = true;
       status.textContent = '';
     }
   });

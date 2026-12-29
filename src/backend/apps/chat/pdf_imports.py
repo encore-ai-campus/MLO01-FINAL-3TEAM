@@ -16,16 +16,20 @@ from . import repository
 logger = logging.getLogger(__name__)
 
 
-def enqueue(cursor, actor, target, fields, filename, content):
+def enqueue(cursor, actor, target, fields, filename, content, *, job_id=None):
     meta = target or fields
     cursor.execute("""
         INSERT INTO knowledge.pdf_import_job
-          (company_id,staff_user_id,document_id,expected,document_kind,title,category,effective_from,original_name,content)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING job_id
-    """, (actor["company_id"], actor["staff_user_id"], meta.get("document_id"), fields.get("expected"),
+          (job_id,company_id,staff_user_id,document_id,expected,document_kind,title,category,effective_from,original_name,content)
+        VALUES (COALESCE(%s::uuid, gen_random_uuid()),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        ON CONFLICT (job_id) DO NOTHING RETURNING job_id
+    """, (job_id, actor["company_id"], actor["staff_user_id"], meta.get("document_id"), fields.get("expected"),
           meta.get("document_kind", "internal"), meta["title"], meta["category"], fields["effective_from"],
           filename, content))
-    return cursor.fetchone()[0]
+    row = cursor.fetchone()
+    if not row:
+        raise DocumentError("이미 접수된 업로드입니다. 등록 현황을 확인해 주세요.")
+    return row[0]
 
 
 def jobs(cursor, actor, job_id=None, *, document_kind="internal"):

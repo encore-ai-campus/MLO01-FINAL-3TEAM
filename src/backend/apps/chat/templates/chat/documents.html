@@ -18,7 +18,7 @@
       <span>상담사 전용<small>상담사만 조회</small></span>
     </a>
   </nav>
-  <form method="post" enctype="multipart/form-data" class="desk-card settings-account-card settings-form policy-upload"
+  <form method="post" {% if direct_upload %}data-direct-upload{% endif %} enctype="multipart/form-data" class="desk-card settings-account-card settings-form policy-upload"
         {% if target %}id="policy-revision" tabindex="-1" aria-labelledby="revision-title"{% endif %}>
     {% csrf_token %}<input type="hidden" name="document_kind" value="{{ document_kind }}">
     {% if target %}
@@ -59,6 +59,10 @@
         </div>
       </div>
       <span id="policy-file-status" role="status" aria-live="polite"></span>
+      {% if direct_upload %}
+        <progress data-upload-progress hidden max="100" aria-label="파일 전송 진행률"></progress>
+        <noscript>파일을 전송하려면 자바스크립트를 켜 주세요.</noscript>
+      {% endif %}
     </div>
     {{ form.document.errors }}
     <div class="settings-actions">
@@ -119,4 +123,4 @@
     {% include "chat/pagination.html" with anchor="#policy-library" %}
   </section>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=6" defer></script>{% endblock %}
+{% block scripts %}{{ block.super }}<script src="{% static 'chat/upload.js' %}?v=8" defer></script>{% endblock %}

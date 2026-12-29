@@ -107,6 +107,8 @@
   border-radius: 8px; background: var(--paper); color: var(--heading); font: inherit; font-weight: 600; cursor: pointer;
 }
 .policy-drop [role="status"] { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.policy-drop progress { width: 100%; height: 12px; accent-color: var(--primary); }
+.policy-import .policy-received { color: var(--primary); font-weight: 700; }
 .policy-drop [role="status"]:empty { display: none; }
 .policy-drop [data-error], .policy-delete-dialog [role="alert"] { color: var(--error); }
 .policy-delete-dialog h2, .policy-delete-dialog blockquote { overflow-wrap: anywhere; }

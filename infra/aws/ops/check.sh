@@ -37,7 +37,7 @@ offline_terraform() {
     TF_CLI_CONFIG_FILE="${TF_CLI_CONFIG_FILE:-/dev/null}" terraform "$@"
 }
 offline_terraform fmt -check -recursive
-for stack in bootstrap web edge gpu ticket-gpu; do
+for stack in bootstrap web edge gpu ticket-gpu policy-upload; do
   offline_terraform fmt -check - < "$stack/inputs.tfvars.example"
   offline_terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly -no-color
   offline_terraform -chdir="$stack" validate -no-color
