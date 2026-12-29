@@ -1,0 +1,203 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "mcp-client-gmail",
+    "namespace": "voc-live"
+  },
+  "spec": {
+    "replicas": 0,
+    "strategy": {
+      "type": "Recreate"
+    },
+    "selector": {
+      "matchLabels": {
+        "app": "mcp-client-gmail"
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app": "mcp-client-gmail"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "mcp-client-gmail",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:65c0e460884b3044d337371af651cd70d47647cb5c36ae2c0af2091ce37a0246",
+            "imagePullPolicy": "IfNotPresent",
+            "args": [
+              "mcp",
+              "--mcp-config",
+              "/config/mcp-sources.json"
+            ],
+            "env": [
+              {
+                "name": "MCP_CHANNEL",
+                "value": "gmail"
+              },
+              {
+                "name": "MCP_CONCURRENCY",
+                "value": "2"
+              },
+              {
+                "name": "DATABASE_URL",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "mcp-client-gmail-db",
+                    "key": "url"
+                  }
+                }
+              },
+              {
+                "name": "MCP_GMAIL_KEY_FILE",
+                "value": "/run/oauth-key/key"
+              }
+            ],
+            "volumeMounts": [
+              {
+                "name": "config",
+                "mountPath": "/config",
+                "readOnly": true
+              },
+              {
+                "name": "tmp",
+                "mountPath": "/tmp"
+              },
+              {
+                "name": "oauth",
+                "mountPath": "/oauth/gmail"
+              },
+              {
+                "name": "oauth-key",
+                "mountPath": "/run/oauth-key",
+                "readOnly": true
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "50m",
+                "memory": "128Mi"
+              },
+              "limits": {
+                "cpu": "500m",
+                "memory": "384Mi"
+              }
+            },
+            "readinessProbe": {
+              "exec": {
+                "command": [
+                  "python",
+                  "-S",
+                  "-c",
+                  "import os,sys,time; p=sys.argv[1]; sys.exit(0 if os.path.isfile(p) and time.time()-os.stat(p).st_mtime < 30 else 1)",
+                  "/tmp/mcp-ready"
+                ]
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 4,
+              "failureThreshold": 3
+            },
+            "livenessProbe": {
+              "exec": {
+                "command": [
+                  "python",
+                  "-S",
+                  "-c",
+                  "import os,sys,time; p=sys.argv[1]; sys.exit(0 if os.path.isfile(p) and time.time()-os.stat(p).st_mtime < 30 else 1)",
+                  "/tmp/mcp-live"
+                ]
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 4,
+              "failureThreshold": 3
+            },
+            "startupProbe": {
+              "exec": {
+                "command": [
+                  "python",
+                  "-S",
+                  "-c",
+                  "import os,sys,time; p=sys.argv[1]; sys.exit(0 if os.path.isfile(p) and time.time()-os.stat(p).st_mtime < 30 else 1)",
+                  "/tmp/mcp-live"
+                ]
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 4,
+              "failureThreshold": 3
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            }
+          }
+        ],
+        "volumes": [
+          {
+            "name": "config",
+            "configMap": {
+              "name": "mcp-client-gmail-v1"
+            }
+          },
+          {
+            "name": "tmp",
+            "emptyDir": {}
+          },
+          {
+            "name": "oauth",
+            "persistentVolumeClaim": {
+              "claimName": "mcp-client-gmail-oauth"
+            }
+          },
+          {
+            "name": "oauth-key",
+            "secret": {
+              "secretName": "mcp-client-gmail-oauth-key",
+              "defaultMode": 288
+            }
+          }
+        ],
+        "automountServiceAccountToken": false,
+        "affinity": {
+          "nodeAffinity": {
+            "preferredDuringSchedulingIgnoredDuringExecution": [
+              {
+                "weight": 100,
+                "preference": {
+                  "matchExpressions": [
+                    {
+                      "key": "kubernetes.io/hostname",
+                      "operator": "In",
+                      "values": [
+                        "vip-k3s-02"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 10001,
+          "fsGroup": 10001,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}
