@@ -182,10 +182,10 @@ class CollectionTests(unittest.TestCase):
 
         async def inspect_modal():
             modal = Inquiry(service)
-            self.assertEqual([item.text for item in modal.children], ["문의 유형", "제목", "문의 내용", "첨부파일"])
+            self.assertEqual([item.text for item in modal.children], ["문의 유형", "제목", "문의 내용"])
             self.assertEqual([(item.label, item.value) for item in modal.category.options], options)
             self.assertTrue(modal.category.required and modal.subject.required)
-            self.assertFalse(modal.details.required or modal.files.required)
+            self.assertTrue(modal.details.required)
             self.assertEqual((modal.category.min_values, modal.category.max_values), (1, 1))
 
         asyncio.run(inspect_modal())
@@ -214,25 +214,19 @@ class CollectionTests(unittest.TestCase):
         mixed = msg | {"content": "본문"}
         self.assertNotIn("attachment_only", form.followup(mixed, mixed, "discord_history", "11")["context"])
 
-    def test_attachment_only_modal(self):
-        raw = dict(self.message(1001), author={"id": "9", "bot": True}, content="", attachments=[{"id": "55"}])
-        client = Mock()
-        client.http.get_message = AsyncMock(return_value=raw)
-        form = sources.DiscordForms(client, self.store, 10)
-        form.guild_id = "3003"
-        thread = Mock(id=11, send=AsyncMock(return_value=Mock(id=1001)), add_user=AsyncMock())
-        form.parent = Mock(create_thread=AsyncMock(return_value=thread))
+    def test_initial_form_rejects_blank_title_or_body_before_creating_thread(self):
+        form = sources.DiscordForms(Mock(), self.store, 10, command_name="문의하기")
+        form.parent = Mock(create_thread=AsyncMock())
         form.parent.guild.id = 3003
-        form.parent.name = "접수"
-        interaction = Mock(guild_id=3003, channel_id=10, user=Mock(id=2002, display_name="문의자"),
-                           response=AsyncMock(), followup=AsyncMock())
-        asyncio.run(form.submit(interaction, "제목", ""))
-        thread.send.assert_not_awaited()
-        file = Mock()
-        asyncio.run(form.submit(interaction, "제목", "", attachments=[Mock(to_file=AsyncMock(return_value=file))]))
-        self.assertTrue(self.store.pending()["context"]["attachment_only"])
-        self.assertEqual(thread.send.await_args.kwargs["files"], [file])
-        file.close.assert_called_once()
+        for title, body in (("제목", ""), ("제목", "  \n "), ("  ", "본문")):
+            with self.subTest(title=title, body=body):
+                interaction = Mock(guild_id=3003, channel_id=10, response=AsyncMock())
+                asyncio.run(form.submit(interaction, title, body))
+                interaction.response.send_message.assert_awaited_once()
+                self.assertTrue(interaction.response.send_message.await_args.kwargs["ephemeral"])
+                interaction.response.defer.assert_not_awaited()
+                form.parent.create_thread.assert_not_awaited()
+                self.assertIsNone(self.store.pending())
 
     def test_team_form_scope_and_category_resolution(self):
         parent = int(TEAM_DISCORD_CHANNEL)
@@ -345,8 +339,8 @@ class CollectionTests(unittest.TestCase):
 
         async def submit():
             modal = Inquiry(form)
-            self.assertEqual([item.text for item in modal.children], ["제목", "문의 내용", "첨부파일"])
-            self.assertTrue(modal.subject.required and not modal.details.required)
+            self.assertEqual([item.text for item in modal.children], ["제목", "문의 내용"])
+            self.assertTrue(modal.subject.required and modal.details.required)
             modal.subject._refresh_state(interaction, {"value": "  배송 문의 #123! "})
             modal.details._refresh_state(interaction, {"value": "  문의 본문 "})
             await modal.on_submit(interaction)
@@ -355,6 +349,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(form.parent.create_thread.await_args.kwargs["name"], "배송 문의 #123!")
         thread.send.assert_awaited_once()
         self.assertEqual(thread.send.await_args.args, ("문의 본문",))
+        self.assertNotIn("files", thread.send.await_args.kwargs)
         event = self.store.pending()
         self.assertEqual(event["context"]["form_title"], "배송 문의 #123!")
         self.assertNotIn("form_category_id", event["context"])
@@ -402,7 +397,7 @@ class CollectionTests(unittest.TestCase):
             interaction = Mock(guild_id=guild, channel_id=parent, response=AsyncMock())
             await open_form(interaction)
             modal = interaction.response.send_modal.await_args.args[0]
-            self.assertEqual([field.text for field in modal.children], ["제목", "문의 내용", "첨부파일"])
+            self.assertEqual([field.text for field in modal.children], ["제목", "문의 내용"])
             await client.on_socket_raw_receive(frame(str(parent), 2))
             await client.on_socket_raw_receive(frame("12", 3))
             await client.on_socket_raw_receive(frame("11", 4, "other"))
