@@ -7,7 +7,7 @@ from django.conf import settings
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
 
-from apps.chat import views
+from apps.rag.counselor import service
 from apps.skills import aws_gpu, ollama, runpod
 from apps.skills.policy.planning import PLAN
 from apps.tickets import softening
@@ -98,7 +98,7 @@ class GpuOnlyTests(SimpleTestCase):
 
     def test_off_hours_no_requests(self):
         self.clock.now.return_value = datetime(2026,12,18,18,tzinfo=aws_gpu.SEOUL)
-        result = list(views.answer_events(None, 1, "배송 규정은?"))[-1]["result"]
+        result = list(service.answer_events(None, 1, "배송 규정은?"))[-1]["result"]
         self.assertEqual(result["answer"], aws_gpu.HOURS)
         with self.assertRaisesRegex(aws_gpu.Unavailable, "outside_hours"):
             softening.request_softening(None, "배송 확인")
@@ -109,8 +109,8 @@ class GpuOnlyTests(SimpleTestCase):
         # A single question now reaches the GPU for the first time at composition.
         row = {"section_id": "s", "title": "배송", "heading_path": "기한", "version_no": 1,
                "source_positions": ["1행"], "body_text": "배송은 2일 이내입니다."}
-        with patch.object(views, "policy_matches", return_value={"배송은 며칠 걸리나요?": ([], [row], "keyword")}):
-            result = list(views.answer_events(None, 1, "배송은 며칠 걸리나요?"))[-1]["result"]
+        with patch.object(service, "policy_matches", return_value={"배송은 며칠 걸리나요?": ([], [row], "keyword")}):
+            result = list(service.answer_events(None, 1, "배송은 며칠 걸리나요?"))[-1]["result"]
         self.assertEqual(result["answer"], aws_gpu.UNAVAILABLE)
         self.assertEqual(self.http.call_count, 1)
         with self.assertRaises(aws_gpu.Unavailable):
@@ -118,7 +118,7 @@ class GpuOnlyTests(SimpleTestCase):
 
     def test_planner_outage_on_compound_question(self):
         self.http.side_effect = TimeoutError()
-        result = list(views.answer_events(None, 1, "배송 기한과 환불 기한을 비교해줘"))[-1]["result"]
+        result = list(service.answer_events(None, 1, "배송 기한과 환불 기한을 비교해줘"))[-1]["result"]
         self.assertEqual(result["answer"], aws_gpu.UNAVAILABLE)
         self.assertEqual(self.http.call_count, 1)
 

@@ -17,7 +17,19 @@ if (widget) {
   let context;
   const reset = form.querySelector('[data-new-question]');
   const submit = form.querySelector('[type="submit"]');
-  const label = form.querySelector('label');
+  const label = form.querySelector('label[for="policy-question"]');
+  const mode = form.querySelector('.policy-mode');
+  const modeHint = form.querySelector('#policy-mode-hint');
+  const descriptions = {
+    auto: '질문에 맞춰 답변 길이를 정합니다.',
+    standard: '핵심 결론과 근거를 간결하게 안내합니다.',
+    detailed: '근거가 있는 예외와 처리 절차도 함께 안내합니다.',
+  };
+  function syncMode() {
+    modeHint.textContent = descriptions[form.elements.mode.value];
+  }
+  mode.addEventListener('change', syncMode);
+  syncMode();
   const placeholder = input.placeholder;
 
   function setContext(next) {
@@ -232,7 +244,7 @@ if (widget) {
     event.preventDefault();
     const question = input.value.trim();
     if (!question) return;
-    const params = new URLSearchParams({question});
+    const params = new URLSearchParams({question, mode: form.elements.mode.value});
     if (context) params.set('continuation', context.token);
     const combined = context ? '(' + question + ') ' + context.question : question;
     const id = begin(combined, '질문하신 내용을 사내 규정에서 확인할게요.');

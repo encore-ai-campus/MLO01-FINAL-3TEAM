@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.test import RequestFactory, SimpleTestCase
 
 from apps.chat import followup, views
+from apps.rag.counselor import service
 from apps.skills.policy.agent import REVIEW_MESSAGE, UNSUPPORTED
 from config.http import DeskError
 
@@ -41,7 +42,7 @@ class FollowupTests(SimpleTestCase):
         self.assertNotIn("followup", followup.offer(self.empty, q, turn, self.salt))
 
     def test_only_missing_evidence(self):
-        for data in [dict(self.empty, answer=REVIEW_MESSAGE), views.gpu_notice("장애")["result"],
+        for data in [dict(self.empty, answer=REVIEW_MESSAGE), service.gpu_notice("장애")["result"],
                      {"answer": "문서?", "quotes": [], "candidate_method": "catalog"},
                      {"answer": "답변", "quotes": [{}]}]:
             self.assertEqual(followup.offer(data, self.question, 0, self.salt), data)
@@ -50,10 +51,24 @@ class FollowupTests(SimpleTestCase):
         self.assertEqual(result["parts"][0]["followup"]["question"], self.question)
         self.assertNotIn("followup", result["parts"][1])
 
+    def test_conditions_stay_with_original_clause(self):
+        question = "(두 상품은 3만 원과 2만 원입니다.) (카드로 결제했습니다.) 부분 취소 시 얼마가 환불되나요?"
+        with (patch.object(service.aws_gpu, "enabled", return_value=False),
+              patch.object(service, "plan_question", return_value={question: "policy"}) as plan):
+            for turn, text, split in [(2, question, False), (0, question, True),
+                                      (1, "(교환도 되나요?) 취소하면 환불되나요?", True)]:
+                events = service.answer_events("session", "one", text, turn=turn)
+                self.assertEqual(next(events), {"stage": "plan"})
+                self.assertEqual(next(events), {"stage": "search"})
+                self.assertEqual(plan.called, split)
+                events.close()
+                plan.reset_mock()
+
     def test_stream_then_json_search(self):
         questions = []
 
-        def events(request, company, question, audit):
+        def events(session, company, question, audit, mode, turn):
+            self.assertEqual(turn, len(questions))
             questions.append(question)
             yield {"stage": "plan"}
             yield {"result": {"answer": "어느 열람실을 이용하시나요?", "quotes": []}
@@ -65,9 +80,9 @@ class FollowupTests(SimpleTestCase):
             req.COOKIES["voc_desk_session"] = "session"
             return views.answer_question(req)
 
-        with (patch.object(views, "read_snapshot", side_effect=lambda: nullcontext(None)),
-              patch.object(views, "current_actor", return_value=self.actor) as actor,
-              patch.object(views, "answer_events", side_effect=events)):
+        with (patch.object(service, "read_snapshot", side_effect=lambda: nullcontext(None)),
+              patch.object(service, "current_actor", return_value=self.actor) as actor,
+              patch.object(service, "answer_events", side_effect=events)):
             response = ask(question=self.question)
             result = json.loads(list(response.streaming_content)[-1])["result"]
             token = result["followup"]["token"]

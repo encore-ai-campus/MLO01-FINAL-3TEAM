@@ -32,7 +32,7 @@ def local_page(path, views):
     page = values.get("page", [""])[-1]
     if page.isascii() and page.isdecimal() and len(page) <= 8:
         params["page"] = page
-    if match.view_name in DOCUMENT_FORMS and values.get("document_kind") == ["customer"]:
+    if match.view_name in DOCUMENT_FORMS | {"policy:categories"} and values.get("document_kind") == ["customer"]:
         params["document_kind"] = "customer"
     if match.view_name in DOCUMENT_FORMS and "q" in values:
         params["q"] = values["q"][-1][:200]
@@ -55,6 +55,16 @@ def previous(request, views=DOCUMENT_FORMS, *, document_kind="internal"):
         if origin and parts.path != request.path:
             return origin
     return library(document_kind)
+
+
+def category_editor(document_kind, back):
+    params = {"document_kind": document_kind, "back": back}
+    return reverse("policy:categories") + "?" + urlencode(params)
+
+
+def library_kind(url):
+    query = parse_qs(urlsplit(url).query)
+    return "customer" if query.get("document_kind") == ["customer"] else "internal"
 
 
 def with_parent(url, parent):

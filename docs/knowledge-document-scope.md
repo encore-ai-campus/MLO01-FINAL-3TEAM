@@ -41,3 +41,15 @@ python manage.py test tests.test_customer_policy tests.test_semantic
 python manage.py test tests.test_tickets -k policy -k customer_preview -k pdf_import -k semantic
 node --test tests/test_policy_categories.mjs tests/test_pdf_import.mjs
 ```
+
+## 문서함별 카테고리
+
+공통 문서와 상담사 전용 문서는 같은 이름의 카테고리를 각각 관리한다. 이름 변경과 삭제는 선택한 문서함의 문서에만 적용한다. 삭제하면 그 문서함의 문서만 미분류로 옮기고 파일과 개정 기록은 유지한다. 새 문서를 등록하거나 카테고리를 옮길 때 서버가 문서함을 다시 확인한다. 상담사가 공통 문서를 검색하는 권한은 그대로다.
+
+### 기존 공유 카테고리 전환
+
+1. 운영 변경 승인을 받고 백업과 복원 절차를 확인한다. 문서 등록과 카테고리 편집을 잠시 중지하고 처리 중인 가져오기 작업이 끝날 때까지 기다린다.
+2. 배포 마이그레이션 V0002로 knowledge.category에 nullable boolean 열 customer_active를 추가한다. 기존 active는 상담사 전용이다. 공통 문서에서는 customer_active가 NULL일 때만 이전 공유 설정을 읽는다. 자동 마이그레이션에는 데이터 변경이 없다.
+3. 이전 버전의 웹과 워커가 쓰기를 마친 뒤 승인된 운영자가 tools/policy-benchmark/split_categories.sql을 오류 시 중단하는 단일 세션에서 실행한다. 쓰기 재개 전에 수행한다. 운영 DB에서 초기화 SQL을 재실행하지 않는다.
+4. 회사와 이름별로 기존 문서가 있는 쪽만 켠다. 양쪽에 문서가 있으면 양쪽을 켠다. 새 문서 등록 대기 작업도 해당 문서함에 포함한다. 빈 이름은 상담사 전용으로 남기고, 비활성 이름은 양쪽 모두 끈다. 다시 실행해도 이미 분리된 이름은 바꾸지 않는다.
+5. customer_active가 NULL인 행이 0건인지 확인한다. 두 문서함의 문서 수, 버전, 미분류 수, 대기 작업과 동일 이름의 독립 편집을 대조한 후 쓰기를 재개한다. 이전 앱은 한쪽 변경을 양쪽에 적용하므로 전환 후 이전 앱만 되돌려 쓰기를 재개하지 않는다.

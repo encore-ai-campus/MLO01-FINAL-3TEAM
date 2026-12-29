@@ -6,11 +6,11 @@
 <div data-settings-modal-content data-settings-size="policy">
   <div class="policy-editor">
     <p class="policy-shared">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10 6-4m-6 8 6 4"/></svg>
-      카테고리 변경은 공통 문서와 상담사 전용 문서에 함께 적용됩니다.
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18"/></svg>
+      {{ kind_label }}에서만 사용하는 카테고리입니다.
     </p>
     <form method="post" class="settings-form policy-category-form"{% if editing %} data-policy-rename{% endif %}>
-      {% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}">
+      {% csrf_token %}<input type="hidden" name="document_kind" value="{{ document_kind }}"><input type="hidden" name="back" value="{{ back_url }}">
       {% if editing %}
         <input type="hidden" name="previous" value="{{ editing }}">
         <p class="policy-original">현재 이름<strong>{{ editing }}</strong></p>
@@ -23,7 +23,7 @@
       {{ form.name.errors }}
       {% if editing %}
         <div class="settings-actions">
-          <a class="desk-button settings-dialog-cancel" data-settings-modal href="{% url 'policy:categories' %}?back={{ back_url|urlencode:'' }}">취소</a>
+          <a class="desk-button settings-dialog-cancel" data-settings-modal href="{{ editor_url }}">취소</a>
           <button class="desk-button desk-button-solid" type="submit" name="action" value="rename">이름 변경</button>
         </div>
       {% endif %}
@@ -37,7 +37,7 @@
           <div class="policy-category-row">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18"/></svg>
             <strong>{{ name }}</strong>
-            <a class="policy-icon" data-settings-modal href="?edit={{ name|urlencode:'' }}&amp;back={{ back_url|urlencode:'' }}" aria-label="{{ name }} 카테고리 이름 변경" title="이름 변경">
+            <a class="policy-icon" data-settings-modal href="{{ editor_url }}&amp;edit={{ name|urlencode:'' }}" aria-label="{{ name }} 카테고리 이름 변경" title="이름 변경">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>
             </a>
           </div>
@@ -46,9 +46,9 @@
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>
             </summary>
             <form method="post">
-              {% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}"><input type="hidden" name="name" value="{{ name }}">
+              {% csrf_token %}<input type="hidden" name="document_kind" value="{{ document_kind }}"><input type="hidden" name="back" value="{{ back_url }}"><input type="hidden" name="name" value="{{ name }}">
               <strong>‘{{ name }}’ 카테고리를 삭제할까요?</strong>
-              <p>두 문서함의 해당 문서는 미분류로 이동합니다. 원본과 버전 기록은 유지됩니다.</p>
+              <p>{{ kind_label }}의 해당 문서만 미분류로 이동합니다. 원본과 버전 기록은 유지됩니다.</p>
               <div class="settings-actions">
                 <button class="desk-button" type="button" data-cancel-delete>취소</button>
                 <button class="desk-button" name="action" value="delete">삭제 확인</button>

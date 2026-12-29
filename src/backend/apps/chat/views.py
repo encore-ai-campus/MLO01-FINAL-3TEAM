@@ -1,16 +1,12 @@
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from http.client import HTTPException
 from io import BytesIO
 from pathlib import Path
-from threading import BoundedSemaphore
 
 from asgiref.sync import sync_to_async
 
 from django import forms
-from config.timing import policy_stage
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.core.serializers.json import DjangoJSONEncoder
@@ -26,14 +22,11 @@ from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
-from apps.accounts.services import current_actor
-from apps.semantic import client as semantic
+from apps.rag.counselor import service
 from apps.skills import aws_gpu
-from apps.skills.ollama import SkillRoute, skill_request
-from apps.skills.policy.catalog import catalog_answer
-from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
+from apps.skills.ollama import skill_request
 from apps.skills.policy.scripts.answer import answer
-from apps.skills.policy.agent import REVIEW_MESSAGE, combine_answers, needs_review, safe_answer
+from apps.skills.policy.agent import REVIEW_MESSAGE, needs_review
 from apps.skills.policy.scripts.document import FILE_SIZE_ERROR, MAX_FILE, MAX_FILE_MIB, DocumentError
 from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
 from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
@@ -82,6 +75,7 @@ class QuestionForm(forms.Form):
 
 
 class CounselorQuestionForm(QuestionForm):
+    mode = forms.ChoiceField(required=False, choices=[("auto", "자동"), ("standard", "일반"), ("detailed", "상세")])
     continuation = forms.CharField(required=False, max_length=8192)
 
 
@@ -93,10 +87,7 @@ def entry(request, actor):
 
 
 def counselor(request, cursor):
-    actor = current_actor(session_token(request), cursor)
-    if not actor["can_lookup_policy"]:
-        raise DeskError(403, "POLICY_FORBIDDEN", "상담 권한이 필요합니다.")
-    return actor
+    return service.counselor(session_token(request), cursor)
 
 
 def missing():
@@ -150,7 +141,8 @@ def documents(request, actor, document=None):
             form = RevisionForm(*data, initial={"expected": target["latest"] + 1})
         else:
             form = UploadForm(*data)
-            form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in repository.categories(cursor, company))]
+            names = repository.categories(cursor, company, document_kind=kind)
+            form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in names)]
         cursor.execute("""
             SELECT pg_get_constraintdef(oid) FROM pg_constraint
             WHERE conrelid = 'knowledge.document_version'::regclass
@@ -202,7 +194,8 @@ def documents(request, actor, document=None):
                     actor, _, current_visit = access.verified_identity(request, cursor, lock=True)
                     if staged_job and current_visit != request.policy_visit:
                         raise DocumentError(direct_upload.INVALID)
-                    if not target and not repository.lock_category(cursor, actor["company_id"], fields["category"]):
+                    if not target and not repository.lock_category(
+                            cursor, actor["company_id"], fields["category"], document_kind=kind):
                         raise DocumentError("사용할 수 없는 카테고리입니다. 다시 선택해 주세요.")
                     job = pdf_imports.enqueue(cursor, actor, target, fields, upload.name, content, job_id=staged_job)
                     if staged_job:
@@ -290,7 +283,13 @@ def history(request, actor, document):
 @require_http_methods(["GET", "POST"])
 @access.management
 def categories(request, actor):
-    back = navigation.previous(request)
+    kind = registration_kind(request, None)
+    back = navigation.previous(request, document_kind=kind)
+    if "document_kind" not in request.GET and "document_kind" not in request.POST:
+        kind = navigation.library_kind(back)
+    elif navigation.library_kind(back) != kind:
+        back = navigation.library(kind)
+    editor = navigation.category_editor(kind, back)
     action = request.POST.get("action")
     editing = request.GET.get("edit") if request.method == "GET" else (
         request.POST.get("previous") if action == "rename" else None)
@@ -302,25 +301,26 @@ def categories(request, actor):
         if request.method == "POST" and form.is_valid():
             name = form.cleaned_data["name"]
             if action == "add":
-                if not repository.add_category(cursor, company, name):
+                if not repository.add_category(cursor, company, name, document_kind=kind):
                     form.add_error("name", "이미 등록된 카테고리입니다.")
             elif action == "rename" and editing:
-                error = repository.rename_category(cursor, company, editing, name)
+                error = repository.rename_category(cursor, company, editing, name, document_kind=kind)
                 if error:
                     form.add_error("name", error)
             elif action == "delete":
-                if not repository.remove_category(cursor, company, name):
+                if not repository.remove_category(cursor, company, name, document_kind=kind):
                     raise missing()
             else:
                 raise DeskError(400, "INVALID_ACTION", "카테고리 작업을 선택해 주세요.")
             if not form.errors:
                 result = {"delete": "deleted", "rename": "updated", "add": "saved"}[action]
-                url = back if request.headers.get("X-Settings-Dialog") == "1" else navigation.with_parent(reverse("policy:categories"), back)
+                url = back if request.headers.get("X-Settings-Dialog") == "1" else editor
                 return redirect(url + ("&" if "?" in url else "?") + f"{result}=1&category_action={action}")
-        names = repository.categories(cursor, company)
+        names = repository.categories(cursor, company, document_kind=kind)
         if request.method == "GET" and editing and editing not in names:
             raise missing()
     return render(request, "chat/categories.html", {"back_url": back, "form": form, "names": names, "editing": editing,
+                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind], "editor_url": editor,
                   "actor": actor, "active": "settings", "management_section": "policy"},
                   status=422 if request.method == "POST" else 200)
 
@@ -339,7 +339,8 @@ def document_category(request, actor, document):
             raise missing()
         back = navigation.previous(request, document_kind=item["document_kind"])
         previous = item["assigned_category"]
-        names = [name for name in repository.categories(cursor, company) if name != previous]
+        names = [name for name in repository.categories(cursor, company, document_kind=item["document_kind"])
+                 if name != previous]
         form.fields["category"].choices = [("", "카테고리 선택"), *((name, name) for name in names)]
         if posting and form.is_valid():
             try:
@@ -478,76 +479,7 @@ def ask(request, section):
     for quote in result["quotes"]:
         quote.update(citation_source)
     result["candidate_method"] = "selected"
-    return JsonResponse({**trace_result(actor, question, result, {question: audit}), "source": item})
-
-
-def policy_hits(question, company, versions):
-    if not versions:
-        return []
-    try:
-        return semantic.search(question, company, "policy", versions=versions)
-    except semantic.Unavailable:
-        return []
-
-
-# Bound background HTTP work per process. Saturated requests retain the
-# sequential path instead of queuing extra futures or opening DB connections.
-_SEARCH_THREADS = 4
-_search_pool = ThreadPoolExecutor(max_workers=_SEARCH_THREADS, thread_name_prefix="policy-vector")
-_search_slots = BoundedSemaphore(_SEARCH_THREADS)
-
-
-def _dense_hits(clauses, company, versions):
-    return {part: policy_hits(part, company, versions) for part in clauses}
-
-
-def _release_search_slot(_future):
-    _search_slots.release()
-
-
-def _start_dense(clauses, company, versions):
-    # A compound query would hold a snapshot for several full BM25 scans.
-    if len(clauses) != 1 or not versions or not _search_slots.acquire(blocking=False):
-        return None
-    try:
-        future = _search_pool.submit(copy_context().run, _dense_hits, clauses, company, versions)
-    except BaseException:
-        _search_slots.release()
-        raise
-    future.add_done_callback(_release_search_slot)
-    return future
-
-
-def policy_matches(request, company, clauses, audit):
-    # Only HTTP work runs on the worker. Never share a cursor across threads
-    # or wait on inference while a read-only transaction is open.
-    lexical = {}
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        today = timezone.localdate()
-        versions = repository.active_versions(cursor, company, today) if semantic.enabled("policy") else []
-        future = _start_dense(clauses, company, versions)
-        if future is not None:
-            with policy_stage("bm25_prefetch"):
-                lexical = {part: repository.lexical_chunks(cursor, company, part, today, semantic.MODEL,
-                                                           semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT)
-                           for part in clauses}
-
-    hits = future.result() if future is not None else _dense_hits(clauses, company, versions)
-    with read_snapshot() as cursor:
-        if counselor(request, cursor)["company_id"] != company:
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-        today = timezone.localdate()
-        if versions and set(versions) != set(repository.active_versions(cursor, company, today)):
-            raise DeskError(409, "POLICY_SCOPE_CHANGED", "규정이 변경되었습니다. 다시 질문해 주세요.")
-        return {
-            part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
-                                               semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                               staff_lexical_hits=lexical.get(part),
-                                               audit=audit[part] if audit is not None else None)
-            for part in clauses
-        }
+    return JsonResponse({**service.trace_result(actor, question, result, {question: audit}), "source": item})
 
 
 def progress_frames(events):
@@ -571,12 +503,9 @@ async def async_frames(frames):
 @require_POST
 @sensitive_post_parameters("question", "continuation")
 def answer_question(request):
-    with read_snapshot() as cursor:
-        actor = counselor(request, cursor)
-        data = validate_form(CounselorQuestionForm, request)
-    salt = followup.scope(actor, session_token(request))
-    question, turn = followup.resolve(data["question"], data["continuation"], salt)
-    events = traced_answer_events(request, actor, question, turn=turn, salt=salt)
+    data = validate_form(CounselorQuestionForm, request)
+    rag = service.CounselorRAG(session_token(request))
+    events = rag.stream(data["question"], continuation=data["continuation"], mode=data["mode"] or "auto")
     if "application/x-ndjson" in request.headers.get("Accept", ""):
         frames = progress_frames(events)
         return StreamingHttpResponse(async_frames(frames) if isinstance(request, ASGIRequest) else frames,
@@ -586,107 +515,14 @@ def answer_question(request):
     return JsonResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
-def trace_result(actor, question, result, audit):
-    if "lineage" in actor["restricted_menu_codes"]:
-        return result
-    try:
-        url = trace.save(actor["company_id"], question, result, audit)
-    except DatabaseError:
-        logging.getLogger(__name__).exception("Policy answer trace could not be saved")
-        return result
-    return {**result, "trace_url": url} if url else result
+class RetrievalForm(QuestionForm):
+    top_k = forms.IntegerField(required=False, min_value=1, max_value=6)
 
 
-def traced_answer_events(request, actor, question, *, turn=0, salt=None):
-    audit = {}
-    company = actor["company_id"]
-    for event in answer_events(request, company, question, audit=audit):
-        if "result" in event:
-            actor = current_actor(session_token(request))
-            if actor["company_id"] != company or not actor["can_lookup_policy"]:
-                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-            with policy_stage("audit"):
-                result = trace_result(actor, question, event["result"], audit)
-            if salt:
-                result = followup.offer(result, question, turn, salt)
-            event = {"result": result}
-        yield event
-
-
-def gpu_notice(message):
-    return {"result": {"answer": message, "quotes": [], "items": [], "unavailable": True,
-                       "method": "unavailable", "candidate_method": "unavailable"}}
-
-
-def answer_events(request, company, question, *, audit=None):
-    yield {"stage": "plan"}
-    # ASGI may advance each frame in a separate context. Keep the choice on
-    # this generator and release the context variable before every yield.
-    if aws_gpu.enabled() and not aws_gpu.in_service_hours():
-        yield gpu_notice(aws_gpu.HOURS)
-        return
-    route = SkillRoute()
-    with policy_stage("plan"), skill_request(route):
-        plan = plan_question(question)
-    if route.gpu_notice:
-        yield gpu_notice(route.gpu_notice)
-        return
-    parts = list(plan)
-    if len(parts) > MAX_PARTS:
-        yield {"result": {"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify", "candidate_method": "clarify"}}
-        return
-    clauses = [part for part in parts if plan[part] == "policy"]
-    if audit is not None:
-        audit.update({part: {} for part in parts})
-    yield {"stage": "search"}
-    if not clauses:
-        with read_snapshot() as cursor:
-            if counselor(request, cursor)["company_id"] != company:
-                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-            titles = repository.active_titles(cursor, company, timezone.localdate())
-        inventory = {"answer": catalog_answer(titles), "quotes": [], "items": [], "candidate_method": "catalog"}
-        yield {"result": {**combine_answers(dict.fromkeys(parts, inventory)), "items": [],
-                          "method": "catalog", "candidate_method": "catalog"}}
-        return
-    with policy_stage("search"):
-        matches = policy_matches(request, company, clauses, audit)
-    yield {"stage": "compose"}
-    with policy_stage("compose"):
-        peers = comparison_peers(question)
-        with skill_request(route):
-            answers = {part: safe_answer(part, sources, peer=peers.get(part), audit=audit[part] if audit is not None else None)
-                       for part, (_, sources, _) in matches.items()}
-    if route.gpu_notice:
-        yield gpu_notice(route.gpu_notice)
-        return
-    methods = {part: method for part, (_, _, method) in matches.items()}
-    items = {item["section_id"]: item for candidates, _, _ in matches.values() for item in candidates}
-    yield {"stage": "verify"}
-    with policy_stage("revalidate"):
-        # Recheck every contributing clause after inference. Only the affected part needs a retry.
-        with read_snapshot() as cursor:
-            if counselor(request, cursor)["company_id"] != company:
-                raise DeskError(409, "POLICY_SCOPE_CHANGED", "조회 권한이 변경되었습니다. 다시 질문해 주세요.")
-            today = timezone.localdate()
-            valid = repository.active_ids(cursor, company, list(items), today)
-            for part, (_, sources, _) in matches.items():
-                if any(str(source["section_id"]) not in valid for source in sources):
-                    answers[part] = {"answer": "검색한 규정이 변경되었습니다. 이 질문을 다시 검색해 주세요.", "quotes": [], "unavailable": True}
-            catalog_parts = set(parts).difference(clauses)
-            if catalog_parts:
-                inventory = catalog_answer(repository.active_titles(cursor, company, today))
-                for part in catalog_parts:
-                    answers[part] = {"answer": inventory, "quotes": []}
-                    methods[part] = "catalog"
-    for part in parts:
-        block = answers[part]
-        block["candidate_method"] = methods[part]
-        if audit is not None:
-            audit[part]["method"] = methods[part]
-        if block.get("unavailable") and part in matches:
-            block["items"] = [item for item in matches[part][0] if str(item["section_id"]) in valid]
-    result = combine_answers({part: answers[part] for part in parts})
-    candidate_method = methods[parts[0]] if len(set(methods.values())) == 1 else "mixed"
-    method = "semantic" if candidate_method in {"semantic", "hybrid"} else candidate_method
-    yield {"result": {**result, "items": [item for key, item in items.items() if str(key) in valid],
-                      "method": method, "candidate_method": candidate_method}}
+@require_POST
+@sensitive_post_parameters("question")
+def retrieve_question(request):
+    data = validate_form(RetrievalForm, request)
+    rag = service.CounselorRAG(session_token(request))
+    return JsonResponse(rag.retrieve(data["question"], top_k=data["top_k"] or 6),
+                        headers={"Cache-Control": "private, no-store"})

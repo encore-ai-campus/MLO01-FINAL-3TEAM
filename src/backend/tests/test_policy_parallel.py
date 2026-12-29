@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from apps.chat import views
+from apps.rag.counselor import service
 from config.http import DeskError
 
 
@@ -12,13 +12,13 @@ class ParallelPolicyTests(SimpleTestCase):
     def setUp(self):
         self.active = False
         self.main = get_ident()
-        self.enterContext(patch.object(views, "read_snapshot", self.snapshot))
-        self.auth = self.enterContext(patch.object(views, "counselor", return_value={"company_id": "a"}))
-        self.enterContext(patch.object(views.semantic, "enabled", return_value=True))
-        self.versions = self.enterContext(patch.object(views.repository, "active_versions", return_value=["v1"]))
-        self.bm25 = self.enterContext(patch.object(views.repository, "lexical_chunks", return_value=["b1"]))
-        self.dense = self.enterContext(patch.object(views.semantic, "search", return_value=["d1"]))
-        self.candidates = self.enterContext(patch.object(views.repository, "answer_candidates"))
+        self.enterContext(patch.object(service, "read_snapshot", self.snapshot))
+        self.auth = self.enterContext(patch.object(service, "counselor", return_value={"company_id": "a"}))
+        self.enterContext(patch.object(service.semantic, "enabled", return_value=True))
+        self.versions = self.enterContext(patch.object(service.repository, "active_versions", return_value=["v1"]))
+        self.bm25 = self.enterContext(patch.object(service.repository, "lexical_chunks", return_value=["b1"]))
+        self.dense = self.enterContext(patch.object(service.semantic, "search", return_value=["d1"]))
+        self.candidates = self.enterContext(patch.object(service.repository, "answer_candidates"))
 
     @contextmanager
     def snapshot(self):
@@ -30,7 +30,7 @@ class ParallelPolicyTests(SimpleTestCase):
             self.active = False
 
     def run_search(self):
-        return views.policy_matches(None, "a", ["문의"], None)
+        return service.policy_matches(None, "a", ["문의"], None)
 
     def test_concurrent_http_and_lexical_search_no_transaction_wait(self):
         started, released = Event(), Event()
@@ -62,7 +62,7 @@ class ParallelPolicyTests(SimpleTestCase):
         self.candidates.assert_not_called()
 
     def test_outage_falls_back_and_saturation_runs_sequentially(self):
-        self.dense.side_effect = views.semantic.Unavailable()
+        self.dense.side_effect = service.semantic.Unavailable()
         self.run_search()
         self.assertEqual(self.candidates.call_args.args[4], [])
         self.bm25.reset_mock()
@@ -71,7 +71,7 @@ class ParallelPolicyTests(SimpleTestCase):
             self.assertFalse(self.active)
             return ["d2"]
         self.dense.side_effect = inline
-        with patch.object(views._search_slots, "acquire", return_value=False):
+        with patch.object(service._search_slots, "acquire", return_value=False):
             self.run_search()
         self.bm25.assert_not_called()
         self.assertIsNone(self.candidates.call_args.kwargs["staff_lexical_hits"])

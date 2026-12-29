@@ -1,0 +1,3 @@
+[
+  {"op": "add_nullable", "table": "knowledge.category", "name": "customer_active", "type": "boolean"}
+]

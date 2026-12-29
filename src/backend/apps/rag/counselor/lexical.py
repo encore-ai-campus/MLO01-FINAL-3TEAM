@@ -1,0 +1,78 @@
+"""Process-local staff-only BM25 postings. Never cache final hits or source text."""
+import math
+from collections import Counter, OrderedDict, defaultdict
+from sys import getsizeof
+from threading import Lock
+
+from apps.skills.policy.retrieval import terms
+
+
+class Index:
+    def __init__(self, chunks):
+        postings = defaultdict(list)
+        self.total = 0
+        self.count = 0
+        size = 512
+        for chunk, section, text in chunks:
+            words = Counter(terms(text))
+            length = words.total()
+            self.total += length
+            self.count += 1
+            size += getsizeof(chunk) + getsizeof(section) + getsizeof(length)
+            for word, freq in words.items():
+                posting = (chunk, section, length, freq)
+                postings[word].append(posting)
+                size += getsizeof(posting) + getsizeof(freq)
+        self.postings = dict(postings)
+        self.size = size + getsizeof(self.postings) + sum(
+            getsizeof(word) + getsizeof(rows) for word, rows in self.postings.items())
+
+    def search(self, question, limit):
+        if not self.total:
+            return []
+        avg = self.total / self.count
+        scores = defaultdict(list)
+        for term in set(terms(question)):
+            rows = self.postings.get(term, ())
+            if not rows:
+                continue
+            idf = math.log1p((self.count - len(rows) + 0.5) / (len(rows) + 0.5))
+            for chunk, section, length, freq in rows:
+                norm = 1.2 * (0.25 + 0.75 * length / avg)
+                scores[chunk, section].append(idf * freq * 2.2 / (freq + norm))
+        best = {}
+        for _, chunk, section in sorted((-math.fsum(v), *key) for key, v in scores.items()):
+            best.setdefault(section, chunk)
+            if len(best) >= limit:
+                break
+        return list(best.values())
+
+
+class StaffIndexes:
+    def __init__(self, budget=32 * 1024 * 1024):
+        self.budget = budget
+        self.size = 0
+        self.entries = OrderedDict()
+        self.lock = Lock()
+
+    def get(self, key, revision, load):
+        with self.lock:
+            previous = self.entries.get(key)
+            if previous and previous[0] == revision:
+                self.entries.move_to_end(key)
+                return previous[1]
+        # Do not hold a lock across database reads or tokenization.
+        index = Index(load())
+        if index.size <= self.budget:
+            with self.lock:
+                old = self.entries.pop(key, None)
+                if old:
+                    self.size -= old[1].size
+                while self.size + index.size > self.budget:
+                    self.size -= self.entries.popitem(last=False)[1][1].size
+                self.entries[key] = revision, index
+                self.size += index.size
+        return index
+
+
+indexes = StaffIndexes()

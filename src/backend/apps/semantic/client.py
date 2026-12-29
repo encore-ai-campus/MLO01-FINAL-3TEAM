@@ -221,16 +221,17 @@ def cached_query(text, kind, company):
             pending, event = _policy_pending[key]
     if vector is not None:
         if kind == "policy":
-            with policy_stage("vector_cache_hit"):
+            with policy_stage("vector_cache_hit"), policy_stage("query_cache_hit"):
                 return vector
         return vector
     if kind == "policy" and owner is None:
         # Each caller still runs its own scoped search. Never block under the lock.
-        with policy_embedding(event, "joined"):
+        with policy_stage("embedding_wait"), policy_embedding(event, "joined"):
             return list(pending.result())
     try:
         options = {"trace_id": event} if kind == "policy" else {}
-        vector, = encode("query", [text], kind=kind, **options)
+        with policy_stage("embedding_http"):
+            vector, = encode("query", [text], kind=kind, **options)
         _remember(key, vector)
         if owner is not None:
             owner.set_result(tuple(vector))

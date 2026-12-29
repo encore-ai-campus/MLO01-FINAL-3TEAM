@@ -1,7 +1,7 @@
 """Cluster-wide limit for policy calls to the shared Gemma server."""
 import random
-from contextlib import contextmanager
-from threading import BoundedSemaphore
+from contextlib import ExitStack, contextmanager
+from threading import BoundedSemaphore, local
 from time import monotonic, sleep
 
 import psycopg2
@@ -42,8 +42,37 @@ def _acquire(db, deadline):
     raise Unavailable("policy_gpu_busy")
 
 
+_turn = local()
+
+
+@contextmanager
+def answer_turn():
+    """One synchronous compose/verify pair. Do not span a stream yield or another question."""
+    previous = getattr(_turn, "stack", None)
+    with ExitStack() as stack:
+        _turn.stack = stack
+        try:
+            yield
+        finally:
+            _turn.stack = previous
+
+
 @contextmanager
 def policy_slot():
+    # A turn that returns early (no evidence / clarification) acquires nothing.
+    stack = getattr(_turn, "stack", None)
+    if stack is None:
+        with _lease():
+            yield
+    else:
+        if not getattr(stack, "leased", False):
+            stack.enter_context(_lease())
+            stack.leased = True
+        yield
+
+
+@contextmanager
+def _lease():
     """Hold no transaction during inference. Closing the dedicated session
     releases the lock on success, exceptions and worker termination.
     """
@@ -54,8 +83,10 @@ def policy_slot():
     try:
         with policy_stage("policy_gpu_wait"):
             try:
-                db = _connect()
-                _acquire(db, deadline)
+                with policy_stage("slot_connect"):
+                    db = _connect()
+                with policy_stage("slot_lock"):
+                    _acquire(db, deadline)
             except psycopg2.Error as error:
                 # Coordination errors must not bypass the concurrency limit.
                 raise Unavailable("policy_gpu_coordination") from error

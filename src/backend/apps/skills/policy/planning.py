@@ -56,6 +56,29 @@ COMPOUND = re.compile(
 INTERROGATIVE = re.compile(r"언제|어디|얼마|어떻|어떻게|몇\s|무엇|누구|어떤|왜\s")
 
 
+def _single_followup(text):
+    """Keep one reported discrepancy or a statement and its follow-up intact."""
+    # An equality predicate or two instruments used for a single payment
+    # do not form independent requests. Keep all other conjunctions visible.
+    relation = re.sub(r"(?:과|와)\s+(?:같|동일)(?:은가요|나요|습니까|한가요|해요)[?？]?$", "", text)
+    relation = re.sub(
+        r"(?:카드|적립금|포인트|현금)(?:와|과|랑|이랑)\s*(?:카드|적립금|포인트|현금)"
+        r"(?:으)?로\s*결제하고\s+(?=[^.!?？\n]*(?:반품|취소|환불))", "결제 ", relation)
+    if relation != text and not COMPOUND.search(relation) and not re.search(r"[.!？?]\s*\S|알려|궁금", relation):
+        return True
+    if (re.search(r"차이(?:는|를)\s*어떻게\s*(?:확인|조회)", text)
+            and not COMPOUND.search(text.replace("차이", "", 1))):
+        return True
+    match = re.fullmatch(r"([^.!?？\n]+(?:습니다|어요))\.\s+([^.!?？\n]+[?？])", text)
+    if not match:
+        return False
+    context, followup = match.groups()
+    return (not re.search(r"요청|궁금|알려|주세요|부탁|싶|바랍니다|비교|각각|또한|[;,，·/]", context)
+            and not INTERROGATIVE.search(context)
+            and not COMPOUND.search(followup)
+            and len(INTERROGATIVE.findall(followup)) == 1)
+
+
 def plan_question(question, *, generate=None):
     compared = comparison_parts(question)
     if compared:
@@ -85,7 +108,8 @@ def plan_question(question, *, generate=None):
                 sentence = f"{sentence} (앞서 문의한 내용: {previous})"
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
-    if (generate is None and len(question) <= 160 and not COMPOUND.search(question)
+    if (generate is None and len(question) <= 160
+            and (not COMPOUND.search(question) or _single_followup(question))
             and len(INTERROGATIVE.findall(question)) <= 1):
         return {question: read_operation(question)}
     try:

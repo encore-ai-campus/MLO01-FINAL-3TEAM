@@ -25,7 +25,7 @@
         {% if has_choices %}
           <button class="desk-button desk-button-solid" type="submit">변경하기</button>
         {% else %}
-          <a class="desk-button desk-button-solid" data-settings-modal href="{% url 'policy:categories' %}?back={{ back_url|urlencode:'' }}">카테고리 편집</a>
+          <a class="desk-button desk-button-solid" data-settings-modal href="{% url 'policy:categories' %}?document_kind={{ item.document_kind }}&amp;back={{ back_url|urlencode:'' }}">카테고리 편집</a>
         {% endif %}
       </div>
     </form>

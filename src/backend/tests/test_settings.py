@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import psycopg2
 from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
+from lxml import html
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 
@@ -545,9 +546,13 @@ class SettingsTests(TestCase):
                 self.assertEqual(owner.post(path, {"permissions": allowed}).status_code, 302)
                 detail = owner.get(path)
                 self.assertEqual(detail.context["form"].initial["permissions"], allowed)
-                self.assertEqual(detail.text.count('role="switch"'), len(allowed))
                 self.assertContains(detail, 'class="settings-page settings-hr"')
-                self.assertEqual(detail.text.count(" checked"), len(allowed))
+                switches = html.fromstring(detail.text).xpath(
+                    '//input[@name="permissions" and @type="checkbox" and @role="switch"]'
+                )
+                self.assertCountEqual([item.get("value") for item in switches], allowed)
+                for switch in switches:
+                    self.assertIn("checked", switch.attrib, switch.get("value"))
                 self.assertEqual(owner.post(path, {}).status_code, 302)
                 self.assertEqual(owner.get(path).context["form"].initial["permissions"], [])
 

@@ -33,3 +33,31 @@
 .policy-panel blockquote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--primary); background: var(--desk-soft); }
 .policy-result { display: block; text-align: left; width: 100%; border: 1px solid var(--desk-line); border-radius: 7px; background: var(--desk-soft); color: inherit; padding: 8px; margin: 5px 0; cursor: pointer; }
 .policy-result small { display: block; margin-top: 4px; }
+
+.policy-panel .policy-search { display: block; }
+.policy-panel .policy-search [name="question"] { width: 0; flex: 1 1 0; }
+.policy-panel .policy-mode {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px; border: 0; border-radius: 10px; padding: 3px; margin: 12px 0 4px;
+  background: var(--desk-soft, #f2f4f8); min-width: 0;
+}
+.policy-mode legend, .policy-panel .policy-mode input {
+  position: absolute; clip-path: inset(50%); width: 1px; height: 1px; min-height: 0;
+  margin: 0; padding: 0; border: 0; white-space: nowrap; overflow: hidden;
+}
+.policy-panel .policy-mode label { position: relative; cursor: pointer; margin: 0; }
+.policy-mode span {
+  display: block; text-align: center; border-radius: 8px; padding: 7px 0;
+  color: var(--desk-muted, #576375); font-size: .95em; font-weight: 600;
+}
+.policy-mode label:hover span { color: var(--primary, #2455ab); }
+.policy-mode input:checked + span {
+  background: var(--paper, white); box-shadow: 0 1px 4px #17254d24;
+  color: var(--primary, #2455ab); font-weight: 750;
+}
+.policy-mode input:focus-visible + span { outline: 2px solid var(--primary, #2455ab); outline-offset: -2px; }
+#policy-mode-hint { display: block; color: var(--desk-muted, #576375); line-height: 1.5; }
+@media (max-height: 540px) {
+  .policy-panel { max-height: calc(100dvh - 88px); overflow-y: auto; }
+  .policy-panel .policy-content { flex: none; }
+}

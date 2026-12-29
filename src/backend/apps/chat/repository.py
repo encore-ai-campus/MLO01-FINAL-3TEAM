@@ -25,52 +25,77 @@ ACTIVE = """
 """
 
 
-def categories(cursor, company):
-    cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND active ORDER BY name", (company,))
+# Two independent membership flags on the existing (company, name) key.
+# A NULL customer flag denotes a legacy shared name until its first edit.
+def _membership(document_kind):
+    return {"internal": "active", "customer": "COALESCE(customer_active, active)"}[document_kind]
+
+
+def categories(cursor, company, *, document_kind="internal"):
+    cursor.execute(f"""
+        SELECT name FROM knowledge.category
+        WHERE company_id=%s AND {_membership(document_kind)} ORDER BY name
+    """, (company,))
     return [row[0] for row in cursor.fetchall()]
 
 
-def add_category(cursor, company, name):
-    cursor.execute("""
-        INSERT INTO knowledge.category(company_id,name) VALUES (%s,%s)
-        ON CONFLICT (company_id,name) DO UPDATE SET active=true WHERE NOT knowledge.category.active
+def add_category(cursor, company, name, *, document_kind="internal"):
+    # The conflict path touches only the selected membership. Freeze the old
+    # shared flag before changing the internal side, even on reactivation.
+    internal = document_kind == "internal"
+    already_active = {"internal": "c.active", "customer": "COALESCE(c.customer_active,c.active)"}[document_kind]
+    change = ("customer_active=COALESCE(c.customer_active,c.active), active=true"
+              if internal else "customer_active=true")
+    cursor.execute(f"""
+        INSERT INTO knowledge.category AS c(company_id,name,active,customer_active) VALUES (%s,%s,%s,%s)
+        ON CONFLICT (company_id,name) DO UPDATE SET {change}
+        WHERE NOT {already_active}
+    """, (company, name, internal, not internal))
+    return cursor.rowcount > 0
+
+
+def _deactivate(cursor, company, name, document_kind):
+    change = ("customer_active=COALESCE(customer_active,active), active=false"
+              if document_kind == "internal" else "customer_active=false")
+    cursor.execute(f"""
+        UPDATE knowledge.category SET {change}
+        WHERE company_id=%s AND name=%s AND {_membership(document_kind)}
     """, (company, name))
     return cursor.rowcount > 0
 
 
-def rename_category(cursor, company, previous, name):
+def rename_category(cursor, company, previous, name, *, document_kind="internal"):
     # PDF completion shares this lock only while saving its draft, never during OCR.
     cursor.execute("SELECT company_id FROM public.company WHERE company_id=%s FOR NO KEY UPDATE", (company,))
-    # Lock both names in a stable order, including any previously deleted destination.
-    cursor.execute("""
-        SELECT name,active FROM knowledge.category
+    cursor.execute(f"""
+        SELECT name,{_membership(document_kind)} FROM knowledge.category
         WHERE company_id=%s AND name IN (%s,%s) ORDER BY name FOR UPDATE
     """, (company, previous, name))
     if not dict(cursor.fetchall()).get(previous):
         return "기존 카테고리가 변경되었거나 삭제되었습니다. 목록을 다시 확인해 주세요."
     if previous == name:
         return "기존과 다른 이름을 입력해 주세요."
-    if not add_category(cursor, company, name):
+    if not add_category(cursor, company, name, document_kind=document_kind):
         return "이미 등록된 카테고리입니다."
-    cursor.execute("UPDATE knowledge.category SET active=false WHERE company_id=%s AND name=%s",
-                   (company, previous))
-    cursor.execute("UPDATE knowledge.document SET category=%s WHERE company_id=%s AND category=%s",
-                   (name, company, previous))
+    _deactivate(cursor, company, previous, document_kind)
+    cursor.execute("""
+        UPDATE knowledge.document SET category=%s
+        WHERE company_id=%s AND document_kind=%s AND category=%s
+    """, (name, company, document_kind, previous))
     cursor.execute("""
         UPDATE knowledge.pdf_import_job SET category=%s
-        WHERE company_id=%s AND category=%s AND state IN ('queued','processing')
-    """, (name, company, previous))
+        WHERE company_id=%s AND document_kind=%s AND category=%s AND state IN ('queued','processing')
+    """, (name, company, document_kind, previous))
     return None
 
 
-def remove_category(cursor, company, name):
-    cursor.execute("UPDATE knowledge.category SET active=false WHERE company_id=%s AND name=%s AND active",
-                   (company, name))
-    if not cursor.rowcount:
+def remove_category(cursor, company, name, *, document_kind="internal"):
+    if not _deactivate(cursor, company, name, document_kind):
         return False
-    # The category lock serializes this change with upload_target's FOR SHARE.
-    cursor.execute("UPDATE knowledge.document SET category=NULL WHERE company_id=%s AND category=%s",
-                   (company, name))
+    cursor.execute("""
+        UPDATE knowledge.document SET category=NULL
+        WHERE company_id=%s AND document_kind=%s AND category=%s
+    """, (company, document_kind, name))
     return True
 
 
@@ -89,12 +114,14 @@ def change_document_category(cursor, company, document, previous, category):
     # Lock the destination against deletion and reject a stale source in the same statement.
     cursor.execute("""
         WITH destination AS (
-            SELECT name FROM knowledge.category
-            WHERE company_id=%s AND name=%s AND active FOR SHARE
+            SELECT name, active, COALESCE(customer_active,active) AS customer_active
+            FROM knowledge.category WHERE company_id=%s AND name=%s FOR SHARE
         )
         UPDATE knowledge.document d SET category=destination.name
         FROM destination
         WHERE d.company_id=%s AND d.document_id=%s AND d.category IS NOT DISTINCT FROM %s
+          AND CASE d.document_kind WHEN 'internal' THEN destination.active
+                                   WHEN 'customer' THEN destination.customer_active ELSE false END
     """, (company, category, company, document, previous))
     return cursor.rowcount > 0
 
@@ -120,14 +147,16 @@ def delete_document(cursor, company, document, expected):
     return True
 
 
-def lock_category(cursor, company, category):
-    cursor.execute("SELECT name FROM knowledge.category WHERE company_id=%s AND name=%s AND active FOR SHARE",
-                   (company, category))
+def lock_category(cursor, company, category, *, document_kind="internal"):
+    cursor.execute(f"""
+        SELECT name FROM knowledge.category
+        WHERE company_id=%s AND name=%s AND {_membership(document_kind)} FOR SHARE
+    """, (company, category))
     return cursor.fetchone() is not None
 
 
 def upload_target(cursor, company, title, category, *, document_kind="internal"):
-    if not lock_category(cursor, company, category):
+    if not lock_category(cursor, company, category, document_kind=document_kind):
         return None
     cursor.execute("""
         INSERT INTO knowledge.document(company_id, document_kind, title, category) VALUES (%s,%s,%s,%s)
@@ -369,14 +398,36 @@ def _active_chunks(tables):
 
 def lexical_chunks(cursor, company, question, today, model, revision, limit, *, customer_versions=_STAFF, tables=WebTables):
     eligible, params = _eligible(today, customer_versions)
-    cursor.execute(f"""
-        SELECT c.chunk_id::text,s.section_id,
-               concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
-        FROM {tables.chunks} c
-    """ + _active_chunks(tables) + eligible, (company, model, revision, *params))
-    if customer_versions is _STAFF and tables is WebTables:
-        question = search_text(question)
-    return bm25_chunks(question, cursor, limit, company=company)
+    scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
+    args = (company, model, revision, *params)
+
+    def rows():
+        cursor.execute("""
+            SELECT c.chunk_id::text,s.section_id,
+                   concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
+        """ + scope, args)
+        return cursor
+
+    if customer_versions is not _STAFF or tables is not WebTables:
+        return bm25_chunks(question, rows(), limit, company=company)
+
+    from apps.rag.counselor.lexical import indexes
+
+    # Same REPEATABLE READ snapshot as rows(). Track eligible chunk membership,
+    # edits to the chunk or section, and mutable titles without fetching bodies.
+    # Recheck the ranked IDs against the live scope again in matched_chunks.
+    with policy_stage("bm25_revision"):
+        cursor.execute("""
+            SELECT sha256(convert_to(string_agg(
+                json_build_array(c.chunk_id,c.xmin::text,s.section_id,s.xmin::text,d.title)::text,
+                ',' ORDER BY c.chunk_id), 'UTF8'))
+        """ + scope, args)
+        stamp = cursor.fetchone()[0]
+    if stamp is None:
+        return []
+    with policy_stage("bm25_index"):
+        index = indexes.get((str(company), model, revision), bytes(stamp), rows)
+    return index.search(search_text(question), limit)
 
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF, tables=WebTables):

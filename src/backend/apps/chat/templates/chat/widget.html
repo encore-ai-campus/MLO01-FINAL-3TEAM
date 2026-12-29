@@ -6,6 +6,13 @@
       {% csrf_token %}<label for="policy-question">질문 또는 키워드</label>
       <div><input id="policy-question" name="question" maxlength="400" placeholder="예: 사용한 이용권 환불" required>
       <button type="submit">검색</button></div>
+      <fieldset class="policy-mode" aria-describedby="policy-mode-hint">
+        <legend>답변 방식</legend>
+        <label><input type="radio" name="mode" value="auto" checked><span>자동</span></label>
+        <label><input type="radio" name="mode" value="standard"><span>일반</span></label>
+        <label><input type="radio" name="mode" value="detailed"><span>상세</span></label>
+      </fieldset>
+      <small id="policy-mode-hint" aria-live="polite">질문에 맞춰 답변 길이를 정합니다.</small>
       <button type="button" data-new-question hidden>새 질문</button>
     </form>
     <div class="policy-content">

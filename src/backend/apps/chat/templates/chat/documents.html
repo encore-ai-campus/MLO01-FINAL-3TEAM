@@ -40,7 +40,7 @@
       <div><label for="{{ form.title.id_for_label }}">{{ form.title.label }}</label>{{ form.title }}{{ form.title.errors }}</div>
       {% endif %}
       <div><label for="{{ form.effective_from.id_for_label }}">{{ form.effective_from.label }}</label>{{ form.effective_from }}{{ form.effective_from.errors }}</div>
-      <a class="desk-button policy-edit" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:categories' %}?back={{ list_url|urlencode:'' }}">카테고리 편집</a>
+      <a class="desk-button policy-edit" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:categories' %}?document_kind={{ document_kind }}&amp;back={{ list_url|urlencode:'' }}">카테고리 편집</a>
     </div>
     <div class="policy-drop" data-policy-drop>
       <label class="policy-drop-label" for="{{ form.document.id_for_label }}">
