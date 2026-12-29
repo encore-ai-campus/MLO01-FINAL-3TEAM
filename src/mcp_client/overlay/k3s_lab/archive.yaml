@@ -1,0 +1,53 @@
+# Only for the disposable Docker-hosted K3s lab. Local storage stays on its single node.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: lab419-archive
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: lab419
+    name: archive
+  hostPath:
+    path: /var/lib/lab419/archive
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: lab419
+  name: archive
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: lab419-archive
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: lab419
+  name: db-worker
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: db-worker
+      image: ticketz419:legacy
+      imagePullPolicy: Never
+      args: [postgres-queue]
+      env:
+        - name: DATABASE_URL
+          value: postgresql://voc:local419@postgres/voc_queue
+      volumeMounts:
+        - name: archive
+          mountPath: /data
+  volumes:
+    - name: archive
+      persistentVolumeClaim:
+        claimName: archive
