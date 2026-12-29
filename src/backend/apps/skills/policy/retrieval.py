@@ -6,7 +6,7 @@ from hashlib import blake2b
 from sys import getsizeof
 from threading import Lock
 
-from .faq_ranking import prefer_faq
+from .faq_ranking import count_terms, prefer_faq
 
 
 EXCEPTION = re.compile(r"^(?:다만\s*[,，]?\s*|단\s*[,，]\s*|예외(?:적으로|\s*[:：]))")
@@ -30,6 +30,14 @@ def terms(text):
             yield word
 
 
+def _term_counts(text):
+    words = Counter(terms(text))
+    # Synthetic aliases should not lengthen documents for unrelated queries.
+    length = words.total()
+    words.update(count_terms(text))
+    return words, length
+
+
 class TermCache:
     """Process-local LRU. Cache immutable-by-convention counts, never search results."""
 
@@ -48,8 +56,8 @@ class TermCache:
                 self.entries.move_to_end(key)
                 return hit[0]
         # Tokenize outside the lock. Concurrent misses may compute the same bag.
-        words = Counter(terms(text))
-        value = words, words.total()
+        value = _term_counts(text)
+        words = value[0]
         size = 512 + getsizeof(words) + sum(getsizeof(k) + getsizeof(n) for k, n in words.items())
         if size <= self.budget:
             with self.lock:
@@ -67,6 +75,7 @@ _documents = TermCache()
 
 def bm25_chunks(question, chunks, limit, *, company=None):
     query = set(terms(question))
+    query.update(count_terms(question))
     if not query:
         return []
     frequencies = Counter()
@@ -74,8 +83,7 @@ def bm25_chunks(question, chunks, limit, *, company=None):
     count = total_length = 0
     for chunk_id, section_id, text in chunks:
         if company is None:
-            words = Counter(terms(text))
-            length = words.total()
+            words, length = _term_counts(text)
         else:
             words, length = _documents.get(company, chunk_id, text)
         count += 1

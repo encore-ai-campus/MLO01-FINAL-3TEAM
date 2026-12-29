@@ -37,3 +37,14 @@ class TermCacheTests(TestCase):
         self.assertTrue(all(row == results[0] for row in results))
         self.assertEqual(len(cache.entries), 1)
         self.assertEqual(cache.size, next(iter(cache.entries.values()))[1])
+
+    def test_counts_bind_items_to_units_before_the_candidate_cutoff(self):
+        rows = [(i, i, f"핀 {i}개 받침 {5-i}개") for i in range(1, 5)]
+        for scope in (None, "test"):
+            for text in ("핀 네 개 받침 한 개", "받침 1개 핀 4개"):
+                self.assertEqual(retrieval.bm25_chunks(text, rows, 1, company=scope), [4])
+        self.assertEqual(list(retrieval.count_terms("네 개와 제품 네 개월")), [])
+        self.assertNotEqual(list(retrieval.count_terms("핀 한 세트")),
+                            list(retrieval.count_terms("핀 한 개")))
+        text = rows[0][2]
+        self.assertEqual(retrieval._term_counts(text)[1], len(list(retrieval.terms(text))))

@@ -11,12 +11,12 @@ DIGEST = "sha256:" + "b" * 64
 
 
 class RuntimeTests(unittest.TestCase):
-    def test_only_gateway_surges_and_waits_for_model(self):
+    def test_gateway_and_embedding_surge_and_wait_for_model(self):
         for key, (_, _, _, family) in SERVICES.items():
             spec = render(key, {family: DIGEST})["spec"]
             pod = spec["template"]["spec"]
             c, = pod["containers"]
-            if key != "ticket-embeddings":
+            if key not in ("ticket-embeddings", "embedding-api"):
                 self.assertNotIn("strategy", spec)
                 self.assertNotIn("startupProbe", c)
                 continue
@@ -24,7 +24,13 @@ class RuntimeTests(unittest.TestCase):
                                                "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}})
             self.assertGreaterEqual(spec["minReadySeconds"], 5)
             self.assertNotIn("readinessProbe", c)
-            self.assertEqual(c["startupProbe"]["httpGet"], {"path": "/healthz", "port": 8080})
+            if key == "embedding-api":
+                self.assertEqual(c["resources"], {"requests": {"cpu": "2", "memory": "3Gi"}})
+                self.assertNotIn("startupProbe", c)
+                self.assertNotIn("nodeSelector", pod)
+                self.assertNotIn("env", c)
+            else:
+                self.assertEqual(c["startupProbe"]["httpGet"], {"path": "/healthz", "port": 8080})
             self.assertEqual(c["lifecycle"]["preStop"]["exec"]["command"], ["sleep", "10"])
             self.assertGreater(pod["terminationGracePeriodSeconds"], 10 + 40)
 

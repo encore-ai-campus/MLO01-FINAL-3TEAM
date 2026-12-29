@@ -1,5 +1,7 @@
 """Build verified runtime images, then commit one complete GitOps snapshot."""
+import ast
 import base64
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -13,7 +15,7 @@ from urllib.error import HTTPError
 import db_presync
 import ghcr_pilot as gh
 from classifier_publish import private
-from embedding_gateway import build as gateway_build
+from embedding_gateway import FILES as GATEWAY_FILES, build as gateway_build
 from promote_workers import commit_tree
 from runtime_delivery import FAMILIES, SERVICES, image, render
 from worker_delivery import BRANCH
@@ -42,11 +44,70 @@ SMOKE = {
 }
 
 
-def fingerprint(family):
+REGISTRY = "src/infra/registry/"
+LEGACY_FILES = ("promote_runtime.py", "build-classifier.sh", "embedding_gateway.py", "runtime_delivery.py")
+
+
+def build_inputs(family):
     paths = ["src/" + p for p in INPUTS[family]]
-    paths.extend(["src/infra/registry/" + f for f in
-                  ("promote_runtime.py", "build-classifier.sh", "embedding_gateway.py", "runtime_delivery.py")])
-    return hashlib.sha256(subprocess.check_output(["git", "ls-tree", "-r", "HEAD", "--", *paths])).hexdigest()
+    if family == "gateway":
+        paths = ["src/workers/embedding/" + name for name in GATEWAY_FILES]
+        paths.append(REGISTRY + "embedding_gateway.py")
+    elif family == "inference":
+        paths = ["src/ml/serving/" + name for name in (
+            "Dockerfile", "Dockerfile.dockerignore", ".dockerignore", "requirements.txt",
+            "server.py", "category_gemma.py", "gpu_route.py", "feature_input.py",
+            "resource_metrics.py", "voc_models")]
+        paths.append(REGISTRY + "build-classifier.sh")
+    elif family == "embedding":
+        paths.remove("src/ml/embedding-inference")
+        paths.extend("src/ml/embedding-inference/" + name for name in
+                     ("Dockerfile", "requirements.txt", "server.py", "embedding_metrics.py"))
+        paths.append(REGISTRY + "build-classifier.sh")
+    elif family in ("collector", "agent"):
+        paths.append("src/.dockerignore")
+        if family == "agent":
+            # The agent only copies selected backend modules, not the ASGI web entry point.
+            paths.remove("src/backend/config")
+            paths.extend("src/backend/config/" + f for f in
+                         ("database.py", "timing.py", "embedding_settings.py", "service_settings.py"))
+    return paths
+
+
+def source_tree(revision, paths):
+    return subprocess.check_output(["git", "ls-tree", "-r", revision, "--", *paths])
+
+
+@lru_cache(maxsize=2)
+def build_recipe(revision):
+    # Include the Docker invocation, not the publisher or the manifest renderer.
+    # Read historical source as data only. Never import or execute an old revision.
+    text = subprocess.check_output(["git", "show", revision + ":" + REGISTRY + "promote_runtime.py"], text=True)
+    fn, = [node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef) and node.name == "build"]
+    return ast.get_source_segment(text, fn).encode()
+
+
+def fingerprint(family, revision="HEAD"):
+    tree = source_tree(revision, build_inputs(family))
+    if not tree:
+        raise ValueError("Missing runtime build inputs for " + family)
+    return "v2:" + hashlib.sha256(build_recipe(revision) + b"\0" + tree).hexdigest()
+
+
+def reusable(family, source, old):
+    previous = old.get("source", "")
+    if previous == source:
+        return True
+    if not re.fullmatch("[0-9a-f]{64}", previous):
+        return False
+    # One-time migration. Require both the old evidence and identical build inputs.
+    revision = old["revision"]
+    if not gh.SHA.fullmatch(revision):
+        raise ValueError("Invalid previous runtime revision")
+    paths = ["src/" + p for p in INPUTS[family]] + [REGISTRY + f for f in LEGACY_FILES]
+    if hashlib.sha256(source_tree(revision, paths)).hexdigest() != previous:
+        return False
+    return fingerprint(family, revision) == source
 
 
 def build(family, sha, ref):
@@ -97,7 +158,8 @@ def release(family, sha, old):
     repo = image(family)
     package = repo.split("/", 2)[2]
     private(package, first=True)
-    if old.get("source") == source:
+    reuse = reusable(family, source, old)
+    if reuse:
         digest, revision = old["digest"], old["revision"]
         if not gh.DIGEST.fullmatch(digest) or not gh.SHA.fullmatch(revision):
             raise ValueError("Invalid previous runtime evidence")
@@ -112,6 +174,7 @@ def release(family, sha, old):
     private(package)
     if gh.check_child(repo + "@" + digest, "amd64", revision) != digest:
         raise ValueError("Invalid runtime image")
+    print("Runtime image verified", family, "reused" if reuse else "built", revision[:12])
     return dict(source=source, revision=revision, digest=digest)
 
 

@@ -17,6 +17,14 @@ _ADDRESS = re.compile(r"주소|수령지|배송지(?!별)")
 _EXAMPLE = re.compile(r"\d+\s*(?:시|분|일)|[월화수목금토일]요일")
 
 
+def count_terms(text):
+    """Bind quantity aliases to one item and unit, never to a standalone digit."""
+    for match in _COUNT.finditer(text):
+        item, value, unit = match.groups()
+        if unit in {"개", "세트", "묶음", "팩"}:
+            yield f"=count:{item.lower()}:{_NUMBERS.get(value, value)}:{unit}"
+
+
 def _intent(text):
     matches = [key for key, pattern in (("price", _PRICE), ("quantity", _QUANTITY),
                                         ("pickup", _PICKUP), ("transit", _TRANSIT), ("address", _ADDRESS))

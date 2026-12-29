@@ -197,9 +197,14 @@ class IntelTest(unittest.TestCase):
             reply = conn.getresponse.return_value
             reply.read.return_value = json.dumps(dict(kind="embedding", version=REVISION, infer_ms=4.5,
                                                        result=np.eye(1, DIMENSION).tolist())).encode()
-            for status in (200, 503):
+            for status, detail, reason in (
+                (200, None, None), (503, None, "http_503"),
+                (503, "slot_busy", "http_503_slot_busy"), (503, "model_error", "http_503_model_error"),
+                (503, "private", "http_503"), (500, "slot_busy", "http_500"),
+            ):
                 event = str(uuid4())
                 reply.status = status
+                reply.getheader.return_value = detail
                 with self.assertLogs(level="INFO") as logs:
                     result = encode_request(self.gateway, Task.POLICY_QUERY, body, trace_id=event)
                 self.assertEqual(result["items"][0]["vector"][int(status != 200)], 1)
@@ -215,7 +220,7 @@ class IntelTest(unittest.TestCase):
                     self.assertIn("infer_ms=4.5", trace)
                     self.assertNotIn("stage=policy_cpu", trace)
                 else:
-                    for key in ("reason=http_503", "backend=intel", "stage=policy_cpu", "queue_ms="):
+                    for key in (f"reason={reason} ", "backend=intel", "stage=policy_cpu", "queue_ms="):
                         self.assertIn(key, trace)
 
             # An attempted CPU fallback is not proof of a successful result.
@@ -228,11 +233,13 @@ class IntelTest(unittest.TestCase):
             self.assertIn("backend=none", trace)
             self.assertNotIn("private", str(logs.output))
 
-    def test_only_ticket_query_gets_longer_intel_deadline(self):
+    def test_policy_cpu_deadline_is_below_web_limit_and_ticket_is_unchanged(self):
         with patch.object(self.gateway, "_request", return_value=[1.] + [0.] * (DIMENSION-1)) as request:
             for task in (Task.TICKET_QUERY, Task.POLICY_QUERY):
                 self.gateway._remote(task, ["배송"])
-            self.assertEqual([c.args[-1] for c in request.call_args_list], [40, 3.5])
+            ticket, policy = (c.args[-1] for c in request.call_args_list)
+            self.assertEqual((ticket, policy), (40, 5))
+            self.assertLess(policy + self.gateway.policy_gate._max_wait, 6)
 
     @patch.dict("os.environ", VIP_GPU_ENABLED="1")
     def test_batched_trace_survives_gateway_http_and_cpu_fallback(self):
@@ -365,6 +372,37 @@ class PolicyAdmissionTest(unittest.TestCase):
             self.assertEqual(q.result(timeout=3), [["question"]])
             self.assertEqual(d.result(timeout=3), [["next"]])
         self.assertEqual(order, ["question", "next"])
+
+    def test_second_query_waits_for_first_but_cannot_block_indefinitely(self):
+        gate = self.gateway.policy_gate
+        gate._max_wait = 2
+        waiting = threading.Event()
+
+        def follower():
+            with gate._changed:
+                waiting.set()
+                with gate.admit(query=True):
+                    return gate._running_queries
+
+        with ThreadPoolExecutor(1) as pool:
+            with gate.admit(query=True):
+                f = pool.submit(follower)
+                self.assertTrue(waiting.wait(1))
+                with gate._changed:
+                    self.assertEqual((gate._queries, gate._running_queries), (2, 1))
+                    self.assertFalse(f.done())
+            self.assertEqual(f.result(timeout=1), 1)
+            gate._max_wait = 0
+            with gate.admit(query=True):
+                self.assertEqual(pool.submit(follower).result(timeout=1), 2)
+            self.assertEqual((gate._queries, gate._running_queries), (0, 0))
+
+    def test_interrupted_admission_does_not_hold_slot(self):
+        gate = self.gateway.policy_gate
+        with patch.object(gate._changed, "wait_for", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            with gate.admit(query=True):
+                self.fail("interrupted query must not run")
+        self.assertEqual((gate._queries, gate._running_queries), (0, 0))
 
     def test_deadline_and_error_release(self):
         gate = self.gateway.policy_gate

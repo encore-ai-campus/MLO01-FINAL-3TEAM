@@ -49,7 +49,13 @@ def _budget(task):
 
 
 class GpuStatus(Exception):
-    """Use only the HTTP status, never a response body, to explain a fallback."""
+    """Limit diagnostics to the HTTP status and a fixed set of GPU errors."""
+
+    def __init__(self, status, detail=None):
+        super().__init__(status)
+        self.reason = "http_%d" % status
+        if status == 503 and detail in ("slot_busy", "model_error"):
+            self.reason += "_" + detail
 
 
 def _post(payload, token, trace_ids=()):
@@ -80,7 +86,8 @@ def _post(payload, token, trace_ids=()):
                              trace_ids[0], (connected-started)*1000, (monotonic()-connected)*1000, elapsed)
                 return answer["result"]
         elif payload.get("task") == "POLICY_QUERY":
-            raise GpuStatus(reply.status)
+            detail = reply.getheader("X-VIP-GPU-Reason") if reply.status == 503 else None
+            raise GpuStatus(reply.status, detail)
     finally:
         conn.close()
 
@@ -120,7 +127,7 @@ def attempt(kind, version, texts, task=None, *, trace_ids=()):
         return fallback("executor")
     future.add_done_callback(lambda _: CAPACITY.release())
     try:
-        # Online policy search has a shorter existing HTTP budget (3.5 seconds).
+        # Reserve most of the gateway deadline for CPU fallback.
         result = future.result(timeout=_budget(task))
         if valid(kind, result, len(texts)):
             if not trace_ids:
@@ -128,7 +135,7 @@ def attempt(kind, version, texts, task=None, *, trace_ids=()):
             return result
         reason = "invalid_response"
     except GpuStatus as error:
-        reason = "http_%d" % error.args[0]
+        reason = error.reason
     except TimeoutError:
         reason = "timeout"
     except (OSError, http.client.HTTPException):

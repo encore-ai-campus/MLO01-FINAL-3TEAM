@@ -30,7 +30,8 @@ def candidates(spans):
                 continue
             start = span.text.index(token)
             before, after = span.text[:start], span.text[start+len(token):]
-            if before and before[-1] not in " (":
+            attached = token.startswith("(") and token.endswith(")") and _MODEL.search(before + " ")
+            if before and before[-1] not in " (" and not attached:
                 continue
             if _UNIT.match(after):
                 continue

@@ -68,3 +68,20 @@ class MoneyBoundariesTests(TestCase):
                     review = image_numbers.cross_check(glyphs(), [amount])
                 self.assertEqual(amount.text, expected)
                 self.assertIn(id(amount), review)
+
+    def test_tall_span_only_repairs_punctuation_from_unique_word_box(self):
+        for dot, second, expected in ((False, "3,900", "3,900원"), (True, "3,900", "3.900원"),
+                                      (False, "4,900", "3.900원")):
+            image = Image.new("L", (160, 85), 255)
+            image.paste(glyphs(dot=dot), (0, 15))
+            row = Span("3.900원", 0, 0, 148, 85, words=(("3.900", 27, 23, 81, 29, 50),))
+            with patch.object(image_numbers, "recognize_batch", return_value={0: second}):
+                self.assertIn(id(row), image_numbers.cross_check(image, [row]))
+            self.assertEqual(row.text, expected)
+
+    def test_duplicated_word_boxes_never_supply_an_amount(self):
+        word = ("3.900", 27, 8, 81, 29, 50)
+        row = Span("3.900원", 0, 0, 148, 85, words=(word, word))
+        with patch.object(image_numbers, "recognize_batch") as retry:
+            image_numbers.cross_check(glyphs(), [row])
+        retry.assert_not_called()
