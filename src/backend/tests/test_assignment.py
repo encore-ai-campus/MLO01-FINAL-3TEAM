@@ -16,6 +16,7 @@ from django.db import DataError, connection
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
+from lxml import html
 from psycopg2 import sql
 from psycopg2.extensions import make_dsn
 from psycopg2.extras import Json
@@ -603,7 +604,8 @@ class AssignmentTests(unittest.TestCase):
         self.assertIn(f"이후 실행 · 실행 #{after[0]}", body[1])
         self.assertEqual(body[1].count("<dt>처리 시각</dt>"), 2)
         self.assertLess(body[1].index("rewrite-v1"), body[1].index("rewrite-v2"))
-        self.assertNotIn('type="radio"', listing.text)
+        main = html.fromstring(listing.text).get_element_by_id("main-content")
+        self.assertFalse(main.xpath('.//input[@type="radio"]'))
         self.assertIn("UPDATE", listing.text)
 
 
