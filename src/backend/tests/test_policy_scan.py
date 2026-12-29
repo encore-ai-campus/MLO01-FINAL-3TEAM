@@ -13,6 +13,14 @@ class CodeTests(TestCase):
     def candidate(self, text="제품 !/8 표기", token="!/8"):
         return Span(text, 2, 3, 170, 26, 91, words=((token, 24, 4, 30, 18, 32),))
 
+    def test_attached_parenthesized_code_requires_model_context(self):
+        for text, expected in (("확장형(!/8) 재고", "확장형(A8) 재고"),
+                               ("제품 비율(1/8) 확인", "제품 비율(1/8) 확인")):
+            row = self.candidate(text, text[text.index("("):text.index(")")+1])
+            with patch.object(image_codes, "_batch", return_value={0: [("A8", 93), ("A8", 89)]}):
+                image_codes.check_codes(None, [row])
+            self.assertEqual(row.text, expected)
+
     def test_review_preserves_unconfirmed_codes(self):
         for second in ("M7", "M8", "8", "M88"):
             row = self.candidate()
