@@ -1,26 +1,125 @@
 {
-  "apiVersion": "apps/v1",
-  "kind": "Deployment",
-  "metadata": {
-    "name": "taskmanager",
-    "namespace": "voc-live"
-  },
-  "spec": {
-    "template": {
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "taskmanager",
+        "namespace": "voc-live"
+      },
       "spec": {
-        "containers": [
-          {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-flink@sha256:86abb9573c89be95234d0d3fa533a8125f6db5b5439de4c603a0a02455c77159",
-            "imagePullPolicy": "IfNotPresent",
-            "name": "taskmanager"
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-flink@sha256:86abb9573c89be95234d0d3fa533a8125f6db5b5439de4c603a0a02455c77159",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "taskmanager"
+              }
+            ],
+            "imagePullSecrets": [
+              {
+                "name": "vip-web-registry"
+              }
+            ]
           }
-        ],
-        "imagePullSecrets": [
-          {
-            "name": "vip-web-registry"
+        }
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "annotations": {
+          "argocd.argoproj.io/hook": "PreSync",
+          "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation,HookSucceeded"
+        },
+        "name": "vip-schema-taskmanager",
+        "namespace": "vip-db-release"
+      },
+      "spec": {
+        "activeDeadlineSeconds": 180,
+        "backoffLimit": 1,
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "vip-schema",
+              "db-scope": "platform"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "command": [
+                  "python",
+                  "-m",
+                  "config.db_release.runner",
+                  "wait",
+                  "platform"
+                ],
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
+                "name": "migrate",
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "192Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/run/db",
+                    "name": "db",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "imagePullSecrets": [
+              {
+                "name": "vip-web-registry"
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64"
+            },
+            "restartPolicy": "Never",
+            "securityContext": {
+              "fsGroup": 65532,
+              "runAsGroup": 65532,
+              "runAsNonRoot": true,
+              "runAsUser": 65532,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "volumes": [
+              {
+                "name": "db",
+                "secret": {
+                  "defaultMode": 288,
+                  "secretName": "vip-db-platform-reader"
+                }
+              }
+            ]
           }
-        ]
+        }
       }
     }
-  }
+  ],
+  "kind": "List"
 }
