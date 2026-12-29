@@ -62,6 +62,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _unavailable(self, reason):
+        # The authenticated client may log this fixed code, never an exception.
+        self.send_response(503)
+        self.send_header("X-VIP-GPU-Reason", reason)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_POST(self):
         if self.path != "/try" or not hmac.compare_digest(
                 self.headers.get("Authorization", "").encode(), self.server.auth):
@@ -78,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         kind, version = data["kind"], data["version"]
         slot = self.server.slots[kind]
         if not slot.acquire(False):
-            return self.send_error(503)
+            return self._unavailable("slot_busy")
         try:
             start = monotonic()
             result = self.server.models.infer(kind, version, data["texts"], data.get("task"))
@@ -94,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
                         # A late result can be discarded by the calling API.
                         print(f"trace_id={event} stage=t4 kind={kind} infer_ms={ms}", flush=True)
         except Exception:
-            return self.send_error(503)
+            return self._unavailable("model_error")
         finally:
             slot.release()
         self.send_response(200)
