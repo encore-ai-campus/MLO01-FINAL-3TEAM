@@ -143,8 +143,30 @@ _SEARCH_TERMS = (
 )
 
 
+# Topic and action must occur together. The first words identify a topic in
+# headings. Remaining words broaden only the staff lexical search.
+_STAFF_TOPICS = (
+    (r"월급|급여", r"지각|출퇴근|근태|근무\s*기록", "급여 근태", "정산 정정 근로기록"),
+    (r"포인트|적립금", r"카드|섞어|혼합|복합결제", "복합결제 환급", "부분 적립금 배분"),
+    (r"포인트|적립금", r"덜|적[어은]|차이|차액|환급\s*내역|복원\s*금액", "적립금 복원", "환급 차액 원장"),
+    (r"묶음|세트|할인", r"반품|돌려보내|돌려보낸", "반품 할인", "부분 재계산 배분"),
+    (r"되돌아|반송", r"다시|재발송|재배송", "반송 재발송", "창고 입고"),
+    (r"택배\s*함|택배\s*보관함", r"인계", "보관함 인도", "메모"),
+    (r"발송된|집하|인계|넘어간", r"주소|수령지|배송지", "배송지 인계", "정정 택배사"),
+    (r"카드|결제|승인", r"주문(?:\s*내역)?[이가은는]?\s*(?:안\s*보|없[어는]|비어)", "승인 알림 주문", "거래 연결"),
+    (r"한\s*번에|한\s*주문", r"만\s*(?:도착|받았)|일부만", "상자 따로", "포장번호 분할 발송"),
+    (r"(?:카드|결제|이용)\s*가능\s*(?:금액|잔액)", r"환불|취소|환급", "한도 복원", "환급"),
+)
+
+
+def staff_topics(question):
+    return [(topic, words) for subject, action, topic, words in _STAFF_TOPICS
+            if re.search(subject, question) and re.search(action, question)]
+
+
 def search_text(question):
     extra = [text for pattern, text in _SEARCH_TERMS if pattern.search(question)]
+    extra.extend(f"{topic} {words}" for topic, words in staff_topics(question))
     return " ".join([question, *extra])
 
 

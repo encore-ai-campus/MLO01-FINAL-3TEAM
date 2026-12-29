@@ -10,7 +10,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from django.test import SimpleTestCase, override_settings
 
-from apps.chat import views
+from apps.rag.counselor import service
 from apps.skills import ollama, runpod
 from apps.skills.handover.scripts import summarize as handover
 from apps.skills.policy.scripts import answer as policy
@@ -363,13 +363,13 @@ class SkillRoutingTests(SimpleTestCase):
             self.invoke()
             return {"answer": "답변", "quotes": [], "items": []}
 
-        self.enterContext(patch.object(views, "plan_question", side_effect=plan))
-        self.enterContext(patch.object(views, "read_snapshot"))
-        self.enterContext(patch.object(views, "counselor", return_value={"company_id": "a"}))
-        self.enterContext(patch.object(views, "policy_hits", return_value=[]))
-        self.enterContext(patch.object(views.repository, "answer_candidates", return_value=([], [], "keyword")))
-        self.enterContext(patch.object(views, "safe_answer", side_effect=compose))
-        events = views.answer_events(None, "a", "질문")
+        self.enterContext(patch.object(service, "plan_question", side_effect=plan))
+        self.enterContext(patch.object(service, "read_snapshot"))
+        self.enterContext(patch.object(service, "counselor", return_value={"company_id": "a"}))
+        self.enterContext(patch.object(service, "policy_hits", return_value=[]))
+        self.enterContext(patch.object(service.repository, "answer_candidates", return_value=([], [], "keyword")))
+        self.enterContext(patch.object(service, "safe_answer", side_effect=compose))
+        events = service.answer_events(None, "a", "질문")
         self.assertEqual(next(events)["stage"], "plan")
         self.assertEqual(copy_context().run(next, events)["stage"], "search")
         self.warm()  # Another question can use Gemma again.

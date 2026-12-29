@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS knowledge.document (
 );
 
 -- Publication and effective dates control shared visibility. Existing documents stay internal.
--- A shared category can contain independently versioned internal and customer documents.
+-- Same-named categories and documents may be managed independently in each library.
 DO $$
 DECLARE
     previous_key name;
@@ -153,13 +153,17 @@ CREATE TABLE IF NOT EXISTS knowledge.category (
     active boolean NOT NULL DEFAULT true,
     PRIMARY KEY (company_id, name)
 );
+-- Existing deployments add this through V0002. NULL marks an unsplit legacy name.
+ALTER TABLE knowledge.category ADD COLUMN IF NOT EXISTS customer_active boolean;
 -- NULL keeps same-titled documents from different deleted folders independent.
 ALTER TABLE knowledge.document ALTER COLUMN category DROP NOT NULL;
-INSERT INTO knowledge.category(company_id, name)
-SELECT DISTINCT company_id, category FROM knowledge.document WHERE category IS NOT NULL
+INSERT INTO knowledge.category(company_id, name, active, customer_active)
+SELECT company_id, category, bool_or(document_kind='internal'), bool_or(document_kind='customer')
+FROM knowledge.document WHERE category IS NOT NULL GROUP BY company_id, category
 ON CONFLICT DO NOTHING;
 
 -- Earlier releases only deactivated the category. Detach those documents once.
 UPDATE knowledge.document d SET category = NULL
 FROM knowledge.category c
-WHERE d.company_id = c.company_id AND d.category = c.name AND NOT c.active;
+WHERE d.company_id = c.company_id AND d.category = c.name
+  AND NOT CASE WHEN d.document_kind='customer' THEN COALESCE(c.customer_active, c.active) ELSE c.active END;

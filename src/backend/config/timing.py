@@ -89,7 +89,8 @@ def request_id(scope):
 
 async def timed_http(app, scope, receive, send):
     started = perf_counter()
-    queries = Queries(policy={} if scope.get("path") == "/api/policies/answer" else None)
+    policy_paths = {"/api/policies/answer", "/api/v1/rag/counselor/answer", "/api/v1/rag/counselor/retrieve"}
+    queries = Queries(policy={} if scope.get("path") in policy_paths else None)
     token = current.set(queries)
     status, app_ms = None, None
 

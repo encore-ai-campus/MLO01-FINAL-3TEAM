@@ -59,8 +59,10 @@ def skill_metadata(path):
 _POLICY_SKILLS = {
     "question_plan.md": "llm_plan",
     "compose.md": "llm_compose",
+    "detailed.md": "llm_compose",
     "clarify.md": "llm_clarify",
     "verify_answer.md": "llm_verify",
+    "verify_claims.md": "llm_verify",
 }
 
 

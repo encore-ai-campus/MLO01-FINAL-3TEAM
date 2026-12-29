@@ -22,6 +22,19 @@ def warm_login():
     get_template("accounts/login.html")
 
 
+def warm_policy_tokenizer():
+    from apps.semantic import Unavailable, client
+    from apps.semantic.chunking import query_text
+
+    if client.enabled("policy"):
+        try:
+            query_text("규정", "policy")
+        except Unavailable:
+            # Preserve keyword-only fallback if the tokenizer cannot be loaded.
+            import logging
+            logging.getLogger(__name__).warning("Policy tokenizer warmup unavailable")
+
+
 async def application(scope, receive, send):
     if scope["type"] == "http":
         return await timed_http(django_application, scope, receive, send)
@@ -31,6 +44,7 @@ async def application(scope, receive, send):
 
     await receive()
     await asyncio.to_thread(warm_login)
+    await asyncio.to_thread(warm_policy_tokenizer)
     if settings.VOC_SPLIT_WEB_WORKERS:
         try:
             await asyncio.to_thread(check_schema)

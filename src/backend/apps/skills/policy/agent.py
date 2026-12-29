@@ -5,11 +5,12 @@ from pathlib import Path
 from textwrap import wrap
 
 from apps.skills.ollama import run_skill, skill_metadata
+from apps.skills.policy.capacity import answer_turn
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
 from apps.skills.policy.keywords import keywords
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
-from apps.skills.policy.retrieval import EXCEPTION, bm25_chunks, search_text, terms
+from apps.skills.policy.retrieval import EXCEPTION, bm25_chunks, search_text, staff_topics, terms
 from config.timing import policy_stage
 from .scripts import document
 from .scripts.answer import BUDGET, source_window
@@ -118,9 +119,10 @@ def question_parts(question):
     return list(plan_question(question))
 
 
-def safe_answer(question, sources, *, peer=None, audit=None):
+def safe_answer(question, sources, *, peer=None, audit=None, detailed=False):
     try:
-        return single_answer(question, sources, peer=peer, audit=audit)
+        with answer_turn():
+            return single_answer(question, sources, peer=peer, audit=audit, detailed=detailed)
     except (OSError, HTTPException, ValueError):
         return {"answer": "이 부분의 답변을 생성하기 어렵습니다. 관련 조항을 확인해 주세요.",
                 "quotes": [], "unavailable": True}
@@ -144,6 +146,10 @@ def combine_answers(answers):
             status = "unconfirmed"
         else:
             status = "needs_clarification"
+        if result.get("details"):
+            remap = {q["id"]: citation["id"] for q, citation in zip(result["quotes"], citations)}
+            result = {**result, "details": [{**d, "quote_ids": [remap[i] for i in d["quote_ids"]]}
+                                            for d in result["details"]]}
         parts.append({**result, "question": question, "quotes": citations, "status": status})
 
     confirmed = sum(part["status"] == "confirmed" for part in parts)
@@ -208,6 +214,39 @@ def missing_condition(question, evidence):
     return None
 
 
+def _worked_amount(text):
+    if "|" in text or re.search(r"이상|이하|미만|초과|한도|예외|다만|면제", text):
+        return False
+    amounts = set(re.findall(r"\d+원", re.sub(r"[,\s]", "", text)))
+    return len(amounts) >= 3 and bool(re.search(
+        r"배분|부담액|판매가|취소 가능액|검산|가정|예를 들어", text))
+
+
+def _staff_topic_evidence(question, evidence):
+    """Keep one clearly named topic and its subclauses, or retain the whole set."""
+    if re.search(r"\d|비교|각각|차이점|모두|별로|예외|동시|제외|말고|아니|않|또는|그리고", question):
+        return evidence
+    topics = staff_topics(question)
+    if len(topics) != 1:
+        return evidence
+    words = topics[0][0].split()
+    rows = [row for row in evidence.values()
+            if all(w in row["heading_path"].split("›")[-1] for w in words)]
+    if not rows or len({row["title"] for row in rows}) != 1:
+        return evidence
+    # Never discard an explicit exception or rely on a heading without body text.
+    if any(EXCEPTION.match(row["text"]) for row in evidence.values() if row not in rows):
+        return evidence
+    # A worked price example may have a perfect heading. If it is all we
+    # have, ask for context instead of substituting an unrelated section.
+    usable = [row for row in rows if not _worked_amount(row["text"])]
+    if not usable:
+        return {}
+    if not any(w in row["text"] for row in usable for w in words):
+        return evidence
+    return dict(enumerate(usable, 1))
+
+
 def focused_evidence(question, evidence):
     """Disambiguate a repeated heading only with a unique literal in its body."""
     if not evidence or re.search(r"비교|각각|차이|모두|별로", question):
@@ -250,16 +289,40 @@ def useful_detail(clarification, question, materials):
     return bool(new_terms & set(terms(" ".join(item["원문"] for item in materials))))
 
 
-def single_answer(question, sources, *, peer=None, audit=None, generate=None):
+_ORDER_AMOUNT = re.compile(r"\d[\d,]*\s*원\s*주문(?:\s*[)）]|$)")
+_CASE_CONTEXT = re.compile(r"예시|사례|예를\s*들|가정|시뮬레이션|\d[\d,.]*\s*(?:만|천|원)|[가-힣]만\s*원")
+
+
+def _order_example(source):
+    """Distinguish an individual worked order from a price threshold."""
+    if not _ORDER_AMOUNT.search(source["heading_path"]):
+        return False
+    body = source["body_text"]
+    amounts = set(re.findall(r"\d+원", re.sub(r"[,\s]", "", body)))
+    return len(amounts) >= 3 and bool(re.search(r"장바구니|결제할 금액|계산 예|가정하", body))
+
+
+def _can_quote(text):
+    # Only a complete short sentence can replace the draft. Still run every check.
+    return len(text) <= 120 and re.fullmatch(r"[^.!?。！？|\n]+다\.", text) is not None
+
+
+def single_answer(question, sources, *, peer=None, audit=None, generate=None, detailed=False):
     # The customer worker injects its generator, including its own model,
     # retry policy and prompts. Only the web counselor uses the short path.
     counselor = generate is None
-    compose = INSTRUCTIONS.parent / "counselor" / "compose.md" if counselor else INSTRUCTIONS
+    detailed = counselor and detailed
+    prompt = "detailed.md" if detailed else "compose.md"
+    compose = INSTRUCTIONS.parent / "counselor" / prompt if counselor else INSTRUCTIONS
     generate = generate or run_skill
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
         return {**empty, "answer": REVIEW_MESSAGE}
     with policy_stage("evidence"):
+        # A computed total for one order is not the general rule. Preserve
+        # the original search ranking and the customer worker's evidence.
+        if counselor and not detailed and not _CASE_CONTEXT.search(question):
+            sources = [s for s in sources if not _order_example(s)]
         evidence = collect_evidence(question, sources, peer, counselor=counselor)
     codes = set(ITEM_CODE.findall(question))
     if len(codes) == 1:
@@ -275,6 +338,11 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
         if condition:
             return {"answer": condition, "quotes": []}
         if not peer:
+            if not detailed and not _CASE_CONTEXT.search(question):
+                evidence = _staff_topic_evidence(question, evidence)
+                if not evidence:
+                    return {"answer": "확인한 조항은 개별 주문의 계산 예시입니다. 개인정보를 제외하고 "
+                                      "결제 수단과 취소·반품 범위를 알려 주시겠어요?", "quotes": []}
             evidence = focused_evidence(question, evidence)
 
     materials = [{"번호": i, "문서명": row["title"], "조항": row["heading_path"], "원문": row["text"]}
@@ -298,8 +366,23 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
     ref_schema = {**ref_schema, "items": {"type": "integer", "enum": list(displayed_ids)}}
     claim_schema = {"type": "object", "required": ["text", "lines"], "additionalProperties": False, "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 350}, "lines": ref_schema}}
+    max_claims = 3 if detailed else 1
     schema = {"type": "object", "additionalProperties": False, "required": ["claims"],
-              "properties": {"claims": {"type": "array", "maxItems": 1, "items": claim_schema}}}
+              "properties": {"claims": {"type": "array", "maxItems": max_claims, "items": claim_schema}}}
+    if counselor and not detailed:
+        for row in display:
+            if _can_quote(row["원문"]):
+                row["발췌 가능"] = True
+        # A short, standalone policy entry can be selected verbatim. Never
+        # constrain a paragraph, comparison, exception or multi-source synthesis.
+        if (not peer and display and all(row.get("발췌 가능") for row in display)
+                and all(_can_quote(s["body_text"]) and not EXCEPTION.match(s["body_text"]) for s in sources)
+                and not re.search(r"비교|각각|차이|모두|별로|함께|동시|예외|합계|절차", question)):
+            claim_schema["properties"] = {
+                "text": {"type": "string", "enum": ["원문"]},
+                "lines": {**ref_schema, "minItems": 1, "maxItems": 1},
+            }
+            request["답변 형식"] = "한 원문으로 답하면 그 번호와 원문 표시만, 결론이 없으면 빈 claims를 반환한다."
     payload = {**request, "자료": display}
     draft = generate(compose, payload, schema)
     if audit is not None:
@@ -307,7 +390,7 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
                                for number, source in enumerate(source_ids, 1)]
         audit["model"] = skill_metadata(compose)
     claims = draft.get("claims")
-    if not isinstance(claims, list) or len(claims) > 1:
+    if not isinstance(claims, list) or len(claims) > max_claims:
         raise ValueError("invalid_policy_claims")
     if not claims:
         clarification = generate(compose.with_name("clarify.md"), payload, {
@@ -320,13 +403,47 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
                 and len(re.split(r"[.!?。！？]\s*\S", clarification.strip())) == 1):
             return {"answer": clarification.strip(), "quotes": []}
         return empty
-    claim = claims[0]
+    if counselor and not detailed and isinstance(claims[0], dict) and claims[0].get("text") == "원문":
+        refs = line_ids(claims[0].get("lines"), displayed_ids)
+        if len(refs) != 1 or len(claims[0]["lines"]) != 1 or not display[refs[0] - 1].get("발췌 가능"):
+            return empty
+        claims = [{**claims[0], "text": display[refs[0] - 1]["원문"]}]
+    checks = [_prepare_claim(question, claim, source_ids, displayed_ids, evidence, materials, ref_schema, counselor)
+              for claim in claims]
+    if any(check is None for check in checks):
+        return empty
+    if len(checks) == 1:
+        review, schema, ids = checks[0]
+        verdict = generate(VERIFY, review, schema)
+        return _checked_answer(question, review, ids, verdict, evidence, counselor)
+
+    # Counselor-only. Validate every claim in one independent request. A failed
+    # exception/condition must not silently turn the decision into a general rule.
+    fields = {f"claim_{n}": schema for n, (_, schema, _) in enumerate(checks, 1)}
+    schema = {"type": "object", "required": list(fields), "additionalProperties": False, "properties": fields}
+    reviews = {key: check[0] for key, check in zip(fields, checks)}
+    verdicts = generate(compose.with_name("verify_claims.md"), reviews, schema)
+    if not isinstance(verdicts, dict) or set(verdicts) != set(fields):
+        return empty
+    quotes, details = {}, []
+    for key, (review, _, ids) in zip(fields, checks):
+        checked = _checked_answer(question, review, ids, verdicts[key], evidence, counselor)
+        if not checked["quotes"]:
+            return empty
+        for quote in checked["quotes"]:
+            quotes[quote["id"]] = quote
+        if not any(item["text"] == checked["answer"] for item in details):
+            details.append({"text": checked["answer"], "quote_ids": [q["id"] for q in checked["quotes"]]})
+    return {"answer": "\n".join(d["text"] for d in details), "quotes": list(quotes.values()), "details": details}
+
+
+def _prepare_claim(question, claim, source_ids, displayed_ids, evidence, materials, ref_schema, counselor):
     if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
         raise ValueError("invalid_policy_claim")
     text = re.sub(r"(?:\s*\[\d+\])+\s*$", "", claim["text"]).strip()
     ids = [source_ids[n - 1] for n in line_ids(claim.get("lines"), displayed_ids)]
     if not 1 <= len(text) <= 350 or not ids:
-        return empty
+        return None
     # A numeric claim needs a coherent source. Prefer one complete row when possible.
     values = quantities(text)
     if len(ids) == 1:
@@ -341,9 +458,9 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
             values = quantities(text)
     ids = [i for i in ids if text == evidence[i]["text"] or table_matches(question, text, evidence[i]["text"])]
     if not ids:
-        return empty
+        return None
     if any(conflicting_values(evidence[i]["text"], evidence) for i in ids):
-        return empty
+        return None
     complete = [i for i in ids if values and values <= quantities(evidence[i]["text"])]
     if complete:
         direct = [i for i in complete if numbers(text) <= numbers(evidence[i]["text"])]
@@ -352,17 +469,17 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
             # prose source may itself answer the question and is independently checked below.
             alternatives = {evidence[i]["text"] for i in complete}
             if len(alternatives) != 1:
-                return empty
+                return None
             original = alternatives.pop()
             if "|" in original or len(original) > 350:
-                return empty
+                return None
             text = original
         anchors = direct or complete
         sections = {evidence[i]["section_id"] for i in anchors}
         ids = [i for i in ids if i in anchors or (evidence[i]["section_id"] in sections
                and EXCEPTION.match(evidence[i]["text"]))]
     if not complete and len({evidence[i]["section_id"] for i in ids}) > 1 and values:
-        return empty
+        return None
     if counselor and len(ids) == 1:
         original = evidence[ids[0]]["text"]
         if ("|" not in original and len(original) <= 350
@@ -378,10 +495,19 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None):
     nominated_sections = {evidence[i]["section_id"] for i in ids}
     alternatives = [row["text"] for i, row in evidence.items() if i not in ids
                     and row["section_id"] in nominated_sections and " | " in row["text"]][:3]
-    review = {**request, "답변": text, "자료": [{**row, "번호": n} for n, row in enumerate(nominated, 1)]}
+    review = {"질문": question, "답변": text, "자료": [{**row, "번호": n} for n, row in enumerate(nominated, 1)]}
     if alternatives:
         review["다른 조건의 행"] = alternatives
-    verdict = generate(VERIFY, review, verdict_schema)
+    return review, verdict_schema, review_ids
+
+
+def _checked_answer(question, review, review_ids, verdict, evidence, counselor):
+    if not isinstance(verdict, dict):
+        raise ValueError("invalid_policy_verdict")
+    empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
+    text = review["답변"]
+    values = quantities(text)
+    review_numbers = range(1, len(review_ids) + 1)
     ids = [review_ids[n - 1] for n in line_ids(verdict.get("lines"), review_numbers)]
     cited = [evidence[i]["text"] for i in ids]
     if (not ids or not numbers(text) <= numbers(" ".join(cited))

@@ -6,6 +6,7 @@ from django.test import SimpleTestCase, override_settings
 
 from apps.semantic import client
 from apps.skills.policy.retrieval import hybrid_candidates
+from config.timing import Queries, current
 
 
 @override_settings(EMBEDDING_QUERY_REVISION="test", EMBEDDING_POLICY_QUERY_URL="http://test",
@@ -57,6 +58,16 @@ class ConcurrentPolicyTests(SimpleTestCase):
             self.assertFalse(client._policy_pending)
             self.assertEqual(client.cached_query("text", "policy", "a"), [1.0])
             self.assertEqual(api.call_count, 4 if fail else 3)
+
+    def test_embedding_time_and_cache_hit_are_distinct(self):
+        state = Queries(policy={})
+        token = current.set(state)
+        self.addCleanup(current.reset, token)
+        with patch.object(client, "encode", return_value=[[1.0]]):
+            for _ in range(2):
+                client.cached_query("text", "policy", "a")
+        self.assertEqual(state.policy["embedding_http"]["calls"], 1)
+        self.assertEqual(state.policy["query_cache_hit"]["calls"], 1)
 
     def test_one_request_per_company_revision_and_query(self):
         self.pair()

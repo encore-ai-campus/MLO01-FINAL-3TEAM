@@ -1129,14 +1129,14 @@ class TicketTests(unittest.TestCase):
 
         self.assertEqual(post("교환 기한은 언제인가요?").status_code, 403)
         self.grant_conduct()
-        with patch("apps.chat.views.plan_question", side_effect=[
+        with patch("apps.rag.counselor.service.plan_question", side_effect=[
                 {"등록 규정": "catalog"}, {"환불 신청 기한": "policy", "카드 명세 반영 기한": "policy"}]):
             catalog = post("회사 사내규정 목록 알려줘")
             self.assertEqual(json.loads(list(catalog.streaming_content)[-1])["result"]["method"], "catalog")
             compound = self.client.post(endpoint, {"question": "환불 신청 기한과 카드 명세 반영 시점은?"}).json()
             self.assertEqual([part["question"] for part in compound["parts"]], ["환불 신청 기한", "카드 명세 반영 기한"])
-        self.enterContext(patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "policy"}))
-        with patch("apps.chat.views.safe_answer", return_value={"answer": "확인했습니다.", "quotes": []}) as answer:
+        self.enterContext(patch("apps.rag.counselor.service.plan_question", side_effect=lambda q: {q: "policy"}))
+        with patch("apps.rag.counselor.service.safe_answer", return_value={"answer": "확인했습니다.", "quotes": []}) as answer:
             response = post("교환 기한은 언제인가요?")
             self.addCleanup(response.close)
             self.assertEqual(response["Content-Type"], "application/x-ndjson")
@@ -1160,17 +1160,21 @@ class TicketTests(unittest.TestCase):
                                              "document": SimpleUploadedFile("규정.docx", content)})
         def automatic():
             q = "환불 신청은 언제까지 가능해요?"
-            with (patch("apps.chat.views.plan_question", return_value={q: "policy"}),
+            with (patch("apps.rag.counselor.service.plan_question", return_value={q: "policy"}),
                   patch("apps.skills.policy.agent.run_skill", select_policy_row({q: ("", ["7일"])}))):
                 return self.client.post(reverse("policy:answer_question"), {"question": "환불 신청은 언제까지 가능해요?"}).json()
         def catalog():
             with (
-                patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "catalog"}),
-                patch("apps.chat.views.semantic.enabled", side_effect=AssertionError),
-                patch("apps.chat.views.safe_answer", side_effect=AssertionError),
+                patch("apps.rag.counselor.service.plan_question", side_effect=lambda q: {q: "catalog"}),
+                patch("apps.rag.counselor.service.semantic.enabled", side_effect=AssertionError),
+                patch("apps.rag.counselor.service.safe_answer", side_effect=AssertionError),
             ):
                 return self.client.post(reverse("policy:answer_question"), {"question": "우리 회사 사내규정 뭐가있어?"})
         self.assertEqual(catalog().status_code, 403)
+        answer_api = reverse("policy:counselor_answer")
+        retrieval_api = reverse("policy:counselor_retrieve")
+        for path in (answer_api, retrieval_api):
+            self.assertEqual(self.client.post(path, {"question": "환불"}).status_code, 403)
         self.assertEqual(self.client.get(search, {"question": "환불"}).status_code, 403)
         self.assertEqual(send(b"bad", "2024-01-01").status_code, 403)
         self.grant_conduct()
@@ -1209,6 +1213,15 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(endpoint, {"question": "환불"}).status_code, 404)
         active = self.client.get(search, {"question": "환불"}).json()["items"][0]
         self.assertEqual(active["version_no"], 3)
+        with patch("apps.rag.counselor.service.semantic.enabled", return_value=False):
+            result = self.client.post(retrieval_api, {"question": "환불", "top_k": 1},
+                                      content_type="application/json")
+            self.assertEqual([x["version_no"] for x in result.json()["items"]], [3])
+            self.assertIn("no-store", result["Cache-Control"])
+            with patch("apps.rag.counselor.service.plan_question", return_value={"목록": "catalog"}):
+                answer = self.client.post(answer_api, {"question": "목록", "mode": "detailed"},
+                                          content_type="application/json")
+                self.assertIn("이용권 정책", answer.json()["answer"])
         inventory = catalog()
         self.assertIn("no-store", inventory["Cache-Control"])
         self.assertEqual(inventory.json()["method"], "catalog")
@@ -1290,7 +1303,7 @@ class TicketTests(unittest.TestCase):
             with self.subTest(question=question):
                 plan = {q: "policy" for q, _, _ in pair}
                 expected = {q: (heading, facts) for q, heading, facts in pair}
-                with (patch("apps.chat.views.plan_question", return_value=plan),
+                with (patch("apps.rag.counselor.service.plan_question", return_value=plan),
                       patch("apps.skills.policy.agent.run_skill", select_policy_row(expected))):
                     response = self.client.post(endpoint, {"question": question})
                 self.assertEqual(response.status_code, 200)
@@ -1339,7 +1352,7 @@ class TicketTests(unittest.TestCase):
         def verify(days, version):
             plan = dict(zip(questions, ("catalog", "policy", "policy"), strict=True))
             expected = {questions[1]: ("", [days]), questions[2]: ("", ["동관 안내실"])}
-            with (patch("apps.chat.views.plan_question", return_value=plan),
+            with (patch("apps.rag.counselor.service.plan_question", return_value=plan),
                   patch("apps.skills.policy.agent.run_skill", select_policy_row(expected)),
                   patch.object(semantic, "enabled", return_value=True),
                   patch.object(semantic, "search", side_effect=[semantic.Unavailable(), []]) as search):
@@ -1362,7 +1375,7 @@ class TicketTests(unittest.TestCase):
         missing = "열람증 분실에 따른 배상 규정은?"
         plan = dict.fromkeys([questions[1], missing], "policy")
         expected = {questions[1]: ("방문 신청 처리", ["9근무일"]), missing: ("", ["원문에 없는 손해배상 근거"])}
-        with (patch("apps.chat.views.plan_question", return_value=plan),
+        with (patch("apps.rag.counselor.service.plan_question", return_value=plan),
               patch("apps.skills.policy.agent.run_skill", select_policy_row(expected))):
             stream = self.client.post(endpoint, {"question": " ".join(plan)}, HTTP_ACCEPT="application/x-ndjson")
             result = json.loads(list(stream.streaming_content)[-1])["result"]
@@ -1371,7 +1384,7 @@ class TicketTests(unittest.TestCase):
         self.assertEqual((known["status"], known["quotes"][0]["version_no"]), ("confirmed", 2))
         self.assertEqual(known["quotes"], result["quotes"])
         self.assertEqual((unknown["status"], unknown["quotes"]), ("unconfirmed", []))
-        with (patch("apps.chat.views.plan_question", return_value=dict.fromkeys([*questions, "추가 질문"], "policy")),
+        with (patch("apps.rag.counselor.service.plan_question", return_value=dict.fromkeys([*questions, "추가 질문"], "policy")),
               patch.object(semantic, "search", side_effect=AssertionError)):
             too_many = self.client.post(endpoint, {"question": " ".join(questions) + " 장비 대여 신청은?"}).json()
         self.assertEqual(too_many["method"], "clarify")
@@ -1546,6 +1559,8 @@ class TicketTests(unittest.TestCase):
             job = cursor.fetchone()[0]
             cursor.execute(schema)
             self.assertEqual(repository.upload_target(cursor, company, "반품", "약관"), original)
+            self.assertIsNone(repository.upload_target(cursor, company, "반품", "약관", document_kind="customer"))
+            self.assertTrue(repository.add_category(cursor, company, "약관", document_kind="customer"))
             customer = repository.upload_target(cursor, company, "반품", "약관", document_kind="customer")
             self.assertNotEqual(customer, original)
             cursor.execute(schema)
@@ -1560,6 +1575,7 @@ class TicketTests(unittest.TestCase):
             self.assertNotIn(job, [item["job_id"] for item in pdf_imports.jobs(cursor, actor, document_kind="customer")])
             # Moving two same-title documents to a shared topic retains distinct revision chains.
             self.assertTrue(repository.add_category(cursor, company, "반품 정책"))
+            self.assertTrue(repository.add_category(cursor, company, "반품 정책", document_kind="customer"))
             for document, purpose in ((customer, "customer"), (original, "internal")):
                 self.assertTrue(repository.change_document_category(cursor, company, document, "약관", "반품 정책"))
                 self.assertEqual(repository.upload_target(cursor, company, "반품", "반품 정책", document_kind=purpose),
@@ -1661,6 +1677,8 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(change("add", category).status_code, 422)
         self.assertContainsHTML(change("rename", category + "2", previous=category), "카테고리 이름이 변경되었습니다.")
         category += "2"
+        self.assertEqual(change("add", category, document_kind="customer").status_code, 200)
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category, "document_kind": "customer"})
         self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
         fields = {"title": "배송 안내", "category": category, "effective_from": "2026-01-01"}
         for url in (library, library + "?document_kind=customer"):
@@ -1714,8 +1732,8 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
         self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
         self.assertEqual(self.client.post(library, prepare).status_code, 422)
-        self.client.post(catalog, {"action": "add", "name": category})
-        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
+        self.client.post(catalog, {"action": "add", "name": category, "document_kind": "customer"})
+        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category, "document_kind": "customer"})
         self.assertIn("data-direct-upload", self.client.get(library).text)
         self.assertIn('data-upload-progress', self.client.get(library).text)
         csrf_client = Client(enforce_csrf_checks=True)
@@ -1820,10 +1838,10 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(customer, {"document_kind": "internal"}).status_code, 400)
         category = "등록 대상 검증"
         catalog = reverse("policy:categories")
-        self.client.post(catalog, {"action": "add", "name": category})
-        self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category})
         docs = {}
         for kind in ("internal", "customer"):
+            self.client.post(catalog, {"action": "add", "name": category, "document_kind": kind})
+            self.addCleanup(self.client.post, catalog, {"action": "delete", "name": category, "document_kind": kind})
             response = self.client.post(library, {
                 "document_kind": kind, "category": category, "title": "동일한 환불 안내", "effective_from": "2024-01-01",
                 "document": SimpleUploadedFile(kind + ".docx", policy_file(kind)),
@@ -1937,6 +1955,106 @@ class TicketTests(unittest.TestCase):
         self.login(company=2)
         self.assertEqual(self.client.get(history).status_code, 404)
         self.assertEqual(self.client.get(library, {"q": "50%_감면"}).context["items"], [])
+
+    def test_category_cutover_tracks_documents_jobs_and_empty_names_once(self):
+        from apps.chat import repository
+        migration = (SRC.parent / "tools/policy-benchmark/split_categories.sql").read_text()
+        # The test owns its transaction. Do not commit fixture rows.
+        migrate = migration.split("BEGIN;", 1)[1].split("COMMIT;", 1)[0]
+        with closing(psycopg2.connect(self.dsn)) as db, db.cursor() as cur:
+            cur.execute("SELECT company_id FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
+            company = cur.fetchone()[0]
+            expected = {"구_빈": (True, False), "구_공통": (False, True), "구_내부": (True, False),
+                        "구_양쪽": (True, True), "구_대기": (False, True), "구_비활성": (False, False)}
+            cur.executemany("INSERT INTO knowledge.category(company_id,name,active) VALUES (%s,%s,%s)",
+                            [(company, name, name != "구_비활성") for name in expected])
+            cur.executemany("""
+                INSERT INTO knowledge.document(company_id,document_kind,title,category) VALUES (%s,%s,'검증',%s)
+            """, [(company, kind, name) for kind, name in (("internal", "구_내부"), ("customer", "구_공통"),
+                                                            ("customer", "구_양쪽"), ("internal", "구_양쪽"))])
+            cur.execute("""
+                INSERT INTO knowledge.pdf_import_job
+                    (company_id,staff_user_id,document_kind,title,category,effective_from,original_name,content)
+                VALUES (%s,%s,'customer','대기','구_대기',CURRENT_DATE,'q.pdf',%s)
+            """, (company, self.employees[0], b"queued"))
+            cur.execute(migrate)
+            cur.execute("SELECT name,active,customer_active FROM knowledge.category WHERE company_id=%s AND name=ANY(%s)",
+                        (company, list(expected)))
+            self.assertEqual({name: (i, c) for name, i, c in cur.fetchall()}, expected)
+            self.assertTrue(repository.add_category(cur, company, "구_빈", document_kind="customer"))
+            self.assertTrue(repository.remove_category(cur, company, "구_양쪽", document_kind="internal"))
+            cur.execute(migrate)
+            cur.execute((SRC / "collector/knowledge_schema.sql").read_text())
+            self.assertIn("구_빈", repository.categories(cur, company, document_kind="customer"))
+            self.assertNotIn("구_양쪽", repository.categories(cur, company))
+            cur.execute("SELECT category FROM knowledge.document WHERE company_id=%s AND document_kind='customer' "
+                        "AND title='검증' ORDER BY category", (company,))
+            self.assertCountEqual([row[0] for row in cur], ["구_공통", "구_양쪽"])
+
+    def test_policy_category_membership_and_mutations_are_library_specific(self):
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        catalog = reverse("policy:categories")
+        library = reverse("policy:documents")
+        common = library + "?document_kind=customer"
+        shared, other = "분류 검증", "분류 변경"
+        self.cur.execute("SELECT company_id FROM staff_user WHERE staff_user_id=%s", (self.employees[0],))
+        company = self.cur.fetchone()[0]
+        self.addCleanup(self.cur.execute, "DELETE FROM knowledge.category WHERE company_id=%s AND name IN (%s,%s)",
+                        (company, shared, other))
+        def update(kind, action, name, **extra):
+            return self.client.post(catalog + "?document_kind=" + kind, {
+                "action": action, "document_kind": kind, "name": name, **extra,
+            }, HTTP_X_SETTINGS_DIALOG="1", follow=True)
+
+        self.assertEqual(update("internal", "add", shared).status_code, 200)
+        self.assertNotIn(shared, self.client.get(common).text)
+        self.assertEqual(self.client.post(common, {
+            "category": shared, "title": "등록 거절", "effective_from": "2024-01-01",
+            "document": SimpleUploadedFile("test.pdf", b"%PDF-1.7"),
+        }).status_code, 422)
+        self.assertEqual(self.client.post(catalog + "?document_kind=customer", {
+            "document_kind": "internal", "action": "delete", "name": shared,
+        }).status_code, 400)
+        self.assertEqual(update("customer", "add", shared).context["document_kind"], "customer")
+        self.assertEqual(update("customer", "add", shared).status_code, 422)
+        self.assertEqual(self.client.get(catalog, {"document_kind": "invalid"}).status_code, 400)
+        self.assertIn("공통 문서에서만", self.client.get(catalog, {"back": common}).text)
+        self.assertIn("상담사 전용 문서에서만", self.client.get(catalog).text)
+        ids = {}
+        for kind in ("internal", "customer"):
+            self.cur.execute("""
+                INSERT INTO knowledge.document(company_id,document_kind,title,category)
+                VALUES (%s,%s,'같은 제목',%s) RETURNING document_id
+            """, (company, kind, shared))
+            ids[kind] = self.cur.fetchone()[0]
+            self.addCleanup(self.cur.execute, "DELETE FROM knowledge.document WHERE document_id=%s", (ids[kind],))
+            self.cur.execute("""
+                INSERT INTO knowledge.pdf_import_job
+                    (company_id,staff_user_id,document_kind,title,category,effective_from,original_name,content)
+                VALUES (%s,%s,%s,'대기 문서',%s,CURRENT_DATE,'q.pdf',%s) RETURNING job_id
+            """, (company, self.employees[0], kind, shared, b"queued"))
+            self.addCleanup(self.cur.execute, "DELETE FROM knowledge.pdf_import_job WHERE job_id=%s", self.cur.fetchone())
+        self.assertEqual(update("customer", "rename", other, previous=shared).status_code, 200)
+        for table in ("knowledge.document", "knowledge.pdf_import_job"):
+            self.cur.execute(f"SELECT document_kind, category FROM {table} WHERE company_id=%s AND category IN (%s,%s)",
+                             (company, shared, other))
+            self.assertEqual(dict(self.cur.fetchall()), {"internal": shared, "customer": other})
+        from apps.chat import repository
+        self.assertFalse(repository.change_document_category(self.cur, company, ids["internal"], shared, other))
+        self.assertFalse(repository.lock_category(self.cur, company, shared, document_kind="customer"))
+        self.assertTrue(repository.lock_category(self.cur, company, other, document_kind="customer"))
+        self.assertEqual(update("customer", "rename", shared, previous=other).status_code, 200)
+        self.assertEqual(update("internal", "delete", shared).status_code, 200)
+        self.cur.execute("SELECT document_kind, category FROM knowledge.document WHERE document_id IN (%s,%s)",
+                         (ids["internal"], ids["customer"]))
+        self.assertEqual(dict(self.cur.fetchall()), {"internal": None, "customer": shared})
+        self.assertEqual(update("internal", "add", shared).status_code, 200)
+        self.assertEqual(update("customer", "delete", shared).status_code, 200)
+        self.assertFalse(self.client.get(common).context["form"].fields["category"].valid_value(shared))
+        self.assertTrue(repository.lock_category(self.cur, company, shared))
+        self.assertFalse(repository.lock_category(self.cur, company, shared, document_kind="customer"))
 
     def test_policy_document_category_changes_are_scoped_and_preserve_versions(self):
         self.login()
@@ -3249,7 +3367,7 @@ class TicketTests(unittest.TestCase):
         with patch.object(index, "SEARCH_GROUP_LIMIT", 1), patch.object(index, "search_index", return_value=[future_hit]):
             self.assertEqual([row["ticket_id"] for row in self.client.get(endpoint).json()["tickets"]], [related])
         api = reverse("policy:answer_question")
-        self.enterContext(patch("apps.chat.views.plan_question", side_effect=lambda q: {q: "policy"}))
+        self.enterContext(patch("apps.rag.counselor.service.plan_question", side_effect=lambda q: {q: "policy"}))
         expected = dict.fromkeys(("두 번", "중복 승인"), ("", ["중복 승인", "결제 내역"]))
         self.enterContext(patch("apps.skills.policy.agent.run_skill", select_policy_row(expected)))
         def ask():

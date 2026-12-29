@@ -7,6 +7,7 @@
   "knowledge.answer_trace.version_ids": "sha256:0add1df20edc249533b14a638ada40f467308c3a4c2301da1e93bd3b17865277",
   "knowledge.category.active": "sha256:51ca899786f637872656d40b7f552a2b078f58198174fe62d720c3439efec347",
   "knowledge.category.company_id": "sha256:659b1b696eeedc4066a2bf67abf2de21142a9e0e93552f2e6f458bd15715efc6",
+  "knowledge.category.customer_active": "sha256:bc5143b9af2ffee8e63f19cbdc322e76ebaad4e28584a9422c654baabfd4c9bc",
   "knowledge.category.name": "sha256:ed127ff3917e42c9b22a62bc1df436b13762d3cf9aa2a9359006f96122eaf548",
   "knowledge.document.category": "sha256:56b644ae6528374dcc69dbef399ea7e25770131583ff7e6b0e4f92c7f64d014c",
   "knowledge.document.company_id": "sha256:659b1b696eeedc4066a2bf67abf2de21142a9e0e93552f2e6f458bd15715efc6",
