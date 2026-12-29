@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-classification@sha256:82a074ea61e05411299aff758e104c8da8142801eb5b9ce950748f62653efcff",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-classification@sha256:fc2d888108530f5a3b824e9b4cd77f6b0b7243673157e28d51e989ba218c3f9f",
             "imagePullPolicy": "IfNotPresent",
             "name": "worker"
           }

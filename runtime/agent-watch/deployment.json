@@ -1,0 +1,26 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "agent-watch",
+    "namespace": "voc-live"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-agent@sha256:2e0421d905c484cd2d288eaebe27e32f476339b48a91fefbf7390048054c063b",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "agent-watch"
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "vip-web-registry"
+          }
+        ]
+      }
+    }
+  }
+}

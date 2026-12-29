@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-grafana@sha256:fc7624a21a01df7af25988e2935e60585a67310b4d5641788bdc34db98f84b61",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-grafana@sha256:f0f9d9bc390d60cab73608017cd832911ee80bfe0f3e77bcbaea124f52833586",
             "imagePullPolicy": "IfNotPresent",
             "name": "grafana"
           }
