@@ -7,7 +7,7 @@
       "metadata": {
         "annotations": {
           "delivery.vip/amd64": "sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
-          "delivery.vip/attempt": "1",
+          "delivery.vip/attempt": "2",
           "delivery.vip/ci": "52444607526",
           "delivery.vip/commit": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
           "delivery.vip/index": "sha256:f5a2335d26e3978750bb0af13d6138aa98f7e042568f9ce5d312fb957eac8ac6",
@@ -42,7 +42,7 @@
         "annotations": {
           "argocd.argoproj.io/sync-wave": "1",
           "delivery.vip/amd64": "sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
-          "delivery.vip/attempt": "1",
+          "delivery.vip/attempt": "2",
           "delivery.vip/ci": "52444607526",
           "delivery.vip/commit": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
           "delivery.vip/index": "sha256:f5a2335d26e3978750bb0af13d6138aa98f7e042568f9ce5d312fb957eac8ac6",
@@ -72,7 +72,7 @@
         "annotations": {
           "argocd.argoproj.io/sync-wave": "1",
           "delivery.vip/amd64": "sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
-          "delivery.vip/attempt": "1",
+          "delivery.vip/attempt": "2",
           "delivery.vip/ci": "52444607526",
           "delivery.vip/commit": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
           "delivery.vip/index": "sha256:f5a2335d26e3978750bb0af13d6138aa98f7e042568f9ce5d312fb957eac8ac6",
@@ -102,7 +102,7 @@
         "annotations": {
           "argocd.argoproj.io/sync-wave": "1",
           "delivery.vip/amd64": "sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
-          "delivery.vip/attempt": "1",
+          "delivery.vip/attempt": "2",
           "delivery.vip/ci": "52444607526",
           "delivery.vip/commit": "18ff72cb48b1de23b49eaedb5e52f7fb26bec972",
           "delivery.vip/index": "sha256:f5a2335d26e3978750bb0af13d6138aa98f7e042568f9ce5d312fb957eac8ac6",
@@ -119,6 +119,99 @@
               {
                 "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
                 "name": "worker"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "annotations": {
+          "argocd.argoproj.io/hook": "PreSync",
+          "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation,HookSucceeded"
+        },
+        "name": "vip-schema-web",
+        "namespace": "vip-db-release"
+      },
+      "spec": {
+        "activeDeadlineSeconds": 180,
+        "backoffLimit": 1,
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "vip-schema",
+              "db-scope": "platform"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "command": [
+                  "python",
+                  "-m",
+                  "config.db_release.runner",
+                  "apply",
+                  "platform"
+                ],
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:9f076d8e21a433df8a637720e9571d0c24cfe63505d3a46d67673017058055cf",
+                "name": "migrate",
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "192Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/run/db",
+                    "name": "db",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "imagePullSecrets": [
+              {
+                "name": "vip-web-registry"
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64"
+            },
+            "restartPolicy": "Never",
+            "securityContext": {
+              "fsGroup": 65532,
+              "runAsGroup": 65532,
+              "runAsNonRoot": true,
+              "runAsUser": 65532,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "volumes": [
+              {
+                "name": "db",
+                "secret": {
+                  "defaultMode": 288,
+                  "secretName": "vip-db-platform"
+                }
               }
             ]
           }
