@@ -44,6 +44,15 @@ class PromotionTest(unittest.TestCase):
             self.promote()
         self.write.assert_called_once()
 
+    def test_presync_cannot_silently_disappear(self):
+        self.env["VIP_DB_PRESYNC"] = "true"
+        self.promote()
+        self.old["content"] = json.loads(self.write.call_args.kwargs["input"])["content"]
+        self.assertTrue(p.db_presync.active(json.loads(base64.b64decode(self.old["content"]))))
+        del self.env["VIP_DB_PRESYNC"]
+        with self.assertRaises(ValueError):
+            self.promote()
+
     def test_scoped_and_idempotent(self):
         self.promote()
         data = json.loads(self.write.call_args.kwargs["input"])

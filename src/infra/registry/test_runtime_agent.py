@@ -8,6 +8,15 @@ from promote_runtime import FAMILIES, tree
 
 
 class AgentDeploymentTests(unittest.TestCase):
+    def test_hooked_snapshot(self):
+        digest = "sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as folder:
+            for item in tree({k: {"digest": digest} for k in FAMILIES}, digest, presync=True):
+                path = Path(folder) / item["path"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(item["content"])
+            self.assertEqual(len(generate(folder)["items"]), 3)
+
     def test_bootstrap(self):
         digest = "sha256:" + "a" * 64
         with tempfile.TemporaryDirectory() as folder:

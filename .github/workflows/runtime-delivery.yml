@@ -50,6 +50,7 @@ jobs:
         with: {persist-credentials: false}
       - name: Verify merge and CI, publish private images and GitOps manifests
         env:
+          VIP_DB_PRESYNC: ${{ vars.VIP_DB_PRESYNC }}
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin

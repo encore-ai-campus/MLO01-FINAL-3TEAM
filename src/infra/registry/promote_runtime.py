@@ -10,6 +10,7 @@ import sys
 import time
 from urllib.error import HTTPError
 
+import db_presync
 import ghcr_pilot as gh
 from classifier_publish import private
 from embedding_gateway import build as gateway_build
@@ -127,16 +128,22 @@ def web_digest(sha):
             c, = web["spec"]["template"]["spec"]["containers"]
             if not gh.DIGEST.fullmatch(digest) or c["image"] != gh.IMAGE + "@" + digest:
                 raise ValueError("Inconsistent web digest")
+            if db_presync.active(doc) != db_presync.mode(os.environ):
+                raise ValueError("web and runtime migration modes disagree")
             return digest
         time.sleep(15)
     raise TimeoutError("Missing web promotion for this revision")
 
 
-def tree(state, web):
+def tree(state, web, *, presync=False):
     digests = {k: state[k]["digest"] for k in FAMILIES}
     digests["web"] = web
     files = {f"runtime/{key}/deployment.json": render(key, digests)
              for key in SERVICES}
+    if presync:
+        for key in SERVICES:
+            path = f"runtime/{key}/deployment.json"
+            files[path] = db_presync.attach(files[path], key, web)
     files["runtime/images.json"] = state
     return [{"path": path, "type": "blob", "mode": "100644",
              "content": json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=2) + "\n"}
@@ -159,7 +166,7 @@ def main():
             raise
         old = {}
     state = {k: release(k, sha, old.get(k, {})) for k in FAMILIES}
-    files = tree(state, web_digest(sha))
+    files = tree(state, web_digest(sha), presync=db_presync.mode(os.environ))
     gh.gate()
     commit_tree(sha, files)
 

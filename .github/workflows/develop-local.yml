@@ -95,6 +95,8 @@ jobs:
       - name: Verify web and PDF schema before image promotion
         working-directory: src/backend
         run: python -m config.schema_preflight
+      - name: Verify complete database contracts and transactional upgrades
+        run: bash src/infra/web-delivery/verify-db-ci.sh
       - name: Test Django and browser logic
         run: |
           (cd src/backend && python manage.py test && node --test tests/*.mjs)

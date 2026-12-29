@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import db_presync
 from runtime_delivery import SERVICES, render
 
 COMMANDS = {
@@ -74,7 +75,13 @@ def generate(snapshot):
     root = Path(snapshot) / "runtime"
     digest = json.loads((root / "images.json").read_text())["agent"]["digest"]
     for key in COMMANDS:
-        if json.loads((root / key / "deployment.json").read_text()) != render(key, {"agent": digest}):
+        desired = json.loads((root / key / "deployment.json").read_text())
+        expected = render(key, {"agent": digest})
+        if db_presync.active(desired):
+            hook = desired["items"][-1]
+            image = hook["spec"]["template"]["spec"]["containers"][0]["image"]
+            expected = db_presync.attach(expected, key, image.rsplit("@", 1)[-1])
+        if desired != expected:
             raise ValueError("Inconsistent image snapshot for " + key)
     return {"apiVersion": "v1", "kind": "List", "items": [deployment(k, digest) for k in COMMANDS]}
 

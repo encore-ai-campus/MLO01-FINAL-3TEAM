@@ -1,0 +1,21 @@
+[
+  {
+    "op": "create_table",
+    "table": "voc.collection_audit",
+    "columns": {
+      "company_id": "text",
+      "channel": "text",
+      "connection_id": "text",
+      "scope_id": "text",
+      "lane": "text",
+      "progress": "jsonb",
+      "status": "text",
+      "last_success_at": "timestamptz",
+      "updated_at": "timestamptz"
+    },
+    "required": ["progress", "status", "updated_at"],
+    "defaults": {"progress": "empty_object", "updated_at": "clock"},
+    "choices": {"lane": ["recent", "history"], "status": ["complete", "partial", "retry", "unknown"]},
+    "primary_key": ["company_id", "channel", "connection_id", "scope_id", "lane"]
+  }
+]
