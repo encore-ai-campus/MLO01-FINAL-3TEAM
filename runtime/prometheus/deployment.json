@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-prometheus@sha256:ce0e2b7a6a30d0db92f6b5475361054bf0934b6b758f1799983f8670d4dfe5e8",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-prometheus@sha256:d2e2fbd59061ec9f2e5bba56b44298b96ba2273da5f6ddcd4fb00c184cb301e9",
             "imagePullPolicy": "IfNotPresent",
             "name": "prometheus"
           }
