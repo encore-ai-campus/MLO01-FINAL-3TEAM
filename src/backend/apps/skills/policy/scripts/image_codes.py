@@ -1,56 +1,88 @@
-"""Recheck small identifier tokens in isolation, never reinterpret amounts or dates."""
+"""Recheck uncertain identifiers in product descriptions with bounded OCR work."""
 from collections import defaultdict
 import re
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .document import DocumentError
 from .ocr_common import read_ocr
 
-_CONTEXT = re.compile(r"모델|상품|제품|상자|표기|포장|규격|세트|품번|코드|구성|확장형|기본형|부품")
-_CANDIDATE = re.compile(r"[A-Za-z!/\\|1\[\]]{1,3}[0-9]{1,5}|[0-9]{2,5}")
+_CONTEXT = re.compile(r"모델|상품|제품|상자|표기|포장|규격|세트|품번|코드|구성|확장형|기본형|부품|교환할")
+_CANDIDATE = re.compile(r"[A-Za-z!/\\|1\[\]]{1,3}[0-9]{1,5}|[0-9]{1,5}")
 _CODE = re.compile(r"[A-Z]{1,3}[0-9]{1,5}")
+_UNIT = re.compile(r"\s*(?:원|개|장|년|월|일|시|분|회|세트|cm|mm|%)")
+_PRODUCT = re.compile(r"\s*(?:표기|모델|상자|코드|확장형|기본형|규격|제품|연결핀|가격)")
+_MODEL = re.compile(r"(?:모델|확장형|기본형|품번|코드|제품)\s+$")
+_COUNT = re.compile(r"\s+(?:[0-9]{1,3}|한|두|세|네)\s*세트")
+_PARTICLE = re.compile(r"(?:은|는|을|를|이|가|으로|인지)(?:\s|$)")
 _LIMIT = 16
+_HEIGHTS = (32, 40, 28, 36)
 
 
 def candidates(spans):
     for span in spans:
         if span.rotated or not _CONTEXT.search(span.text):
             continue
-        for token, x, y, w, h, confidence in span.words:
+        for index, (token, x, y, w, h, confidence) in enumerate(span.words):
             original = token.strip("()[]")
             if (not 6 <= h <= 92 or not 6 <= w <= 240 or confidence >= 85
                     or not _CANDIDATE.fullmatch(original) or span.text.count(token) != 1):
                 continue
             start = span.text.index(token)
-            stop = start + len(token)
-            if ((start and span.text[start-1] not in " (") or
-                    (stop < len(span.text) and span.text[stop] not in " )(")):
+            before, after = span.text[:start], span.text[start+len(token):]
+            if before and before[-1] not in " (":
                 continue
-            # A separate unit can be a price, quantity or date, never a code.
-            if re.match(r"\s*(?:원|개|장|년|월|일|시|분|회|세트|cm|mm|%)", span.text[stop:]):
+            if _UNIT.match(after):
                 continue
-            if original.isdigit() and not re.match(r"\s*(?:표기|모델|상자|코드|확장형|기본형|규격|제품)", span.text[stop:]):
-                continue
+            if after and after[0] not in " )(":
+                # OCR can join the case marker to the preceding code in plain
+                # text even when the TSV correctly separates the two boxes.
+                if original.isdigit() or not _PARTICLE.match(after) or index+1 >= len(span.words):
+                    continue
+                following = span.words[index+1]
+                if not after.startswith(following[0]) or following[1] < x+6:
+                    continue
+                w = min(w, following[1]-x)
+            if original.isdigit():
+                # Restrict low-confidence digit fragments to a model slot.
+                # A lone narrow digit is not evidence of a missing prefix.
+                if len(original) == 1 and w < 1.4*h:
+                    continue
+                if not (_PRODUCT.match(after) or _COUNT.match(after)
+                        or (_MODEL.search(before) and re.match(r"\s+\d{1,3}(?:,\d{3})+원", after))):
+                    continue
             yield span, token, (x, y, w, h)
 
 
-def _batch(image, items, height):
-    # Use two bounded OCR calls per page, independent of the number of lines.
-    pitch = 112
-    canvas = Image.new("L", (280, pitch*len(items)), 255)
+def _batch(image, items):
+    # Separate scales by blank rows. A single Tesseract process reads all
+    # tiles, bounded to 64 rows even on long product sheets.
+    pitch = 80
+    canvas = Image.new("L", (280, pitch*len(items)*len(_HEIGHTS)), 255)
     for i, (_, _, (x, y, w, h)) in enumerate(items):
-        tile = image.crop((max(0, x-2), max(0, y-2), min(image.width, x+w+2), min(image.height, y+h+2)))
-        width = round(tile.width*height/tile.height)
-        if not 8 <= width <= 240:
+        # Keep narrow code boxes separate from neighbouring Korean glyphs.
+        # Tall TSV boxes can include blank lines above and below the digits.
+        box = image.crop((x, y, min(image.width, x+w), min(image.height, y+h))).convert("L")
+        ink = box.point(lambda b: 255 if b < 170 else 0).getbbox()
+        if not ink:
             continue
-        tile = tile.resize((width, height)).point(lambda b: 0 if b < 170 else 255)
-        canvas.paste(tile, (20, i*pitch+8))
+        tight = ImageOps.expand(box.crop(ink), border=2, fill=255)
+        padded = image.crop((max(0, x-2), max(0, y-2), min(image.width, x+w+2), min(image.height, y+h+2)))
+        for j, height in enumerate(_HEIGHTS):
+            tile = padded if j < 2 else tight
+            width = round(tile.width*height/tile.height)
+            if not 8 <= width <= 240:
+                continue
+            resized = tile.resize((width, height)).point(lambda b: 0 if b < 170 else 255)
+            canvas.paste(resized, (20, (j*len(items)+i)*pitch+8))
     grouped = defaultdict(list)
     for word in read_ocr(canvas, 300, language="eng", timeout=6):
         grouped[int(word.middle//pitch)].append(word)
-    return {i: (row[0].text.strip("()"), row[0].confidence or 0)
-            for i, row in grouped.items() if len(row) == 1}
+    results = defaultdict(list)
+    for line, row in grouped.items():
+        if len(row) == 1 and row[0].top >= line*pitch and row[0].bottom <= (line+1)*pitch:
+            results[line % len(items)].append((row[0].text.strip("()"), row[0].confidence or 0))
+    return results
 
 
 def check_codes(image, spans):
@@ -62,17 +94,19 @@ def check_codes(image, spans):
     if not items:
         return review
     try:
-        first, second = (_batch(image, items, h) for h in (32, 40))
+        results = _batch(image, items)
     except DocumentError:
         return review
     for i, (span, token, _) in enumerate(items):
-        code, score = first.get(i, ("", 0))
-        again, other = second.get(i, ("", 0))
-        if (code != again or not _CODE.fullmatch(code) or min(score, other) < 50
-                or max(score, other) < 80):
+        votes = [(text, score) for text, score in results.get(i, ()) if _CODE.fullmatch(text)]
+        if len({text for text, _ in votes}) != 1:
             continue
+        scores = sorted((score for _, score in votes), reverse=True)
+        if len(scores) < 2 or scores[0] < 80 or scores[1] < 50:
+            continue
+        code = votes[0][0]
         suffix = re.search(r"[0-9]+$", code)[0]
-        raw = token.strip("()")
+        raw = token.strip("()[]")
         if raw.endswith(suffix) and span.text.count(token) == 1:
             span.text = span.text.replace(token, token.replace(raw, code), 1)
     return review
