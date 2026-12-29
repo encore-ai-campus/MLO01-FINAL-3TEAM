@@ -11,6 +11,23 @@ DIGEST = "sha256:" + "b" * 64
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_only_gateway_surges_and_waits_for_model(self):
+        for key, (_, _, _, family) in SERVICES.items():
+            spec = render(key, {family: DIGEST})["spec"]
+            pod = spec["template"]["spec"]
+            c, = pod["containers"]
+            if key != "ticket-embeddings":
+                self.assertNotIn("strategy", spec)
+                self.assertNotIn("startupProbe", c)
+                continue
+            self.assertEqual(spec["strategy"], {"type": "RollingUpdate",
+                                               "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}})
+            self.assertGreaterEqual(spec["minReadySeconds"], 5)
+            self.assertNotIn("readinessProbe", c)
+            self.assertEqual(c["startupProbe"]["httpGet"], {"path": "/healthz", "port": 8080})
+            self.assertEqual(c["lifecycle"]["preStop"]["exec"]["command"], ["sleep", "10"])
+            self.assertGreater(pod["terminationGracePeriodSeconds"], 10 + 40)
+
     def test_snapshot(self):
         self.assertEqual(set(FAMILIES), set(pr.INPUTS))
         state = {key: {"digest": DIGEST} for key in FAMILIES}

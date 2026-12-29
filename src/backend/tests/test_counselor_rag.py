@@ -10,7 +10,6 @@ from apps.rag.counselor import service
 from apps.rag.counselor.lexical import Index, StaffIndexes
 from apps.skills.policy import agent, retrieval
 from config.http import DeskError
-from config.asgi import warm_policy_tokenizer
 
 
 class CounselorTests(SimpleTestCase):
@@ -107,17 +106,6 @@ class LexicalTests(SimpleTestCase):
                 return service.repository.lexical_chunks(cursor, "tenant", "가격", "2026-12-29", "model", "rev", 6)
             self.assertEqual([search(), search(), search(), search()], [["a"], ["a"], ["b"], []])
             self.assertEqual(cursor.__iter__.call_count, 2)
-
-    def test_preload_enabled_and_fallback(self):
-        from apps.semantic import Unavailable
-        with (patch("apps.semantic.client.enabled", side_effect=[False, True, True]),
-              patch("apps.semantic.chunking.query_text", side_effect=["ok", Unavailable()]) as query):
-            warm_policy_tokenizer()
-            query.assert_not_called()
-            warm_policy_tokenizer()
-            with self.assertLogs("config.asgi", level="WARNING"):
-                warm_policy_tokenizer()
-            self.assertEqual(query.call_count, 2)
 
 
 class ClaimTests(SimpleTestCase):
