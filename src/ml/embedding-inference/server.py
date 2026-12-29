@@ -109,7 +109,12 @@ class Encoder(BaseEncoder):
                     return result
                 except RuntimeError:
                     pass
-            return self.metrics.call("intel", task, cpu, key, texts, task=task)
+            cpu_options = {}
+            if task is Task.POLICY_QUERY and trace and trace.ids:
+                cpu_options["query_trace"] = trace.ids[0]
+                if os.getenv("VIP_GPU_ENABLED") != "1":
+                    LOG.info("trace_id=%s stage=policy_gpu_fallback reason=disabled gpu_wait_ms=0", trace.ids[0])
+            return self.metrics.call("intel", task, cpu, key, texts, task=task, **cpu_options)
 
         if task is Task.TICKET_QUERY and key and key == self.key and len(texts) == 1:
             return self.queries.get(key, texts[0], lambda: encode(key, texts, task=task))
@@ -135,7 +140,7 @@ def encode_request(encoder, task, data, trace=None):
     elif "document_type" in data:
         raise ValueError("document_type is only valid for documents")
 
-    metadata = {"trace": trace} if trace and trace.ids and task is Task.TICKET else {}
+    metadata = {"trace": trace} if trace and trace.ids and task in (Task.TICKET, Task.POLICY_QUERY) else {}
     if not any(field in data for field in ("items", "revision", "mode")):
         text = data.get("text")
         if not isinstance(text, str) or len(text) > 16000:
@@ -195,20 +200,32 @@ def query_handler(encoder):
                     return self.send_error(400)
                 data = json.loads(self.rfile.read(size))
                 trace = None
-                if (task is Task.POLICY_DOCUMENT and isinstance(data, dict)
-                        and data.get("document_type") == "ticket" and "X-VIP-Trace-ID" in self.headers):
+                ticket = task is Task.POLICY_DOCUMENT and isinstance(data, dict) and data.get("document_type") == "ticket"
+                if (ticket or task is Task.POLICY_QUERY) and "X-VIP-Trace-ID" in self.headers:
                     from gpu_route import InferenceTrace
-                    trace = InferenceTrace(self.headers.get("X-VIP-Trace-ID"), limit=16)
-                result = encode_request(encoder, task, data, trace)
+                    trace = InferenceTrace(self.headers.get("X-VIP-Trace-ID"), limit=16 if ticket else 1)
+                started = time.monotonic()
+                outcome = "error"
+                try:
+                    result = encode_request(encoder, task, data, trace)
+                    outcome = "success"
+                finally:
+                    if task is Task.POLICY_QUERY and trace and trace.ids:
+                        LOG.info("trace_id=%s stage=policy_engine outcome=%s engine_ms=%.2f backend=%s",
+                                 trace.ids[0], outcome, (time.monotonic()-started)*1000,
+                                 trace.backend if outcome == "success" else "none")
             except LookupError:
                 return self.send_error(409)
             except (ValueError, TypeError):
                 return self.send_error(400)
             except RuntimeError:
-                LOG.exception("Embedding inference failed")
+                if task is Task.POLICY_QUERY:
+                    LOG.error("Policy embedding inference failed")
+                else:
+                    LOG.exception("Embedding inference failed")
                 return self.send_error(503)
             body = json.dumps(result, allow_nan=False).encode()
-            if trace:
+            if trace and task is not Task.POLICY_QUERY:
                 trace.success(LOG, "embedding")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

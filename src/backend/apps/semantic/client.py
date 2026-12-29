@@ -10,9 +10,9 @@ from time import monotonic
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from config.timing import policy_stage
+from config.timing import policy_embedding, policy_stage
 from django.conf import settings
 
 from . import Unavailable
@@ -109,6 +109,16 @@ def encode(mode, texts, *, kind, ticket_scope=None, trace_id=None, query_timeout
             body["ticket_scope"] = list(map(str, ticket_scope))
             if trace_id is not None:
                 headers["X-VIP-Trace-ID"] = str(UUID(str(trace_id)))
+    if mode == "query" and kind == "policy":
+        event = str(UUID(str(trace_id))) if trace_id is not None else str(uuid4())
+        headers["X-VIP-Trace-ID"] = event
+        with policy_embedding(event, "gateway"):
+            return _encode_request(url, body, headers, timeout)
+    return _encode_request(url, body, headers, timeout)
+
+
+def _encode_request(url, body, headers, timeout):
+    revision, items = body["revision"], body["items"]
     result = request(url, "POST", body, headers=headers, timeout=timeout)
     if (result.get("model"), result.get("revision")) != (MODEL, revision):
         raise Unavailable("model_revision_mismatch")
@@ -204,17 +214,23 @@ def cached_query(text, kind, company):
     owner = None
     with _query_lock:
         vector = _lookup(key)
-        if vector is not None:
-            return vector
+        if vector is None and kind == "policy":
+            if key not in _policy_pending:
+                owner = Future()
+                _policy_pending[key] = (owner, str(uuid4()))
+            pending, event = _policy_pending[key]
+    if vector is not None:
         if kind == "policy":
-            pending = _policy_pending.get(key)
-            if pending is None:
-                owner = _policy_pending[key] = Future()
+            with policy_stage("vector_cache_hit"):
+                return vector
+        return vector
     if kind == "policy" and owner is None:
         # Each caller still runs its own scoped search. Never block under the lock.
-        return list(pending.result())
+        with policy_embedding(event, "joined"):
+            return list(pending.result())
     try:
-        vector, = encode("query", [text], kind=kind)
+        options = {"trace_id": event} if kind == "policy" else {}
+        vector, = encode("query", [text], kind=kind, **options)
         _remember(key, vector)
         if owner is not None:
             owner.set_result(tuple(vector))

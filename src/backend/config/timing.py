@@ -1,7 +1,7 @@
 """Per-request measurements. Never record SQL, parameters, URLs or session data."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 import os
@@ -21,6 +21,25 @@ class Queries:
     total: float = 0
     longest: float = 0
     policy: dict | None = None
+    embedding_traces: list[str] = field(default_factory=list)
+
+
+@contextmanager
+def policy_embedding(trace_id, source):
+    """The ID follows one outbound query, not the user, text or cache key."""
+    metrics = current.get()
+    if metrics is not None and metrics.policy is not None and trace_id:
+        metrics.embedding_traces.append(trace_id)
+    started = perf_counter()
+    outcome = "error"
+    try:
+        yield
+        outcome = "success"
+    finally:
+        logger.info(json.dumps({
+            "event": "policy_embedding", "trace_id": trace_id, "source": source,
+            "outcome": outcome, "elapsed_ms": round((perf_counter()-started)*1000, 3),
+        }, separators=(",", ":")))
 
 
 @contextmanager
@@ -96,5 +115,6 @@ async def timed_http(app, scope, receive, send):
             "total_ms": round(1000 * (perf_counter() - started), 2),
             "db_count": queries.count, "db_ms": round(queries.total, 2),
             "db_max_ms": round(queries.longest, 2),
+            **({"embedding_traces": queries.embedding_traces} if queries.embedding_traces else {}),
             **({"policy": queries.policy} if queries.policy is not None else {}),
         }, separators=(",", ":")))

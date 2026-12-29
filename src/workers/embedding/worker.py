@@ -199,11 +199,18 @@ def encode_request(encoder, task, data, *, trace_id=None):
     elif "document_type" in data:
         raise ValueError("document_type is only valid for documents")
 
+    options = {}
+    if task is Task.POLICY_QUERY and trace_id:
+        try:
+            if str(UUID(trace_id)) == trace_id:
+                options["query_trace"] = trace_id
+        except ValueError:
+            pass  # Untrusted metadata cannot change routing or enter the logs.
     if not any(field in data for field in ("items", "revision", "mode")):
         text = data.get("text")
         if not isinstance(text, str) or len(text) > 16000:
             raise ValueError("Invalid text")
-        return encoder.encode(data.get("model"), [text], task=task)[0]
+        return encoder.encode(data.get("model"), [text], task=task, **options)[0]
 
     mode = "document" if document else "query"
     items = data.get("items")
@@ -226,7 +233,6 @@ def encode_request(encoder, task, data, *, trace_id=None):
         raise ValueError("Expected model and revision")
     if MODEL_IDS.get(revision.partition(":")[0]) != model:
         raise LookupError("Model and revision do not match")
-    options = {}
     scope = data.get("ticket_scope")
     if scope is not None:
         if (task is not Task.TICKET or not isinstance(scope, list) or len(scope) != 2
@@ -274,7 +280,10 @@ def query_handler(encoder):
             except (ValueError, TypeError):
                 return self.send_error(400)
             except RuntimeError:
-                LOG.exception("Embedding inference failed")
+                if task is Task.POLICY_QUERY:
+                    LOG.error("Policy embedding inference failed")
+                else:
+                    LOG.exception("Embedding inference failed")
                 return self.send_error(503)
             body = json.dumps(result, allow_nan=False).encode()
             self.send_response(200)
