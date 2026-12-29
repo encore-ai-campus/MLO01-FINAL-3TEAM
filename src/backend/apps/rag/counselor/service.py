@@ -161,7 +161,7 @@ def trace_result(actor, question, result, audit):
 def traced_answer_events(session, actor, question, *, turn=0, salt=None, mode="standard"):
     audit = {}
     company = actor["company_id"]
-    for event in answer_events(session, company, question, audit=audit, mode=mode):
+    for event in answer_events(session, company, question, audit=audit, mode=mode, turn=turn):
         if "result" in event:
             latest = current_actor(session)
             if (latest["company_id"] != company or not latest["can_lookup_policy"]
@@ -180,7 +180,7 @@ def gpu_notice(message):
                        "method": "unavailable", "candidate_method": "unavailable"}}
 
 
-def answer_events(session, company, question, *, audit=None, mode="standard"):
+def answer_events(session, company, question, *, audit=None, mode="standard", turn=0):
     yield {"stage": "plan"}
     # ASGI may advance each frame in a separate context. Keep the choice on
     # this generator and release the context variable before every yield.
@@ -189,7 +189,10 @@ def answer_events(session, company, question, *, audit=None, mode="standard"):
         return
     route = SkillRoute()
     with policy_stage("plan"), skill_request(route):
-        plan = plan_question(question)
+        # A signed follow-up adds facts to one unresolved clause. Splitting
+        # those facts into a new question loses the original conditions.
+        keep_context = turn > 0 and not re.search(r"[?？]\s*\S|(?:^|\n)\s*\d+[.)]\s+", question)
+        plan = {question: "policy"} if keep_context else plan_question(question)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
         return
