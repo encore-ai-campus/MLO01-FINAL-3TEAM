@@ -62,7 +62,14 @@
 }
 .policy-document-list li + li { border-top: 1px solid var(--desk-line); }
 .policy-document-info { display: grid; gap: 4px; flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
-.policy-document-info a { font-weight: 600; }
+.policy-version-title, .policy-version-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.policy-version-title { min-width: 0; overflow-wrap: anywhere; }
+.policy-version-badges { font-size: 14px; font-weight: 650; line-height: 1.5; letter-spacing: normal; }
+.policy-version-badges time { font-variant-numeric: tabular-nums; color: var(--heading); }
+.policy-publication { padding: 2px 9px; border-radius: 6px; font-weight: 700; }
+.policy-publication.is-published { background: #dcf5eb; color: #07583e; }
+.policy-publication.is-draft { background: #ffefcf; color: #824000; }
+.policy-document-info a { font-size: 16px; font-weight: 600; }
 .policy-document-info a:hover { text-decoration: underline; }
 .policy-document-info small { color: var(--desk-muted); }
 .policy-pagination { justify-content: center; font-size: 14px; }

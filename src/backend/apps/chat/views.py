@@ -32,7 +32,7 @@ from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
 from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, direct_upload, followup, navigation, pdf_imports, repository, trace
+from . import access, direct_upload, followup, navigation, pdf_imports, presentation, repository, trace
 
 
 class FileForm(forms.Form):
@@ -479,7 +479,8 @@ def ask(request, section):
     for quote in result["quotes"]:
         quote.update(citation_source)
     result["candidate_method"] = "selected"
-    return JsonResponse({**service.trace_result(actor, question, result, {question: audit}), "source": item})
+    result = service.trace_result(actor, question, result, {question: audit})
+    return JsonResponse({**presentation.for_display(result, actor, question), "source": item})
 
 
 def progress_frames(events):

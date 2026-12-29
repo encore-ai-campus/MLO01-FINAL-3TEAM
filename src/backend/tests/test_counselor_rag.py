@@ -42,6 +42,55 @@ class CounselorTests(SimpleTestCase):
             with self.assertRaises(DeskError):
                 self.rag.answer("상담?", mode="any")
 
+    def test_display_uses_staff_identity_and_preserves_answer_and_quotes(self):
+        self.staff["name"] = "김상담"
+        text = "환불은 구매일부터 7일 이내 신청한다. 배송비 3,000원은 제외된다."
+        original = {"answer": text, "quotes": [{"id": 1, "text": text}]}
+        cases = (("자세히", "detailed"), ("상세히", "detailed"), ("상세하게", "detailed"),
+                 ("상세 안내", "detailed"), ("상세안내", "detailed"), ("예외까지", "detailed"),
+                 ("알려줘", "standard"))
+        for keyword, expected in cases:
+            question = f"환불 기준 {keyword}"
+            with self.subTest(keyword=keyword), patch.object(
+                    service, "answer_events", return_value=[{"result": original}]) as events:
+                data = self.post("/api/policies/answer", question=question, name="가짜")
+                self.assertEqual(events.call_args.kwargs["mode"], expected)
+                self.assertEqual(data["display_answer"],
+                                 f"안녕하세요. 김상담님, “{question}”에 대해 안내드리겠습니다.\n"
+                                 "환불은 구매일부터 7일 이내 신청합니다.\n배송비 3,000원은 제외됩니다.")
+                self.assertEqual(data["answer"], text)
+                self.assertEqual(data["quotes"][0]["text"], text)
+                self.assertNotIn("display_answer", original)
+
+    def test_display_preserves_dates_negation_and_polite_sentences(self):
+        self.staff["name"] = "이상담님"
+        text = ("신청은 2026. 12. 31.까지 가능하다.환불 수수료는 1,000원이다.\n"
+                "환불 비율은 50%다. 결제 방식에 따라 다르다. 연장할 수 없다. 취소는 불가능합니다. 위험이 크다.")
+        result = {"answer": text, "quotes": [{"id": 2, "text": text}]}
+        with patch.object(service, "answer_events", return_value=[{"result": result}]):
+            data = self.rag.answer("신청 기한", mode="detailed")
+        self.assertEqual(data["display_answer"].splitlines(), [
+            "안녕하세요. 이상담님, “신청 기한”에 대해 안내드리겠습니다.",
+            "신청은 2026. 12. 31.까지 가능합니다.", "환불 수수료는 1,000원입니다.",
+            "환불 비율은 50%입니다.", "결제 방식에 따라 다릅니다.", "연장할 수 없습니다.", "취소는 불가능합니다.",
+            "규정에는 “위험이 크다.”라고 명시되어 있습니다.",
+        ])
+
+    def test_compound_greeting_once_catalog_titles_and_missing_evidence(self):
+        catalog = {"answer": "안녕하세요. 목록입니다.\n\n1. 신규 규정이다.", "quotes": [], "candidate_method": "catalog"}
+        missing = {"answer": "조건이 무엇인가요?", "quotes": []}
+        reply = {"answer": "2026. 12. 1. 이후에는 3.5%이다. 면제되지 않는다.",
+                 "quotes": [{"id": 1, "section_id": "s1", "location": "1행", "text": "3.5%"}]}
+        combined = agent.combine_answers({"목록": catalog, "금액": reply, "기한": missing})
+        with patch.object(service, "answer_events", return_value=[{"result": combined}]):
+            data = self.rag.answer("목록과 금액, 기한")
+        self.assertTrue(data["greeting"].startswith("안녕하세요. 상담사님,"))
+        self.assertEqual([p["display_answer"] for p in data["parts"]],
+                         ["목록입니다.\n\n1. 신규 규정이다.", "2026. 12. 1. 이후에는 3.5%입니다.\n면제되지 않습니다.",
+                          missing["answer"]])
+        with patch.object(service, "answer_events", return_value=[{"result": missing}]):
+            self.assertNotIn("display_answer", self.rag.answer("기한"))
+
     def test_disallow_revoked_and_changed_session_before_result(self):
         for changed in ({"company_id": "b"}, {"can_lookup_policy": False}, {"staff_user_id": "bob"}):
             self.auth.side_effect = [self.staff, {**self.staff, **changed}]

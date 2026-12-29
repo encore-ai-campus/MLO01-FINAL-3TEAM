@@ -1201,6 +1201,8 @@ class TicketTests(unittest.TestCase):
         model.return_value = {"evidence": [3]}
         result = self.client.post(endpoint, {"question": "사용한 이용권의 환불은?"})
         self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json()["display_answer"].startswith(
+            "안녕하세요. 시험 상담사님, “사용한 이용권의 환불은?”에 대해 안내드리겠습니다.\n"))
         self.assertIn("담당 부서 개별 심사", result.json()["quotes"][0]["text"])
         self.assertEqual(result.json()["quotes"][0]["location"], "표 1 · 2행")
         self.assertEqual(send(b"broken", "2025-01-01").status_code, 422)
@@ -1853,9 +1855,14 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(response.context["back_url"], customer if kind == "customer" else library)
             company = response.context["actor"]["company_id"]
             self.assertNotIn("동일한 환불 안내", customer_policy.titles(company))
+            draft_page = self.client.get(library, {"document_kind": kind, "q": category})
+            for page in (draft_page, response):
+                self.assertContainsHTML(page, 'class="policy-publication is-draft">미게시')
+                self.assertContainsHTML(page, '<time datetime="2024-01-01">시행일 2024-01-01</time>')
             path = reverse("policy:publish", args=[item["version_id"]])
             published = self.client.post(path, follow=True)
             self.assertEqual(published.context["document_kind"], kind)
+            self.assertContainsHTML(published, 'class="policy-publication is-published">게시됨')
             self.assertEqual("동일한 환불 안내" in customer_policy.titles(company), kind == "customer")
         self.assertNotEqual(docs["internal"], docs["customer"])
         for kind, document in docs.items():
@@ -1921,6 +1928,8 @@ class TicketTests(unittest.TestCase):
         timeline = self.client.get(history, {"back": back})
         self.assertContainsHTML(timeline, "뒤로가기")
         self.assertEqual(timeline.context["back_url"], back)
+        self.assertContainsHTML(timeline, 'class="policy-publication is-published">게시됨')
+        self.assertContainsHTML(timeline, 'class="policy-publication is-draft">미게시')
         self.assertEqual(timeline.context["items"][0]["uploader"], "시험 상담사")
         self.assertEqual([v["version_id"] for v in timeline.context["items"]], [new["version_id"], old["version_id"]])
         preview_url = reverse("policy:preview", args=[old["version_id"]])

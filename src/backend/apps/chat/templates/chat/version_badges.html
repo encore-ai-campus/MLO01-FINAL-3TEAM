@@ -1,0 +1,4 @@
+<span class="policy-version-badges">
+  {% if item.published_at %}<span class="policy-publication is-published">게시됨</span>{% else %}<span class="policy-publication is-draft">미게시</span>{% endif %}
+  <time datetime="{{ item.effective_from|date:'Y-m-d' }}">시행일 {{ item.effective_from|date:"Y-m-d" }}</time>
+</span>

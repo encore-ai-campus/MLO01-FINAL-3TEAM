@@ -104,8 +104,11 @@
           {% for item in folder.list %}
             <li id="policy-document-{{ item.document_id }}">
               <div class="policy-document-info">
-                <a href="{% url 'policy:preview' item.version_id %}?back={{ list_url|urlencode:'' }}">{{ item.title }}</a>
-                <small>{% if query %}검색 일치{% else %}최신{% endif %} v{{ item.version_no }} · {{ item.effective_from|date:"Y-m-d" }} 시행 · {% if item.published_at %}게시됨{% else %}초안{% endif %}</small>
+                <div class="policy-version-title">
+                  <a href="{% url 'policy:preview' item.version_id %}?back={{ list_url|urlencode:'' }}">{{ item.title }}</a>
+                  {% include "chat/version_badges.html" %}
+                </div>
+                <small>{% if query %}검색 일치{% else %}최신{% endif %} v{{ item.version_no }}</small>
               </div>
               <div class="policy-document-actions">
                 <a class="desk-button" href="{% url 'policy:history' item.document_id %}?back={{ list_url|urlencode:'' }}">버전 정보</a>

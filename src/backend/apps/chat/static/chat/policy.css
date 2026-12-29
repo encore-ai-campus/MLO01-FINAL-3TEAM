@@ -11,7 +11,7 @@
 @keyframes policy-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .policy-progress::before { animation: none; } }
 .policy-panel [data-status]:empty, .policy-content [hidden] { display: none; }
-.policy-answer { margin: 14px 0 8px; }
+.policy-answer { margin: 14px 0 8px; line-height: 1.75; word-break: keep-all; }
 .policy-part { border-top: 1px solid var(--desk-line, #ccc); padding-block: 3px 10px; }
 .policy-part > small { color: var(--desk-muted, #555); }
 .policy-part .policy-answer { margin-top: 6px; }
