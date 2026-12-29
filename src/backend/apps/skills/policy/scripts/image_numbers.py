@@ -93,7 +93,7 @@ def close_digits(a, b):
     """Allow one edit in the leading group only, with the same trailing digits."""
     # A correctly grouped value must never lose a leading digit when a
     # taller neighbouring glyph is split off. Ambiguity requires review.
-    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", a) and len(a) != len(b):
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", a) and len(a) > len(b):
         return False
     a, b = re.sub(r"\D", "", a), b.replace(",", "")
     if a[-3:] != b[-3:] or abs(len(a)-len(b)) > 1:

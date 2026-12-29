@@ -40,6 +40,11 @@ class MoneyBoundariesTests(TestCase):
         self.assertIn(id(amount), review)
         retry.assert_not_called()
 
+    def test_missing_leading_group_digit_can_be_restored_but_not_removed(self):
+        self.assertTrue(image_numbers.close_digits("10,000", "150,000"))
+        self.assertFalse(image_numbers.close_digits("150,000", "10,000"))
+        self.assertFalse(image_numbers.close_digits("10,000", "150,100"))
+
     def test_correct_missing_separator_only_with_two_consistent_reads(self):
         for original, first, second, expected in (
                 ("33900원", "3,900", "3,900", "3,900원"),
