@@ -47,7 +47,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {persist-credentials: false}
+        # The first v2 publication verifies previous image inputs at their original commits.
+        with: {persist-credentials: false, fetch-depth: 0}
       - name: Verify merge and CI, publish private images and GitOps manifests
         env:
           VIP_DB_PRESYNC: ${{ vars.VIP_DB_PRESYNC }}
