@@ -1,0 +1,56 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import mcp_delivery as mcp
+import runtime_delivery as runtime
+
+
+class DeliveryTests(unittest.TestCase):
+    def test_independent_promotion(self):
+        digests = {name: "sha256:"+"b"*64 for name in runtime.FAMILIES + ["web"]}
+        legacy = {name: runtime.render(name, digests) for name in runtime.SERVICES}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            for name, doc in legacy.items():
+                path = root / "runtime" / name / "deployment.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(doc))
+            (root / "runtime/images.json").write_text(json.dumps(digests))
+            original = {f: f.read_bytes() for f in (root / "runtime").rglob("*.json")}
+
+            def generate(channel, version="v1", active=False, digit="a"):
+                args = ["mcp_delivery", channel, "sha256:"+digit*64, version,
+                        '{"podSelector":{"matchLabels":{"app":"postgres"}}}', folder]
+                with patch("sys.argv", args + (["--activate"] if active else [])):
+                    mcp.main()
+                return root/"mcp"/("mcp-client-"+channel)/"deployment.json"
+
+            for channel in mcp.CHANNELS:
+                file = generate(channel)
+                spec = json.loads(file.read_text())["spec"]
+                self.assertEqual(spec["replicas"], 0)
+                self.assertEqual(spec["strategy"], {"type": "Recreate"})
+                container, = spec["template"]["spec"]["containers"]
+                self.assertEqual(container["image"], mcp.IMAGE+"@sha256:"+"a"*64)
+                self.assertEqual(container["env"][0]["value"], channel)
+                for other in set(mcp.CHANNELS)-{channel}:
+                    self.assertNotIn("mcp-client-"+other, file.read_text())
+            before = {f: f.read_bytes() for f in root.rglob("*.json")}
+            selected = generate("gmail", "v2", True, "c")
+            pod = json.loads(selected.read_text())["spec"]
+            self.assertEqual(pod["replicas"], 1)
+            self.assertEqual(pod["template"]["spec"]["containers"][0]["image"], mcp.IMAGE+"@sha256:"+"c"*64)
+            self.assertEqual([f for f in before if before[f] != f.read_bytes()], [selected])
+            generate("gmail")
+            self.assertEqual(before, {f: f.read_bytes() for f in root.rglob("*.json")})
+            self.assertEqual(original, {f: f.read_bytes() for f in (root / "runtime").rglob("*.json")})
+
+    def test_denied(self):
+        with self.assertRaises(ValueError):
+            mcp.render("gmail", mcp.IMAGE+":latest", {"podSelector": {"matchLabels": {"app": "postgres"}}})
+        with self.assertRaises(ValueError):
+            mcp.render("discord", "collector@sha256:"+"0"*64, {"podSelector":{"matchLabels":{"app":"postgres"}}})

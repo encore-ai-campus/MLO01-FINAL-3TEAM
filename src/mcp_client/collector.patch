@@ -1,0 +1,313 @@
+diff --git a/src/collector/mcp_client.py b/src/collector/mcp_client.py
+index 3992dcf..efad4f6 100644
+--- a/src/collector/mcp_client.py
++++ b/src/collector/mcp_client.py
+@@ -32,7 +32,9 @@ async def connect(endpoint, *, token=None, timeout=15.0):
+             raise MCPContractError("invalid MCP Bearer authentication configuration")
+         headers["Authorization"] = f"Bearer {token}"
+ 
+-    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False) as http:
++    from .mcp_tls import verification
++    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
++                                 verify=verification(endpoint)) as http:
+         transport = streamable_http_client(endpoint, http_client=http)
+         async with Client(transport, read_timeout_seconds=timeout, cache=None) as client:
+             yield client
+diff --git a/src/collector/mcp_discord_forms.py b/src/collector/mcp_discord_forms.py
+index c2d3f8c..656867b 100644
+--- a/src/collector/mcp_discord_forms.py
++++ b/src/collector/mcp_discord_forms.py
+@@ -21,9 +21,10 @@ FIELDS = {"id": "id", "body": "content", "sender": "author.id"}
+ 
+ 
+ def validate_source(s):
++    from .mcp_tls import form_url
+     if (s.provider != "discord" or s.tool != "list_voc_thread_messages"
+             or s.company != COMPANY or s.connection_type != "DIRECT" or s.mock
+-            or s.endpoint != "http://127.0.0.1:18767/mcp" or s.change_uri != URI
++            or s.endpoint != form_url() or s.change_uri != URI
+             or s.fields != FIELDS or s.arguments or s.cursor_argument or s.initial_cursor):
+         raise MCPContractError("Use the native team Discord form configuration")
+ 
+@@ -37,6 +38,9 @@ def validate_root(event, bot):
+     context, raw = event["context"], event["raw"]
+     root = event["source_message_id"]
+     author = raw.get("author") or {}
++    files = raw.get("attachments")
++    attachment_only = (context.get("attachment_only") is True and isinstance(files, list) and files
++                       and all(isinstance(item, dict) and item.get("id") for item in files))
+     for value in (root, context["channel_id"], context["form_requester"], bot):
+         snowflake(value)
+     if ((event["company_id"], event["connection_id"], context["form_parent"]) != TEAM
+@@ -47,7 +51,7 @@ def validate_root(event, bot):
+             or raw.get("id") != root or raw.get("channel_id") != context["channel_id"]
+             or raw.get("guild_id", GUILD) != GUILD or raw.get("webhook_id")
+             or author.get("bot") is not True or author.get("id") != bot
+-            or raw.get("type", 0) != 0 or not raw.get("content", "").strip()):
++            or raw.get("type", 0) != 0 or not ((raw.get("content") or "").strip() or attachment_only)):
+         raise MCPContractError("Invalid Discord form registration")
+ 
+ 
+@@ -131,8 +135,8 @@ async def serve_forms(forms, bus):
+     async with asyncio.TaskGroup() as tasks:
+         monitor_task = tasks.create_task(monitor())
+         try:
+-            await server.run_streamable_http_async(
+-                host="127.0.0.1", port=18767, stateless_http=True, json_response=False)
++            from .mcp_tls import serve
++            await serve(server)
+         finally:
+             monitor_task.cancel()
+ 
+diff --git a/src/collector/mcp_notion.py b/src/collector/mcp_notion.py
+index 80a4da0..8fae270 100644
+--- a/src/collector/mcp_notion.py
++++ b/src/collector/mcp_notion.py
+@@ -146,6 +146,7 @@ async def sync_notion(source, store, client, *, reconcile=False):
+         raise MCPContractError("Notion view requires page identity and creation time")
+     state = await asyncio.to_thread(store.initialize, source.scope, Checkpoint(""))
+     previous = decode_snapshot(state.position)
++    baseline = getattr(getattr(store, "lease", None), "baseline", False) is True
+     connector = connector_for(source)
+     current = {}
+     result = ViewResult()
+@@ -158,10 +159,11 @@ async def sync_notion(source, store, client, *, reconcile=False):
+                 continue
+             current[ident] = revision
+             old = previous.get(ident)
+-            if reconcile and old is not None:
++            if reconcile and old is not None and not baseline:
+                 result.events.append(event)
+             if old is None:
+-                result.events.append(event)
++                if state.position or not baseline:
++                    result.events.append(event)
+             elif old[1] != revision[1]:
+                 result.content_changed += 1
+             elif old[0] != revision[0]:
+@@ -183,7 +185,7 @@ async def sync_notion(source, store, client, *, reconcile=False):
+                                         advance=Checkpoint(position))
+         if not saved:
+             raise MCPContractError("Concurrent Notion checkpoint update")
+-    print(f"Notion view: {source.company}/{source.connection}/{source.stream} "
++    print("Notion view: "
+           f"new={result.new} content_changed={result.content_changed} "
+           f"other_edits={result.other_edits} unchanged={result.unchanged}", flush=True)
+     return result
+diff --git a/src/collector/mcp_runtime.py b/src/collector/mcp_runtime.py
+index 57c2b94..a937393 100644
+--- a/src/collector/mcp_runtime.py
++++ b/src/collector/mcp_runtime.py
+@@ -23,6 +23,13 @@ def seconds(name, default):
+ 
+ 
+ def log(s, event, **fields):
++    if os.getenv("MCP_CHANNEL"):
++        from .mcp_health import record
++        if event in ("sync_complete", "discord_mcp_intake", "sync_failed", "disconnected"):
++            record(s, event in ("sync_complete", "discord_mcp_intake"))
++        fields.pop("bounds", None)
++        print(json.dumps(dict(time=time.time(), channel=s.provider, event=event, **fields)), flush=True)
++        return
+     print(json.dumps(dict(time=time.time(), company=s.company, connection=s.connection,
+                           stream=s.stream, event=event, **fields)), flush=True)
+ 
+@@ -287,7 +294,8 @@ async def session(group, store, client, token, signals, hooks, slots, alerts=Non
+         await ready.wait()
+         for s in group:
+             log(s, "connected", mode="event" if s.scope in active else "poll")
+-            tasks.create_task(worker(s, store, client, signals[s.scope], active, slots, alerts))
++            scoped = store[s.scope] if isinstance(store, dict) else store
++            tasks.create_task(worker(s, scoped, client, signals[s.scope], active, slots, alerts))
+         tasks.create_task(heartbeat(group, client, token, active))
+ 
+ 
+@@ -301,6 +309,10 @@ async def supervise(group, store, signals, hooks, slots, alerts=None):
+             async with connect(s.endpoint, token=token) as client:
+                 await session(group, store, client, token, signals, hooks, slots, alerts)
+         except Exception as error:
++            if isinstance(store, dict):
++                from .mcp_health import record
++                for source in group:
++                    record(source, False)
+             if time.monotonic() - started > 60:
+                 attempt = 0
+             kind, delay = failure(error, attempt)
+diff --git a/src/collector/mcp_source.py b/src/collector/mcp_source.py
+index 457a81e..5a30053 100644
+--- a/src/collector/mcp_source.py
++++ b/src/collector/mcp_source.py
+@@ -260,7 +260,7 @@ async def sync_group(group, store, *, once):
+     first = group[0]
+     token = await connection_token(first)
+     async with connect(first.endpoint, token=token) as client:
+-        results = await asyncio.gather(*(sync_source(s, store, client) for s in group),
++        results = await asyncio.gather(*(sync_source(s, store[s.scope] if isinstance(store, dict) else store, client) for s in group),
+                                        return_exceptions=True)
+         for source, result in zip(group, results):
+             if isinstance(result, BaseException):
+@@ -274,6 +274,10 @@ async def run_mcp(path=None, *, once=False):
+     sources = read_sources(path)
+     store = CaptureStore(ROOT)
+     groups = list(groups_for(sources))
++    if "MCP_CHANNEL" in os.environ:
++        from .mcp_health import managed
++        config = Path(path or os.environ.get("MCP_SOURCES_FILE", "/config/mcp-sources.json"))
++        return await managed(sources, groups, config.with_name("policy.json"), once)
+     if not once:
+         from .mcp_runtime import run_hybrid
+         return await run_hybrid(groups, store)
+diff --git a/src/collector/sources.py b/src/collector/sources.py
+index 179cc60..d5aebdf 100644
+--- a/src/collector/sources.py
++++ b/src/collector/sources.py
+@@ -55,14 +55,18 @@ async def run_discord():
+     token = Path("/run/secrets/discord_token").read_text().strip()
+     form_only = str(channel_id) == TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_INTAKE") == "1"
+     via_mcp = os.getenv("DISCORD_FORM_MCP") == "1"
+-    if via_mcp and (str(channel_id) != TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_BRIDGE") == "1"):
++    serve_mcp = via_mcp or os.getenv("DISCORD_FORM_SERVER") == "1"
++    if serve_mcp and (str(channel_id) != TEAM_DISCORD_CHANNEL or os.getenv("DISCORD_FORM_BRIDGE") == "1"):
+         raise ValueError("MCP form mode requires the native team channel")
+     intents = discord.Intents.none()
+     intents.guilds = intents.guild_messages = intents.message_content = True
+     intents.moderation = form_only
+     client = discord.Client(intents=intents, enable_debug_events=True, max_messages=None)
+     fail = asyncio.get_running_loop().create_future()
++    from .capture_owner import legacy_lease
+     store = CaptureStore(ROOT)
++    if not via_mcp:
++        store.lease = legacy_lease("discord")
+     starting_position = str(discord.utils.time_snowflake(datetime.now(timezone.utc)))
+     channel = None
+     history_task = None
+@@ -78,12 +82,15 @@ async def run_discord():
+                 print(f"Discord form registration retry: HTTP {exc.status}", flush=True)
+                 await asyncio.sleep(30)
+         await forms.recover_deletions()
+-        if via_mcp:
++        if serve_mcp:
+             from mcp.server.subscriptions import InMemorySubscriptionBus
+             from .mcp_discord_forms import serve_forms
+             bus = InMemorySubscriptionBus()
+             forms.bus = bus
+-            await serve_forms(forms, bus)
++            async with asyncio.TaskGroup() as tasks:
++                tasks.create_task(serve_forms(forms, bus))
++                if not via_mcp:
++                    tasks.create_task(forms.recover())
+         else:
+             await forms.recover()
+ 
+@@ -130,7 +137,7 @@ async def run_discord():
+                 team_channel = isinstance(channel, discord.TextChannel) and (
+                     str(channel.guild.id), str(channel_id)
+                 ) == (TEAM_DISCORD_GUILD, TEAM_DISCORD_CHANNEL)
+-                if via_mcp and not team_channel:
++                if serve_mcp and not team_channel:
+                     raise RuntimeError("Unexpected Discord form server")
+                 if not form_only:
+                     history_task = asyncio.create_task(history())
+@@ -279,11 +286,16 @@ def run_gmail():
+     if set(saved.get("scopes", [])) != set(scopes):
+         raise ValueError("기존 gmail.readonly 테스트 계정의 token.json을 사용하세요")
+     creds = Credentials.from_authorized_user_info(saved, scopes)
+-    store = CaptureStore(ROOT)
++    from .capture_owner import legacy_lease
+     with AuthorizedSession(creds) as session:
+         mailbox = gmail_get(session, "profile")["emailAddress"].casefold()
++        store = CaptureStore(ROOT)
++        store.lease = legacy_lease("gmail", mailbox)
+         last_state = None
+         while True:
++            if store.lease:
++                with store.connect():
++                    pass
+             labels = gmail_get(session, "labels").get("labels", [])
+             label = next((x for x in labels if x["name"] == GMAIL_LABEL and x.get("type") == "user"), None)
+             state = "waiting_label" if label is None else "ready"
+diff --git a/src/collector/spool.py b/src/collector/spool.py
+index 31a7702..1d3b967 100644
+--- a/src/collector/spool.py
++++ b/src/collector/spool.py
+@@ -46,13 +46,16 @@ def form_key(event):
+ 
+ 
+ class CaptureStore:
+-    def __init__(self, root, dsn=None):
++    def __init__(self, root, dsn=None, *, lease=None):
+         self.root = root
+         self.dsn = dsn
++        self.lease = lease
+ 
+     @contextmanager
+     def connect(self):
+         with connect_db(self.dsn, target_session_attrs="read-write") as db, db.transaction():
++            if self.lease:
++                self.lease.check(db)
+             yield db
+ 
+     def _insert(self, db, event):
+diff --git a/src/collector/test_mcp_forms.py b/src/collector/test_mcp_forms.py
+index b5ddd40..24aa046 100644
+--- a/src/collector/test_mcp_forms.py
++++ b/src/collector/test_mcp_forms.py
+@@ -67,16 +67,19 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
+                     author={"id": "2002"} if offset else {"bot": True, "id": "9"},
+                     content="fixture body", type=0)
+ 
+-    async def submit(self, room):
++    async def submit(self, room, *, files=False):
+         self.rows[room] = []
+         raw = self.message(room, 0)
++        if files:
++            raw.update(content="", attachments=[{"id": "123", "filename": "sample.png"}])
+         thread = Mock(id=room, send=AsyncMock(return_value=Mock(id=int(raw["id"]))), add_user=AsyncMock())
+         self.forms.parent.create_thread = AsyncMock(return_value=thread)
+         self.http.get_message = AsyncMock(return_value=raw)
+         user = Mock(id=2002, display_name="고객")
+         interaction = Mock(guild_id=int(GUILD), channel_id=int(PARENT), user=user,
+                            response=AsyncMock(), followup=AsyncMock())
+-        await self.forms.submit(interaction, "제목", raw["content"])
++        attachments = [Mock(to_file=AsyncMock(return_value=Mock()))] if files else []
++        await self.forms.submit(interaction, "제목", raw["content"], attachments=attachments)
+         thread.add_user.assert_awaited_once_with(user)
+         self.assertEqual(self.forms.parent.create_thread.await_args.kwargs["type"], discord.ChannelType.private_thread)
+ 
+@@ -85,6 +88,21 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
+             return {ident: json.loads(data) for ident, data in db.execute(
+                 "SELECT source_message_id,envelope FROM voc.capture_outbox")}
+ 
++    async def test_attachment_only_root_and_reply(self):
++        await self.submit(10, files=True)
++        root, = self.store.pending_forms(*TEAM, 10)
++        with self.assertRaises(ValueError):
++            validate_root(dict(root, raw=dict(root["raw"], attachments=[{}])), "9")
++        self.rows[10].append(dict(self.message(10, 1), content="", attachments=[{"id": "124"}]))
++        async with Client(self.server()) as client:
++            self.assertEqual(await sync_source(self.source, self.store, client), 2)
++            self.assertEqual(await sync_source(self.source, self.store, client), 0)
++        events = self.events()
++        self.assertEqual(set(events), {"10000", "10001"})
++        for event in events.values():
++            self.assertTrue(event["context"]["attachment_only"])
++            self.assertEqual(event["context"]["form_root"], "10000")
++
+     async def test_loopback_transport(self):
+         with socket.socket() as sock:
+             sock.bind(("127.0.0.1", 0))
+@@ -274,10 +292,13 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
+                     self.assertEqual(await sync_source(fixture("website", "CUSTOMER_MCP"),
+                                                        self.store, LimitedTools(other, slots)), 1)
+                     web_time = time.monotonic()-web_start
+-                await until(lambda: "29001" in self.events())
++                # Requests race for the shared permit. Room 29 can finish before
++                # the throttled room has started, especially on a busy node.
++                await until(lambda: self.http.logs_from.await_count >= 3 and "29001" in self.events())
+                 elapsed = time.monotonic()-start
+                 self.assertFalse(blocked.is_set())
+                 self.assertEqual(self.http.logs_from.await_count, 3)
++                self.assertEqual({call.args[0] for call in self.http.logs_from.await_args_list}, {10, 11, 29})
+                 print(f"serial idle 20 calls {baseline:.3f}s, 3 changed calls {elapsed:.3f}s, website {web_time:.3f}s")
+                 blocked.set()
+                 await until(lambda: "10001" in self.events())
