@@ -80,6 +80,28 @@ class CustomerPolicyTests(unittest.TestCase):
                             (chunk, chunk, semantic.MODEL, len(text)))
         return version, section, chunk
 
+    def test_faq_ranking_applies_after_shared_scope_revalidation(self):
+        version, section, first = self.add("FAQ")
+        title = "조립품 2세트의 연결선은 몇 개인가요?"
+        self.cursor.execute("UPDATE knowledge.section SET heading_path=%s WHERE section_id=%s",
+                            ("조립품 3세트의 연결선은 몇 개인가요?", section))
+        correct, second = str(uuid4()), str(uuid4())
+        self.cursor.execute("""
+            INSERT INTO knowledge.section(section_id,version_id,section_order,heading_path,body_text,source_locator,source_positions)
+            VALUES (%s,%s,2,%s,'네 개','page 2',ARRAY['page 2'])
+        """, (correct, version, title))
+        self.cursor.execute("INSERT INTO voc.embedding_item VALUES (%s,%s,1,1)", (second, correct))
+        self.cursor.execute("INSERT INTO voc.embedding_chunk VALUES (%s,%s,%s,'test',0,3,1,1)",
+                            (second, second, semantic.MODEL))
+        stale = [self.internal, self.draft, self.other_entry]
+        hits = [entry[2] for entry in stale] + [first, second]
+        with (patch.object(semantic, "search", return_value=hits),
+              patch.object(repository, "lexical_chunks", return_value=hits)):
+            result = customer_policy.search(self.company, "조립품 두 세트 연결선 수량이 궁금해요.")
+        self.assertEqual([str(s["section_id"]) for s in result], [correct, section])
+        self.assertTrue(all("shared_version" not in s for s in result))
+        self.assertTrue(customer_policy.still_allowed(self.company, result))
+
     def test_empty_shared_scope_never_searches_index(self):
         self.cursor.execute("UPDATE knowledge.document_version SET published_at=NULL WHERE version_id=%s",
                             (self.shared[0],))
