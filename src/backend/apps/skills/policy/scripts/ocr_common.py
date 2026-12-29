@@ -35,7 +35,7 @@ class Span:
         return (self.top + self.bottom) / 2
 
 
-def recognize(encoded, dpi, output, language, *, psm=6):
+def recognize(encoded, dpi, output, language, *, psm=6, timeout=60):
     try:
         subprocess.run(
             ["tesseract", "stdin", str(output), "-l", language, "--dpi", str(max(1, dpi)),
@@ -44,8 +44,10 @@ def recognize(encoded, dpi, output, language, *, psm=6):
             # EOF instead of the timed wait loop. Preserve the old path for PNG.
             input=encoded, stdout=subprocess.PIPE if encoded.startswith((b"P5", b"P6")) else subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            check=True, timeout=60, env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            check=True, timeout=timeout, env={**os.environ, "OMP_THREAD_LIMIT": "1"},
         )
+    except subprocess.TimeoutExpired:
+        raise DocumentError(f"문자 인식 시간이 {timeout}초를 넘었습니다. 이미지를 분할해 등록해 주세요.") from None
     except (OSError, subprocess.SubprocessError):
         raise DocumentError("문자 인식에 실패했습니다. 서버의 한국어·영어 OCR 설치 상태를 확인해 주세요.") from None
     return output.with_suffix(".txt").read_text(encoding="utf-8")
@@ -70,7 +72,7 @@ def ocr_cells(text, words):
     return matched if offset == len(words) else [(" | ".join(cells), words)]
 
 
-def read_ocr(image, dpi, *, language="kor", psm=6):
+def read_ocr(image, dpi, *, language="kor", psm=6, timeout=60):
     buffer = BytesIO()
     # Use raw PGM/PPM for small scans. Keep large inputs compressed to bound memory.
     if image.mode in ("RGB", "L") and image.width * image.height <= RAW_PIXEL_LIMIT:
@@ -82,10 +84,10 @@ def read_ocr(image, dpi, *, language="kor", psm=6):
         output = Path(tmp) / "page"
         # Korean financial tables are read best with the Korean model first.
         # Invoke bilingual recognition for predominantly Latin text.
-        printed = recognize(encoded, dpi, output, language, psm=psm)
+        printed = recognize(encoded, dpi, output, language, psm=psm, timeout=timeout)
         hangul = len(re.findall("[가-힣]", printed))
         if language == "kor" and (not hangul or len(re.findall("[A-Za-z]", printed)) > hangul):
-            printed = recognize(encoded, dpi, output, "eng+kor", psm=psm)
+            printed = recognize(encoded, dpi, output, "eng+kor", psm=psm, timeout=timeout)
         with output.with_suffix(".tsv").open(encoding="utf-8") as data:
             rows = [row for row in csv.DictReader(data, delimiter="\t", quoting=csv.QUOTE_NONE)
                     if row["level"] == "5" and row["text"].strip()]
