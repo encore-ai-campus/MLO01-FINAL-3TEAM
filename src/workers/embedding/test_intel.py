@@ -20,6 +20,45 @@ REVISION = "qwen3:test"
 
 
 class BatchTest(unittest.TestCase):
+    def test_gateway_shutdown_waits_for_inflight_request(self):
+        from http.client import HTTPConnection
+        from http.server import BaseHTTPRequestHandler
+        from worker import GatewayServer
+
+        started, release, closed = threading.Event(), threading.Event(), threading.Event()
+
+        class SlowRequest(BaseHTTPRequestHandler):
+            def do_GET(self):
+                started.set()
+                release.wait(5)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"finished")
+
+        server = GatewayServer(("127.0.0.1", 0), SlowRequest)
+
+        def serve():
+            with server:
+                server.serve_forever(poll_interval=0.01)
+            closed.set()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        client = HTTPConnection(*server.server_address, timeout=5)
+        try:
+            client.request("GET", "/")
+            self.assertTrue(started.wait(3))
+            server.terminate(None, None)
+            self.assertFalse(closed.wait(0.2))
+            release.set()
+            self.assertEqual(client.getresponse().read(), b"finished")
+            self.assertTrue(closed.wait(3))
+        finally:
+            release.set()
+            client.close()
+            server.shutdown()
+            thread.join(3)
+
     def test_long_handoff_includes_the_last_chunk(self):
         from worker import ticket_vectors
         encoder = Mock()

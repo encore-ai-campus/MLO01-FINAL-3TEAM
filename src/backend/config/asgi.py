@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import suppress
 import os
 
@@ -22,6 +23,18 @@ def warm_login():
     get_template("accounts/login.html")
 
 
+def warm_query_tokenizer():
+    if not (settings.EMBEDDING_POLICY_QUERY_URL or settings.EMBEDDING_TICKET_QUERY_URL):
+        return
+    try:
+        from apps.semantic.chunking import query_text
+
+        # Exercise the same cached tokenizer and path as online queries, without any RPC.
+        query_text("배송 조회", "policy")
+    except Exception:  # Optional warmup must not fail web startup or log tokenizer contents.
+        logging.getLogger(__name__).warning("Query tokenizer unavailable at startup. Will retry on demand.")
+
+
 async def application(scope, receive, send):
     if scope["type"] == "http":
         return await timed_http(django_application, scope, receive, send)
@@ -39,6 +52,7 @@ async def application(scope, receive, send):
             message = str(exc) if isinstance(exc, SchemaError) else "DB schema preflight failed"
             await send({"type": "lifespan.startup.failed", "message": message})
             return
+        await asyncio.to_thread(warm_query_tokenizer)
         await send({"type": "lifespan.startup.complete"})
         await receive()
         await send({"type": "lifespan.shutdown.complete"})
