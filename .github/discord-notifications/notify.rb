@@ -9,7 +9,13 @@ module DiscordNotice
   class Error < StandardError; end
   CONFIG = YAML.safe_load(File.read(File.join(__dir__, "events.yaml"))).freeze
   TARGET = "develop"
+  SIGNAL_WORKFLOW = ".github/workflows/discord-pr-signal.yml"
   RELEASE_WORKFLOW = ".github/workflows/develop-local.yml"
+  PUBLISH_WORKFLOW = ".github/workflows/ghcr-web-pilot.yml"
+  PUBLISH_STAGES = {
+    "gate"=>"배포 조건 검사", "publish-amd64 / publish"=>"웹 이미지 빌드·게시",
+    "publish-gateway"=>"게이트웨이 이미지 게시", "promote-web"=>"GitOps 반영"
+  }.freeze
   RESULTS = {"success"=>"성공", "failure"=>"실패", "timed_out"=>"시간 초과", "cancelled"=>"취소",
              "action_required"=>"조치 필요", "startup_failure"=>"시작 실패", "stale"=>"만료",
              "neutral"=>"중립", "skipped"=>"건너뜀"}.freeze
@@ -47,7 +53,15 @@ module DiscordNotice
             else :info end
     fields = spec.fetch("fields").each_with_object([]) do |key, list|
       value = text(data[key])
-      list << {name: CONFIG.fetch("labels").fetch(key), value: value, inline: false} unless value.empty?
+      list << {name: CONFIG.fetch("labels").fetch(key), value: value, inline: !%w[title branches branch failed_jobs].include?(key)} unless value.empty?
+    end
+    # Discord normally places three inline fields on one row. Keep the
+    # rollout details in pairs on desktop and readable when stacked on mobile.
+    color = :bad if type == "production_failure"
+    color = :other if type == "production_delay"
+    if %w[production production_recovered].include?(type)
+      color = :good
+      fields = fields.each_slice(2).flat_map { |pair| pair + [{name: "\u200b", value: "\u200b", inline: true}] }
     end
     {"allowed_mentions"=>{"parse"=>[]}, "embeds"=>[{"title"=>[spec.fetch("title"), status].compact.join(" · "),
       "url"=>url, "color"=>COLORS.fetch(color), "fields"=>fields, "footer"=>{"text"=>repo}}]}
@@ -74,23 +88,57 @@ module DiscordNotice
     end
   end
 
+  # The signal supplies no user-controlled fields to Discord. Rebuild the
+  # message from GitHub's PR metadata, even when workflow_run.pull_requests
+  # is empty. A push to develop alone is not evidence of a merged PR.
+  def pr_notice(run, repo, lookup)
+    return unless run["name"] == "Discord PR signal" && run["run_attempt"] == 1 && run["conclusion"] == "success"
+    source = run.dig("head_repository", "full_name")
+    branch = run["head_branch"]
+    return if source.to_s.empty? || branch.to_s.empty?
+    revision = sha(run["head_sha"])
+    opening = run["event"] == "pull_request"
+    return unless opening || (run["event"] == "push" && source == repo && branch == TARGET)
+    match = lambda do |pr|
+      next false unless pr.dig("base","repo","full_name") == repo && pr.dig("base","ref") == TARGET
+      if opening
+        pr["state"] == "open" && pr.dig("head","repo","full_name") == source &&
+          pr.dig("head","ref") == branch && pr.dig("head","sha") == revision
+      else
+        pr["state"] == "closed" && pr["merged_at"] && pr["merge_commit_sha"] == revision
+      end
+    end
+    matches = lookup.call(repo, revision).select(&match)
+    return unless matches.size == 1
+    pr = matches.first
+    n = number(pr["number"])
+    unless opening
+      # The commit-to-PR listing omits the merger.
+      pr = read_api("/repos/#{repo}/pulls/#{n}")
+      return unless match.call(pr) && pr["merged"] == true && number(pr["number"]) == n
+    end
+    card(opening ? "opened" : "merged", repo, "#{github(repo)}/pull/#{n}", {
+      "pr"=>"##{n}", "title"=>pr["title"], "author"=>pr.dig("user","login"),
+      "merger"=>pr.dig("merged_by","login"), "branches"=>"#{pr.dig("head","ref")} → #{TARGET}"
+    })
+  end
+
   def event(name, e, repo, jobs = nil, pulls: method(:commit_pulls))
     base = github(repo)
     return unless e.dig("repository", "full_name") == repo
     case name
-    when "pull_request_target"
-      pr = e.fetch("pull_request")
-      return unless pr.dig("base", "ref") == TARGET
-      kind = if e["action"] == "opened" then "opened"
-             elsif e["action"] == "closed" && pr["merged"] == true then "merged" end
-      return unless kind
-      n = number(pr["number"])
-      card(kind, repo, "#{base}/pull/#{n}", {"pr"=>"##{n}", "title"=>pr["title"], "author"=>pr.dig("user","login"),
-        "merger"=>pr.dig("merged_by","login"), "branches"=>"#{pr.dig("head","ref")} → #{pr.dig("base","ref")}"})
     when "workflow_run"
       run = e.fetch("workflow_run")
       return unless e["action"] == "completed" && run["status"] == "completed" && !run["conclusion"].to_s.empty?
-      return unless (run["path"] || e.dig("workflow","path")) == RELEASE_WORKFLOW
+      path = run["path"] || e.dig("workflow","path")
+      return pr_notice(run, repo, pulls) if path == SIGNAL_WORKFLOW
+      publishing = path == PUBLISH_WORKFLOW
+      return unless path == RELEASE_WORKFLOW || publishing
+      if publishing
+        return unless run["event"] == "push" && ERRORS.include?(run["conclusion"])
+      end
+      # CI green is not a deployment receipt. Only the cluster reports success.
+      return if run["conclusion"] == "success"
       linked = ci_pulls(run, repo, pulls)
       return unless linked
       id, attempt = number(run["id"]), number(run.fetch("run_attempt", 1))
@@ -99,6 +147,13 @@ module DiscordNotice
       branch = run["event"] == "pull_request" ? "#{run["head_branch"]} → #{TARGET}" : TARGET
       data = {"workflow"=>run["name"], "branch"=>branch, "commit"=>sha(run["head_sha"])[0,12],
               "trigger"=>run["event"], "attempt"=>attempt, "pr"=>prs}
+      if publishing
+        # Never echo arbitrary job names, logs or workflow inputs in deployment alerts.
+        failures = jobs && jobs.call(repo, id, attempt)
+        stages = failures.to_s.split(", ").map { |job| PUBLISH_STAGES[job] }.compact.uniq
+        data["stage"] = stages.empty? ? "GHCR 게시·GitOps 반영" : stages.join(", ")
+        return card("release_failure", repo, "#{base}/actions/runs/#{id}/attempts/#{attempt}", data, result)
+      end
       if ERRORS.include?(result) && jobs && CONFIG["events"]["ci"]["fields"].include?("failed_jobs")
         data["failed_jobs"] = jobs.call(repo, id, attempt)
       end
