@@ -1,4 +1,5 @@
 import sys
+import json
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -124,6 +125,69 @@ class IntelTest(unittest.TestCase):
         self.assertEqual(self.gateway.tickets.reused, 1)
         with self.assertRaises(ValueError):
             encode_request(self.gateway, Task.POLICY_DOCUMENT, self.body, trace_id="bad")
+
+    def test_invalid_metadata_is_not_forwarded_for_policy_queries(self):
+        self.gateway.key = REVISION
+        with patch.object(self.gateway, "_request", return_value=[1.] + [0.] * (DIMENSION-1)) as request:
+            for invalid in (None, "private", str(uuid4()) + "," + str(uuid4())):
+                encode_request(self.gateway, Task.POLICY_QUERY, {"model": REVISION, "text": "쇼핑"},
+                               trace_id=invalid)
+                self.assertFalse(request.call_args.kwargs["trace_ids"])
+
+    @patch.dict("os.environ", VIP_GPU_ENABLED="1", VIP_TICKET_GPU_IP="100.64.0.1",
+                VIP_TICKET_GPU_CA="fixture", VIP_CLIENT_TOKEN="secret" * 8)
+    def test_policy_timing_survives_http_gpu_failure_and_local_fallback(self):
+        ml = Path(__file__).resolve().parents[2] / "ml"
+        with patch.object(sys, "path", [str(ml / "embedding-inference"), str(ml / "serving"), *sys.path]):
+            import server as inference
+            import gpu_route
+        engine = inference.Encoder(".")
+        engine.key = engine.policy.key = self.gateway.key = REVISION
+        engine.policy.model = Mock()
+        engine.policy.model.encode.return_value = np.eye(1, DIMENSION, k=1)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), inference.query_handler(engine))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.gateway.base = f"http://127.0.0.1:{server.server_port}"
+        body = dict(model=MODEL, revision=REVISION, mode="query", items=[dict(id="0", text="private")])
+        with patch.object(gpu_route, "active", return_value=True), \
+                patch.object(gpu_route.ssl, "create_default_context"), \
+                patch.object(gpu_route.http.client, "HTTPSConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.read.return_value = json.dumps(dict(kind="embedding", version=REVISION, infer_ms=4.5,
+                                                       result=np.eye(1, DIMENSION).tolist())).encode()
+            for status in (200, 503):
+                event = str(uuid4())
+                reply.status = status
+                with self.assertLogs(level="INFO") as logs:
+                    result = encode_request(self.gateway, Task.POLICY_QUERY, body, trace_id=event)
+                self.assertEqual(result["items"][0]["vector"][int(status != 200)], 1)
+                self.assertEqual(conn.request.call_args.args[-1]["X-VIP-Trace-ID"], event)
+                self.assertNotIn(event, str(result))
+                self.assertNotIn("private", str(logs.output))
+                self.assertNotIn("secret", str(logs.output))
+                trace = " ".join(line for line in logs.output if event in line)
+                for key in ("stage=policy_gateway", "stage=policy_engine", "wait_ms=", "upstream_ms="):
+                    self.assertIn(key, trace)
+                if status == 200:
+                    self.assertIn("backend=aws_gpu", trace)
+                    self.assertIn("infer_ms=4.5", trace)
+                    self.assertNotIn("stage=policy_cpu", trace)
+                else:
+                    for key in ("reason=http_503", "backend=intel", "stage=policy_cpu", "queue_ms="):
+                        self.assertIn(key, trace)
+
+            # An attempted CPU fallback is not proof of a successful result.
+            event = str(uuid4())
+            engine.policy.model.encode.side_effect = RuntimeError("private backend error")
+            with self.assertLogs(level="INFO") as logs, self.assertRaises(RuntimeError):
+                encode_request(self.gateway, Task.POLICY_QUERY, body, trace_id=event)
+            trace = " ".join(line for line in logs.output if event in line)
+            self.assertIn("stage=policy_engine outcome=error", trace)
+            self.assertIn("backend=none", trace)
+            self.assertNotIn("private", str(logs.output))
 
     def test_only_ticket_query_gets_longer_intel_deadline(self):
         with patch.object(self.gateway, "_request", return_value=[1.] + [0.] * (DIMENSION-1)) as request:

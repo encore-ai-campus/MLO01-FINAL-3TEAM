@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import threading
+from time import monotonic
 from uuid import UUID
 
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2)
@@ -47,6 +48,10 @@ def _budget(task):
     return .45 if task == "POLICY_QUERY" else 1.7
 
 
+class GpuStatus(Exception):
+    """Use only the HTTP status, never a response body, to explain a fallback."""
+
+
 def _post(payload, token, trace_ids=()):
     host = os.environ["VIP_TICKET_GPU_IP"]
     if ipaddress.ip_address(host) not in ipaddress.ip_network("100.64.0.0/10"):
@@ -54,7 +59,9 @@ def _post(payload, token, trace_ids=()):
     ctx = ssl.create_default_context(cafile=os.environ["VIP_TICKET_GPU_CA"])
     conn = http.client.HTTPSConnection(host, 443, timeout=.65, context=ctx)
     try:
+        started = monotonic()
         conn.connect()
+        connected = monotonic()
         conn.sock.settimeout(_budget(payload.get("task")))
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
         if trace_ids:
@@ -64,7 +71,16 @@ def _post(payload, token, trace_ids=()):
         if reply.status == 200:
             answer = json.loads(reply.read(256000))
             if answer["kind"] == payload["kind"] and answer["version"] == payload["version"]:
+                if trace_ids and payload.get("task") == "POLICY_QUERY":
+                    # The caller may already have abandoned this attempt.
+                    elapsed = answer.get("infer_ms")
+                    if type(elapsed) not in (int, float) or not 0 <= elapsed <= 60000:
+                        elapsed = None
+                    LOG.info("trace_id=%s stage=policy_gpu_reply connect_ms=%.2f response_ms=%.2f infer_ms=%s",
+                             trace_ids[0], (connected-started)*1000, (monotonic()-connected)*1000, elapsed)
                 return answer["result"]
+        elif payload.get("task") == "POLICY_QUERY":
+            raise GpuStatus(reply.status)
     finally:
         conn.close()
 
@@ -80,16 +96,28 @@ def valid(kind, result, count):
 
 
 def attempt(kind, version, texts, task=None, *, trace_ids=()):
-    token = os.getenv("VIP_CLIENT_TOKEN", "")
-    if (not active() or os.getenv("VIP_GPU_ENABLED") != "1" or len(token) < 32 or not version
-            or kind not in ("embedding", "sentiment") or not CAPACITY.acquire(blocking=False)):
+    started = monotonic()
+
+    def fallback(reason):
+        if task == "POLICY_QUERY" and trace_ids:
+            LOG.info("trace_id=%s stage=policy_gpu_fallback reason=%s gpu_wait_ms=%.2f",
+                     trace_ids[0], reason, (monotonic()-started)*1000)
         return None
+
+    token = os.getenv("VIP_CLIENT_TOKEN", "")
+    if not active():
+        return fallback("outside_schedule")
+    if (os.getenv("VIP_GPU_ENABLED") != "1" or len(token) < 32 or not version
+            or kind not in ("embedding", "sentiment")):
+        return fallback("configuration")
+    if not CAPACITY.acquire(blocking=False):
+        return fallback("capacity")
     payload = {"kind": kind, "version": version, "texts": texts, "task": task}
     try:
         future = POOL.submit(_post, payload, token, trace_ids)
     except RuntimeError:
         CAPACITY.release()
-        return None
+        return fallback("executor")
     future.add_done_callback(lambda _: CAPACITY.release())
     try:
         # Online policy search has a shorter existing HTTP budget (3.5 seconds).
@@ -98,9 +126,16 @@ def attempt(kind, version, texts, task=None, *, trace_ids=()):
             if not trace_ids:
                 LOG.info("backend=aws_gpu kind=%s", kind)
             return result
+        reason = "invalid_response"
+    except GpuStatus as error:
+        reason = "http_%d" % error.args[0]
+    except TimeoutError:
+        reason = "timeout"
+    except (OSError, http.client.HTTPException):
+        reason = "transport"
     except Exception:
         # Never log a request, vector, raw exception or bearer token.
-        pass
+        reason = "request_failed"
     if not trace_ids:
         LOG.info("backend=intel kind=%s", kind)
-    return None
+    return fallback(reason)

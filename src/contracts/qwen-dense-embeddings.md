@@ -150,3 +150,17 @@ docker network rm vip386-isolated
 1. 새 게이트웨이가 모든 복제본에서 실행되는지 확인한 뒤 정책 워커의 기존 배치 설정을 기록한다. 웹과 티켓 워커의 설정은 유지한다.
 2. 동일한 검증용 문서로 정책 워커의 `VOC_EMBEDDING_DOCUMENT_BATCH`를 1, 2, 4 순서로 시험한다. 이 값은 한 조항 안에서 묶는 청크의 상한이다. 3개 청크인 조항에서 설정 4는 3개를 한 번에 보낸다. 여러 회사나 조항의 입력을 합치지 않는다.
 3. 적재와 동시에 별도 정책 질의를 실행해 질의 P95, HTTP 오류, CPU 전환, 큐 대기, DB·색인 완료와 벡터 일치를 비교한다. GPU 가동 시간과 CPU 전용 시간을 나누어 측정한다. 질의 지연이나 오류가 늘면 기존 설정으로 복구한다. 벡터 모델·차원·청크 경계는 바뀌지 않으므로 배치 설정을 원복할 때 기존 자료를 재적재할 필요가 없다.
+
+## 규정 질의 임베딩 추적
+
+실제 질의 요청마다 웹이 무작위 UUID를 만들어 내부 `X-VIP-Trace-ID` 헤더로 전달한다. 요청 본문, 벡터, 고객 정보와 토큰은 기록하지 않는다. 같은 회사에서 동일 질의를 동시에 기다리는 경우 원 요청의 ID를 공유한다. 규정 문서 적재와 티켓 처리 경로는 집계에서 제외한다.
+
+| 로그 | 확인할 값 |
+|---|---|
+| 웹 | `web_timing.embedding_traces`로 해당 요청에 연결된 ID를 찾는다. `event=policy_embedding`의 `source=gateway`가 실제 요청이고 `source=joined`는 기존 요청을 기다린 시간이다. 캐시 적중은 `policy.vector_cache_hit.calls`로 집계한다. |
+| ticket-embeddings | `stage=policy_gateway`의 `wait_ms`는 문서 처리와 조율한 대기시간이고 `upstream_ms`는 추론 API 왕복 및 응답 검증 시간이다. |
+| embedding-api | `stage=policy_engine`의 `engine_ms`는 추론 API 내부 처리 시간이다. 성공한 요청의 `backend=aws_gpu`와 `backend=intel`을 구분하며 오류에는 `backend=none`을 기록한다. |
+| GPU 시도 | `stage=policy_gpu_reply`에서 연결과 TLS 협상 시간 `connect_ms`, 요청 송신부터 수신·디코딩까지의 `response_ms`, 그 안에 포함된 GPU 연산 시간 `infer_ms`를 비교한다. 늦게 도착한 GPU 응답이 있을 수 있으므로 최종 처리 장비는 반드시 `policy_engine`에서 판단한다. |
+| CPU 전환 | `stage=policy_gpu_fallback`의 `reason`과 `gpu_wait_ms`로 스케줄 외 처리, 비활성, 설정, 동시 처리 한도, 전송 오류, HTTP 상태, 시간 초과, 잘못된 응답 등을 구별한다. `stage=policy_cpu`에서 `queue_ms`와 `inference_ms`를 비교한다. |
+
+동일 ID의 중첩된 구간을 합산하지 않는다. 예를 들어 `upstream_ms - engine_ms`에는 네트워크 외에 직렬화, 검증 및 HTTP 처리도 포함된다. 측정 구간의 CPU 전환율은 GPU 가동 중에 실제로 전송되고 성공한 고유 ID 중 Intel에서 완료한 비율로 계산한다. 스케줄 외 처리와 비활성, 실패 및 추적이 끊긴 건수는 따로 보고한다. 배포 직후 웹·게이트웨이·추론 API의 버전이 섞여 있는 동안에는 연결된 ID 수를 먼저 확인한다.
