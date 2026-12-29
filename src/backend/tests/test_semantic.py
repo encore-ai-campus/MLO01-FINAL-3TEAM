@@ -249,6 +249,33 @@ def fixture_encoder(document_gate=None):
 
 
 class SemanticContractTests(TestCase):
+    def test_receipt_hint_only_affects_policy_search_for_partial_cancellation(self):
+        with fixture_tokenizer():
+            for question in (
+                "품목 하나만 취소했어요. 영수증을 다시 받고 싶어요.",
+                "일부 상품만 취소한 결제 증빙은 어디에 있죠?",
+                "한 개만 취소한 뒤 매출전표를 재발행하려면요?",
+                "부분취소 영수증을 출력하고 싶어요.",
+            ):
+                with self.subTest(question=question):
+                    self.assertEqual(chunking.query_text(question, "policy"), question + " 결제 영수증 발급")
+                    self.assertEqual(chunking.query_text(question, "ticket"), question)
+            for question in (
+                "일부 취소한 적립금은 언제 돌아오나요?",
+                "카드와 포인트로 결제하고 한 상품만 취소하면 어디로 환불되나요?",
+                "현금영수증 발급을 취소하려면요?",
+                "주문 전체를 취소한 영수증을 받으려면요?",
+            ):
+                self.assertEqual(chunking.query_text(question, "policy"), question)
+
+    def test_optional_receipt_terms_never_displace_user_text_or_exceed_budget(self):
+        with fixture_tokenizer() as tokenizer:
+            question = "부분 취소 영수증 "
+            question += "가" * (chunking.QUERY_TOKENS - len(tokenizer.encode(question).ids))
+            self.assertEqual(chunking.query_text(question, "policy"), question)
+            with self.assertRaises(client.Unavailable):
+                chunking.query_text(question + "끝", "policy")
+
     def test_only_scoped_ticket_documents_send_event_header(self):
         event = "29853654-919a-49f6-ab33-781534a312ed"
         with fixture_encoder(), patch.object(client, "request", wraps=client.request) as send:

@@ -4,7 +4,7 @@ from functools import lru_cache
 from django.conf import settings
 from tokenizers import Tokenizer
 
-from apps.skills.policy.retrieval import EXCEPTION
+from apps.skills.policy.retrieval import EXCEPTION, dense_search_text
 from . import Unavailable
 
 # The serving contract allows 512 tokens including special tokens. Leave eight for server framing.
@@ -139,6 +139,10 @@ def query_parts(text, kind):
     # Both online serving routes reserve up to 64 tokens for their retrieval instruction and framing.
     tokenizer = load_tokenizer(settings.EMBEDDING_QUERY_TOKENIZER_FILE or settings.EMBEDDING_TOKENIZER_FILE)
     if fitting_length(tokenizer, "", text, QUERY_TOKENS) == len(text):
+        # Never drop a user condition or trigger keyword fallback for an optional hint.
+        expanded = dense_search_text(text) if kind == "policy" else text
+        if expanded != text and fitting_length(tokenizer, "", expanded, QUERY_TOKENS) == len(expanded):
+            text = expanded
         yield text
         return
     if kind == "policy":
