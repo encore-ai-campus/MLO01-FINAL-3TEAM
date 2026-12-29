@@ -163,6 +163,8 @@ CREATE TABLE IF NOT EXISTS voc.agent_watch (
   last_checked_at timestamptz NOT NULL
 );
 
+ALTER TABLE voc.agent_watch ADD COLUMN IF NOT EXISTS intake_enabled boolean NOT NULL DEFAULT true;
+
 -- Worker recovery and completion of the frozen handoff batch are independent.
 CREATE TABLE IF NOT EXISTS voc.agent_outage (
   started_at timestamptz PRIMARY KEY,

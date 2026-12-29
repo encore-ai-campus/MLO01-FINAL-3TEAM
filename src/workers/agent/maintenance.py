@@ -1,9 +1,11 @@
-"""Independent maintenance process. Never starts a model or contacts Discord."""
+"""Watch and delivery entry points. Only delivery contacts Discord."""
 import argparse
 import os
 import time
 
 import psycopg
+
+from .db import connection_options, pulse
 
 
 def deadlines(db, now):
@@ -64,7 +66,7 @@ def watch(db, now):
         moved = 0
         for company, ticket, revision, state in rows:
             if state != "HANDOFF":
-                if not db.execute("SELECT voc.handoff_agent(%s,%s,%s,'AGENT_WORKER_UNAVAILABLE')",
+                if not db.execute("SELECT voc.agent_service_handoff(%s,%s,%s,'AGENT_WORKER_UNAVAILABLE')",
                                   (company,ticket,revision)).fetchone()[0]:
                     continue
                 moved += 1
@@ -86,7 +88,13 @@ def main():
         from .delivery import dispatch
         from .notice import dispatch_notice
         bot = os.environ["VOC_AGENT_BOT_ID"]
-    with psycopg.connect(autocommit=True) as db:
+    options = connection_options(required=os.getenv("AGENT_DEPLOYED") == "1")
+    if args.mode == "delivery" and os.getenv("AGENT_DEPLOYED") == "1":
+        from apps.tickets.delivery import TEAM_DISCORD_TOKEN
+        if not (bot.isdecimal() and os.environ.get("VOC_DISCORD_REPLY_PARENT_ID", "").isdecimal()
+                and os.environ.get("VOC_DISCORD_REPLY_SOURCE_COMPANY") and TEAM_DISCORD_TOKEN.read_text().strip()):
+            parser.error("missing Discord routing configuration")
+    with psycopg.connect(**options, autocommit=True, connect_timeout=5) as db:
         while True:
             if args.mode == "watch":
                 now = db.execute("SELECT clock_timestamp()").fetchone()[0]
@@ -96,6 +104,7 @@ def main():
                 notice = dispatch_notice(db, bot)
                 if result == "IDLE":
                     result = notice
+            pulse()
             if args.once:
                 print(result)
                 return

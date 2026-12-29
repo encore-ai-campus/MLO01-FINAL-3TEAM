@@ -4,8 +4,8 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 
 from .database import database_config
+from .service_settings import aws_gpu_settings, secret
 from .embedding_settings import (
-    secret,
     EMBEDDING_DOCUMENT_URL,
     EMBEDDING_TICKET_QUERY_URL,
     EMBEDDING_TICKET_QUERY_FORMAT,
@@ -56,10 +56,12 @@ VOC_OLLAMA_URL = os.getenv("VOC_OLLAMA_URL", "http://127.0.0.1:11434")
 VOC_LLM_PROVIDER = os.getenv("VOC_LLM_PROVIDER", "runpod").strip().lower()
 if VOC_LLM_PROVIDER not in {"runpod", "aws_gpu"}:
     raise ImproperlyConfigured("Check VOC_LLM_PROVIDER (runpod or aws_gpu).")
-VOC_AWS_GPU_CA_FILE = os.getenv("VOC_AWS_GPU_CA_FILE", "").strip()
-VOC_AWS_GPU_HOST = os.getenv("VOC_AWS_GPU_HOST", "").strip().lower()
-VOC_AWS_GPU_API_KEY = secret("VOC_AWS_GPU_API_KEY", "voc_aws_gpu_api_key") if VOC_LLM_PROVIDER == "aws_gpu" else ""
-VOC_AWS_GPU_MODEL = os.getenv("VOC_AWS_GPU_MODEL", "google/gemma-4-E4B-it-qat-w4a16-ct")
+_gpu = aws_gpu_settings(VOC_LLM_PROVIDER)
+VOC_AWS_GPU_HOST = _gpu["VOC_AWS_GPU_HOST"]
+VOC_AWS_GPU_MODEL = _gpu["VOC_AWS_GPU_MODEL"]
+VOC_AWS_GPU_CA_FILE = _gpu["VOC_AWS_GPU_CA_FILE"]
+VOC_AWS_GPU_API_KEY = _gpu["VOC_AWS_GPU_API_KEY"]
+del _gpu
 VOC_RUNPOD_ENDPOINT_ID = os.getenv("VOC_RUNPOD_ENDPOINT_ID", "").strip()
 VOC_RUNPOD_API_KEY = secret("RUNPOD_API_KEY", "runpod_api_key")
 VOC_RUNPOD_READ_API_KEY = secret("RUNPOD_READ_API_KEY", "runpod_read_api_key")

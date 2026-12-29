@@ -15,8 +15,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(set(FAMILIES), set(pr.INPUTS))
         state = {key: {"digest": DIGEST} for key in FAMILIES}
         files = {entry["path"]: json.loads(entry["content"]) for entry in pr.tree(state, DIGEST)}
-        self.assertEqual(len(files), 17)
-        for keys in (("discord", "gmail", "db-worker"), ("jobmanager", "taskmanager"),
+        self.assertEqual(len(files), 20)
+        for keys in (("agent", "agent-delivery", "agent-watch"), ("discord", "gmail", "db-worker"), ("jobmanager", "taskmanager"),
                      ("assign", "embed", "policy")):
             images = set()
             for key in keys:

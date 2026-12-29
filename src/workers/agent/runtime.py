@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
-from urllib.request import Request
 from uuid import uuid4
 
 import psycopg
@@ -23,11 +22,12 @@ from apps.skills.policy.agent import single_answer
 from apps.skills.policy.planning import MAX_PARTS, plan_question, comparison_peers
 from apps.chat import customer_policy
 from apps.semantic import Unavailable
+from .db import connection_options, pulse
 from .domain import Conversation, Evidence, parse_tool
-from .probe_local import BASE, CLIENT, MODEL, TOOLS, instructions
+from .probe_local import ENDPOINT, BASE, CLIENT, MODEL, TOOLS, instructions
 from .worker import Job, Ports, build_worker
 
-REVISION = "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c"
+REVISION = None if ENDPOINT.aws else "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c"
 TOOL_HASH = hashlib.sha256(json.dumps(TOOLS, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 UNSAFE = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|(?:[\w-]+\.)+[a-z]{2,}\b|@everyone|@here|<[@#]|file:|/home/)")
 
@@ -106,8 +106,7 @@ def check_context(payload, timeout):
     """Use the serving tokenizer and the same chat template before generation."""
     fields = ("model", "messages", "tools", "chat_template_kwargs")
     body = {key: payload[key] for key in fields if key in payload}
-    request = Request(BASE.removesuffix("/v1") + "/tokenize", json.dumps(body).encode(),
-                      {"Content-Type": "application/json"})
+    request = ENDPOINT.request("/tokenize", body)
     with CLIENT.open(request, timeout=timeout) as response:
         info = json.load(response)
     count, capacity = info["count"], info["max_model_len"]
@@ -118,17 +117,16 @@ def check_context(payload, timeout):
 
 
 def chat(payload, timeout):
-    """Local vLLM only. Reject partial completions and unexpected tools."""
+    """Configured vLLM. Reject partial completions and unexpected tools."""
     deadline = time.monotonic() + timeout
-    request = Request(BASE + "/chat/completions", json.dumps(payload).encode(),
-                      {"Content-Type": "application/json"})
+    request = ENDPOINT.request("/chat/completions", payload)
     try:
         check_context(payload, timeout)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
         with CLIENT.open(request, timeout=remaining) as response:
-            result = json.load(response)
+            result = ENDPOINT.decode(response)
     except (ConnectionError, HTTPException) as error:
         raise InterruptedInference from error
     except HTTPError as error:
@@ -155,13 +153,14 @@ class Runner:
         self.connect, self.build, self.model = connect, build, model
         self.worker = uuid4()
         self.tick = tick
-        self.timeout = 60 if compare else 300
+        self.timeout = 45 if ENDPOINT.aws else (60 if compare else 300)
         self.cap = 180 if compare else None
 
     def claim(self):
         with self.connect() as db:
             row = db.execute("SELECT * FROM voc.agent_claim(%s,%s,%s)",
                              (self.worker, self.build, TOOL_HASH)).fetchone()
+        pulse()
         if not row:
             return None
         company, ticket, revision, token, self.run_id, questions, turns = row
@@ -181,6 +180,7 @@ class Runner:
             result = db.execute("SELECT voc.agent_step(%s,%s,%s,%s,%s,%s,%s,%s,%s::uuid[])",
                                 (self.worker,j.company,j.ticket,j.revision,j.lease,self.run_id,
                                  action,content,sorted(self.versions))).fetchone()[0]
+        pulse()
         if result != "CURRENT":
             self.outcome = result
         return result
@@ -209,7 +209,7 @@ class Runner:
             if left <= 0:
                 break
             try:
-                with CLIENT.open(BASE.removesuffix("/v1") + "/health", timeout=min(1, left)):
+                with CLIENT.open(ENDPOINT.request("/health"), timeout=min(1, left)):
                     return
             except (OSError, HTTPException):
                 time.sleep(min(1, max(0, until - time.monotonic())))
@@ -385,20 +385,23 @@ class Runner:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Local agent, no Discord transport")
-    parser.add_argument("--socket", required=True)
-    parser.add_argument("--database", required=True)
-    parser.add_argument("--build", required=True)
+    parser = argparse.ArgumentParser(description="Agent inference worker, no Discord transport")
+    parser.add_argument("--socket")
+    parser.add_argument("--database")
+    parser.add_argument("--build", default="deployment")
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
-    socket = Path(args.socket).resolve(strict=True)
-    if not socket.is_dir():
-        parser.error("local PostgreSQL socket directory required")
+    if args.socket or args.database:
+        if not (args.socket and args.database and Path(args.socket).is_dir()):
+            parser.error("local mode needs --socket and --database")
+        options = dict(host=str(Path(args.socket).resolve()), dbname=args.database)
+    else:
+        options = connection_options(required=True)
 
     @contextmanager
     def connect():
-        with psycopg.connect(host=str(socket),dbname=args.database,connect_timeout=3) as db:
+        with psycopg.connect(**options, connect_timeout=5) as db:
             db.execute("SET LOCAL ROLE voc_agent_worker")
             yield db
 

@@ -143,7 +143,7 @@ END $$;
 
 -- #321 calls this inside its reservation transaction before attempting any network send.
 CREATE OR REPLACE FUNCTION voc.agent_delivery_ready(tenant uuid,target uuid,request uuid)
-RETURNS boolean LANGUAGE plpgsql AS $$
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
     item record;
 BEGIN
@@ -227,3 +227,63 @@ UNION ALL SELECT 'cache_ratio','prefix',sum(cached_tokens)::float8/nullif(sum(in
     FROM voc.agent_call WHERE cached_tokens IS NOT NULL
 UNION ALL SELECT 'latency_seconds',stage||':'||(ARRAY['p50','p95','p99'])[i],q[i]
     FROM latency CROSS JOIN generate_series(1,3) i;
+
+-- A narrow, owner-executed transition avoids granting maintenance workers access
+-- to the original policy files, customer inputs or analysis queues.
+CREATE OR REPLACE FUNCTION voc.agent_service_handoff(tenant uuid, target uuid, rev bigint, reason text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF reason='AGENT_WORKER_UNAVAILABLE' AND EXISTS (
+        SELECT FROM voc.agent_outage_target WHERE ticket_id=target
+    ) OR EXISTS (
+        SELECT FROM voc.agent_outbox o JOIN public.ticket t USING(ticket_id)
+        WHERE t.ticket_id=target AND (o.deferred_reason=reason OR
+            (reason IN ('DELIVERY_FAILED','GPU_OUTSIDE_HOURS') AND t.agent_state='SENDING'))
+    ) THEN
+        RETURN voc.handoff_agent(tenant,target,rev,reason);
+    END IF;
+    RETURN false;
+END $$;
+
+REVOKE ALL ON FUNCTION voc.agent_service_handoff(uuid,uuid,bigint,text),
+    voc.agent_delivery_ready(uuid,uuid,uuid) FROM PUBLIC;
+
+-- Create NOLOGIN group roles before applying the schema. Never create credentials here.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname='voc_agent_watch') THEN
+        GRANT USAGE ON SCHEMA voc,public TO voc_agent_watch;
+        GRANT EXECUTE ON FUNCTION voc.agent_service_handoff(uuid,uuid,bigint,text),
+            voc.agent_deadline_decision(uuid,uuid,timestamptz) TO voc_agent_watch;
+        REVOKE UPDATE ON voc.agent_watch FROM voc_agent_watch;
+        GRANT SELECT,UPDATE (last_checked_at,unavailable_since) ON voc.agent_watch TO voc_agent_watch;
+        GRANT SELECT (heartbeat_at) ON voc.agent_worker TO voc_agent_watch;
+        GRANT SELECT,INSERT,UPDATE ON voc.agent_outage TO voc_agent_watch;
+        GRANT SELECT,INSERT,UPDATE,DELETE ON voc.agent_outage_target TO voc_agent_watch;
+        GRANT SELECT,DELETE ON voc.agent_outbox TO voc_agent_watch;
+        GRANT SELECT ON voc.agent_receipt TO voc_agent_watch;
+        GRANT SELECT (ticket_id,sender_type,delivery_status,source_event_id) ON public.ticket_message TO voc_agent_watch;
+        GRANT SELECT (company_id,ticket_id,agent_deadline_at,agent_state,customer_message_revision),
+            UPDATE (agent_state,agent_closed_at,agent_deadline_at,updated_at) ON public.ticket TO voc_agent_watch;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname='voc_agent_delivery') THEN
+        GRANT USAGE ON SCHEMA voc,public TO voc_agent_delivery;
+        GRANT EXECUTE ON FUNCTION voc.agent_service_handoff(uuid,uuid,bigint,text),
+            voc.agent_delivery_ready(uuid,uuid,uuid) TO voc_agent_delivery;
+        GRANT SELECT (event_id,source_message_id,source_channel_type,source_connection_id,source_company_id,context_json)
+            ON voc.bronze_message TO voc_agent_delivery;
+        GRANT SELECT (source_company_id,source_channel_type,source_connection_id,source_channel_id,company_id,channel_id)
+            ON voc.ticket_source_connection TO voc_agent_delivery;
+        GRANT SELECT (company_id,ticket_id,source_event_id,agent_state,customer_message_revision,
+                      agent_question_count,channel_id,manually_closed_at,status,discord_closed_sync_at),
+            UPDATE (agent_state,agent_deadline_at,agent_question_count,status) ON public.ticket TO voc_agent_delivery;
+        GRANT SELECT (ticket_id,request_key,agent_attempts,agent_error_code,body,agent_run_id,delivery_status,
+                      sender_type,message_type,agent_kind,ticket_message_id,agent_last_attempt_at),
+            UPDATE (agent_attempts,agent_last_attempt_at,agent_error_code,delivery_status,provider_message_id,sent_at)
+            ON public.ticket_message TO voc_agent_delivery;
+        GRANT SELECT (ticket_id,run_id,revision) ON voc.agent_run TO voc_agent_delivery;
+        GRANT SELECT,UPDATE (delivery_due_at,active_run_id,owner_id,lease_token,lease_until)
+            ON voc.agent_outbox TO voc_agent_delivery;
+        GRANT SELECT,UPDATE (state,provider_id,due_at,attempts) ON voc.agent_handoff_notice TO voc_agent_delivery;
+    END IF;
+END $$;

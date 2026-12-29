@@ -54,6 +54,10 @@ kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file patch.j
    수집·분류·배정·임베딩·로컬 대체 추론 및 모니터링을 확인한다.
    이후 배포 시에는 새 digest로 자동 교체된다.
 
+## Agent 최초 설치
+
+신규 3개 Deployment는 기존 리소스 전환 대신 [설치 및 중지 절차](../../workers/agent/DEPLOYMENT.md)를 따른다. 이후 공통 이미지 digest는 동일한 Runtime GitOps 경로에서 관리한다.
+
 ## 복구와 경계
 
 문제가 있는 앱의 자동 동기화를 중지하고 이전 GitOps 커밋의 해당 파일과 이미지 증빙을 복원한다.
