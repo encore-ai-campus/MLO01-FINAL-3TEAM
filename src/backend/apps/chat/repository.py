@@ -396,7 +396,8 @@ def _active_chunks(tables):
 """
 
 
-def lexical_chunks(cursor, company, question, today, model, revision, limit, *, customer_versions=_STAFF, tables=WebTables):
+def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
+                   customer_versions=_STAFF, tables=WebTables, include_scores=False):
     eligible, params = _eligible(today, customer_versions)
     scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
     args = (company, model, revision, *params)
@@ -424,10 +425,10 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *, 
         """ + scope, args)
         stamp = cursor.fetchone()[0]
     if stamp is None:
-        return []
+        return {} if include_scores else []
     with policy_stage("bm25_index"):
         index = indexes.get((str(company), model, revision), bytes(stamp), rows)
-    return index.search(search_text(question), limit)
+    return index.search(search_text(question), limit, include_scores=include_scores)
 
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF, tables=WebTables):
@@ -440,12 +441,16 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
         JOIN {tables.chunks} c ON c.chunk_id=hit.id
     """ + _active_chunks(tables) + eligible + " ORDER BY hit.rank LIMIT %s",
-                   (hits, company, model, revision, *params, limit))
+                   (list(hits), company, model, revision, *params, limit))
     return fetch_rows(cursor)
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
                       audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None):
+    staff = customer_versions is _STAFF and tables is WebTables
+    record_scores = staff and audit is not None
+    rrf_scores = {} if record_scores else None
+    lexical_hits = None
     dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
                            customer_versions=customer_versions, tables=tables) if hits else []
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
@@ -454,16 +459,18 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
     if dense:
         with policy_stage("bm25_and_lookup"):
             # Only a staff search may reuse prefetched IDs. Revalidate them in this snapshot.
-            lexical_hits = staff_lexical_hits if customer_versions is _STAFF and tables is WebTables else None
+            lexical_hits = staff_lexical_hits if staff else None
             if lexical_hits is None:
                 lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
-                                              customer_versions=customer_versions, tables=tables)
+                                              customer_versions=customer_versions, tables=tables,
+                                              include_scores=record_scores)
             lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
                                      customer_versions=customer_versions, tables=tables) if lexical_hits else []
         with policy_stage("fusion"):
-            ranked = hybrid_candidates(dense, lexical, question=question) if lexical else dense[:6]
+            ranked = hybrid_candidates(dense, lexical, question=question,
+                                       rrf_scores=rrf_scores) if lexical else dense[:6]
         for match in dense + lexical:
-            # Ranking metadata stays local, including in the audit path.
+            # Shared FAQ version hints are never rendered or persisted.
             match.pop("shared_version", None)
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
         items = [{k: v for k, v in row.items() if k not in {"hit_span", "chunk_id", "chunk_text"}} for row in ranked]
@@ -494,6 +501,14 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
              for rank, row in enumerate(rows, 1)]
             if dense else [{"kind": "keyword", "rank": rank, **row} for rank, row in enumerate(items, 1)]
         )
+        if record_scores:
+            # Attach by chunk ID after PostgreSQL has checked tenant and live version.
+            # Never zip by rank: stale Qdrant hits may have been filtered out.
+            rankings = {"semantic": hits, "bm25": lexical_hits}
+            for row in audit["search"]:
+                scores = rankings.get(row["kind"])
+                row["score"] = scores.get(str(row["chunk_id"])) if isinstance(scores, dict) else None
+                row["rrf_score"] = rrf_scores.get(row["section_id"])
     return items, sources, method
 
 

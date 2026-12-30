@@ -289,15 +289,16 @@ def query_embedding(text, kind):
     return vector
 
 
-def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT):
+def search(text, company, kind, *, exclude=None, versions=None, limit=SEARCH_GROUP_LIMIT, include_scores=False):
     if not enabled(kind) or not text.strip() or versions == []:
-        return []
+        return {} if include_scores else []
     with policy_stage("query_text"):
         prepared = query_text(text, kind)
     with policy_stage("vector"):
         vector = cached_query(prepared, kind, company)
     with policy_stage("qdrant"):
-        return search_index(vector, company, kind, exclude=exclude, versions=versions, limit=limit)
+        return search_index(vector, company, kind, exclude=exclude, versions=versions, limit=limit,
+                            include_scores=include_scores)
 
 
 def _ticket_candidates(domain, created_us, ticket_no):
@@ -316,7 +317,9 @@ def _ticket_candidates(domain, created_us, ticket_no):
     ]}
 
 
-def search_index(query, company, kind, *, exclude=None, versions=None, ticket_scope=None, limit=SEARCH_GROUP_LIMIT):
+def search_index(query, company, kind, *, exclude=None, versions=None, ticket_scope=None,
+                 limit=SEARCH_GROUP_LIMIT, include_scores=False):
+    """Return ranked IDs or, for staff routing, an insertion-ordered ID to cosine map."""
     filters = {"must": [
         {"key": "company", "match": {"value": str(company)}},
         {"key": "kind", "match": {"value": kind}},
@@ -336,6 +339,15 @@ def search_index(query, company, kind, *, exclude=None, versions=None, ticket_sc
         "limit": limit, "with_payload": False, "with_vector": False,
     })
     try:
-        return [str(UUID(group["hits"][0]["id"])) for group in result["result"]["groups"]]
+        hits = [group["hits"][0] for group in result["result"]["groups"]]
+        if not include_scores:
+            return [str(UUID(hit["id"])) for hit in hits]
+        scored = {}
+        for hit in hits:
+            score = hit.get("score")
+            # Never reject a valid ID or invent a confidence when a score is missing.
+            valid = type(score) in (int, float) and -1.00001 <= score <= 1.00001
+            scored[str(UUID(hit["id"]))] = float(score) if valid else None
+        return scored
     except (TypeError, ValueError, KeyError, IndexError, AttributeError):
         raise Unavailable("invalid_search_results") from None

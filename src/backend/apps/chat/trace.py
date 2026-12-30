@@ -102,10 +102,45 @@ def original(cursor, company, execution, version):
     return cursor.fetchone()
 
 
+ROUTE_MODES = {"auto": "자동", "standard": "일반", "detailed": "상세",
+               "clarify": "추가 질문", "abstain": "답변 보류"}
+ROUTE_REASONS = {
+    "NO_EVIDENCE": "적용 가능한 근거가 없음",
+    "NEEDS_CONDITION": "적용 조건 확인 필요",
+    "EXPLICIT_DETAIL": "상세 설명 요청",
+    "COMPARISON": "두 대상 비교",
+    "SINGLE_RULE": "별도의 상세 설명 조건이 감지되지 않음",
+    "MULTIPLE_EVIDENCE": "두 검색 방식에서 여러 후보 조항이 겹침",
+    "SEARCH_DISAGREEMENT": "벡터와 BM25의 1위 조항이 다름",
+    "FALLBACK": "두 검색 결과를 비교할 수 없어 기존 방식을 사용함",
+    "REVIEW_REQUIRED": "원문 검토 필요",
+    "WORKED_CASES": "사례의 날짜·금액이 섞일 수 있어 일반 방식 유지",
+    "EXCEPTION": "최상위 조항에 예외 조건이 있음",
+}
+
+
+def _routing_view(route):
+    """Display known labels only. Older traces have no routing metadata."""
+    if not isinstance(route, dict) or not route:
+        return None
+    codes = route.get("reason_codes")
+    if not isinstance(codes, list):
+        codes = []
+    return {
+        "strategy": {"shadow": "비교 기록", "active": "운영 적용"}.get(route.get("strategy"), "기록 없음"),
+        "requested": ROUTE_MODES.get(route.get("requested_mode"), "기록 없음"),
+        "selected": ROUTE_MODES.get(route.get("selected_mode"), "기록 없음"),
+        "recommended": ROUTE_MODES.get(route.get("recommended_mode"), "기록 없음"),
+        "outcome": {"answered": "답변 완료", "clarify": "추가 질문", "abstain": "답변 보류"}.get(route.get("outcome")),
+        "reasons": [ROUTE_REASONS[c] for c in codes if isinstance(c, str) and c in ROUTE_REASONS],
+    }
+
+
 def prepare(run):
     run["method_label"] = METHODS.get(run.get("method"))
     for part in run["parts"].values():
         part["method_label"] = METHODS.get(part.get("method"))
+        part["routing_view"] = _routing_view(part.get("routing"))
         parsed = {row["section_id"]: row for row in part.get("parsed", [])}
         for hit in part.get("search", []):
             if hit.get("hit_span") and (section := parsed.get(hit["section_id"])):

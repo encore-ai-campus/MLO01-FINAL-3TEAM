@@ -27,9 +27,9 @@ class Index:
         self.size = size + getsizeof(self.postings) + sum(
             getsizeof(word) + getsizeof(rows) for word, rows in self.postings.items())
 
-    def search(self, question, limit):
+    def search(self, question, limit, *, include_scores=False):
         if not self.total:
-            return []
+            return {} if include_scores else []
         avg = self.total / self.count
         scores = defaultdict(list)
         for term in set(terms(question)):
@@ -41,11 +41,11 @@ class Index:
                 norm = 1.2 * (0.25 + 0.75 * length / avg)
                 scores[chunk, section].append(idf * freq * 2.2 / (freq + norm))
         best = {}
-        for _, chunk, section in sorted((-math.fsum(v), *key) for key, v in scores.items()):
-            best.setdefault(section, chunk)
+        for negative, chunk, section in sorted((-math.fsum(v), *key) for key, v in scores.items()):
+            best.setdefault(section, (chunk, -negative))
             if len(best) >= limit:
                 break
-        return list(best.values())
+        return dict(best.values()) if include_scores else [chunk for chunk, _ in best.values()]
 
 
 class StaffIndexes:

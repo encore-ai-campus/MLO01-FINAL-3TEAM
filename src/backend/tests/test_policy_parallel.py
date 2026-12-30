@@ -39,7 +39,8 @@ class ParallelPolicyTests(SimpleTestCase):
             started.set()
             self.assertTrue(released.wait(3))
             return ["d1"]
-        def lexical(*args):
+        def lexical(*args, include_scores=False):
+            self.assertFalse(include_scores)
             self.assertEqual(get_ident(), self.main)
             self.assertTrue(started.wait(3))
             released.set()
