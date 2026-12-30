@@ -140,6 +140,8 @@ class MappingTests(unittest.TestCase):
 
     def example(self, name):
         row = json.loads((ROOT / f"mcp-{name}.example.json").read_text(encoding="utf8"))[0]
+        if "oauth_file" in row:
+            row["oauth_file"] = str(Path(row["oauth_file"]).absolute())
         if name == "notion":
             row["arguments"]["data"]["view_url"] = "https://www.notion.so/test"
         return configured_source(row)
@@ -163,6 +165,36 @@ class MappingTests(unittest.TestCase):
         row = {"url": "https://www.notion.so/" + "a"*32, "문의 제목": "Hi", "문의 내용": "test",
                "문의자": "QA", "수정 시각": "2026-06-10T01:00:00Z", "생성 시각": "2026-06-10T01:00:00Z"}
         self.compare(source, dict(results=[row], has_more=False), map_row(connector_for(source), row)[2])
+
+    def test_notion_form_email_keeps_identity(self):
+        from .mcp_notion import map_row
+        source = self.example("notion")
+        row = {"url": "https://www.notion.so/" + "a"*32, "문의 제목": "Hi", "문의 내용": "test",
+               "문의자": "홍길동", "수정 시각": "2026-06-10T01:00:00Z", "생성 시각": "2026-06-10T01:00:00Z"}
+        connector = connector_for(source)
+        legacy = map_row(connector, row)[2]
+        self.assertNotIn("notion_form", legacy["context"])
+        address = "QA+form@example.com"
+        for path in (None, "이메일", "contact.email"):
+            with self.subTest(path=path):
+                form = {"contact": {"email": address}} if path == "contact.email" else {"이메일": f" {address} "}
+                configured = replace(source, notion_email_path=path)
+                ident, revision, event = map_row(connector_for(configured), {**row, **form})
+                context = event["context"]
+                self.assertEqual(context["notion_form"], {"submitted_email": address})
+                self.assertEqual(context["external_sender"], "홍길동")
+                self.assertEqual(ident, "a"*32)
+                self.assertEqual(context["external_id"], ident)
+                self.assertEqual(context["mapped"]["conversation_id"], ident)
+                self.assertEqual(event["event_id"], legacy["event_id"])
+                self.assertEqual(context["mapped"], legacy["context"]["mapped"])
+                self.assertEqual(event["raw"], {**row, **form})
+                self.assertNotIn(address, repr(revision))
+        for bad in (None, "", "  ", 123, ["a@example.com"], "missing@", "a..b@example.com",
+                    "a@-bad.com", "a@example.com,b@example.com", "a@example.com\r\nBcc:b@example.com"):
+            with self.subTest(bad=bad):
+                event = map_row(connector, {**row, "이메일": bad})[2]
+                self.assertEqual(event["context"], legacy["context"])
 
     def test_native_routes_untouched(self):
         from .events import COMPANY

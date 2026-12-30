@@ -1,0 +1,10 @@
+[
+  {
+    "op": "create_table",
+    "table": "voc.notion_form_contact",
+    "columns": {"event_id": "uuid", "edited_at": "timestamptz", "submitted_email": "text"},
+    "required": ["edited_at"],
+    "primary_key": ["event_id"]
+  },
+  {"op": "install_notion_gmail_v1", "sha256": "7dc333af039dd01b501e068e2d1023938ec44b1a9600a9f38ca3f14997809914"}
+]

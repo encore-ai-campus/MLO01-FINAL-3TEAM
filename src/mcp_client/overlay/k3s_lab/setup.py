@@ -90,6 +90,8 @@ def prepare(db):
         db.execute(f"GRANT SELECT ON voc.capture_owner TO {role}")
         db.execute(f"GRANT SELECT,INSERT ON voc.capture_outbox,voc.capture_issue TO {role}")
         db.execute(f"GRANT SELECT,INSERT,UPDATE ON voc.collector_checkpoint,voc.collection_audit TO {role}")
+        if channel == "notion":
+            db.execute("GRANT SELECT,INSERT,UPDATE ON voc.notion_form_contact TO lab_notion")
         if channel == "discord":
             db.execute(f"GRANT SELECT,UPDATE ON voc.discord_form_intake TO {role}")
             db.execute("""GRANT SELECT(event_id,source_company_id,source_channel_type,source_connection_id,
@@ -99,6 +101,7 @@ def prepare(db):
                           GRANT SELECT(event_id),INSERT ON voc.agent_receipt TO lab_discord""")
         if channel == "gmail":
             db.execute(f"GRANT SELECT ON voc.bronze_message TO {role}")
+            db.execute(f"GRANT SELECT ON voc.notion_gmail_thread TO {role}")
         config(name+"-db", {"url": f"postgresql://{role}:lab419@postgres/voc_queue"}, True)
         stem = "discord-forms" if channel == "discord" else channel
         row, = json.loads((SRC/f"mcp-{stem}.example.json").read_text())

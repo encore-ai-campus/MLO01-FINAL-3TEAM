@@ -1,5 +1,6 @@
 """Offline reconciliation checks. Set FORM_TEST_DSN only on a disposable cluster."""
 import asyncio
+import json
 import os
 import unittest
 from contextlib import redirect_stdout
@@ -167,10 +168,63 @@ class HistoricalCoverage(unittest.IsolatedAsyncioTestCase):
         self.store = CaptureStore(Path("/tmp"), make_conninfo(os.environ["FORM_TEST_DSN"], dbname=name))
         with self.store.connect() as db:
             db.execute("CREATE SCHEMA voc")
-            db.execute(Path(__file__).with_name("capture_schema.sql").read_text())
+            db.execute(Path(__file__).with_name("capture_schema.sql").read_text(encoding="utf-8"))
         self.s = fixture("website", "CUSTOMER_MCP")
         self.client = Website()
         self.scope = self.s.scope
+
+    async def test_notion_contact_preserves_original_and_delivery(self):
+        from .mcp_notion import sync_notion
+        source = test_mcp.direct_example("notion")
+        row = {"url": "https://www.notion.so/" + "a"*32, "문의자": "기존 고객", "문의 내용": "문의",
+               "생성 시각": "2026-01-01T00:00:00Z", "수정 시각": "2026-01-01T00:00:00Z"}
+
+        async def pages(*args):
+            yield [row]
+
+        with patch("collector.mcp_notion.view_pages", pages):
+            initial = await sync_notion(source, self.store, None)
+            event, = initial.events
+            ident = event["event_id"]
+            ticket = uuid4()
+            # Simulate a published pre-upgrade event with a two-part checkpoint.
+            old = json.loads(self.store.checkpoint(source.scope).position)
+            old["a"*32] = old["a"*32][:2]
+            with self.store.connect() as db:
+                db.execute("UPDATE voc.collector_checkpoint SET position=%s", (json.dumps(old),))
+                db.execute("DELETE FROM voc.notion_form_contact")
+                db.execute("UPDATE voc.capture_outbox SET envelope=NULL,published_at=now()")
+                db.execute("CREATE TABLE ticket(ticket_id uuid PRIMARY KEY, source_event_id uuid UNIQUE)")
+                db.execute("INSERT INTO ticket VALUES (%s,%s)", (ticket, ident))
+                db.execute("CREATE TABLE ticket_message(ticket_id uuid,delivery_recipient text,provider_thread_id text)")
+
+            async def check(email, expected):
+                row["이메일"] = email
+                result = await sync_notion(source, self.store, None)
+                self.assertEqual(result.new, 0)
+                with self.store.connect() as db:
+                    self.assertEqual(db.execute("""
+                        SELECT t.ticket_id,c.submitted_email,o.envelope FROM voc.capture_outbox o
+                        JOIN ticket t ON t.source_event_id=o.event_id::uuid
+                        JOIN voc.notion_form_contact c ON c.event_id=t.source_event_id
+                    """).fetchall(), [(ticket, expected, None)])
+                    self.assertEqual(db.execute("SELECT count(*) FROM voc.capture_outbox").fetchone(), (1,))
+
+            await check("first@example.com", "first@example.com")
+            with self.store.connect() as db:
+                db.execute("INSERT INTO ticket_message VALUES (%s,'first@example.com','thread-1')", (ticket,))
+            state = self.store.checkpoint(source.scope)
+            await check("second@example.com", "second@example.com")
+            self.assertFalse(self.store.save_page(source.scope, state, notion_contacts=[
+                (ident, row["수정 시각"], "stale@example.com")]))
+            row["수정 시각"] = "2026-01-02T00:00:00Z"
+            await check(None, None)
+            await check("not-an-email", None)
+            row["수정 시각"] = "2026-01-01T00:00:00Z"
+            await check("first@example.com", None)
+            with self.store.connect() as db:
+                self.assertEqual(db.execute("SELECT * FROM ticket_message").fetchall(),
+                                 [(ticket, "first@example.com", "thread-1")])
 
     def seed(self, end, holes):
         state = self.store.initialize(self.scope, Checkpoint(f"website:{end}"))

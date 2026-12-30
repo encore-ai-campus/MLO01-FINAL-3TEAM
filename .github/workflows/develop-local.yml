@@ -51,6 +51,7 @@ jobs:
           close_linked_issue 406 feature/406
           close_linked_issue 409 feature/409
           close_linked_issue 419 feature/419
+          close_linked_issue 450 feature/450
   classification:
     uses: ./.github/workflows/classification-worker.yml
   serving:
@@ -118,6 +119,7 @@ jobs:
           (cd src/workers/embedding && python -m unittest discover)
           PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_reply collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
+          psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_notion_gmail.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)
           MONITOR_READER_PASSWORD=fixture-reader psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/monitoring/schema.sql

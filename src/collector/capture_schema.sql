@@ -13,6 +13,13 @@ CREATE TABLE IF NOT EXISTS voc.capture_outbox (
 CREATE INDEX IF NOT EXISTS waiting_for_publish ON voc.capture_outbox (captured_at, event_id)
     WHERE published_at IS NULL;
 
+-- Mutable form contact only. Neither Bronze nor a past delivery is a current address book.
+CREATE TABLE IF NOT EXISTS voc.notion_form_contact (
+    event_id uuid PRIMARY KEY,
+    edited_at timestamptz NOT NULL,
+    submitted_email text
+);
+
 CREATE TABLE IF NOT EXISTS voc.collector_checkpoint (
     company_id text,
     channel text,

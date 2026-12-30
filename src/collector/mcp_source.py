@@ -42,6 +42,7 @@ class Source:
     poll_seconds: int | None = None
     reconcile_seconds: int | None = None
     notion_edited_path: str | None = None
+    notion_email_path: str | None = None
 
     @property
     def discord_forms(self):
@@ -93,6 +94,8 @@ class Source:
                 raise MCPContractError("Gmail migration requires the existing company, mailbox, OAuth and VOC label")
         if type(self.gmail_overlap_minutes) is not int or self.gmail_overlap_minutes < 0:
             raise MCPContractError("gmail_overlap_minutes must be a nonnegative integer")
+        if self.notion_email_path is not None and (not self.notion_view or not valid_path(self.notion_email_path)):
+            raise MCPContractError("notion_email_path requires a Notion DIRECT view")
         if self.notion_edited_path is not None and (not self.notion_view or not valid_path(self.notion_edited_path)):
             raise MCPContractError("notion_edited_path requires a Notion DIRECT view")
         if self.notion_view and not self.notion_edited_path:

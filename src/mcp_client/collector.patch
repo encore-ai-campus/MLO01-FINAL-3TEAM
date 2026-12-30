@@ -72,9 +72,9 @@ index 80a4da0..8fae270 100644
      current = {}
      result = ViewResult()
 @@ -158,10 +159,11 @@ async def sync_notion(source, store, client, *, reconcile=False):
-                 continue
+                 contacts.append((event["event_id"], revision[0],
+                                  event["context"].get("notion_form", {}).get("submitted_email")))
              current[ident] = revision
-             old = previous.get(ident)
 -            if reconcile and old is not None:
 +            if reconcile and old is not None and not baseline:
                  result.events.append(event)
@@ -84,7 +84,7 @@ index 80a4da0..8fae270 100644
 +                    result.events.append(event)
              elif old[1] != revision[1]:
                  result.content_changed += 1
-             elif old[0] != revision[0]:
+             elif old[0] != revision[0] or contact_changed:
 @@ -183,7 +185,7 @@ async def sync_notion(source, store, client, *, reconcile=False):
                                          advance=Checkpoint(position))
          if not saved:
@@ -318,20 +318,20 @@ diff --git a/src/collector/mcp_source.py b/src/collector/mcp_source.py
 diff --git a/src/collector/mcp_gmail.py b/src/collector/mcp_gmail.py
 --- a/src/collector/mcp_gmail.py
 +++ b/src/collector/mcp_gmail.py
-@@ -148,4 +148,8 @@
-         since, until = window
-         query = f"before:{until}" + (f" after:{since - 1}" if since else "")
+@@ -151,4 +151,8 @@
+     if source.gmail_legacy_mailbox:
+         registered = await asyncio.to_thread(store.notion_gmail_threads, source.company, source.gmail_legacy_mailbox)
 +    floor = source.gmail_since_ms
 +    if floor:
 +        since = max(since, floor // 1000)
-+        query = f"label:VOC after:{since - 1}" + (f" before:{until}" if window else "")
++        query = ("" if registered else "label:VOC ") + f"after:{since - 1}" + (f" before:{until}" if window else "")
      cache = getattr(client, "gmail_cache", None)
      if isinstance(cache, GmailCache):
 @@ -164,5 +168,5 @@
-             seen_threads.add(thread_id)
+             required_label = None if thread_id in registered else label_id
              for message in messages:
--                if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
-+                if eligible(message, label_id, max(since * 1000, floor), legacy=bool(source.gmail_legacy_mailbox)):
+-                if eligible(message, required_label, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
++                if eligible(message, required_label, max(since * 1000, floor), legacy=bool(source.gmail_legacy_mailbox)):
                      if window and int(message["internalDate"]) >= until * 1000:
                          continue
 @@ -176,4 +180,7 @@

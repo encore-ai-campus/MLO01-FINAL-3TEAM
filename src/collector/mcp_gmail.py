@@ -186,6 +186,9 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
     if window:
         since, until = window
         query = f"before:{until}" + (f" after:{since - 1}" if since else "")
+    registered = set()
+    if source.gmail_legacy_mailbox:
+        registered = await asyncio.to_thread(store.notion_gmail_threads, source.company, source.gmail_legacy_mailbox)
     cache = getattr(client, "gmail_cache", None)
     if isinstance(cache, GmailCache):
         label_id, search, detail = await cache.resolve(client, source)
@@ -211,8 +214,9 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
                 continue
             messages = await thread_messages(client, detail, thread_id)
             seen_threads.add(thread_id)
+            required_label = None if thread_id in registered else label_id
             for message in messages:
-                if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
+                if eligible(message, required_label, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
                     if window and int(message["internalDate"]) >= until * 1000:
                         continue
                     event = (legacy_event(source, message) if source.gmail_legacy_mailbox

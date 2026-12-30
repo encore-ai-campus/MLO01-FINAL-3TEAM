@@ -17,6 +17,7 @@
     },
     "items_path": "results",
     "notion_edited_path": "수정 시각",
+    "notion_email_path": "이메일",
     "fields": {
       "id": "url",
       "conversation_id": "url",
