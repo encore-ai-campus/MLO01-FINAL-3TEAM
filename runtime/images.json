@@ -1,8 +1,8 @@
 {
   "agent": {
-    "digest": "sha256:b7e29be667248c78dab8dd173409c3b98ba1430bca2aeec5d214784fb4ecf3db",
-    "revision": "2f0f5c27a1db708a6e9d622c75bfd140a5bfcc27",
-    "source": "v2:f86a6e2fd0d034b7e42fe4ce54e0aa54294f53e79ac0bb8c4fceb279ec097acb"
+    "digest": "sha256:5bce88896e19ae29dfaa8b9f71e30dc70a35e6cb05a43d46edd88850dd11eb71",
+    "revision": "5822af143f6d1f0a997a8f2087f9cd472ddc243d",
+    "source": "v2:d73e8d2e22759deec5579b3631ed0973878c4ccbaef35de573d1ecf5faf30cd9"
   },
   "classification": {
     "digest": "sha256:d33f49b73d0b6251fe983f1047adf29ff3cb66932da361f3cd80e8f0eebe012a",
@@ -10,9 +10,9 @@
     "source": "v2:50696767914e26189b9089a49d5d253e3724b46c706225261bf620386916649f"
   },
   "collector": {
-    "digest": "sha256:42bbe53d194e976d4d2babe0f906886128147d60a4f8ab85d64d74238c9a0b5b",
-    "revision": "c629fe4b2ca48564a78122ef2b2a8588f4fb6a09",
-    "source": "v2:9f701b1e706cc8016cb9afbe277717b1de23c6b55b992c07f4d707bbc1e1ec54"
+    "digest": "sha256:0f9f0793d219912ef1865649984dde5a7b46cc2e480d87a2ce922b487c84aa59",
+    "revision": "5822af143f6d1f0a997a8f2087f9cd472ddc243d",
+    "source": "v2:76558602c4cdb3560c7a68629cbf2279e1b51bf3b60ed56b4924f3285d8fa3e1"
   },
   "embedding": {
     "digest": "sha256:b1cd732cae1f402e5c0c51deffed5df7598ac41535fc93c0d34e307bf2b63d6d",
@@ -35,9 +35,9 @@
     "source": "v2:99a7ca4423cb9b37f896cb6ea37a7e66c531ea32229e5c26af3a4aed82892aaf"
   },
   "grafana": {
-    "digest": "sha256:e4f9bec4b9615653e1fa115310197d3e1e0d1fb38bcd99c0d7d67bb70bcaa925",
-    "revision": "726f803fead1e9642fc5f9cc0ede58acc7f701dd",
-    "source": "v2:3f97b5f9b513dc9feeba61a5871bf47fbf530e57a6d1565dbf94d6c14bbeaa5e"
+    "digest": "sha256:7efd025271c136d3f2d215848004bad02b16d7361d860e489edb92ece08b6a78",
+    "revision": "5822af143f6d1f0a997a8f2087f9cd472ddc243d",
+    "source": "v2:108a4fdbffc733548f8ad630c9ded5275919ee7bed89297621e0f7ca1107181a"
   },
   "inference": {
     "digest": "sha256:cf9370c2ab1a67f06a440780db5df126459b9492236483869d8656e39d86fd42",
