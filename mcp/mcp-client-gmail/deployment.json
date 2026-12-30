@@ -25,7 +25,7 @@
         "containers": [
           {
             "name": "mcp-client-gmail",
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:3cdf9e37260e2bf05c23abeb9c08b3a99780572c6147508472c23617bbc4d5ab",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:bf5c27258b6a60dedf16791644d6c5c2412eb213d22e7948c1f34bc1ff33c2b7",
             "imagePullPolicy": "IfNotPresent",
             "args": [
               "mcp",
