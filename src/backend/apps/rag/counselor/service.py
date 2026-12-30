@@ -21,7 +21,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import Queries, current, policy_stage
 
-from . import context_rules, priority, routing
+from . import context_rules, coverage, priority, routing
 
 
 class CounselorRAG:
@@ -87,6 +87,8 @@ def policy_hits(question, company, versions, *, include_scores=False):
     if not versions:
         return []
     try:
+        if isinstance(versions, coverage.Scopes):
+            return coverage.dense_hits(question, company, versions, include_scores)
         return semantic.search(question, company, "policy", versions=versions, include_scores=include_scores)
     except semantic.Unavailable:
         return []
@@ -159,15 +161,19 @@ def policy_matches(session, company, clauses, audit):
         check_scope(session, cursor, company)
         today = timezone.localdate()
         versions = repository.active_versions(cursor, company, today) if semantic.enabled("policy") else []
-        future = _start_dense(clauses, company, versions, include_scores)
+        scopes = None
+        if settings.VOC_POLICY_SCOPE_COVERAGE and len(versions) > 1:
+            scopes = repository.staff_scopes(cursor, company, versions)
+        future = _start_dense(clauses, company, scopes or versions, include_scores)
         if future is not None:
             with policy_stage("bm25_prefetch"):
                 lexical = {part: repository.lexical_chunks(cursor, company, part, today, semantic.MODEL,
                                                            semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                                           include_scores=include_scores)
+                                                           include_scores=include_scores,
+                                                           **({"scopes": scopes} if scopes else {}))
                            for part in clauses}
 
-    hits = future.result() if future is not None else _compound_hits(clauses, company, versions, include_scores)
+    hits = future.result() if future is not None else _compound_hits(clauses, company, scopes or versions, include_scores)
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()
@@ -176,7 +182,7 @@ def policy_matches(session, company, clauses, audit):
         matches = {
             part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
                                                semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                               staff_lexical_hits=lexical.get(part),
+                                               staff_lexical_hits=lexical.get(part), scopes=scopes,
                                                audit=audit[part] if audit is not None else None)
             for part in clauses
         }

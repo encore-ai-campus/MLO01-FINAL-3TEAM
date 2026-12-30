@@ -386,6 +386,25 @@ def active_versions(cursor, company, today):
     return [row[0] for row in cursor]
 
 
+def staff_scopes(cursor, company, versions):
+    """Partition only this authenticated company's currently active versions."""
+    cursor.execute("""
+        SELECT v.version_id, d.document_kind FROM knowledge.document_version v
+        JOIN knowledge.document d USING(company_id, document_id)
+        WHERE v.company_id=%s AND v.version_id=ANY(%s::uuid[])
+    """, (company, versions))
+    from apps.rag.counselor import coverage
+
+    groups = {"customer": [], "internal": []}
+    for version, kind in cursor:
+        if kind not in groups:
+            return None
+        groups[kind].append(version)
+    if not all(groups.values()) or set(versions) != set(groups["customer"] + groups["internal"]):
+        return None
+    return coverage.Scopes(versions, groups["customer"], groups["internal"])
+
+
 def _active_chunks(tables):
     return f"""
     JOIN {tables.items} i USING(item_id)
@@ -397,21 +416,25 @@ def _active_chunks(tables):
 
 
 def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
-                   customer_versions=_STAFF, tables=WebTables, include_scores=False):
+                   customer_versions=_STAFF, tables=WebTables, include_scores=False, scopes=None):
     eligible, params = _eligible(today, customer_versions)
     scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
     args = (company, model, revision, *params)
 
+    split = scopes is not None and customer_versions is _STAFF and tables is WebTables
+
     def rows():
-        cursor.execute("""
+        extra = ", d.document_kind='customer'" if split else ""
+        cursor.execute(f"""
             SELECT c.chunk_id::text,s.section_id,
-                   concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
+                   concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char)){extra}
         """ + scope, args)
         return cursor
 
     if customer_versions is not _STAFF or tables is not WebTables:
         return bm25_chunks(question, rows(), limit, company=company)
 
+    from apps.rag.counselor import coverage
     from apps.rag.counselor.lexical import indexes, query_for_index
 
     # Same REPEATABLE READ snapshot as rows(). Track eligible chunk membership,
@@ -420,14 +443,20 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
     with policy_stage("bm25_revision"):
         cursor.execute("""
             SELECT sha256(convert_to(string_agg(
-                json_build_array(c.chunk_id,c.xmin::text,s.section_id,s.xmin::text,d.title)::text,
+                json_build_array(c.chunk_id,c.xmin::text,s.section_id,s.xmin::text,d.title,d.document_kind)::text,
                 ',' ORDER BY c.chunk_id), 'UTF8'))
         """ + scope, args)
         stamp = cursor.fetchone()[0]
     if stamp is None:
         return {} if include_scores else []
     with policy_stage("bm25_index"):
-        index = indexes.get((str(company), model, revision), bytes(stamp), rows)
+        if split:
+            index = indexes.get((str(company), model, revision, "split"), bytes(stamp), rows,
+                                build=coverage.SplitIndex)
+        else:
+            index = indexes.get((str(company), model, revision), bytes(stamp), rows)
+    if split:
+        return index.search(query_for_index(question), limit)
     return index.search(query_for_index(question), limit, include_scores=include_scores)
 
 
@@ -446,13 +475,25 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
-                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None):
+                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None, scopes=None):
     staff = customer_versions is _STAFF and tables is WebTables
     record_scores = staff and audit is not None
     rrf_scores = {} if record_scores else None
     lexical_hits = None
-    dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
-                           customer_versions=customer_versions, tables=tables) if hits else []
+
+    if staff:
+        from apps.rag.counselor import coverage
+
+    def lookup(keys, maximum=limit):
+        return matched_chunks(cursor, company, keys, today, model, revision, maximum,
+                              customer_versions=customer_versions, tables=tables) if keys else []
+
+    dense_groups = lexical_groups = None
+    if staff and isinstance(hits, coverage.Rankings):
+        dense, dense_groups = coverage.materialize(hits, lookup)
+        hits = hits.overall
+    else:
+        dense = lookup(hits)
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
     lexical = []
@@ -463,13 +504,24 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
             if lexical_hits is None:
                 lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
                                               customer_versions=customer_versions, tables=tables,
-                                              include_scores=record_scores)
-            lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
-                                     customer_versions=customer_versions, tables=tables) if lexical_hits else []
+                                              include_scores=record_scores, scopes=scopes)
+            if staff and isinstance(lexical_hits, coverage.Rankings):
+                lexical, lexical_groups = coverage.materialize(lexical_hits, lookup)
+                lexical_hits = lexical_hits.overall
+            else:
+                lexical = lookup(lexical_hits)
         with policy_stage("fusion"):
             ranked = hybrid_candidates(dense, lexical, question=question,
                                        rrf_scores=rrf_scores) if lexical else dense[:6]
-        for match in dense + lexical:
+            if dense_groups and lexical_groups and lexical:
+                original = ranked
+                ranked = coverage.preserve(original, dense_groups, lexical_groups, question)
+                if record_scores:
+                    audit["scope_additions"] = [
+                        {"section_id": row["section_id"], "chunk_id": row["chunk_id"], "rank": rank}
+                        for rank, row in enumerate(ranked, 1) if row not in original
+                    ]
+        for match in dense + lexical + ranked:
             # Shared FAQ version hints are never rendered or persisted.
             match.pop("shared_version", None)
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))

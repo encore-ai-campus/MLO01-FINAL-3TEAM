@@ -123,6 +123,29 @@ class CustomerPolicyTests(unittest.TestCase):
                                      customer_versions=[self.shared[0]], audit=public)
         self.assertTrue(all("score" not in row and "rrf_score" not in row for row in public["search"]))
 
+    def test_staff_split_rechecks_current_tenant_and_customer_search_stays_separate(self):
+        from apps.rag.counselor import coverage
+
+        versions = repository.active_versions(self.cursor, self.company, self.today)
+        scopes = repository.staff_scopes(self.cursor, self.company, versions)
+        self.assertEqual(list(map(str, scopes.shared)), [self.shared[0]])
+        self.assertEqual(list(map(str, scopes.internal)), [self.internal[0]])
+        args = self.cursor, self.company, "환불", self.today
+        lexical = repository.lexical_chunks(*args, semantic.MODEL, "test", 12, scopes=scopes)
+        self.assertEqual([list(group) for group in lexical.groups], [[self.shared[2]], [self.internal[2]]])
+        bad = {self.other_entry[2]: .99, self.draft[2]: .98}
+        dense = coverage.Rankings({**bad, self.shared[2]: .8},
+                                  ({**bad, self.shared[2]: .8}, {self.internal[2]: .7}))
+        audit = {}
+        items, sources, _ = repository.answer_candidates(
+            *args, dense, semantic.MODEL, "test", 12, staff_lexical_hits=lexical, scopes=scopes, audit=audit)
+        self.assertCountEqual([str(r["section_id"]) for r in sources], [self.shared[1], self.internal[1]])
+        for key in bad:
+            self.assertNotIn(key, repr((items, sources, audit)))
+        with patch.object(semantic, "search", return_value=list(dense.overall)):
+            visible = customer_policy.search(self.company, "환불")
+        self.assertEqual([str(s["section_id"]) for s in visible], [self.shared[1]])
+
     def test_empty_shared_scope_never_searches_index(self):
         self.cursor.execute("UPDATE knowledge.document_version SET published_at=NULL WHERE version_id=%s",
                             (self.shared[0],))
