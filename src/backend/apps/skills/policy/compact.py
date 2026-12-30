@@ -33,3 +33,41 @@ def can_group(sources):
     # alongside prose can obscure which condition applies to each answer.
     structured = {" | " in row["body_text"] and " · " in row["body_text"] for row in sources}
     return len(structured) == 1
+
+
+_SHIPPING_FEE = re.compile(r"운임|운송비|운송료|배송비|배송료|택배비|배송\s*(?:요금|비용)")
+_RETURN = re.compile(r"교환|반품|회수|반송|재배송|재발송|왕복|취소|환불|착불")
+_AMOUNT = re.compile(r"\d[\d,]*\s*원(?!\s*(?:이상|이하|초과|미만|부터|까지))")
+_COST_CASE = re.compile(r"실결제액|실결제금액|할인 후|계산 예|계산 사례|가정하|예를 들")
+_ELAPSED = re.compile(r"(?:하루|이틀|사흘|나흘|며칠|\d+\s*(?:영업일|일|시간))\s*(?:째|동안|지나|지났|넘|경과)")
+_PERIOD = re.compile(r"\d+\s*(?:영업일|일|시간)\s*(?:이내|동안|이상|이후|경과|넘|내에|까지)")
+
+
+def fee_sources(question, sources):
+    """A one-off settlement or return fee cannot establish a general delivery price."""
+    if not _SHIPPING_FEE.search(question) or _RETURN.search(question):
+        return sources
+    result = []
+    for source in sources:
+        heading = source["heading_path"].split("›")[-1]
+        if (_RETURN.search(heading) and not re.search(r"일반|기본(?!형)|예외|면제|제외|비교", heading)
+                and not re.match(r"(?:일반|기본)(?:\s+|배송|운임|택배)", source["body_text"].lstrip())):
+            continue
+        if _AMOUNT.search(heading) and _COST_CASE.search(heading):
+            continue
+        result.append(source)
+    return result
+
+
+def deadline_question(question, display):
+    return bool(_ELAPSED.search(question) and any(_PERIOD.search(row["원문"]) for row in display))
+
+
+def draft_materials(request, display, sections):
+    groups = compact_materials(display, sections)
+    # Keep stable source numbers, but send the shared document title only once.
+    if len(groups) >= 3 and len({g["문서명"] for g in groups}) == 1:
+        request = {**request, "문서명": groups[0]["문서명"]}
+        for group in groups:
+            del group["문서명"]
+    return {**request, "자료": groups}
