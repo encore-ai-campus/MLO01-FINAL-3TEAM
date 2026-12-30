@@ -5,7 +5,7 @@ from django.utils import timezone
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
-from apps.assignment.services import refill_after_completion
+from apps.assignment.services import refill_after_completion, schedule_reassignment_refill
 from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
 
@@ -117,6 +117,7 @@ def assign(token, ticket_id, recipient=None, *, expected_assignee=None, reason=N
             INSERT INTO event_type(code) VALUES ('ticket_manually_assigned') ON CONFLICT (code) DO NOTHING
         """)
         repo.add_event(cursor, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason)
+        schedule_reassignment_refill(actor["company_id"], ticket)
         if self_assignment and previous_assignee is not None:
             cursor.execute("""
                 INSERT INTO event_type(code) VALUES ('ticket_self_assignment_notice') ON CONFLICT (code) DO NOTHING
@@ -159,6 +160,7 @@ def transfer(token, ticket_id, recipient, reason, attached_reply, *, immediate=F
             """, (recipient, candidate[0], ticket_id))
             repo.add_event(cursor, ticket_id, actor, "ticket_transfer", request=request,
                            recipient=recipient, reason=reason)
+            schedule_reassignment_refill(actor["company_id"], ticket)
     return {"transfer_request_uuid": request, "status": status}
 
 
@@ -189,6 +191,7 @@ def accept_transfer(token, ticket_id, request_uuid):
         """, (request_uuid,))
         repo.add_event(cursor, ticket_id, actor, "ticket_transfer", request=request_uuid,
                        recipient=recipient, reason=reason)
+        schedule_reassignment_refill(actor["company_id"], ticket)
 
 
 def request_review(token, ticket_id, channel, memo, attachment):

@@ -163,6 +163,19 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.client.post(change, {"expected": self.staff[0],
                                                    "recipient": self.staff[1]}).status_code, 422)
 
+    def test_workload_reassignment_refills_previous_owner_once(self):
+        event, ticket = self.ticket()
+        pending, waiting = self.ticket()
+        self.assertEqual(self.result(event, self.categories[0])["assignee_uuid"], self.staff[0])
+        self.assertIsNone(self.result(pending, self.categories[0])["assignee_uuid"])
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s",
+                            (self.teams[0], self.staff[1]))
+        change = reverse("assignment:workload-assign", args=[ticket])
+        payload = {"expected": self.staff[0], "recipient": self.staff[1]}
+        self.assertEqual(self.client.post(change, payload).status_code, 200)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting), self.staff[0])
+        self.assertEqual(self.client.post(change, payload).status_code, 409)
+
     def test_category_names_are_company_scoped_and_keep_ticket_reply_and_route_ids(self):
         category = self.categories[0]
         path = reverse("assignment:category-routes")

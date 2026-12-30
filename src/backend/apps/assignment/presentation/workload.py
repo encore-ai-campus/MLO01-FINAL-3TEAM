@@ -12,7 +12,7 @@ from apps.accounts.presentation.views import session_token
 from apps.accounts.repository import work_permissions
 from apps.accounts.roles import VOC_ROLES
 from apps.accounts.services import current_actor
-from apps.assignment.services import UNLIMITED
+from apps.assignment.services import UNLIMITED, schedule_reassignment_refill
 from apps.tickets import action_repository as repo
 from apps.tickets.actions import write_ticket
 from apps.tickets.repository import TICKET_COLUMNS, TICKET_FROM
@@ -261,6 +261,7 @@ def manage_ticket(request, ticket_id):
             repo.add_event(
                 cur, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason or None
             )
+            schedule_reassignment_refill(actor["company_id"], ticket)
             return JsonResponse({"name": target["name"], "number": ticket["ticket_number"]})
     except DeskError as exc:
         return JsonResponse({"error": exc.message}, status=exc.status)
