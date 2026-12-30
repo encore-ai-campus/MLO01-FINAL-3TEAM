@@ -45,8 +45,7 @@ def for_display(result, actor, question):
         return result
     name = (actor.get("name") or "").strip() or "상담사"
     honorific = name if name.endswith("님") else name + "님"
-    topic = " ".join(question.split())
-    greeting = f"안녕하세요. {honorific}, “{topic}”에 대해 안내드리겠습니다."
+    greeting = f"안녕하세요, {honorific}."
     if parts:
         return {**result, "greeting": greeting,
                 "parts": [{**part, "display_answer": _body(part)} for part in parts]}

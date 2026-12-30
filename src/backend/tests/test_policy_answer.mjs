@@ -1,0 +1,55 @@
+import {strict as assert} from "node:assert";
+import {readFileSync} from "node:fs";
+import {test} from "node:test";
+import {runInNewContext} from "node:vm";
+
+const script = readFileSync(new URL("../apps/chat/static/chat/policy.js", import.meta.url), "utf8");
+const greeting = "안녕하세요, 이수진님.";
+const quote = {section_id: "a", title: "배송 규정", heading_path: "제1조 (집하)", text: "규정 원문", version_no: 1};
+
+async function render(data) {
+  const nodes = new Map();
+  function select(key) {
+    if (!nodes.has(key)) nodes.set(key, create(key));
+    return nodes.get(key);
+  }
+  function create(tag) {
+    return {
+      tag, children: [], dataset: {}, classList: {add() {}}, querySelector: select,
+      append(...items) { this.children.push(...items); },
+      replaceChildren() { this.children = []; },
+      setAttribute() {}, removeAttribute() {}, focus() {},
+      addEventListener(name, callback) { this[name] = callback; },
+    };
+  }
+  const form = select("form");
+  form.elements = {question: {value: "반복하지 않을 질문"}, mode: {value: "auto"}, csrfmiddlewaretoken: {value: ""}};
+  runInNewContext(script, {
+    document: {querySelector: select, createElement: create}, window: {}, AbortController, URLSearchParams,
+    fetch: async () => Response.json({...data, trace_url: "/admin/trace/123"}),
+  });
+  await form.submit({preventDefault() {}});
+  assert.equal(select("[data-status]").textContent, "");
+  const flatten = node => [node, ...node.children.flatMap(flatten)];
+  const output = flatten(select("[data-response]"));
+  assert.ok(output.every(node => !node.href && !node.textContent?.includes(form.elements.question.value)));
+  return output;
+}
+
+test("verified guidance keeps its greeting and citations without repeating the question or showing a trace link", async () => {
+  const output = await render({display_answer: greeting + "\n기한을 확인합니다.\n요청합니다.", details: [{}, {}], quotes: [quote]});
+  assert.equal(output.filter(n => n.textContent === greeting).length, 1);
+  assert.deepEqual(output.filter(n => n.tag === "li").map(n => n.textContent), ["기한을 확인합니다.", "요청합니다."]);
+  assert.equal(output.find(n => n.tag === "blockquote").textContent, quote.text);
+});
+
+test("a compound result keeps one greeting, numbered items and clarification controls", async () => {
+  const output = await render({greeting, parts: [
+    {question: "반복하지 않을 질문", answer: "확인합니다.", quotes: [quote], status: "confirmed"},
+    {question: "다음 질문", answer: "어떤 상품인가요?", quotes: [], status: "needs_clarification",
+      followup: {prompt: "상품 정보를 알려 주세요."}},
+  ]});
+  assert.equal(output.filter(n => n.textContent === greeting).length, 1);
+  assert.deepEqual(output.filter(n => n.tag === "h3").map(n => n.textContent), ["항목 1", "항목 2"]);
+  assert.ok(output.some(n => n.textContent === "이 항목에 조건 추가"));
+});

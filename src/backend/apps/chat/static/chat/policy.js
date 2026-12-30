@@ -6,7 +6,6 @@ if (widget) {
   const input = form.elements.question;
   const status = panel.querySelector('[data-status]');
   const progress = panel.querySelector('[data-progress]');
-  const questionEcho = panel.querySelector('[data-question-echo]');
   const alternatives = panel.querySelector('[data-alternatives]');
   const results = panel.querySelector('[data-results]');
   const response = panel.querySelector('[data-response]');
@@ -40,7 +39,6 @@ if (widget) {
     input.maxLength = context?.remaining || 400;
     input.placeholder = context ? '개인정보 없이 조건만 입력하세요' : placeholder;
     if (next) {
-      questionEcho.textContent = '“' + context.question + '”';
       input.value = '';
       if (!panel.hidden) input.focus();
     }
@@ -52,7 +50,6 @@ if (widget) {
     finish(requestId);
     setContext(null);
     input.value = '';
-    questionEcho.hidden = true;
     status.textContent = '';
     searchResult = null;
     response.replaceChildren();
@@ -68,11 +65,9 @@ if (widget) {
     verify: '확인 중 · 인용할 조항과 규정 버전을 대조하고 있어요.',
   };
 
-  function begin(question, message) {
+  function begin(message) {
     controller?.abort();
     controller = new AbortController();
-    questionEcho.textContent = '“' + question + '”';
-    questionEcho.hidden = false;
     progress.hidden = false;
     progress.textContent = message;
     content.scrollTop = 0;
@@ -104,10 +99,32 @@ if (widget) {
     return node;
   }
 
-  function showAnswer(data, parent) {
-    const answer = element('p', data.display_answer || data.answer);
+  function showGreeting(text, parent) {
+    const greeting = element('p', text);
+    greeting.className = 'policy-greeting';
+    parent.append(greeting);
+  }
+
+  function showText(data, parent) {
+    const text = data.display_answer || data.answer;
+    const lines = text.split('\n');
+    if (data.display_answer && lines.length > 1 && lines[0].startsWith('안녕하세요,')) {
+      showGreeting(lines.shift(), parent);
+    }
+    const grouped = data.details?.length > 1 && lines.length === data.details.length;
+    const answer = element(grouped ? 'ul' : 'p', '');
     answer.className = 'policy-answer';
+    if (grouped) {
+      for (const line of lines) answer.append(element('li', line));
+    } else {
+      answer.textContent = lines.join('\n');
+    }
+    if (data.followup || data.unavailable) answer.classList.add('policy-notice');
     parent.append(answer);
+  }
+
+  function showAnswer(data, parent) {
+    showText(data, parent);
     if (data.followup?.prompt) parent.append(element('p', data.followup.prompt));
     if (data.followup && parent !== response) {
       const add = element('button', '이 항목에 조건 추가');
@@ -138,14 +155,7 @@ if (widget) {
 
   function renderAnswer(data) {
     response.replaceChildren();
-    questionEcho.hidden = Boolean(data.display_answer || data.greeting);
-    if (data.greeting) response.append(element('p', data.greeting));
-    if (data.trace_url) {
-      const trace = element('a', '근거 추적');
-      trace.href = data.trace_url;
-      trace.className = 'desk-button';
-      response.append(trace);
-    }
+    if (data.greeting) showGreeting(data.greeting, response);
     if (!data.parts) {
       showAnswer(data, response);
       return;
@@ -155,10 +165,10 @@ if (widget) {
       const {confirmed, total} = data.coverage;
       response.append(element('p', total + '개 항목 중 ' + confirmed + '개 확인'));
     }
-    for (const part of data.parts) {
+    for (const [index, part] of data.parts.entries()) {
       const group = element('section', '');
       group.className = 'policy-part';
-      group.append(element('h3', part.label || part.question));
+      group.append(element('h3', part.label || '항목 ' + (index + 1)));
       if (labels[part.status]) group.append(element('small', labels[part.status]));
       showAnswer(part, group);
       response.append(group);
@@ -196,7 +206,7 @@ if (widget) {
 
   async function readSection(section, question) {
     setContext(null);
-    const id = begin(question, '선택하신 조항에서 이 질문의 근거를 확인할게요.');
+    const id = begin('선택하신 조항에서 이 질문의 근거를 확인할게요.');
     response.replaceChildren();
     try {
       const url = widget.dataset.answer.replace('00000000-0000-0000-0000-000000000000', section);
@@ -205,9 +215,8 @@ if (widget) {
       if (id !== requestId) return;
       const source = data.source;
       alternatives.hidden = true;
-      questionEcho.hidden = Boolean(data.display_answer);
-      response.append(element('h3', '답변'), element('p', data.display_answer || data.answer),
-        element('h3', '근거'), element('p', source.title + ' · v' + source.version_no + ' · ' + source.effective_from + ' 시행'),
+      showText(data, response);
+      response.append(element('h3', '근거'), element('p', source.title + ' · v' + source.version_no + ' · ' + source.effective_from + ' 시행'),
         element('small', source.heading_path + ' · ' + source.source_locator));
       if (data.partial) response.append(element('small', '선택한 조항의 일부를 바탕으로 발췌했습니다.'));
       for (const quote of data.quotes) {
@@ -224,9 +233,8 @@ if (widget) {
       back.className = 'desk-button';
       back.addEventListener('click', () => {
         if (searchResult) {
-          setContext(searchResult.data.followup);
-          renderAnswer(searchResult.data);
-          questionEcho.textContent = '“' + searchResult.question + '”';
+          setContext(searchResult.followup);
+          renderAnswer(searchResult);
         }
         alternatives.hidden = false;
         alternatives.open = true;
@@ -250,7 +258,7 @@ if (widget) {
     const params = new URLSearchParams({question, mode: form.elements.mode.value});
     if (context) params.set('continuation', context.token);
     const combined = context ? '(' + question + ') ' + context.question : question;
-    const id = begin(combined, '질문하신 내용을 사내 규정에서 확인할게요.');
+    const id = begin('질문하신 내용을 사내 규정에서 확인할게요.');
     searchResult = null;
     results.replaceChildren();
     alternatives.open = false;
@@ -264,15 +272,16 @@ if (widget) {
       }, label => { if (id === requestId) progress.textContent = label; });
       if (id !== requestId) return;
       status.textContent = '';
-      searchResult = {data, question: combined};
+      searchResult = data;
       if (context) input.value = '';
       setContext(data.followup);
       renderAnswer(data);
       content.scrollTop = 0;
-      for (const part of data.parts || [{...data, question: combined}]) {
+      const parts = data.parts || [{...data, question: combined}];
+      for (const [index, part] of parts.entries()) {
         if (!part.unavailable || !part.items?.length) continue;
         alternatives.hidden = false;
-        if (data.parts) results.append(element('h3', part.question));
+        if (data.parts) results.append(element('h3', part.label || '항목 ' + (index + 1)));
         for (const item of part.items) {
           const button = element('button', '');
           button.type = 'button';
