@@ -154,6 +154,15 @@ class Preflight:
                 self.functions(("voc.agent_open_at(timestamptz)", "voc.route_agent_input()",
                                 "voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[])",
                                 "voc.agent_service_handoff(uuid,uuid,bigint,text)"))
+            elif op == "install_agent_evidence_v1":
+                self.language("plpgsql")
+                self.owner("voc.agent_call")
+                # V0008 can still be pending during preflight, before decide_result exists.
+                self.cur.execute("SELECT has_table_privilege(to_regclass('voc.agent_run'),'SELECT')")
+                if self.cur.fetchone() != (True,):
+                    self.fail("voc.agent_run", "SELECT")
+                self.schema("voc_monitor", create=True)
+                self.owner("voc_monitor.agent_decisions_calls", replace=True)
             elif op == "install_agent_decision_v1":
                 self.language("plpgsql")
                 self.owner("voc.agent_call")

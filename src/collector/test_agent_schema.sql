@@ -60,6 +60,7 @@ BEGIN
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
 END $$;
+SET LOCAL TIME ZONE 'Asia/Seoul'; -- Match knowledge.agent_sections at the UTC date boundary.
 DO $$
 DECLARE
     tenant uuid;
