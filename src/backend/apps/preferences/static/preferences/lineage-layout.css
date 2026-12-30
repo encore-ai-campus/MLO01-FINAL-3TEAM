@@ -32,6 +32,15 @@
 .ai-trace-row { padding: 12px 0; }
 .ai-trace-row p { margin: 6px 0 0; }
 .ai-trace-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-routing { margin: 14px 0; padding: 14px 16px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; border: 1px solid #dce3ef; border-radius: 10px; background: #f3f7fc; }
+.ai-routing summary { cursor: pointer; line-height: 1.8; color: #153db3; }
+.ai-routing summary span { display: inline-block; margin-inline-start: 8px; padding: 0 8px; border-radius: 5px; background: #e1ebff; font-size: 14px; }
+.ai-routing p { margin-block: 6px 0; font-size: 14px; }
+.ai-routing .desk-sub { font-size: 13px; color: #465a72; }
+.ai-routing dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; padding-block: 12px; border-block: 1px solid #dce3ef; }
+.ai-routing dt { font-size: 13px; color: #465a72; }
+.ai-routing dd { margin: 4px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ai-search-scores { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; font-variant-numeric: tabular-nums; }
 .ai-execution-id { overflow-wrap: anywhere; }
 .ai-run-actions { margin-block: 8px 16px; }
 .ai-run-actions [data-rag-copy-status]:empty { display: none; }
@@ -39,6 +48,7 @@
 @media (max-width: 720px) {
   .mapping-panel.ai-trace { grid-template-columns: minmax(0, 1fr); }
   .ai-trace-graph { padding: 12px 20px; }
+  .ai-routing dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mapping-panel.ai-trace .ai-trace-details { max-block-size: none; border-inline-start: 0; }
 }
 
