@@ -352,6 +352,9 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                     return {"answer": "확인한 조항은 개별 주문의 계산 예시입니다. 개인정보를 제외하고 "
                                       "결제 수단과 취소·반품 범위를 알려 주시겠어요?", "quotes": []}
             evidence = focused_evidence(question, evidence)
+            if settings.VOC_POLICY_CONTEXT_RULES and not detailed:
+                from apps.rag.counselor.context_rules import context_passages
+                evidence = context_passages(question, evidence)
 
     materials = [{"번호": i, "문서명": row["title"], "조항": row["heading_path"], "원문": row["text"]}
                  for i, row in evidence.items()]

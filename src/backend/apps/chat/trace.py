@@ -106,6 +106,8 @@ def original(cursor, company, execution, version):
 ROUTE_MODES = {"auto": "자동", "standard": "일반", "detailed": "상세",
                "clarify": "추가 질문", "abstain": "답변 보류"}
 ROUTE_REASONS = {
+    "DUPLICATE_APPROVAL": "승인 상태와 주문 연결을 함께 확인하는 조항으로 한정",
+    "BEFORE_PICKUP": "첫 집하 전 조항으로 답변 근거 한정",
     "RULE_PRIORITY": "개별 계산 사례보다 일반 규정 우선",
     "NO_EVIDENCE": "적용 가능한 근거가 없음",
     "NEEDS_CONDITION": "적용 조건 확인 필요",
@@ -171,6 +173,7 @@ def routing_history(cursor, company):
             })
     return {
         "run_count": len(runs), "run_limit": ROUTING_RUN_LIMIT, "decisions": decisions,
+        "auto_runs": len({d["execution"] for d in decisions}),
         "different": sum(d["different"] for d in decisions),
         "detailed": sum(d["selected"] == ROUTE_MODES["detailed"] for d in decisions),
         "answered": sum(d["outcome"] == "답변 완료" for d in decisions),
