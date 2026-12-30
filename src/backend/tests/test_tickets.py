@@ -2503,6 +2503,24 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(legacy_memo.json()["detail"]["code"], "CUSTOMER_DELETED_INQUIRY")
         self.assertNotIn(notice, self.client.get(reverse("tickets:detail", args=[gmail])).text)
 
+    def test_discord_bridge_paused_stream_blocks_initial_and_followup(self):
+        self.cur.execute("""INSERT INTO voc.ticket_source_connection
+            SELECT source_company_id,source_channel_type,%s,%s,company_id,channel_id
+            FROM voc.ticket_source_connection WHERE source_company_id='tenant-1' AND source_channel_type='discord'
+            """, (discord_form_intake.GUILD_ID, discord_form_intake.CHANNEL_ID))
+        self.addCleanup(self.cur.execute, """DELETE FROM voc.ticket_source_connection
+            WHERE source_company_id='tenant-1' AND source_connection_id=%s""", (discord_form_intake.GUILD_ID,))
+        self.cur.execute("""INSERT INTO voc.mcp_stream
+            (source_company_id,source_connection_id,stream,provider,route_type,route_connection,route_channel)
+            VALUES ('tenant-1','bridge','forms','discord','discord',%s,%s) RETURNING id""",
+                         (discord_form_intake.GUILD_ID, discord_form_intake.CHANNEL_ID))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.mcp_stream WHERE id=%s", self.cur.fetchone())
+        for message in ("200", "201"):
+            with self.subTest(message=message):
+                with self.assertRaises(DeskError) as error:
+                    discord_form_intake.queue_submission({"root": "200", "message": message})
+                self.assertEqual((error.exception.status, error.exception.code), (409, "FORM_PAUSED"))
+
     def test_discord_bridge_records_deletion_once_without_queueing_a_message(self):
         source_company = "deletion-test"
         root = discord_form_intake.source_event_id(source_company, "1001")
