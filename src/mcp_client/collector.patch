@@ -338,10 +338,10 @@ diff --git a/src/collector/mcp_gmail.py b/src/collector/mcp_gmail.py
 +    if floor:
 +        since = max(since, floor // 1000)
 +        query = f"label:VOC after:{since - 1}" + (f" before:{until}" if window else "")
-     label_id = await resolve_label(client, source.gmail_label)
-     search = await read_tool(client, "search_threads")
+     cache = getattr(client, "gmail_cache", None)
+     if isinstance(cache, GmailCache):
 @@ -164,5 +168,5 @@
-             messages = await thread_messages(client, detail, row.get("id"))
+             seen_threads.add(thread_id)
              for message in messages:
 -                if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
 +                if eligible(message, label_id, max(since * 1000, floor), legacy=bool(source.gmail_legacy_mailbox)):

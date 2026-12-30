@@ -30,6 +30,9 @@ class DeliveryTests(unittest.TestCase):
                     spec = deployment["spec"]
                     self.assertEqual(spec["replicas"], int(active))
                     pod = spec["template"]["spec"]
+                    env = pod["containers"][0]["env"]
+                    self.assertEqual([v["value"] for v in env if v["name"] == "MCP_GMAIL_SECONDS"],
+                                     ["600"] if channel == "gmail" else [])
                     self.assertNotIn("nodeName", pod)
                     self.assertNotIn("nodeSelector", pod)
                     affinity = pod["affinity"]["nodeAffinity"]

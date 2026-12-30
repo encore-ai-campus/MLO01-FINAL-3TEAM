@@ -4,7 +4,7 @@ import asyncio
 import base64
 import time
 
-from .mcp_client import MCPContractError, call_tool, discover_tool
+from .mcp_client import MCPContractError, call_tool, discover_tool, listed_tools
 from .mcp_connector import connector_for
 from .mcp_profiles import PROVIDERS
 from .spool import Checkpoint
@@ -14,17 +14,56 @@ from .events import make_event
 EXCLUDED = {"SENT", "DRAFT", "SPAM", "TRASH", "CHAT", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES"}
 
 
-async def read_tool(client, name):
-    tool = await discover_tool(client, name)
+class GmailCache:
+    """One worker and its audits share discovery, never across OAuth sessions."""
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.invalidate()
+
+    def invalidate(self):
+        self.expires = 0
+        self.tools = {}
+        self.labels = {}
+
+    async def resolve(self, client, source):
+        async with self.lock:
+            try:
+                if time.monotonic() >= self.expires:
+                    self.invalidate()
+                    self.tools = {tool.name: tool async for tool in listed_tools(client)}
+                    self.expires = time.monotonic() + 3600
+                search = checked_tool(self.tools.get("search_threads"))
+                detail = checked_tool(self.tools.get(source.tool))
+                name = source.gmail_label
+                if name and name not in self.labels:
+                    tool = checked_tool(self.tools.get("list_labels"))
+                    self.labels[name] = await label_id_for(client, tool, name)
+                return self.labels.get(name), search, detail
+            except Exception:
+                self.invalidate()
+                raise
+
+
+def checked_tool(tool):
+    if tool is None:
+        raise MCPContractError("configured Gmail tool was not found")
     if not tool.annotations or tool.annotations.read_only_hint is not True:
         raise MCPContractError("Gmail tool is not declared read-only")
     return tool
+
+
+async def read_tool(client, name):
+    return checked_tool(await discover_tool(client, name))
 
 
 async def resolve_label(client, name):
     if name is None:
         return None
     tool = await read_tool(client, "list_labels")
+    return await label_id_for(client, tool, name)
+
+
+async def label_id_for(client, tool, name):
     result = await call_tool(client, tool, {})
     matches = [row.get("labelId") for row in result.get("labels", []) if row.get("name") == name]
     if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0]:
@@ -147,11 +186,16 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
     if window:
         since, until = window
         query = f"before:{until}" + (f" after:{since - 1}" if since else "")
-    label_id = await resolve_label(client, source.gmail_label)
-    search = await read_tool(client, "search_threads")
-    detail = await read_tool(client, source.tool)
+    cache = getattr(client, "gmail_cache", None)
+    if isinstance(cache, GmailCache):
+        label_id, search, detail = await cache.resolve(client, source)
+    else:
+        label_id = await resolve_label(client, source.gmail_label)
+        search = await read_tool(client, "search_threads")
+        detail = await read_tool(client, source.tool)
     connector = connector_for(source)
     count = 0
+    seen_threads = set()
     async for threads, last in thread_pages(client, search, query):
         events = {}
         if stats is not None:
@@ -161,7 +205,12 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
         for row in threads:
             if not isinstance(row, dict):
                 raise MCPContractError("invalid Gmail thread summary")
-            messages = await thread_messages(client, detail, row.get("id"))
+            # IDs alone cannot prove a conversation stayed unchanged across scans.
+            thread_id = row.get("id")
+            if isinstance(thread_id, str) and thread_id in seen_threads:
+                continue
+            messages = await thread_messages(client, detail, thread_id)
+            seen_threads.add(thread_id)
             for message in messages:
                 if eligible(message, label_id, since * 1000, legacy=bool(source.gmail_legacy_mailbox)):
                     if window and int(message["internalDate"]) >= until * 1000:

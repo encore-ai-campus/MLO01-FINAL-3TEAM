@@ -61,13 +61,23 @@ class Scheduling(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=True), patch.object(runtime, "collect_live") as live, \
                 patch.object(runtime, "audit_loop", side_effect=asyncio.CancelledError) as audit:
             await runtime.worker(case.source, None, None, asyncio.Event(), set(), runtime.ToolSlots(2))
-            self.assertEqual(live.await_args.args[5:7], (10, 1800))
+            self.assertEqual(live.await_args.args[5:7], (600, 1800))
             self.assertEqual(audit.call_args.args[-1], 1800)
         with patch.dict(os.environ, {}, clear=True), patch.object(
                 runtime.asyncio, "sleep", side_effect=asyncio.CancelledError) as sleep:
             with self.assertRaises(asyncio.CancelledError):
                 await runtime.heartbeat([case.source], case.client, None, set())
-            sleep.assert_awaited_once_with(10)
+            sleep.assert_awaited_once_with(600)
+
+    def test_gmail_poll_precedence_and_redacted_error(self):
+        case = test_mcp.TestGmailDirect()
+        case.setUp()
+        with patch.dict(os.environ, {"MCP_GMAIL_SECONDS": "720"}):
+            self.assertEqual(runtime.poll_interval(case.source), 720)
+            with patch.object(runtime, "seconds", side_effect=AssertionError):
+                self.assertEqual(runtime.poll_interval(SimpleNamespace(poll_seconds=12)), 12)
+        error = type("MCPError", (Exception,), {})("quota exceeded for private source")
+        self.assertEqual(runtime.failure(error, 0), ("quota", 60))
 
     async def test_reconnect_does_not_reset_audit_and_live_wakes_during_repair(self):
         s = fixture("website", "CUSTOMER_MCP")

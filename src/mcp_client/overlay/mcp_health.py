@@ -33,7 +33,7 @@ def check(stores):
 
 
 async def managed(sources, groups, policy_path, once):
-    from .mcp_runtime import run_hybrid
+    from .mcp_runtime import poll_interval, run_hybrid
     from .mcp_source import sync_group
     leases = bindings(sources, json.loads(policy_path.read_text(encoding="utf-8")))
     stores = {scope: CaptureStore(ROOT, lease=lease) for scope, lease in leases.items()}
@@ -73,7 +73,7 @@ async def managed(sources, groups, policy_path, once):
         elif task is None:
             task = asyncio.create_task(run_hybrid(groups, stores))
         elif all(time.monotonic() - success.get(s.scope, -float("inf")) <
-                 2 * (s.poll_seconds or (10 if s.gmail_direct else 60)) + 30
+                 2 * poll_interval(s) + 30
                  for s in sources):
             READY.touch()
         else:
