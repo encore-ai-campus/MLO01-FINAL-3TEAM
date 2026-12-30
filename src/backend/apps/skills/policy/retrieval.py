@@ -216,7 +216,7 @@ def _topic_heading(question, sources):
         return scored[0][1]
 
 
-def hybrid_candidates(dense, lexical, *, question=""):
+def hybrid_candidates(dense, lexical, *, question="", rrf_scores=None):
     scores = Counter()
     sources = {}
     for ranking in (dense, lexical):
@@ -224,6 +224,9 @@ def hybrid_candidates(dense, lexical, *, question=""):
             section = source["section_id"]
             sources.setdefault(section, source)
             scores[section] += 1 / (60 + rank)
+    if rrf_scores is not None:
+        # RRF before heading preferences, protected candidates and FAQ promotion.
+        rrf_scores.update(scores)
     fused = sorted(scores, key=lambda section: (-scores[section], section))
     # A strong result from either retriever can otherwise lose to six weak agreements.
     selected = fused[:6]

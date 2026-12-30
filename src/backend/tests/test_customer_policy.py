@@ -102,6 +102,27 @@ class CustomerPolicyTests(unittest.TestCase):
         self.assertTrue(all("shared_version" not in s for s in result))
         self.assertTrue(customer_policy.still_allowed(self.company, result))
 
+    def test_staff_scores_follow_validated_chunk_ids_and_stay_out_of_responses(self):
+        dense = {self.other_entry[2]: .99, self.draft[2]: .98, self.shared[2]: .82, self.internal[2]: .7}
+        bm25 = {self.draft[2]: 15., self.internal[2]: 3.2, self.shared[2]: 2.5}
+        args = self.cursor, self.company, "환불", self.today
+        audit = {}
+        items, sources, method = repository.answer_candidates(
+            *args, dense, semantic.MODEL, "test", 12, staff_lexical_hits=bm25, audit=audit)
+        original = repository.answer_candidates(
+            *args, list(dense), semantic.MODEL, "test", 12, staff_lexical_hits=list(bm25))
+        self.assertEqual((items, sources, method), original)
+        self.assertEqual([r["score"] for r in audit["search"]], [.82, .7, 3.2, 2.5])
+        for row in audit["search"]:
+            self.assertAlmostEqual(row["rrf_score"], 1 / 61 + 1 / 62)
+        self.assertTrue(all("score" not in row and "rrf_score" not in row for row in items + sources))
+        self.assertNotIn(self.draft[2], repr(audit))
+        self.assertNotIn(self.other_entry[2], repr(audit))
+        public = {}
+        repository.answer_candidates(*args, list(dense), semantic.MODEL, "test", 12,
+                                     customer_versions=[self.shared[0]], audit=public)
+        self.assertTrue(all("score" not in row and "rrf_score" not in row for row in public["search"]))
+
     def test_empty_shared_scope_never_searches_index(self):
         self.cursor.execute("UPDATE knowledge.document_version SET published_at=NULL WHERE version_id=%s",
                             (self.shared[0],))
@@ -185,8 +206,7 @@ class CustomerPolicyTests(unittest.TestCase):
             self.assertEqual(customer_policy.search(self.company, "환불"), [])
         self.assertEqual(customer_policy.titles(self.company), ["게시 대기"])
 
-    @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for isolated Qdrant")
-    def test_real_index_customer_filter_rejects_higher_ranked_internal_and_other_tenant(self):
+    def seed_index(self):
         self.enterContext(patch.object(semantic, "COLLECTION", "customer_policy_" + uuid4().hex))
         self.enterContext(override_settings(EMBEDDING_INDEX_URL=os.environ["VOC_TEST_INDEX_URL"]))
         semantic.prepare_index()
@@ -203,6 +223,29 @@ class CustomerPolicyTests(unittest.TestCase):
                             "source": section, "version": version},
             })
         semantic.index_request("PUT", "/points?wait=true", {"points": points})
+        return query
+
+    @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for isolated Qdrant")
+    def test_staff_real_index_scores_stay_aligned_with_filtered_search(self):
+        query = self.seed_index()
+        versions = repository.active_versions(self.cursor, self.company, self.today)
+        with (patch.object(semantic, "enabled", return_value=True),
+              patch.object(semantic, "query_text", return_value="환불"),
+              patch.object(semantic, "cached_query", return_value=query)):
+            dense = semantic.search("환불", self.company, "policy", versions=versions, include_scores=True)
+        self.assertEqual(list(dense), [self.internal[2], self.shared[2]])
+        self.assertAlmostEqual(dense[self.shared[2]], .8, places=5)
+        args = self.cursor, self.company, "환불", self.today
+        audit = {}
+        repository.answer_candidates(*args, dense, semantic.MODEL, "test", 12, audit=audit)
+        signal = audit["search"]
+        self.assertEqual([r["kind"] for r in signal], ["semantic", "semantic", "bm25", "bm25"])
+        self.assertTrue(all(r["score"] > 0 and r["rrf_score"] > 0 for r in signal))
+        self.assertAlmostEqual(signal[1]["score"], .8, places=5)
+
+    @unittest.skipUnless(os.environ.get("VOC_TEST_INDEX_URL"), "Set VOC_TEST_INDEX_URL for isolated Qdrant")
+    def test_real_index_customer_filter_rejects_higher_ranked_internal_and_other_tenant(self):
+        query = self.seed_index()
         with (patch.object(semantic, "enabled", return_value=True),
               patch.object(semantic, "query_text", return_value="환불"),
               patch.object(semantic, "cached_query", return_value=query),
