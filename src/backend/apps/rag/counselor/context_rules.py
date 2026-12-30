@@ -76,3 +76,46 @@ def pickup_passages(question, evidence):
     keep = [row for row in evidence.values()
             if row in initial or any(EXCEPTION.match(line.strip()) for line in row["text"].splitlines())]
     return dict(enumerate(keep, 1))
+
+
+# Only a general procedure with a single, complete source can use an excerpt.
+# Keep specific cases, tables, exceptions and competing versions on the normal path.
+_SPECIFIC = re.compile(
+    r"\d|비교|차이|예외|각각|동시|합계|점수|배점|이의|급여|연장|해고|탈락|정규직|정기\s*평가|"
+    r"누가|어디|누구|담당|서류|문서|기록|열람|보관|신고|연차|병가|퇴사|취업|경력|연봉|수당|그리고|함께|"
+    r"운임|비용|금액|주소|기한|수령인|파손|분실|취소|교환|환불|송장|재인도|반품|불가|거절"
+)
+_RETURNED = re.compile(r"반송|되돌아")
+_RESEND = re.compile(r"재발송|재배송|다시\s*(?:받|보내)")
+
+
+def procedure_excerpt(question, evidence):
+    """Return a complete authorized paragraph, never assembled across sources."""
+    if _SPECIFIC.search(question) or question.count("?") > 1:
+        return None
+    probation = "수습" in question and "평가" in question
+    returned = _RETURNED.search(question) and _RESEND.search(question)
+    if probation and returned:
+        return None
+    if probation:
+        heading = ("수습", "평가")
+        steps = ("중간", "최종", "평가")
+    elif returned:
+        heading = ("반송",)
+        steps = ("창고", "입고", "재발송", "확인")
+    else:
+        return None
+
+    candidates = []
+    for row in evidence.values():
+        text = row["text"]
+        if not all(term in row["heading_path"] for term in heading):
+            continue
+        if EXCEPTION.match(text) or "예외" in text or re.search(r"(?:^|[.\n]\s*)(?:다만|단[,，])", text):
+            return None
+        if all(term in text for term in steps):
+            if ("|" in text or len(text) > 350 or not text.endswith(("다.", "요."))
+                    or re.search(r"사례|예시|예를\s*들", row["heading_path"] + text)):
+                return None
+            candidates.append(row)
+    return candidates[0] if len(candidates) == 1 else None

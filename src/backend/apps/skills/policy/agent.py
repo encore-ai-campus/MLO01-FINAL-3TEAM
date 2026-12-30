@@ -367,6 +367,7 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
     if not evidence:
         return empty
 
+    procedure = None
     if counselor:
         condition = missing_condition(question, evidence)
         if condition:
@@ -379,8 +380,12 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                                       "결제 수단과 취소·반품 범위를 알려 주시겠어요?", "quotes": []}
             evidence = focused_evidence(question, evidence)
             if settings.VOC_POLICY_CONTEXT_RULES and not detailed:
-                from apps.rag.counselor.context_rules import context_passages
+                from apps.rag.counselor.context_rules import context_passages, procedure_excerpt
                 evidence = context_passages(question, evidence)
+                if not codes and not _CASE_CONTEXT.search(question):
+                    procedure = procedure_excerpt(question, evidence)
+                    if procedure is not None:
+                        evidence = {1: procedure}
 
     if counselor and settings.VOC_POLICY_GROUNDING:
         from apps.rag.counselor.grounding import unsupported_request
@@ -415,11 +420,11 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
               "properties": {"claims": {"type": "array", "maxItems": max_claims, "items": claim_schema}}}
     if counselor and not detailed:
         for row in display:
-            if _can_quote(row["원문"]):
+            if procedure is not None or _can_quote(row["원문"]):
                 row["발췌 가능"] = True
-        # A short, standalone policy entry can be selected verbatim. Never
-        # constrain a paragraph, comparison, exception or multi-source synthesis.
-        if (max_claims == 1 and not peer and display and all(row.get("발췌 가능") for row in display)
+        # A complete procedure must retain its timing and prerequisites.
+        # Both paths allow abstention and require the same second verification.
+        if procedure is not None or (max_claims == 1 and not peer and display and all(row.get("발췌 가능") for row in display)
                 and all(_can_quote(s["body_text"]) and not EXCEPTION.match(s["body_text"]) for s in sources)
                 and not re.search(r"비교|각각|차이|모두|별로|함께|동시|예외|합계|절차", question)):
             claim_schema["properties"] = {
