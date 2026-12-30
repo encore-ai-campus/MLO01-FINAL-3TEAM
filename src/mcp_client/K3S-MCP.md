@@ -25,7 +25,62 @@ python3 src/mcp_client/build.py "$ctx"
 docker build -t ticketz419:mcp "$ctx"
 ```
 
-.github/workflows/mcp-client.yml에서 PR 빌드를 확인한다. 전용 경로나 워크플로 변경이 develop에 병합되고 해당 SHA의 CI가 성공하면 비공개 GHCR 패키지 vip-mcp-client에 후보를 게시한다. 기존 Runtime GitOps 워크플로의 실행 조건, 빌드 입력 및 자동 승격은 유지된다. 기존 수집기 수정이 있을 때는 MCP 호환성 빌드를 PR에서 검사한다.
+### Discord 문의 폼 자동 배포 (#465)
+
+`/문의하기`는 `voc-live/discord-forms-gateway`의 `discord` 컨테이너가 처리한다. 이 배포 경로는 같은 이미지를 사용하는 `mcp-client-discord`, Gmail, Notion과 기존 `runtime/discord`를 변경하지 않는다.
+
+1. `.github/workflows/mcp-client.yml`은 PR에서 실제 amd64 이미지를 빌드하고 외부 통신 없이 문의 폼, 후속 첨부, 회신을 검사한다. PR에는 이미지 게시와 GitOps 쓰기 권한을 주지 않는다.
+2. `develop`에 푸시될 때마다 패치와 overlay를 반영한 빌드 입력, Dockerfile, 빌드 스크립트와 워크플로를 마지막 GitOps 기록과 비교한다. 입력이 같으면 게시와 배포를 생략한다. 이렇게 하면 후속 병합으로 앞선 CI가 취소돼도 변경을 다시 감지한다.
+3. 변경이 있으면 병합 PR과 같은 커밋의 Develop CI 성공을 확인하고 테스트한 이미지를 비공개 GHCR에 게시한다. 레지스트리와 업로드 결과의 digest, amd64, 커밋 라벨이 일치해야 한다.
+4. 별도 작업이 `gitops-web-production`의 `mcp/discord-forms-gateway/deployment.json`만 갱신한다. develop 실행을 직렬화하고 최신 커밋과 기존 파일 버전을 다시 검사한다. 이미지와 배포 근거 외에는 관리하지 않는다. Argo CD가 기존 Deployment에 동기화한다. 현재 전략은 `Recreate`라 재시작 도중 접수가 잠시 중단될 수 있다.
+
+#### 최초 한 번만 운영 연결
+
+첫 GitOps 게시 후 승인된 운영 컨텍스트에서 저장소 루트를 기준으로 실행한다. 기존 Gateway, 이미지 풀 권한 및 Argo CD가 필요하다. GitHub Actions에 클러스터 자격 증명을 넣지 않는다. Argo CD 앱별 관리 리소스 목록과 추적 라벨(사용자 지정 키 포함), tracking-id를 확인해 다른 앱이 같은 Deployment를 관리하면 중단한다. 이미 연결했다면 이 절차를 반복하지 않는다.
+
+병합 전에 연결할 경우 현재 운영 이미지와 동일한 digest만 초기 GitOps 파일에 기록한다. 게시 로그에서 해당 digest와 커밋을 대조하고 당시 빌드 입력으로 fingerprint를 계산한다. 별도 빌드 스크립트 도입 전에는 해당 스크립트의 입력 길이가 0이다. 초기 연결 후 기존 Pod UID와 이미지가 유지되고 GitOps와 일치하는지 확인한다. 이후 첫 자동 배포는 병합된 develop의 검증된 이미지로 진행된다.
+
+```bash
+set -euo pipefail
+kubectl config current-context
+git fetch origin gitops-web-production
+work=$(mktemp -d)
+tool=src/infra/registry/forms_gateway.py
+path=mcp/discord-forms-gateway/deployment.json
+git show "origin/gitops-web-production:$path" > "$work/deployment.json"
+python3 "$tool" bootstrap > "$work/argo.json"
+kubectl apply --dry-run=server --server-side -f "$work/argo.json" -o name
+kubectl -n voc-live get deployment discord-forms-gateway -o json |
+  GATEWAY_MANIFEST="$work/deployment.json" python3 "$tool" handoff > "$work/handoff.json"
+cat "$work/handoff.json"
+apply_gateway=(kubectl apply --server-side --field-manager=argocd-controller
+  --force-conflicts --validate=false -f "$work/handoff.json" -o name)
+"${apply_gateway[@]}" --dry-run=server
+```
+
+기존 이미지와 새 digest를 기록하고 Actions의 게시 결과와 대조한다. 기존 `kubectl-create`가 관리하던 이미지 필드를 넘기기 위해 검증한 최소 명세에만 `--force-conflicts`를 사용한다. 대상이나 리소스 버전이 바뀌면 중단하고 다시 확인한다. 아래 명령부터 운영에 반영된다. 새 Pod가 정상화된 뒤 자동 동기화를 등록한다.
+
+```bash
+"${apply_gateway[@]}"
+kubectl -n voc-live rollout status deployment/discord-forms-gateway --timeout=5m
+kubectl apply --server-side -f "$work/argo.json" -o name
+```
+
+#### 배포 확인과 복구
+
+```bash
+kubectl -n argocd get application vip-discord-forms-gateway
+kubectl -n voc-live rollout status deployment/discord-forms-gateway --timeout=5m
+kubectl -n voc-live get deployment discord-forms-gateway \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="discord")].image}{"\n"}'
+```
+
+- `Synced`, `Healthy`, 게시된 digest 일치를 확인한다. 테스트 채널에서 새로 연 `/문의하기` 폼에는 제목과 본문이 필수이고 첨부 입력이 없어야 한다. 기존 스레드의 후속 첨부와 답변은 유지한다.
+- 중지하려면 GitHub Actions 저장소 변수 `VIP_FORMS_GATEWAY_PAUSED=true`를 설정하고 이미 실행 중인 승격 작업을 취소한다. 이미 게시된 GitOps 변경은 Argo CD가 계속 동기화할 수 있다.
+- 최초 인계에 실패해 앱 등록 전이라면 위에서 기록한 이전 전체 이미지 주소로 `kubectl -n voc-live set image deployment/discord-forms-gateway discord="$PREVIOUS_IMAGE"`를 실행하고 롤아웃을 확인한다.
+- 앱 등록 후에는 해당 앱의 자동 동기화를 일시 중지하고 진행 중인 동기화가 없는지 확인한다. GitOps 브랜치에서 위 파일만 마지막 정상 커밋의 내용으로 복원해 검토 후 반영하고, 해당 리비전을 수동 동기화한다. 공유 브랜치를 초기화하거나 최초 파일을 삭제하지 않는다.
+- 정상 GitOps 이력이 아직 없는 첫 배포라면 동기화를 중지한 상태에서 위 `set image` 명령으로 이전 이미지로 복원한다. `kubectl -n voc-live rollout status deployment/discord-forms-gateway --timeout=5m`과 이미지 조회로 복구를 확인한다. 문제가 있는 GitOps 버전을 다시 동기화하지 않는다.
+- 원인을 수정한 뒤 중지 변수를 해제하고 최신 develop 워크플로 전체를 다시 실행한다. GitOps의 수정된 버전을 검토하고 수동 동기화로 정상 동작을 확인할 때까지 앱의 자동 동기화를 중지해 둔다. 이후 자동 동기화를 재개한다.
 
 ### GitOps 생성
 
