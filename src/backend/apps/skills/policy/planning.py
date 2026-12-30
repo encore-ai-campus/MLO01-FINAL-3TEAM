@@ -81,6 +81,25 @@ def _single_followup(text):
             and len(INTERROGATIVE.findall(followup)) == 1)
 
 
+def _single_checklist(question):
+    """A count of checks for one reported situation is not a list of tasks."""
+    match = re.fullmatch(r"([^.!?？\n]+(?:아요|어요|해요|라요|니다))\.\s+([^.!?？\n]+[?？])", question)
+    if not match:
+        return False
+    context, request = match.groups()
+    # Coordination inside the background can name two sides of a discrepancy.
+    # Never suppress a separate request, comparison, or multiple output topics.
+    if (INTERROGATIVE.search(context)
+            or re.search(r"요청|궁금|알려|주세요|부탁|싶|바랍니다|비교|각각|또한|그리고|[;,，·/]", context)
+            or COMPOUND.search(request) or len(INTERROGATIVE.findall(request)) > 1):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:고객|담당자|신청자)(?:님)?(?:에게|한테)\s*)?(?:(?:먼저|우선|처음에)\s*)?"
+        r"(?:물어봐야\s*할|물어볼|확인(?:해야\s*할|할)|확인)\s*"
+        r"(?:(?:두|세|네|[2-9])\s*가지\s*)?(?:사항|항목|내용|정보|것)?(?:은|는|이|가)?\s*"
+        r"(?:뭔가요|(?:무엇|뭐|어떤\s*것)(?:인가요|입니까|죠|예요)?)[?？]", request))
+
+
 _MONEY = re.compile(r"(?<![\d,])(?:\d{1,3}(?:,\d{3})+|\d+)\s*원")
 _OTHER_REQUEST = re.compile(
     r"[?？]\s*\S|[\n;,，·/]|각각|비교|차이|그리고|아울러|또한|또는|및\s"
@@ -140,7 +159,7 @@ def plan_question(question, *, generate=None):
         if (len(INTERROGATIVE.findall(question)) <= 1
                 and (not COMPOUND.search(question) or _single_followup(question))):
             return {question: read_operation(question)}
-        if settings.VOC_POLICY_PLAN_GUARD and _single_amount_query(question):
+        if settings.VOC_POLICY_PLAN_GUARD and (_single_amount_query(question) or _single_checklist(question)):
             return {question: read_operation(question)}
     try:
         parts = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA).get("parts")
