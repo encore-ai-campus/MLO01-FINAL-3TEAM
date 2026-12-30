@@ -146,6 +146,8 @@ class TicketTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200 if allowed else 403)
                 if allowed:
                     self.assertEqual(response.text.count('class="channel-toggle" disabled'), 10)
+                    self.assertEqual(response.text.count(">수집 연결 미등록</button>"), 3)
+                    self.assertEqual(response.text.count(">수집 제어 미지원</button>"), 7)
                     self.assertIn("/api/settings/channels/", response.text)
                     self.assertEqual(self.client.post(page).status_code, 405)
                     for tab, count in (("mcp", 4), ("api", 4), ("custom", 2), ("unknown", 10)):
@@ -201,6 +203,8 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(browser.post(own, data).status_code, 403)
         html = self.client.get("/settings/channels/").text
         self.assertEqual(html.count('role="switch"'), 1)
+        self.assertNotIn("Gmail 수집 연결 미등록", html)
+        self.assertEqual(html.count(">수집 연결 미등록</button>"), 2)
         self.assertIn("csrfmiddlewaretoken", html)
         token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', html)[1]
         for _ in range(2):

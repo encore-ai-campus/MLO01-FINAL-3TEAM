@@ -41,7 +41,7 @@ def channel_cards(channels):
     for provider, rows in grouped.items():
         for row in rows or [{}]:
             name, category, icon = PROVIDERS.get(provider, (row.get("stream"), "사용자 지정", None))
-            yield dict(row, name=name, category=category, icon=icon, badge="MCP" if row else CATALOG[provider])
+            yield dict(row, provider=provider, name=name, category=category, icon=icon, badge="MCP" if row else CATALOG[provider])
 
 
 # An MCP source company is an external identifier, not the signed-in company UUID.

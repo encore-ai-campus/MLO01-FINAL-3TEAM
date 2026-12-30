@@ -50,7 +50,11 @@
         </label>
       </form>
       {% else %}
-      <button type="button" class="channel-toggle" disabled title="연결 미설정 또는 미지원" aria-label="{{ channel.name }} 활성화 · 연결 미설정 또는 미지원">활성화</button>
+      {% if channel.provider == "gmail" or channel.provider == "discord" or channel.provider == "notion" %}
+      <button type="button" class="channel-toggle" disabled title="수집기 등록과 고객사 연결 설정을 확인하세요." aria-label="{{ channel.name }} 수집 연결 미등록">수집 연결 미등록</button>
+      {% else %}
+      <button type="button" class="channel-toggle" disabled aria-label="{{ channel.name }} 수집 제어 미지원">수집 제어 미지원</button>
+      {% endif %}
       {% endif %}
     </section>
     {% endfor %}
@@ -76,7 +80,7 @@
         </div>
         {% endif %}
       {% endfor %}
-      {% if not has_streams %}<p class="desk-sub">수집기가 등록한 연결이 없습니다.</p>{% endif %}
+      {% if not has_streams %}<p class="desk-sub">제어할 수 있는 연결이 없습니다. 수집기 등록과 고객사 연결 설정을 확인하세요.</p>{% endif %}
     </div>
   </section>
 </div>
