@@ -20,4 +20,7 @@ done < "$prior/src/collector/schema-order.txt"
 git show "$base:src/monitoring/schema.sql" |
   MONITOR_READER_PASSWORD=fixture-reader psql -X -v ON_ERROR_STOP=1 "$target" >/dev/null
 
+# Cluster roles were created by verify-db-ci.sh. Schema ACLs are database-local.
+psql -X -v ON_ERROR_STOP=1 "$target" -c 'GRANT USAGE ON SCHEMA voc TO voc, mcp_discord, mcp_gmail, mcp_notion'
 PYTHONPATH=src/backend DATABASE_URL="$target" python src/infra/web-delivery/verify_upgrade.py "$prior/$prefix"
+PYTHONPATH=src/backend DATABASE_URL="$target" python src/infra/web-delivery/verify_service_acl.py

@@ -20,6 +20,7 @@ while IFS= read -r file; do
 done < src/collector/schema-order.txt
 MONITOR_READER_PASSWORD=fixture-reader psql -X -v ON_ERROR_STOP=1 "$base/vip_migration_ci" -f src/monitoring/schema.sql >/dev/null
 psql -X -v ON_ERROR_STOP=1 "$base/vip_feature_ci" -f src/feature_store/schema.sql
+psql -X -v ON_ERROR_STOP=1 "$base/vip_migration_ci" -f src/infra/web-delivery/ci-service-roles.sql
 cd src/backend
 DATABASE_URL="$base/vip_migration_ci" python -m config.db_release.exercise
 DATABASE_URL="$base/vip_feature_ci" python -m config.db_release.runner ci feature_store

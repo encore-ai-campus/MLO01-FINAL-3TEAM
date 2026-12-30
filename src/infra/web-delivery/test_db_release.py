@@ -69,6 +69,21 @@ class PermissionsTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_new_relation_requires_service_policy(self):
+        with TemporaryDirectory() as path:
+            old, new = [Path(path, name) for name in ("base", "head")]
+            step = [{"op": "add_nullable", "table": "public.ticket", "name": "probe", "type": "text"}]
+            for root in (old, new):
+                (root / "migrations").mkdir(parents=True)
+                (root / "migrations/V0001__start.json").write_text(json.dumps(step))
+            (old / "platform.json").write_text('{"relation": {"public.old": "old"}}')
+            (new / "migrations/V0002__next.json").write_text(json.dumps(step))
+            (new / "platform.json").write_text('{"column": {"public.old.probe": "added"}}')
+            previous_versions(old, new)
+            (new / "platform.json").write_text('{"column": {"public.new.probe": "added"}}')
+            with self.assertRaisesRegex(Blocked, "Missing service policy for new table public.new"):
+                previous_versions(old, new)
+
     def test_requires_new_version_and_preserves_history(self):
         with TemporaryDirectory() as path:
             old, new = [Path(path, name) for name in ("base", "head")]

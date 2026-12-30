@@ -8,6 +8,7 @@ import sys
 import psycopg2
 
 from config.db_release.catalog import compare, snapshot
+from config.db_release.services import POLICY
 from config.db_release.runner import Blocked, ROOT, plan, run, wait_for_release
 
 
@@ -21,6 +22,11 @@ def previous_versions(prior, current=ROOT):
     if original != desired and len(new) == len(old):
         raise Blocked("Platform schema changed without a new migration. "
                       "Append a version under src/backend/config/db_release/migrations.")
+    # Raw SQL steps also need an explicit access policy for every new table.
+    for column in desired.get("column", {}):
+        relation = column.rsplit(".", 1)[0]
+        if relation not in original.get("relation", {}) and not POLICY.get(relation):
+            raise Blocked(f"Missing service policy for new table {relation}")
     return original, old
 
 

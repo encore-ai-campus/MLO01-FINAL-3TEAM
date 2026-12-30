@@ -15,6 +15,7 @@ class Preflight:
         self.version = "history"
         self.errors = {}
         self.creating = set()
+        self.delegates = {}
 
     def fail(self, target, missing):
         self.errors[f"{self.version} {target} requires {missing}"] = None
@@ -42,14 +43,40 @@ class Preflight:
             WHERE n.nspname=%s AND c.relname=%s""", name.split("."))
         return self.cur.fetchone()
 
-    def owner(self, name, *, replace=False):
+    def delegate(self, name, oid, *, index=False):
+        # A DBA may dedicate one NOLOGIN owner to a single table. Do not
+        # impersonate an application login or an owner of unrelated tables.
+        schema, table = name.split(".")
+        role = f"vip_ddl_{schema}_{table}"
+        if len(role) > 63:
+            return False
+        self.cur.execute("""SELECT r.rolname FROM pg_class c JOIN pg_roles r ON r.oid=c.relowner
+            WHERE c.oid=%s AND c.relkind='r' AND r.rolname=%s
+              AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+                       OR r.rolreplication OR r.rolbypassrls)
+              AND pg_has_role(r.oid,'SET')
+              AND has_schema_privilege(r.oid,c.relnamespace,'USAGE')
+              AND (NOT %s OR has_schema_privilege(r.oid,c.relnamespace,'CREATE'))
+              AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
+              AND NOT EXISTS (SELECT FROM pg_class other WHERE other.relowner=r.oid
+                              AND other.oid<>c.oid AND other.relkind IN ('r','p','v','m','f'))
+              AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspowner=r.oid)
+              AND NOT EXISTS (SELECT FROM pg_proc WHERE proowner=r.oid)""", (oid, role, index))
+        if not self.cur.fetchone():
+            return False
+        self.delegates[name] = role
+        return True
+
+    def owner(self, name, *, replace=False, typed=False, index=False):
         self.schema(name.split(".")[0])
         relation = self.relation(name)
         if not relation:
             if not replace and name not in self.creating:
                 self.fail(name, "existing relation")
-        elif not relation[1]:
+        elif not relation[1] and not (typed and self.delegate(name, relation[0], index=index)):
             self.fail(name, "OWNER")
+        elif index and relation[1]:
+            self.schema(name.split(".")[0], create=True)
 
     def language(self, name):
         self.cur.execute("SELECT has_language_privilege(oid,'USAGE') FROM pg_language WHERE lanname=%s",
@@ -102,15 +129,16 @@ class Preflight:
                 if not self.relation(target):
                     self.creating.add(target)
             elif op == "add_nullable":
-                self.owner(target)
+                self.owner(target, typed=True)
             elif op in ("create_index", "create_unique_nonnull_index"):
-                self.schema(target.split(".")[0], create=True)
-                self.owner(target)
+                self.owner(target, typed=True, index=True)
             elif op == "install_notion_gmail_v1":
                 self.schema("public", create=True)
                 self.owner("public.ticket_message")
                 self.owner("voc.notion_gmail_delivery", replace=True)
                 self.owner("voc.notion_gmail_thread", replace=True)
+                if not self.relation("voc.notion_gmail_thread"):
+                    self.creating.add("voc.notion_gmail_thread")
                 self.language("plpgsql")
                 relation = self.relation("public.ticket_message")
                 if relation:
