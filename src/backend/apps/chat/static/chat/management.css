@@ -16,6 +16,11 @@
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px;
   width: min(100%, 30rem); border: 1px solid var(--desk-line); border-radius: 12px; background: var(--desk-soft);
 }
+.policy-libraries:has(a:nth-child(3)) { width: min(100%, 45rem); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container (max-width: 32rem) {
+  .policy-libraries:has(a:nth-child(3)) a { font-size: 13px; min-height: 44px; }
+  .policy-libraries:has(a:nth-child(3)) :is(svg, small) { display: none; }
+}
 .policy-libraries a {
   display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 58px; padding: 6px; line-height: 1.4; word-break: keep-all;
   border-radius: 8px; color: var(--desk-muted); font-size: 14px; font-weight: 600;
