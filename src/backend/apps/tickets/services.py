@@ -112,8 +112,24 @@ class TicketDesk:
         result["can_retry"] = action_repository.can_conduct(self._cursor, self.actor)
         return result
 
-    def gmail_reply_preview(self, ticket_id, pinned_event):
-        return gmail_reply.preview(action_repository.reply_source(self._cursor, ticket_id, pinned_event))
+    def gmail_reply_preview(self, ticket_id, pinned_event, *, notion=False):
+        source = action_repository.reply_source(self._cursor, ticket_id, pinned_event)
+        if not notion:
+            return gmail_reply.preview(source)
+        from . import reply_grants
+        if not source:
+            return {"error": "문의자의 이메일 주소와 원본 대화를 확인해 주세요."}
+        try:
+            if reply_grants.configured_provider("mcp") != "notion_gmail":
+                raise ValueError
+            if source["notion_followup"]:
+                return gmail_reply.preview(source)
+            if action_repository.first_email_reserved(self._cursor, ticket_id):
+                return {"error": "최초 답변을 이미 발송했습니다."}
+            reply_grants.initial_mailbox(source)
+        except (OSError, KeyError, TypeError, ValueError):
+            return {"error": "Gmail 발송 설정을 확인해 주세요."}
+        return {"recipient": source["reply_address"], "event": str(source["source_event_id"]), "initial": True}
 
     def similar_source(self, ticket_id):
         source = repository.similar_source(self._cursor, self.actor["company_id"], ticket_id)

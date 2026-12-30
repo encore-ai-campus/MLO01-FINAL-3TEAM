@@ -10,7 +10,7 @@ from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
 
 from .status import PROCESSING_STATUS_SQL
-from . import action_repository as repo, delivery, repository
+from . import action_repository as repo, delivery, reply_grants, repository
 
 
 def require_conduct(actor, cursor):
@@ -250,8 +250,57 @@ def request_attachment(token, action_uuid, attachment_id=None):
         return attachment
 
 
+def reply_route(ticket, mcp_provider):
+    channel = ticket["channel"]
+    if channel == "mcp":
+        if mcp_provider == "gmail":
+            return "gmail_mcp"
+        if mcp_provider == "notion_gmail":
+            return "notion_gmail_send"
+        raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "Notion 문의의 Gmail 발송 설정을 확인해 주세요.")
+    if mcp_provider is not None and reply_grants.PROVIDERS.get(channel) == mcp_provider:
+        return f"{mcp_provider}_mcp"
+    if mcp_provider is None and channel in ("gmail", "discord"):
+        return f"{channel}_direct"
+    raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "원본 문의와 발송 경로를 확인해 주세요.")
+
+
+def claim_reply(cursor, actor, ticket, ticket_message_id, *, mcp_provider=None):
+    """Use inside write_ticket. Roll back the claim on any error, commit before delivery."""
+    require_assignee(actor, ticket, allow_super_admin=False)
+    if ticket["csv_import_kind"] == "migration" or ticket["inquiry_state"] in ("classifying", "review"):
+        raise DeskError(409, "REPLY_NOT_APPROVED", "외부로 발송할 수 없는 답변입니다.")
+    ticket_id = ticket["ticket_id"]
+    if repo.has_unsettled_reply(cursor, ticket_id):
+        raise DeskError(409, "DELIVERY_UNCERTAIN", "기존 답변의 발송 결과를 확인해 주세요.")
+    route = reply_route(ticket, mcp_provider)
+    if route == "notion_gmail_send" and repo.first_email_reserved(cursor, ticket_id):
+        raise DeskError(409, "REPLY_ALREADY_SENT", "이미 최초 답변을 발송했습니다.")
+    message = repo.claim_approved_reply(cursor, ticket_id, actor["staff_user_id"], ticket_message_id, route)
+    if not message or not message["body"].strip():
+        raise DeskError(409, "REPLY_NOT_APPROVED", "전송이 확정된 상담사 답변을 확인해 주세요.")
+
+    event_id = message.pop("reply_source_event_id")
+    source = repo.reply_source(cursor, ticket_id, event_id)
+    required = ("source_company_id", "connection_id", "source_message_id", "source_conversation_id")
+    if ticket["channel"] == "discord":
+        required += ("source_channel_id", "reply_address")
+    followup = ticket["channel"] == "mcp" and route == "gmail_mcp"
+    if ticket["channel"] == "mcp" and not followup:
+        required += ("source_channel_id", "notion_requester")
+    if (not source or source["company_id"] != actor["company_id"]
+            or source["source_event_id"] != event_id
+            or (not source["notion_followup"] if followup else source["source_kind"] != ticket["channel"])
+            or source["source_kind"] not in ("gmail", "discord", "mcp")
+            or not all((source.get(key) or "").strip() for key in required)):
+        raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "원본 문의와 회신 경로를 확인해 주세요.")
+    return message, source
+
+
 def store_message(token, ticket_id, message_type, body, request_key, *, files=(), retry_message=None,
                   reuse_retry_files=True, expected_source=None, expected_recipient=None, require_preview=False):
+    """Only the server selects a route and resolves credentials for the pinned inquiry."""
+    provider = None
     with write_ticket(token, ticket_id) as (cursor, actor, ticket):
         if message_type == "reply":
             require_assignee(actor, ticket, allow_super_admin=False)
@@ -269,11 +318,20 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
 
         require_writable_conversation(cursor, actor, ticket)
         files = [dict(file, content=base64.b64decode(file["content"])) for file in files]
+        if message_type == "reply" and ticket["csv_import_kind"] != "migration":
+            try:
+                provider = reply_grants.configured_provider(ticket["channel"])
+            except ValueError:
+                raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "회신 채널 설정을 확인해 주세요.") from None
         pinned_source = None
         if retry_message and message_type == "reply":
             cursor.execute("""
-                SELECT reply_source_event_id FROM ticket_message WHERE ticket_message_id=%s AND ticket_id=%s
-                  AND staff_user_id=%s AND message_type='reply' AND delivery_status='failed'
+                SELECT reply_source_event_id,delivery_route FROM ticket_message m
+                WHERE ticket_message_id=%s AND ticket_id=%s AND staff_user_id=%s
+                  AND sender_type='staff' AND message_type='reply' AND delivery_status='failed'
+                  AND linked_ticket_id IS NULL AND sent_at IS NULL AND provider_message_id IS NULL
+                  AND reply_source_event_id IS NOT NULL AND request_key IS NOT NULL
+                  AND NOT EXISTS (SELECT FROM ticket_message r WHERE r.retry_of_message_id=m.ticket_message_id)
             """, (retry_message, ticket_id, actor["staff_user_id"]))
             retry = cursor.fetchone()
             if retry is None:
@@ -294,51 +352,74 @@ def store_message(token, ticket_id, message_type, body, request_key, *, files=()
                     message = ("Discord 회신 경로를 확인할 수 없습니다. 팀 문의는 접수된 스레드에서만 답변할 수 있습니다."
                                if ticket["channel"] == "discord" else "고객 회신 경로를 확인해 주세요.")
                     raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", message)
-                if source["source_kind"] == "gmail" and (
+                if ticket["channel"] == "mcp":
+                    if provider != "notion_gmail":
+                        raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "Gmail 발송 설정을 확인해 주세요.")
+                    if source["notion_followup"]:
+                        provider = "gmail"
+                    require_preview = True
+                if retry_message and (retry[1] or f"{ticket['channel']}_direct") != reply_route(ticket, provider):
+                    raise DeskError(422, "INVALID_RETRY_MESSAGE", "재전송할 답변을 확인해 주세요.")
+                if source["source_kind"] in ("gmail", "mcp") and (
                     ((require_preview or expected_source is not None) and str(expected_source) != str(source["source_event_id"]))
                     or ((require_preview or expected_recipient is not None) and expected_recipient != source["reply_address"])
                 ):
                     raise DeskError(409, "GMAIL_REPLY_CHANGED", "회신 대상이 변경되었습니다. 화면을 새로고침해 받는 주소를 확인해 주세요.")
-                if repo.has_unsettled_reply(cursor, ticket_id):
-                    raise DeskError(409, "DELIVERY_UNCERTAIN", "기존 답변의 발송 결과를 확인해 주세요.")
-                status = "sending"
+                # Only the confirmed staff action creates this transient state.
+                status = "approved"
         cursor.execute(f"""
             INSERT INTO ticket_message
                 (ticket_id,staff_user_id,body,sender_type,message_type,delivery_status,created_at,request_key,
-                 reviewed_feature_snapshot_id,reply_source_event_id)
+                 reviewed_feature_snapshot_id,reply_source_event_id,retry_of_message_id)
             VALUES (%s,%s,%s,'staff',%s,%s,clock_timestamp(),%s,
-                    CASE WHEN %s THEN voc.ticket_feature_uuid(%s) END,%s) RETURNING {repo.MESSAGE_FIELDS}
+                    CASE WHEN %s THEN voc.ticket_feature_uuid(%s) END,%s,%s) RETURNING {repo.MESSAGE_FIELDS}
         """, (ticket_id, actor["staff_user_id"], body, message_type, status, request_key,
-              status == "sending", ticket_id, source and source["source_event_id"]))
+              status == "approved", ticket_id, source and source["source_event_id"],
+              retry_message if status == "approved" else None))
         message = fetch_rows(cursor)[0]
+        if status == "approved":
+            message, claimed_source = claim_reply(cursor, actor, ticket, message["ticket_message_id"], mcp_provider=provider)
+            if claimed_source != source:
+                raise DeskError(409, "REPLY_ROUTE_CHANGED", "회신 대상이 변경되었습니다. 다시 확인해 주세요.")
+            if provider == "notion_gmail":
+                try:
+                    source["gmail_mailbox"] = reply_grants.initial_mailbox(source)
+                except (OSError, ValueError, TypeError, KeyError):
+                    raise DeskError(409, "REPLY_ROUTE_UNAVAILABLE", "Gmail 발송 설정을 확인해 주세요.")
+            if provider in ("notion_gmail", "gmail"):
+                repo.bind_gmail_delivery(cursor, message["ticket_message_id"], source)
         for file in files:
             repo.save_message_attachment(cursor, message["ticket_message_id"], file)
+        if status == "approved" and repo.sent_via_other_route(cursor, message["ticket_message_id"]):
+            raise DeskError(409, "REPLY_ALREADY_SENT", "같은 문의에 다른 경로로 이미 발송한 답변입니다.")
         cursor.execute("UPDATE ticket SET updated_at=now() WHERE ticket_id=%s", (ticket_id,))
 
-    if status != "sending":
+    if message["delivery_status"] != "sending":
         return {"message": message, "ticket_status": ticket["processing_status"]}
 
-    provider_id = None
-    if source["source_kind"] == "gmail":
-        source["outbound_id"] = message["ticket_message_id"]
     try:
-        provider_id = delivery.send_reply(source, body, files=files) if files else delivery.send_reply(source, body)
-        status = "sent"
-    except delivery.DeliveryError as error:
-        status = error.status
-
+        grant = reply_grants.build_grant(provider, source) if provider else None
+        if ticket["channel"] == "mcp":
+            with connection.cursor() as cursor:
+                current = repo.reply_source(cursor, ticket_id, pinned_source)
+            if current != claimed_source or current["reply_address"] != expected_recipient:
+                raise ValueError("Recipient changed during authorization")
+    except (OSError, KeyError, TypeError, ValueError, delivery.DeliveryError):
+        # No write has been attempted. Never retry through the direct API or log secrets.
+        result = delivery.ReplyResult("failed")
+    else:
+        result = delivery.dispatch_reply(message, source, files, grant=grant)
+    status = result.status
     acknowledged_at = timezone.now() if status == "sent" else None
 
     # The unique active-delivery record survives timeouts and prevents an unsafe retry.
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("SELECT status,recontact_pending_at FROM ticket WHERE ticket_id=%s FOR UPDATE", (ticket_id,))
         ticket_status, recontact_pending_at = cursor.fetchone()
-        cursor.execute(f"""
-            UPDATE ticket_message SET delivery_status=%s,provider_message_id=%s,
-                sent_at=coalesce(sent_at,%s)
-            WHERE ticket_message_id=%s RETURNING {repo.MESSAGE_FIELDS}
-        """, (status, provider_id, acknowledged_at, message["ticket_message_id"]))
-        message = fetch_rows(cursor)[0]
+        message = repo.record_reply_result(cursor, ticket_id, message["ticket_message_id"],
+                                           message["delivery_route"], result, acknowledged_at)
+        if message is None:
+            raise DeskError(409, "DELIVERY_STATE_CHANGED", "발송 기록이 변경되었습니다. 결과를 확인해 주세요.")
         has_newer_inquiry = False
         if status == "sent":
             cursor.execute("""

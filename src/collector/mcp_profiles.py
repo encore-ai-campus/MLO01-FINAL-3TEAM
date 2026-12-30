@@ -64,6 +64,8 @@ def provider_endpoint(provider, endpoint, *, mock=False, connection_type=DIRECT)
             raise MCPContractError("unexpected mock MCP endpoint")
     elif direct and endpoint is None:
         endpoint = PROVIDERS[provider]
+    if direct and not mock and provider == "gmail" and endpoint != PROVIDERS["gmail"]:
+        raise MCPContractError("Gmail collection requires the read-only MCP endpoint")
     if not isinstance(endpoint, str) or not endpoint:
         raise MCPContractError("MCP endpoint is required for this connection")
     validate_endpoint(endpoint)

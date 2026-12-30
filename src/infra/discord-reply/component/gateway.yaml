@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: discord-forms-gateway
+spec:
+  template:
+    spec:
+      containers:
+        - name: discord
+          env:
+            - name: DISCORD_MCP_REPLY_COMPANY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: discord-reply-auth
+                  key: company_id
+          volumeMounts:
+            - name: discord-reply-token
+              mountPath: /run/secrets/discord_mcp_reply_token
+              subPath: token
+              readOnly: true
+        - name: reply-https
+          image: caddy:2.10.2
+          command: ["/usr/bin/caddy", "run", "--config", "/etc/caddy/Caddyfile"]
+          env:
+            - name: XDG_DATA_HOME
+              value: /data
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: reply-https
+              containerPort: 8443
+          volumeMounts:
+            - name: discord-reply-cache
+              mountPath: /data
+            - name: discord-reply-proxy
+              mountPath: /etc/caddy
+              readOnly: true
+            - name: discord-reply-tls
+              mountPath: /reply-tls
+              readOnly: true
+      volumes:
+        - name: discord-reply-cache
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: discord-reply-token
+          secret:
+            secretName: discord-reply-auth
+            items:
+              - key: token
+                path: token
+        - name: discord-reply-proxy
+          configMap:
+            name: discord-reply-proxy
+        - name: discord-reply-tls
+          secret:
+            secretName: discord-reply-tls

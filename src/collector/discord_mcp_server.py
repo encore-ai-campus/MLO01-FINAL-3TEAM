@@ -1,14 +1,20 @@
-"""Local, read-only Discord DIRECT server. Run with python -m collector.discord_mcp_server."""
+"""Separate Discord MCP servers for collection and private form replies."""
 
 import asyncio
+import base64
+import hmac
+import io
 import os
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
+import discord
 import httpx2
 from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
+from .events import COMPANY, TEAM_DISCORD_CHANNEL as PARENT, TEAM_DISCORD_GUILD as GUILD
 from .sources import human_message
 
 
@@ -150,6 +156,105 @@ def create_server(reader: DiscordReader, bus=None) -> MCPServer:
     return server
 
 
+async def _check_thread(forms, thread, root, requester, message):
+    http = forms.client.http
+    room = snowflake(thread)
+    channel = await http.get_channel(room)
+    if (channel.get("id") != thread or channel.get("type") != 12
+            or channel.get("guild_id") != GUILD or channel.get("parent_id") != PARENT
+            or channel.get("thread_metadata", {}).get("archived")
+            or channel.get("thread_metadata", {}).get("locked")):
+        return False
+    member = await http.get_thread_member(room, snowflake(requester))
+    if member.get("id") != thread or member.get("user_id") != requester:
+        return False
+    for ident in dict.fromkeys((root, message)):
+        row = await http.get_message(room, snowflake(ident))
+        author = row.get("author") or {}
+        if (row.get("id") != ident or row.get("channel_id") != thread
+                or row.get("guild_id", GUILD) != GUILD or row.get("webhook_id")):
+            return False
+        if ident == root:
+            # The bot posts the form on behalf of the registered requester.
+            if (author.get("id") != str(forms.client.user.id) or author.get("bot") is not True
+                    or row.get("type", 0) != 0):
+                return False
+        elif not human_message(row) or author.get("id") != requester:
+            return False
+    return True
+
+
+def create_reply_server(forms, company_id):
+    """Private, single-company write server. Never mount on the collection listener."""
+    if forms.guild_id != GUILD or str(forms.parent_id) != PARENT:
+        raise ValueError("Unexpected Discord form scope")
+    tenant = str(UUID(str(company_id)))
+    server = MCPServer("Ticats Discord replies")
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False), structured_output=True)
+    async def send_voc_reply(ticket_message_id: str, company_id: str, source_company: str,
+                             guild_id: str, parent_id: str, thread_id: str, requester_id: str,
+                             message_id: str) -> dict[str, str]:
+        """Reply to a registered inquiry using the approved ticket message stored in PostgreSQL."""
+        denied = {"status": "rejected"}
+        scope = (source_company, guild_id, parent_id, thread_id)
+        binding = forms.threads.get(thread_id)
+        if (company_id != tenant or scope[:3] != (COMPANY, GUILD, PARENT)
+                or not binding or binding[1] != requester_id or thread_id == parent_id):
+            return denied
+        root = binding[0]
+        try:
+            ident = UUID(ticket_message_id)
+            if snowflake(message_id) < snowflake(root):
+                return denied
+            target = await asyncio.to_thread(forms.store.discord_reply, ident, tenant, scope,
+                                              root, requester_id, message_id)
+            if not target or not target[0].strip() or len(target[0]) > 2000:
+                return denied
+            if not await _check_thread(forms, thread_id, root, requester_id, message_id):
+                return denied
+            if forms.threads.get(thread_id) != binding:
+                return denied
+        except (ValueError, discord.HTTPException, discord.RateLimited, TimeoutError):
+            return denied
+
+        body, attachments = target
+        files = [discord.File(io.BytesIO(content), filename=name) for name, _, content in attachments]
+        reference = {"message_id": message_id, "channel_id": thread_id, "fail_if_not_exists": True}
+        nonce = base64.urlsafe_b64encode(ident.bytes).decode("ascii").rstrip("=")
+        with discord.http.handle_message_parameters(
+            content=body, message_reference=reference, allowed_mentions=discord.AllowedMentions.none(),
+            nonce=nonce, files=files or discord.utils.MISSING,
+        ) as params:
+            sent = await forms.client.http.send_message(int(thread_id), params=params)
+        if (sent.get("channel_id") != thread_id or sent.get("guild_id", GUILD) != GUILD
+                or (sent.get("author") or {}).get("id") != str(forms.client.user.id)
+                or (sent.get("message_reference") or {}).get("message_id") != message_id
+                or snowflake(sent.get("id")) <= int(message_id)):
+            return {"status": "unknown"}
+        return {"status": "sent", "id": sent["id"], "thread_id": thread_id, "message_id": message_id}
+
+    return server
+
+
+def reply_app(forms, company_id, token):
+    """Dedicated loopback listener behind the deployment's HTTPS endpoint."""
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import Response
+
+    if not token or not token.isascii() or any(c.isspace() for c in token):
+        raise ValueError("Discord MCP reply token required")
+    app = create_reply_server(forms, company_id).streamable_http_app(stateless_http=True, json_response=True)
+
+    async def authorize(request, call_next):
+        if not hmac.compare_digest(request.headers.get("authorization", "").encode(), b"Bearer " + token.encode()):
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        return await call_next(request)
+
+    app.add_middleware(BaseHTTPMiddleware, dispatch=authorize)
+    return app
+
+
 async def fallback_signals(bus, ready):
     """Keep REST collection moving while Discord reconnects or resumes."""
     from mcp.server.subscriptions import ResourceUpdated
@@ -169,7 +274,6 @@ async def serve(reader, token):
     ready = asyncio.Event()
 
     async def gateway():
-        import discord
         intents = discord.Intents.none()
         intents.guilds = intents.guild_messages = True
         async with discord.Client(intents=intents) as bot:

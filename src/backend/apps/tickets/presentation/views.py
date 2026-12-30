@@ -119,8 +119,9 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
                           and not uncertain and not result["inquiry_pending"]
                           and not result.get("customer_deleted_discord_thread"))
         gmail_route = {}
-        if reply_available and ticket["channel"] == "gmail" and ticket["csv_import_kind"] != "migration":
-            gmail_route = desk.gmail_reply_preview(ticket_id, retry_message and retry_message["reply_source_event_id"])
+        if reply_available and ticket["channel"] in ("gmail", "mcp") and ticket["csv_import_kind"] != "migration":
+            gmail_route = desk.gmail_reply_preview(ticket_id, retry_message and retry_message["reply_source_event_id"],
+                                                  notion=ticket["channel"] == "mcp")
     retry_draft = retry_message["body"] if retry_message else ""
     conversation = []
     no_customer = object()

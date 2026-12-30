@@ -1,8 +1,10 @@
 import base64
 import json
+import logging
 import math
 import os
 import re
+from dataclasses import dataclass
 from email import policy
 from email.message import EmailMessage
 from http.client import HTTPException
@@ -12,6 +14,8 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID, uuid4
 
+from asgiref.sync import async_to_sync
+
 from . import gmail_reply
 
 
@@ -19,10 +23,58 @@ TEAM_DISCORD_TOKEN = Path('/run/secrets/discord_token')
 
 
 class DeliveryError(Exception):
-    def __init__(self, status, *, http_status=None, retry_after=0):
+    def __init__(self, status, *, http_status=None, retry_after=0, provider_message_id=None):
         self.status = status
         self.retry_after = retry_after
         self.http_status = http_status
+        self.provider_message_id = provider_message_id
+
+
+@dataclass(frozen=True)
+class ReplyResult:
+    status: str
+    provider_message_id: str | None = None
+    provider_thread_id: str | None = None
+
+
+def dispatch_reply(message, source, files, *, grant):
+    """Dispatch the claimed route exactly once. No alternate channel on errors."""
+    route = message["delivery_route"]
+    message_id, body = message["ticket_message_id"], message["body"]
+    if message["delivery_status"] != "sending" or message["provider_message_id"] is not None:
+        raise ValueError("Expected a pending reply")
+    try:
+        if route == "notion_gmail_send":
+            from collector.mcp_reply import GmailInitialGrant, gmail_initial
+            if (source["source_kind"] != "mcp" or not isinstance(grant, GmailInitialGrant)
+                    or grant.recipient != source["reply_address"] or message["ticket_id"] != source["ticket_id"]):
+                return ReplyResult("failed")
+            external, thread = _mcp_reply(gmail_initial, grant, dict(source, connection_id=source["gmail_mailbox"]),
+                                          ticket_id=str(source["ticket_id"]), event_id=str(source["source_event_id"]),
+                                          body=body, files=files)
+            return ReplyResult("sent", external, thread)
+        elif route == "discord_mcp":
+            external = send_discord_mcp_reply(grant, source, message_id)
+        elif route == "gmail_mcp":
+            external = send_gmail_mcp_reply(grant, source, body, files=files)
+        elif (route in ("gmail_direct", "discord_direct") and grant is None
+              and route == source["source_kind"] + "_direct"):
+            if route == "gmail_direct":
+                source = dict(source, outbound_id=message_id)
+            external = send_reply(source, body, files=files) if files else send_reply(source, body)
+        else:
+            return ReplyResult("failed")
+    except DeliveryError as error:
+        if error.status == "failed" and error.provider_message_id is None:
+            return ReplyResult("failed")
+        return ReplyResult("unknown", error.provider_message_id)
+    except Exception as error:
+        # An unexpected transport failure is not proof that no write occurred.
+        logging.getLogger(__name__).warning("Unconfirmed reply %s via %s (%s)", message_id, route, type(error).__name__)
+        return ReplyResult("unknown")
+    if not isinstance(external, str) or not external.strip() or "\x00" in external:
+        return ReplyResult("unknown")
+    return ReplyResult("sent", external, source["source_conversation_id"] if route == "gmail_mcp" else None)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -109,6 +161,44 @@ def discord_bot_token(source):
     if not isinstance(token, str) or not token.strip():
         raise DeliveryError('failed')
     return token.strip()
+
+
+def _mcp_reply(operation, grant, source, **kwargs):
+    from collector.mcp_client import MCPContractError
+    from collector.mcp_reply import ReplyOutcomeUnknown
+
+    try:
+        return async_to_sync(operation)(
+            grant, company=str(source["company_id"]), connection=source["connection_id"],
+            **kwargs,
+        )
+    except ReplyOutcomeUnknown as error:
+        raise DeliveryError("unknown", provider_message_id=error.provider_message_id) from None
+    except MCPContractError:
+        raise DeliveryError("failed") from None
+
+
+def send_discord_mcp_reply(grant, source, ticket_message_id):
+    from collector.mcp_reply import discord_reply
+
+    if (source["source_kind"] != "discord" or not source.get("team_discord_ticket")
+            or not source.get("matches_form_thread")
+            or source["source_channel_id"] != source["source_conversation_id"]):
+        raise DeliveryError("failed")
+    return _mcp_reply(discord_reply, grant, source, source_company=source["source_company_id"],
+                      parent_id=source["intake_channel_id"], thread_id=source["source_channel_id"],
+                      requester_id=source["reply_address"], message_id=source["source_message_id"],
+                      ticket_message_id=ticket_message_id)
+
+
+def send_gmail_mcp_reply(grant, source, body, *, files=()):
+    """Use only the pinned customer inquiry. Never retry through the direct API."""
+    from collector.mcp_reply import gmail_reply as reply
+
+    if source["source_kind"] != "gmail":
+        raise DeliveryError("failed")
+    return _mcp_reply(reply, grant, source, message_id=source["source_message_id"],
+                      thread_id=source["source_conversation_id"], body=body, files=files)
 
 
 def send_reply(source, body, *, files=(), link_notice=False):

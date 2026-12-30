@@ -167,6 +167,61 @@ class CaptureStore:
                                    ) ORDER BY thread_id LIMIT %s""",
                               (company, guild_id, parent_id, after, limit, changed, limit)).fetchall()
 
+    def discord_reply(self, ticket_message_id, company_id, scope, root, requester, message_id):
+        """Load only an approved reply pinned to the registered private inquiry."""
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT m.body FROM public.ticket_message m
+                JOIN public.ticket t ON t.ticket_id=m.ticket_id AND t.assignee_id=m.staff_user_id
+                JOIN public.ticket_message q ON q.ticket_id=t.ticket_id AND q.source_event_id=m.reply_source_event_id
+                JOIN voc.silver_message s ON s.event_id=q.source_event_id AND s.schema_version=4
+                JOIN voc.bronze_message b ON b.event_id=s.event_id
+                JOIN voc.bronze_message origin ON origin.event_id=t.source_event_id
+                JOIN voc.ticket_source_connection r ON r.company_id=t.company_id AND r.channel_id=t.channel_id
+                    AND r.source_channel_type='discord' AND r.source_company_id=s.source_company_id
+                    AND r.source_connection_id=s.source_connection_id
+                JOIN voc.discord_form_intake f ON (f.company_id,f.guild_id,f.parent_id,f.thread_id)=
+                    (r.source_company_id,r.source_connection_id,r.source_channel_id,s.source_channel_id)
+                WHERE m.ticket_message_id=%s AND t.company_id=%s
+                  AND m.sender_type='staff' AND m.message_type='reply' AND m.delivery_status='sending'
+                  AND m.delivery_route='discord_mcp' AND m.delivery_started_at IS NULL
+                  AND m.request_key IS NOT NULL AND m.linked_ticket_id IS NULL AND m.source_event_id IS NULL
+                  AND m.sent_at IS NULL AND m.provider_message_id IS NULL
+                  AND q.sender_type='customer' AND q.message_type='inquiry'
+                  AND s.source_channel_type='discord' AND s.message_kind='customer_inquiry'
+                  AND (f.company_id,f.guild_id,f.parent_id,f.thread_id)=(%s,%s,%s,%s)
+                  AND NOT f.deleted AND f.pending_root IS NULL
+                  AND (f.root_message_id,f.requester_id,s.source_message_id)=(%s,%s,%s)
+                  AND s.sender_ref=f.requester_id AND s.source_conversation_id=f.thread_id
+                  AND (origin.source_company_id,origin.source_channel_type,origin.source_connection_id,
+                       origin.source_message_id)=(f.company_id,'discord',f.guild_id,f.root_message_id)
+                  AND origin.context_json->>'channel_id'=f.thread_id
+                  AND origin.context_json->>'form_requester'=f.requester_id
+                  AND origin.context_json->>'form_root'=f.root_message_id
+                  AND origin.context_json->>'form_parent'=f.parent_id
+                  AND (b.source_company_id,b.source_channel_type,b.source_connection_id,b.source_message_id)
+                      =(f.company_id,'discord',f.guild_id,s.source_message_id)
+                  AND b.context_json->>'channel_id'=f.thread_id AND b.context_json->>'form_parent'=f.parent_id
+                  AND b.context_json->>'form_root'=f.root_message_id
+                  AND b.context_json->>'form_requester'=f.requester_id
+                  AND NOT EXISTS (SELECT FROM voc.capture_outbox d WHERE d.company_id=f.company_id
+                      AND d.channel='discord' AND d.connection_id=f.guild_id
+                      AND d.source_message_id='thread-delete-'||f.thread_id)
+            """, (ticket_message_id, company_id, *scope, root, requester, message_id)).fetchone()
+            if not row:
+                return None
+            # Consume the handoff once, before the Discord write. A repeated tools/call
+            # must not send another message or take over an in-flight direct API call.
+            if not db.execute("""
+                UPDATE public.ticket_message SET delivery_started_at=clock_timestamp()
+                WHERE ticket_message_id=%s AND delivery_route='discord_mcp'
+                  AND delivery_status='sending' AND delivery_started_at IS NULL
+            """, (ticket_message_id,)).rowcount:
+                return None
+            files = db.execute("""SELECT filename,content_type,content FROM public.ticket_message_attachment
+                                  WHERE ticket_message_id=%s ORDER BY attachment_id""", (ticket_message_id,)).fetchall()
+            return row[0], files
+
     def contains(self, ident):
         with self.connect() as db:
             return db.execute("SELECT 1 FROM voc.capture_outbox WHERE event_id=%s", (ident,)).fetchone() is not None

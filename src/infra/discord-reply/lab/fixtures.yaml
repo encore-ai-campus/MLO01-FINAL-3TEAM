@@ -1,0 +1,36 @@
+# Render-only fixtures. No application images or credentials.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: discord-forms-gateway
+spec:
+  replicas: 0
+  selector:
+    matchLabels: {app: discord-forms-gateway}
+  template:
+    metadata:
+      labels: {app: discord-forms-gateway}
+    spec:
+      containers:
+        - name: discord
+          image: example.invalid/gateway:lab
+          env:
+            - {name: DISCORD_FORM_MCP, value: "1"}
+          ports:
+            - containerPort: 18767
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 0
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+        - name: web
+          image: example.invalid/web:lab

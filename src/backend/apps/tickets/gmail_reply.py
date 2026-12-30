@@ -43,6 +43,28 @@ def address(value):
     return addr.addr_spec
 
 
+def valid_form_address(value):
+    """Only a bare single address, even when the stored submission bypassed the collector."""
+    if (not isinstance(value, str) or len(value) > 254
+            or not re.fullmatch(r"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-zA-Z0-9.-]+", value)):
+        return False
+    labels = value.split("@")[1].split(".")
+    try:
+        return (len(labels) >= 2 and address(value) == value
+                and all(0 < len(part) <= 63 and not part.startswith("-") and not part.endswith("-")
+                        for part in labels))
+    except ValueError:
+        return False
+
+
+def matches_from(headers, sender):
+    try:
+        origin, = [h["value"] for h in headers if h["name"].casefold() == "from"]
+        return address(origin) == sender
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
 def mailbox_key(mailbox):
     if address(mailbox) != mailbox:
         raise ValueError("Expected a bare mailbox address")

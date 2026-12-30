@@ -187,6 +187,18 @@ CREATE INDEX IF NOT EXISTS ticket_message_attachment_message
     ON public.ticket_message_attachment(ticket_message_id);
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS request_key uuid;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS provider_message_id text;
+-- NULL for historical messages, internal notes and ticket-link notices.
+ALTER TABLE public.ticket_message
+    ADD COLUMN IF NOT EXISTS delivery_route text CHECK (delivery_route IN
+        ('gmail_direct','discord_direct','gmail_mcp','discord_mcp','notion_gmail_send')),
+    ADD COLUMN IF NOT EXISTS provider_thread_id text,
+    ADD COLUMN IF NOT EXISTS delivery_mailbox text,
+    ADD COLUMN IF NOT EXISTS delivery_recipient text,
+    ADD COLUMN IF NOT EXISTS delivery_started_at timestamptz,
+    ADD COLUMN IF NOT EXISTS delivery_recorded_at timestamptz,
+    ADD COLUMN IF NOT EXISTS retry_of_message_id uuid REFERENCES public.ticket_message(ticket_message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ticket_reply_retry_once ON public.ticket_message(retry_of_message_id)
+    WHERE retry_of_message_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ticket_message_request ON public.ticket_message(ticket_id,request_key)
     WHERE request_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ticket_one_active_delivery ON public.ticket_message(ticket_id)

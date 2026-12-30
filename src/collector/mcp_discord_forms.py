@@ -1,6 +1,8 @@
 """Native Discord form intake and reply collection over the shared MCP client."""
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import discord
@@ -130,11 +132,21 @@ async def serve_forms(forms, bus):
 
     async with asyncio.TaskGroup() as tasks:
         monitor_task = tasks.create_task(monitor())
+        replies = None
+        if company_id := os.getenv("DISCORD_MCP_REPLY_COMPANY_ID"):
+            import uvicorn
+            from .discord_mcp_server import reply_app
+            token = Path("/run/secrets/discord_mcp_reply_token").read_text(encoding="utf-8").strip()
+            app = reply_app(forms, company_id, token)
+            replies = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18769))
+            tasks.create_task(replies.serve())
         try:
             await server.run_streamable_http_async(
                 host="127.0.0.1", port=18767, stateless_http=True, json_response=False)
         finally:
             monitor_task.cancel()
+            if replies:
+                replies.should_exit = True
 
 
 class HistoryUnavailable(Exception):
