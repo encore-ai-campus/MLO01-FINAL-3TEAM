@@ -1,8 +1,8 @@
 {
   "agent": {
-    "digest": "sha256:cd054f3247b86838ce303b66f22369c10ecbf5780cac7b7b7abff5c1172db989",
-    "revision": "009f5e4b66a87b1f58e1d475f4bbe5f8e5b0d1da",
-    "source": "v2:5a6c83105a24915dce6656af7cb1f4aab2f26601a21ddb0970c5c529a690305b"
+    "digest": "sha256:77d577486f114fae93966664ef8178809ee77898a3ac0b2db7a406dcb9b600c8",
+    "revision": "379baf353ff396cd3cac16b8f2e4c94f02b53a06",
+    "source": "v2:6589ee21f1f78379945aa67ae110864d7f6915bba527a14864e95621224aa29e"
   },
   "classification": {
     "digest": "sha256:d66938b0a8a09f08c093207ab7ced4d5958efd3226186d49bd32b9ff3197bd63",
