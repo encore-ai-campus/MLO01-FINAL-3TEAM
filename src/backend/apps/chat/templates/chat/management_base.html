@@ -1,6 +1,6 @@
 {% extends "preferences/base.html" %}
 {% load static %}
-{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/management.css' %}?v=9">{% endblock %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/management.css' %}?v=12"><link rel="stylesheet" href="{% static 'chat/categories.css' %}">{% endblock %}
 {% block settings_content %}
   <header class="policy-heading">
     <h1 class="settings-personal-title">{% block policy_heading %}지식 문서 관리{% endblock %}</h1>
@@ -11,3 +11,4 @@
     {% block policy_content %}{% endblock %}
   </div>
 {% endblock %}
+{% block scripts %}{{ block.super }}<script src="{% static 'chat/categories.js' %}" defer></script>{% endblock %}

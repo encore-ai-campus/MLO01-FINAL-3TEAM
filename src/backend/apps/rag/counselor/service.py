@@ -21,7 +21,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import policy_stage
 
-from . import routing
+from . import priority, routing
 
 
 class CounselorRAG:
@@ -143,13 +143,21 @@ def policy_matches(session, company, clauses, audit):
         today = timezone.localdate()
         if versions and set(versions) != set(repository.active_versions(cursor, company, today)):
             raise DeskError(409, "POLICY_SCOPE_CHANGED", "규정이 변경되었습니다. 다시 질문해 주세요.")
-        return {
+        matches = {
             part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
                                                semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
                                                staff_lexical_hits=lexical.get(part),
                                                audit=audit[part] if audit is not None else None)
             for part in clauses
         }
+    if settings.VOC_POLICY_RULE_PRIORITY:
+        for part, match in matches.items():
+            ranked = priority.prioritize(part, match)
+            if ranked is not match:
+                matches[part] = ranked
+                if audit is not None:
+                    audit[part]["rule_priority"] = True
+    return matches
 
 
 def trace_result(actor, question, result, audit):
@@ -236,6 +244,8 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                         entry["routing"] = routing.decide(
                             question, sources, entry.get("search", []), strategy=settings.VOC_POLICY_ROUTING,
                             peer=peers.get(part), review=bool(sources and needs_review(sources[0])))
+                    if entry.get("rule_priority"):
+                        entry["routing"]["reason_codes"].append("RULE_PRIORITY")
                     selected = entry["routing"]["selected_mode"]
                 answers[part] = safe_answer(part, sources, peer=peers.get(part), detailed=selected == "detailed",
                                             audit=entry if audit is not None else None)

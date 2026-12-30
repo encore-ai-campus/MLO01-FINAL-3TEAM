@@ -32,7 +32,7 @@ from apps.skills.policy.scripts.parse_pdf import MAX_PAGES, validate_pdf
 from apps.skills.policy.scripts.parse_policy import FORMATS, IMAGE_FORMATS, UNSUPPORTED_FORMAT, parse_policy, validate_image_header
 from config.database import read_snapshot
 from config.http import DeskError, validate_form
-from . import access, direct_upload, followup, navigation, pdf_imports, presentation, repository, trace
+from . import access, direct_upload, followup, library, navigation, pdf_imports, presentation, repository, trace
 
 
 class FileForm(forms.Form):
@@ -294,7 +294,9 @@ def history(request, actor, document):
     })
 
 
+@never_cache
 @require_http_methods(["GET", "POST"])
+@sensitive_post_parameters("current_password")
 @access.management
 def categories(request, actor):
     kind = registration_kind(request, None)
@@ -307,12 +309,28 @@ def categories(request, actor):
     action = request.POST.get("action")
     editing = request.GET.get("edit") if request.method == "GET" else (
         request.POST.get("previous") if action == "rename" else None)
-    form = CategoryForm(request.POST if request.method == "POST" else None, initial={"name": editing})
+    bulk = request.method == "POST" and action in library.ACTIONS
+    form = CategoryForm(request.POST if request.method == "POST" and not bulk else None, initial={"name": editing})
+    bulk_error = ""
+    context = {"back_url": back, "editor_url": editor, "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind],
+               "active": "settings", "management_section": "policy"}
     with transaction.atomic(), connection.cursor() as cursor:
         if request.method == "POST":
-            actor, _, _ = access.verified_identity(request, cursor, lock=True)
+            actor, password_hash, request.policy_visit = access.verified_identity(request, cursor, lock=True)
         company = actor["company_id"]
-        if request.method == "POST" and form.is_valid():
+        if bulk:
+            try:
+                result = library.apply(cursor, company, kind, request.policy_visit, password_hash, request.POST)
+            except library.SelectionError as exc:
+                bulk_error = str(exc)
+            else:
+                if result is not None:
+                    return render(request, "chat/bulk_documents.html", {**context, **result, "actor": actor},
+                                  status=422 if result["bulk_error"] else 200)
+                url = back if request.headers.get("X-Settings-Dialog") == "1" else editor
+                flag = "deleted" if action == "delete_documents" else "updated"
+                return redirect(url + ("&" if "?" in url else "?") + f"{flag}=1&category_action={action}")
+        elif request.method == "POST" and form.is_valid():
             name = form.cleaned_data["name"]
             if action == "add":
                 if not repository.add_category(cursor, company, name, document_kind=kind):
@@ -333,10 +351,12 @@ def categories(request, actor):
         names = repository.categories(cursor, company, document_kind=kind)
         if request.method == "GET" and editing and editing not in names:
             raise missing()
-    return render(request, "chat/categories.html", {"back_url": back, "form": form, "names": names, "editing": editing,
-                  "document_kind": kind, "kind_label": DOCUMENT_KINDS[kind], "editor_url": editor,
-                  "actor": actor, "active": "settings", "management_section": "policy"},
-                  status=422 if request.method == "POST" else 200)
+        groups = [] if editing else library.folders(cursor, company, kind, request.policy_visit, names,
+                                                    set(request.POST.getlist("selected")))
+    return render(request, "chat/categories.html", {
+        **context, "form": form, "names": names, "editing": editing, "actor": actor,
+        "folders": groups, "bulk_error": bulk_error,
+    }, status=422 if request.method == "POST" else 200)
 
 
 @require_http_methods(["GET", "POST"])

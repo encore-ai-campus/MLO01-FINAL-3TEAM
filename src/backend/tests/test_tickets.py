@@ -1271,6 +1271,14 @@ class TicketTests(unittest.TestCase):
             if version == 1:
                 self.addCleanup(self.delete_test_policy, document)
             self.assertEqual((source_format, bytes(original), number), (fmt, content, version))
+            listing = self.client.get(reverse("policy:documents"))
+            self.assertContainsHTML(listing, f'최신 v{version}')
+            self.assertContainsHTML(listing, f'<span class="policy-extension">.{fmt}</span>')
+            if version == 4:
+                prior = self.client.get(reverse("policy:documents"), {"q": "상담.xlsm"})
+                self.assertContainsHTML(prior, "검색 일치 v2")
+                self.assertContainsHTML(prior, '<span class="policy-extension">.xlsm</span>')
+                self.assertNotIn('<span class="policy-extension">.pptx</span>', prior.text)
             self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
             found = self.client.get(reverse("policy:search"), {"question": "형식 검증용"}).json()["items"]
             item = next(x for x in found if x["title"] == "형식 검증용")
@@ -1920,7 +1928,9 @@ class TicketTests(unittest.TestCase):
         self.assertEqual([(r["category"], r["version_no"]) for r in response.context["items"]], [("서고 A", 1), ("서고 B", 2)])
         for term in ("old.DOCX", "50%_감면"):
             with self.subTest(term=term):
-                hits = self.client.get(library, {"q": term}).context["items"]
+                listing = self.client.get(library, {"q": term})
+                self.assertContainsHTML(listing, '<span class="policy-extension">.docx</span>')
+                hits = listing.context["items"]
                 self.assertEqual([r["version_id"] for r in hits], [old["version_id"]])
         self.assertEqual(self.client.get(library, {"q": "없는 문서"}).context["items"], [])
         history = reverse("policy:history", args=[old["document_id"]])
@@ -2094,7 +2104,7 @@ class TicketTests(unittest.TestCase):
         revise = reverse("policy:revise", args=[document])
         second = submit(revise, expected=2)
         move = reverse("policy:document_category", args=[document])
-        self.assertContainsHTML(self.client.get(library), move)
+        self.assertNotIn(move, self.client.get(library).text)
         rename = {"action": "rename", "previous": "이동 전", "back": library}
         for invalid in ("  ", "이동 전", " 다른 분류 "):
             self.assertEqual(self.client.post(catalog, {**rename, "name": invalid}).status_code, 422)
@@ -2235,6 +2245,79 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
         self.assertEqual(self.client.get(library).status_code, 403)
         self.assertEqual(self.client.post(library).status_code, 403)
+
+    def test_category_editor_batch_scope_and_all_or_nothing(self):
+        from apps.chat import repository
+        self.login()
+        editor = reverse("policy:categories")
+        self.assertEqual(self.client.post(editor, {"action": "delete_documents"}).status_code, 403)
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+
+        def submit(action, selected, **kwargs):
+            return self.client.post(editor, {"action": action, "selected": selected, "document_kind": kind, **kwargs})
+
+        def rows():
+            page = self.client.get(editor, {"document_kind": kind})
+            self.assertEqual(page.status_code, 200)
+            return {str(row["document_id"]): row for folder in page.context["folders"] for row in folder["items"]}
+
+        for kind in ("customer", "internal"):
+            with self.subTest(kind=kind):
+                for name in ("일괄 전", "일괄 후"):
+                    fields = {"name": name, "document_kind": kind}
+                    self.assertEqual(self.client.post(editor, {"action": "add", **fields}).status_code, 302)
+                    self.addCleanup(self.client.post, editor, {"action": "delete", **fields})
+                docs = []
+                for title in ("일괄 가", "일괄 나"):
+                    result = self.client.post(reverse("policy:documents"), {
+                        "title": title, "document_kind": kind, "effective_from": "2024-01-01", "category": "일괄 전",
+                        "document": SimpleUploadedFile("안내.docx", policy_file(title)),
+                    }, follow=True)
+                    docs.append(str(result.context["item"]["document_id"]))
+                selected = [rows()[key]["token"] for key in docs]
+                for bad in ([], selected * 2, selected * 51, [str(uuid4())], [selected[0] + "x"]):
+                    self.assertEqual(submit("move", bad, destination="일괄 후").status_code, 422)
+                mismatch = "internal" if kind == "customer" else "customer"
+                self.assertEqual(submit("edit", selected, document_kind=mismatch).status_code, 422)
+                self.assertEqual(submit("move", selected, destination="없는 카테고리").status_code, 422)
+                self.assertEqual(submit("move", selected).status_code, 422)
+                self.assertEqual(submit("move", selected, destination="일괄 후").status_code, 302)
+                self.assertEqual(submit("move", selected, destination="").status_code, 422)
+                moved = rows()
+                self.assertEqual([moved[k]["category"] for k in docs], ["일괄 후"] * 2)
+                selected = [moved[k]["token"] for k in docs]
+                page = submit("edit", selected)
+                self.assertEqual(page.context["stage"], "edit")
+                for bad_title in ("", "A" * 161, "같은 이름"):
+                    fields = {"title_" + docs[0]: "같은 이름", "title_" + docs[1]: bad_title}
+                    self.assertEqual(submit("save_titles", selected, **fields).status_code, 422)
+                    self.assertEqual([rows()[k]["title"] for k in docs], ["일괄 가", "일괄 나"])
+                titles = {"title_" + k: f"수정 {n}" for n, k in enumerate(docs)}
+                self.assertEqual(submit("save_titles", selected, **titles).status_code, 302)
+                self.assertEqual(submit("confirm_delete", selected).status_code, 422)
+                edited = rows()
+                self.assertEqual([edited[k]["title"] for k in docs], ["수정 0", "수정 1"])
+                selected = [edited[k]["token"] for k in docs]
+                self.assertEqual(submit("move", selected, destination="").status_code, 302)
+                detached = rows()
+                self.assertTrue(all(detached[k]["assigned_category"] is None for k in docs))
+                selected = [detached[k]["token"] for k in docs]
+                intent = submit("confirm_delete", selected).context["intent"]
+                auth = {"intent": intent, "current_password": "SamplePass1!"}
+                self.assertEqual(submit("delete_documents", selected, intent=intent, current_password="x").status_code, 422)
+                self.assertEqual(submit("delete_documents", selected[:1], **auth).status_code, 422)
+                self.assertEqual(submit("delete_documents", selected, current_password="SamplePass1!").status_code, 422)
+                original = repository.delete_document
+                def interrupt(cursor, company, document, expected):
+                    if str(document) == docs[1]:
+                        raise repository.RevisionConflict
+                    return original(cursor, company, document, expected)
+                with patch.object(repository, "delete_document", side_effect=interrupt):
+                    self.assertEqual(submit("delete_documents", selected, **auth).status_code, 422)
+                self.assertTrue(set(docs).issubset(rows()))
+                self.assertEqual(submit("delete_documents", selected, **auth).status_code, 302)
+                self.assertFalse(set(docs) & set(rows()))
 
     def test_policy_delete_confirms_target_latest_version_visit_and_password(self):
         self.login()

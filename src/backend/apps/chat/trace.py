@@ -106,6 +106,7 @@ def original(cursor, company, execution, version):
 ROUTE_MODES = {"auto": "자동", "standard": "일반", "detailed": "상세",
                "clarify": "추가 질문", "abstain": "답변 보류"}
 ROUTE_REASONS = {
+    "RULE_PRIORITY": "개별 계산 사례보다 일반 규정 우선",
     "NO_EVIDENCE": "적용 가능한 근거가 없음",
     "NEEDS_CONDITION": "적용 조건 확인 필요",
     "EXPLICIT_DETAIL": "상세 설명 요청",
