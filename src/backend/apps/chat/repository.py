@@ -386,23 +386,13 @@ def active_versions(cursor, company, today):
     return [row[0] for row in cursor]
 
 
-def staff_scopes(cursor, company, versions):
-    """Partition only this authenticated company's currently active versions."""
+def scope_versions(cursor, company, versions, kind):
     cursor.execute("""
-        SELECT v.version_id, d.document_kind FROM knowledge.document_version v
+        SELECT v.version_id FROM knowledge.document_version v
         JOIN knowledge.document d USING(company_id, document_id)
-        WHERE v.company_id=%s AND v.version_id=ANY(%s::uuid[])
-    """, (company, versions))
-    from apps.rag.counselor import coverage
-
-    groups = {"customer": [], "internal": []}
-    for version, kind in cursor:
-        if kind not in groups:
-            return None
-        groups[kind].append(version)
-    if not all(groups.values()) or set(versions) != set(groups["customer"] + groups["internal"]):
-        return None
-    return coverage.Scopes(versions, groups["customer"], groups["internal"])
+        WHERE v.company_id=%s AND v.version_id=ANY(%s::uuid[]) AND d.document_kind=%s
+    """, (company, versions, kind))
+    return [row[0] for row in cursor]
 
 
 def _active_chunks(tables):
@@ -416,12 +406,14 @@ def _active_chunks(tables):
 
 
 def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
-                   customer_versions=_STAFF, tables=WebTables, include_scores=False, scopes=None):
+                   customer_versions=_STAFF, tables=WebTables, include_scores=False):
     eligible, params = _eligible(today, customer_versions)
     scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
     args = (company, model, revision, *params)
 
-    split = scopes is not None and customer_versions is _STAFF and tables is WebTables
+    from django.conf import settings
+
+    split = customer_versions is _STAFF and tables is WebTables and settings.VOC_POLICY_SCOPE_COVERAGE
 
     def rows():
         extra = ", d.document_kind='customer'" if split else ""
@@ -475,7 +467,8 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
-                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None, scopes=None):
+                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None,
+                      pending=None, supplement=None):
     staff = customer_versions is _STAFF and tables is WebTables
     record_scores = staff and audit is not None
     rrf_scores = {} if record_scores else None
@@ -488,12 +481,7 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
         return matched_chunks(cursor, company, keys, today, model, revision, maximum,
                               customer_versions=customer_versions, tables=tables) if keys else []
 
-    dense_groups = lexical_groups = None
-    if staff and isinstance(hits, coverage.Rankings):
-        dense, dense_groups = coverage.materialize(hits, lookup)
-        hits = hits.overall
-    else:
-        dense = lookup(hits)
+    dense = lookup(hits)
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
     lexical = []
@@ -504,18 +492,20 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
             if lexical_hits is None:
                 lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
                                               customer_versions=customer_versions, tables=tables,
-                                              include_scores=record_scores, scopes=scopes)
-            if staff and isinstance(lexical_hits, coverage.Rankings):
-                lexical, lexical_groups = coverage.materialize(lexical_hits, lookup)
-                lexical_hits = lexical_hits.overall
-            else:
-                lexical = lookup(lexical_hits)
+                                              include_scores=record_scores)
+            scoped = lexical_hits if staff and isinstance(lexical_hits, coverage.Candidates) else None
+            if scoped:
+                lexical_hits = scoped.overall
+            lexical = lookup(lexical_hits)
         with policy_stage("fusion"):
             ranked = hybrid_candidates(dense, lexical, question=question,
                                        rrf_scores=rrf_scores) if lexical else dense[:6]
-            if dense_groups and lexical_groups and lexical:
+            kind = scoped.missing(ranked) if scoped and lexical else None
+            if kind and pending is not None:
+                pending[question] = (scoped, kind)
+            if kind and supplement and kind == supplement[0]:
                 original = ranked
-                ranked = coverage.preserve(original, dense_groups, lexical_groups, question)
+                ranked = coverage.supplement(original, *supplement, question, lambda keys: lookup(keys, len(keys)))
                 if record_scores:
                     audit["scope_additions"] = [
                         {"section_id": row["section_id"], "chunk_id": row["chunk_id"], "rank": rank}

@@ -2,6 +2,7 @@
 import os
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -123,28 +124,54 @@ class CustomerPolicyTests(unittest.TestCase):
                                      customer_versions=[self.shared[0]], audit=public)
         self.assertTrue(all("score" not in row and "rrf_score" not in row for row in public["search"]))
 
+    @override_settings(VOC_POLICY_SCOPE_COVERAGE=True)
     def test_staff_split_rechecks_current_tenant_and_customer_search_stays_separate(self):
-        from apps.rag.counselor import coverage
-
-        versions = repository.active_versions(self.cursor, self.company, self.today)
-        scopes = repository.staff_scopes(self.cursor, self.company, versions)
-        self.assertEqual(list(map(str, scopes.shared)), [self.shared[0]])
-        self.assertEqual(list(map(str, scopes.internal)), [self.internal[0]])
         args = self.cursor, self.company, "환불", self.today
-        lexical = repository.lexical_chunks(*args, semantic.MODEL, "test", 12, scopes=scopes)
-        self.assertEqual([list(group) for group in lexical.groups], [[self.shared[2]], [self.internal[2]]])
+        lexical = repository.lexical_chunks(*args, semantic.MODEL, "test", 12)
+        self.assertCountEqual(lexical.overall, [self.shared[2], self.internal[2]])
         bad = {self.other_entry[2]: .99, self.draft[2]: .98}
-        dense = coverage.Rankings({**bad, self.shared[2]: .8},
-                                  ({**bad, self.shared[2]: .8}, {self.internal[2]: .7}))
+        dense = {**bad, self.shared[2]: .8}
         audit = {}
+        # Model a narrow global shortlist and revalidate scoped BM25 on the same company.
+        restricted = replace(lexical, overall={self.shared[2]: 1.0})
+        pending = {}
+        repository.answer_candidates(
+            *args, dense, semantic.MODEL, "test", 12, staff_lexical_hits=restricted, pending=pending)
+        candidate, kind = pending["환불"]
+        self.assertEqual(kind, "internal")
+        versions = repository.active_versions(self.cursor, self.company, self.today)
+        allowed = repository.scope_versions(self.cursor, self.company, versions, kind)
+        self.assertEqual(list(map(str, allowed)), [self.internal[0]])
+        extra = (kind, [*bad, self.internal[2]], candidate.branch(kind))
         items, sources, _ = repository.answer_candidates(
-            *args, dense, semantic.MODEL, "test", 12, staff_lexical_hits=lexical, scopes=scopes, audit=audit)
+            *args, dense, semantic.MODEL, "test", 12, staff_lexical_hits=restricted, audit=audit, supplement=extra)
         self.assertCountEqual([str(r["section_id"]) for r in sources], [self.shared[1], self.internal[1]])
+        self.assertEqual(str(audit["scope_additions"][0]["chunk_id"]), self.internal[2])
         for key in bad:
             self.assertNotIn(key, repr((items, sources, audit)))
-        with patch.object(semantic, "search", return_value=list(dense.overall)):
+        with patch.object(semantic, "search", return_value=list(dense)):
             visible = customer_policy.search(self.company, "환불")
         self.assertEqual([str(s["section_id"]) for s in visible], [self.shared[1]])
+
+    @override_settings(VOC_POLICY_SCOPE_COVERAGE=True, VOC_POLICY_RULE_PRIORITY=False)
+    def test_adaptive_staff_path_keeps_one_global_bm25_and_revalidates_before_return(self):
+        from apps.rag.counselor import service
+
+        args = self.cursor, self.company, "환불", self.today
+        lexical = repository.lexical_chunks(*args, semantic.MODEL, "test", 12)
+        restricted = replace(lexical, overall={self.shared[2]: 1.0})
+        with (patch.object(service, "check_scope") as auth,
+              patch.object(semantic, "enabled", return_value=True),
+              patch.object(semantic, "search", side_effect=[{self.shared[2]: .85}, [self.internal[2]]]) as search,
+              patch.object(repository, "lexical_chunks", return_value=restricted) as bm25):
+            audit = {"환불": {}}
+            _, sources, _ = service.policy_matches(None, self.company, ["환불"], audit)["환불"]
+        self.assertEqual(auth.call_count, 3)
+        bm25.assert_called_once()
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(list(map(str, search.call_args.kwargs["versions"])), [self.internal[0]])
+        self.assertEqual([str(r["section_id"]) for r in sources], [self.shared[1], self.internal[1]])
+        self.assertEqual(audit["환불"]["scope_additions"][0]["rank"], 2)
 
     def test_empty_shared_scope_never_searches_index(self):
         self.cursor.execute("UPDATE knowledge.document_version SET published_at=NULL WHERE version_id=%s",

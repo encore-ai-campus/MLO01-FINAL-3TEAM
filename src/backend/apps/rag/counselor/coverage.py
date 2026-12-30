@@ -1,29 +1,10 @@
-"""Optional staff-only coverage of shared and internal evidence."""
-from concurrent.futures import ThreadPoolExecutor, wait
+"""Determine scope shortfalls and merge only validated supplemental staff hits."""
 from dataclasses import dataclass
-from threading import BoundedSemaphore
 
-from apps.semantic import client as semantic
 from apps.skills.policy.retrieval import hybrid_candidates
 from config.timing import policy_stage
 
 from .lexical import Index
-
-
-@dataclass(frozen=True)
-class Scopes:
-    versions: list
-    shared: list
-    internal: list
-
-
-@dataclass(frozen=True)
-class Rankings:
-    overall: dict
-    groups: tuple
-
-    def ids(self):
-        return list(dict.fromkeys(key for ranking in (self.overall, *self.groups) for key in ranking))
 
 
 class SplitIndex:
@@ -37,75 +18,50 @@ class SplitIndex:
 
     def search(self, question, limit):
         overall = self.shared.search(question, limit, include_scores=True, other=self.internal)
-        groups = tuple(index.search(question, limit, include_scores=True)
-                       for index in (self.shared, self.internal))
-        return Rankings(overall, groups)
+        return Candidates(overall, self, question, limit)
 
 
-# Separate from the parent search pool. Never queue optional searches behind
-# another request or let auxiliary work consume every primary worker.
-_slots = BoundedSemaphore(2)
-_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="policy-scope")
+@dataclass(frozen=True)
+class Candidates:
+    overall: dict
+    index: SplitIndex
+    query: str
+    limit: int
+
+    def missing(self, ranked):
+        if self.index.shared.count and self.index.internal.count:
+            shared = sum(row["shared_version"] is not None for row in ranked)
+            internal = len(ranked) - shared
+            if shared < 2 and shared < internal:
+                return "customer"
+            if internal < 2 and internal < shared:
+                return "internal"
+        return None
+
+    def branch(self, kind):
+        index = self.index.shared if kind == "customer" else self.index.internal
+        with policy_stage("bm25_scope"):
+            return index.search(self.query, self.limit)
 
 
-def dense_hits(question, company, scopes, include_scores):
-    if not _slots.acquire(blocking=False):
-        return semantic.search(question, company, "policy", versions=scopes.versions, include_scores=include_scores)
-    pending = []
-    try:
-        with policy_stage("query_text"):
-            text = semantic.query_text(question, "policy")
-        with policy_stage("vector"):
-            vector = semantic.cached_query(text, "policy", company)
-
-        def lookup(versions):
-            return semantic.search_index(vector, company, "policy", versions=versions, include_scores=True)
-
-        with policy_stage("qdrant"):
-            for group in (scopes.shared, scopes.internal):
-                pending.append(_pool.submit(lookup, group))
-            # Keep the authoritative ranking even on ANN ties or partial failure.
-            overall = lookup(scopes.versions)
-            try:
-                groups = tuple(f.result() for f in pending)
-            except semantic.Unavailable:
-                groups = ()
-        if overall and groups and all(groups):
-            return Rankings(overall, groups)
-        return overall if include_scores else list(overall)
-    finally:
-        wait(pending)
-        _slots.release()
-
-
-def materialize(ranking, fetch):
-    """Look up the union once. Restore each order after live permission checks."""
-    keys = ranking.ids()
-    rows = {str(row["chunk_id"]): row for row in fetch(keys, len(keys))}
-    overall = [rows[k] for k in ranking.overall if k in rows]
-    groups = [[rows[k] for k in group if k in rows and
-               (rows[k]["shared_version"] is not None) == shared]
-              for group, shared in zip(ranking.groups, (True, False))]
-    return overall, groups
-
-
-def preserve(ranked, dense, lexical, question):
-    if not all(dense):
+def supplement(ranked, kind, vectors, words, question, lookup):
+    """Recheck the supplemental IDs against the current publication snapshot."""
+    keys = list(dict.fromkeys([*vectors, *words]))
+    valid = {str(row["chunk_id"]): row for row in lookup(keys)
+             if (row["shared_version"] is not None) == (kind == "customer")}
+    dense = [valid[k] for k in vectors if k in valid]
+    lexical = [valid[k] for k in words if k in valid]
+    if not dense:
         return ranked
-    branches = [hybrid_candidates(d, l, question=question) if l else d[:6]
-                for d, l in zip(dense, lexical)]
-    required = {row["section_id"] for batch in (ranked, *branches) for row in batch[:2]}
-    selected = list(ranked)
-    seen = {row["section_id"] for row in selected}
-    for row in (*branches[0][:2], *branches[1][:2]):
-        section = row["section_id"]
-        if section in seen:
+    branch = hybrid_candidates(dense, lexical, question=question) if lexical else dense
+    result = list(ranked)
+    protected = {row["section_id"] for row in ranked[:2] + branch[:2]}
+    for candidate in branch[:2]:
+        if any(row["section_id"] == candidate["section_id"] for row in result):
             continue
-        if len(selected) == 6:
-            # At most six distinct protected rows. If one is missing, a slot is free.
-            last = next(i for i in reversed(range(6)) if selected[i]["section_id"] not in required)
-            selected[last] = row
+        if len(result) < 6:
+            result.append(candidate)
         else:
-            selected.append(row)
-        seen.add(section)
-    return selected
+            slot = next(i for i in range(5, 1, -1) if result[i]["section_id"] not in protected)
+            result[slot] = candidate
+    return result

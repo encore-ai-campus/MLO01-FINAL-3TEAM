@@ -21,7 +21,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import Queries, current, policy_stage
 
-from . import context_rules, coverage, priority, routing
+from . import context_rules, priority, routing
 
 
 class CounselorRAG:
@@ -87,8 +87,6 @@ def policy_hits(question, company, versions, *, include_scores=False):
     if not versions:
         return []
     try:
-        if isinstance(versions, coverage.Scopes):
-            return coverage.dense_hits(question, company, versions, include_scores)
         return semantic.search(question, company, "policy", versions=versions, include_scores=include_scores)
     except semantic.Unavailable:
         return []
@@ -152,28 +150,43 @@ def _compound_hits(clauses, company, versions, include_scores):
     return {**first.result(), **remaining}
 
 
+_scope_slots = BoundedSemaphore(2)
+
+
+def supplement_hits(part, company, candidate, kind, allowed):
+    # The primary search populated the tenant-scoped query cache. No DB cursor
+    # is held while waiting for an optional filtered vector lookup.
+    if not allowed or not _scope_slots.acquire(blocking=False):
+        return None
+    try:
+        vectors = semantic.search(part, company, "policy", versions=allowed)
+        if vectors:
+            return kind, vectors, candidate.branch(kind)
+    except semantic.Unavailable:
+        return None
+    finally:
+        _scope_slots.release()
+
+
 def policy_matches(session, company, clauses, audit):
     # Only HTTP work runs on the worker. Never share a cursor across threads
     # or wait on inference while a read-only transaction is open.
     lexical = {}
+    pending = {} if settings.VOC_POLICY_SCOPE_COVERAGE else None
     include_scores = audit is not None
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()
         versions = repository.active_versions(cursor, company, today) if semantic.enabled("policy") else []
-        scopes = None
-        if settings.VOC_POLICY_SCOPE_COVERAGE and len(versions) > 1:
-            scopes = repository.staff_scopes(cursor, company, versions)
-        future = _start_dense(clauses, company, scopes or versions, include_scores)
+        future = _start_dense(clauses, company, versions, include_scores)
         if future is not None:
             with policy_stage("bm25_prefetch"):
                 lexical = {part: repository.lexical_chunks(cursor, company, part, today, semantic.MODEL,
                                                            semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                                           include_scores=include_scores,
-                                                           **({"scopes": scopes} if scopes else {}))
+                                                           include_scores=include_scores)
                            for part in clauses}
 
-    hits = future.result() if future is not None else _compound_hits(clauses, company, scopes or versions, include_scores)
+    hits = future.result() if future is not None else _compound_hits(clauses, company, versions, include_scores)
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()
@@ -182,10 +195,30 @@ def policy_matches(session, company, clauses, audit):
         matches = {
             part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
                                                semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
-                                               staff_lexical_hits=lexical.get(part), scopes=scopes,
+                                               staff_lexical_hits=lexical.get(part), pending=pending,
                                                audit=audit[part] if audit is not None else None)
             for part in clauses
         }
+        # Resolve only deficient scopes using this snapshot's authorized versions.
+        missing = {kind for _, kind in (pending or {}).values()}
+        scopes = {kind: repository.scope_versions(cursor, company, versions, kind) for kind in missing}
+    extras = {}
+    for part, (candidate, kind) in (pending or {}).items():
+        extra = supplement_hits(part, company, candidate, kind, scopes[kind])
+        if extra:
+            extras[part] = extra
+    if extras:
+        # A slow lookup must not extend the lifetime of a grant or a publication.
+        with read_snapshot() as cursor:
+            check_scope(session, cursor, company)
+            today = timezone.localdate()
+            if set(versions) != set(repository.active_versions(cursor, company, today)):
+                raise DeskError(409, "POLICY_SCOPE_CHANGED", "규정이 변경되었습니다. 다시 질문해 주세요.")
+            for part, extra in extras.items():
+                matches[part] = repository.answer_candidates(
+                    cursor, company, part, today, hits[part], semantic.MODEL, semantic.query_revision(),
+                    semantic.SEARCH_GROUP_LIMIT, staff_lexical_hits=pending[part][0], supplement=extra,
+                    audit=audit[part] if audit is not None else None)
     if settings.VOC_POLICY_RULE_PRIORITY:
         for part, match in matches.items():
             ranked = priority.prioritize(part, match)

@@ -1,7 +1,6 @@
-"""Regression tests for opt-in staff retrieval. No model credentials needed."""
+"""Adaptive staff search. No model credentials needed."""
 from contextlib import nullcontext
-from threading import Barrier
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -17,82 +16,88 @@ def row(key):
 
 class CoverageTests(SimpleTestCase):
     def setUp(self):
-        self.enterContext(patch.object(service.semantic, "query_text", return_value="prepared"))
-        self.scopes = coverage.Scopes(["a", "b"], ["a"], ["b"])
+        self.shared = [("f1", "a", "수령 장소"), ("f2", "b", "지정 장소에 수령"), ("f3", "c", "주문")]
+        self.internal = [("s1", "d", "반품 장소 지정"), ("s2", "e", "장소 지정 수령")]
+        self.index = coverage.SplitIndex([(*r, True) for r in self.shared] + [(*r, False) for r in self.internal])
+        self.query = "장소 지정 수령"
+        self.candidates = self.index.search(self.query, 12)
 
-    def test_overall_and_branch_bm25_equal_independent_indexes(self):
-        shared = [("a", "A", "수령 장소"), ("b", "A", "지정 장소에 수령"), ("c", "C", "주문")]
-        internal = [("d", "D", "반품 장소 지정"), ("e", "E", "장소 지정 수령")]
-        split = coverage.SplitIndex([(*r, True) for r in shared] + [(*r, False) for r in internal])
-        for query in ("장소 지정 수령", "주문", "취소"):
-            result = split.search(query, 12)
-            for chunks, ranking in zip((shared + internal, shared, internal), (result.overall, *result.groups)):
-                self.assertEqual(list(ranking.items()), list(Index(chunks).search(query, 12, include_scores=True).items()))
+    def test_full_corpus_bm25_unchanged(self):
+        for query in (self.query, "주문", "취소"):
+            result = self.index.search(query, 12)
+            baseline = Index(self.shared + self.internal).search(query, 12, include_scores=True)
+            self.assertEqual(list(result.overall.items()), list(baseline.items()))
 
-    def test_preserves_first_two_and_both_branches_once(self):
-        original = [row("f" + str(i)) for i in range(6)]
-        groups = [[row("f2"), row("f3")], [row("s0"), row("s1")]]
-        result = coverage.preserve(original, groups, [[], []], "조회")
-        self.assertEqual(result[:2], original[:2])
-        self.assertEqual({r["section_id"] for r in result}, {"f0", "f1", "f2", "f3", "s0", "s1"})
-        self.assertEqual(coverage.preserve(original, [[], groups[1]], [[], []], ""), original)
+    def test_balanced_or_single_scope_does_not_need_more_work(self):
+        ranked = list(map(row, ("f1", "s2", "f2", "s1", "f3", "f4")))
+        self.assertIsNone(self.candidates.missing(ranked))
+        self.assertIsNone(self.candidates.missing([row("s1"), row("f1")]))
+        self.assertEqual(self.candidates.missing([row("f1")]), "internal")
+        self.assertEqual(self.candidates.missing([row("s1")]), "customer")
+        only = coverage.SplitIndex([(*r, True) for r in self.shared])
+        self.assertIsNone(only.search(self.query, 12).missing([row("f1")]))
 
-    def test_stale_and_misclassified_ids_do_not_enter_scope_lists(self):
-        rankings = coverage.Rankings({"s": .8, "old": .7}, ({"s": .8, "f": .5}, {"old": .7, "s": .6}))
-        def fetch(ids, limit):
-            self.assertEqual((ids, limit), (["s", "old", "f"], 3))
-            return [row("s"), row("f")]
-        overall, groups = coverage.materialize(rankings, fetch)
-        self.assertEqual(overall, [row("s")])
-        self.assertEqual(groups, [[row("f")], [row("s")]])
+    def test_only_the_missing_side_is_rescored(self):
+        ranked = list(map(row, ("f1", "f2", "s1", "f3", "f4", "f5")))
+        kind = self.candidates.missing(ranked)
+        self.assertEqual(kind, "internal")
+        self.assertEqual(self.candidates.missing([row("s1"), row("s2")]), "customer")
+        with patch.object(self.index.shared, "search", side_effect=AssertionError("sufficient")):
+            self.assertCountEqual(self.candidates.branch(kind), ["s1", "s2"])
 
-    def test_partition_fails_closed_on_missing_kind_or_incomplete_scope(self):
-        cursor = MagicMock()
-        for rows in ([("a", "customer")], [("a", "customer"), ("b", "unknown")],
-                     [("a", "internal"), ("b", "internal")]):
-            cursor.__iter__.return_value = rows
-            self.assertIsNone(repository.staff_scopes(cursor, "tenant", ["a", "b"]))
-        cursor.__iter__.return_value = [("a", "customer"), ("b", "internal")]
-        self.assertEqual(repository.staff_scopes(cursor, "tenant", ["a", "b"]), self.scopes)
-        self.assertEqual(cursor.execute.call_args.args[1], ("tenant", ["a", "b"]))
+    def test_filtered_ids_are_deduplicated_and_preserve_first_two(self):
+        ranked = [row("f" + str(i)) for i in range(6)]
+        lookup = Mock(return_value=[row("s1"), row("s2")])
+        result = coverage.supplement(ranked, "internal", ["s1", "s2"], ["s2"], "", lookup)
+        lookup.assert_called_once_with(["s1", "s2"])
+        self.assertEqual(result[:4], ranked[:4])
+        self.assertEqual({r["section_id"] for r in result[4:]}, {"s1", "s2"})
+        self.assertEqual(len({r["section_id"] for r in result}), 6)
 
-    def test_parallel_one_embedding_authoritative_unified_order(self):
-        barrier = Barrier(3)
-        def lookup(vector, company, kind, *, versions, include_scores):
-            self.assertEqual((vector, company, kind, include_scores), ([1], "tenant", "policy", True))
-            barrier.wait(3)
-            return {"ab": {"s": .5, "f": .5}, "a": {"f": .5}, "b": {"s": .5}}["".join(versions)]
-        with (patch.object(service.semantic, "cached_query", return_value=[1]) as embed,
-              patch.object(service.semantic, "search_index", side_effect=lookup)):
-            result = service.policy_hits("문의", "tenant", self.scopes)
-        embed.assert_called_once()
-        self.assertEqual(list(result.overall), ["s", "f"])
-        self.assertEqual(result.groups, ({"f": .5}, {"s": .5}))
+    def test_stale_wrong_kind_and_duplicate_section_cannot_force_a_replacement(self):
+        ranked = list(map(row, ("f1", "f2", "s1", "f3", "f4", "f5")))
+        for extra in ([], [dict(row("s1"), chunk_id="s2")], [dict(row("s2"), shared_version="changed")]):
+            result = coverage.supplement(ranked, "internal", ["s2"], [], "", lambda keys: extra)
+            self.assertEqual(result, ranked)
 
-    def test_optional_error_and_saturation_use_original_search(self):
-        def lookup(*args, versions, **kwargs):
-            if versions == ["b"]:
-                raise service.semantic.Unavailable()
-            return {"f": .6}
-        with (patch.object(service.semantic, "cached_query", return_value=[1]),
-              patch.object(service.semantic, "search_index", side_effect=lookup)):
-            self.assertEqual(service.policy_hits("조회", "tenant", self.scopes), ["f"])
-        with (patch.object(coverage._slots, "acquire", return_value=False),
-              patch.object(service.semantic, "search", return_value=["f"]) as old):
-            self.assertEqual(service.policy_hits("조회", "tenant", self.scopes), ["f"])
-            self.assertEqual(old.call_args.kwargs["versions"], ["a", "b"])
+    def test_saturation_empty_scope_and_outage_do_not_block_the_primary_result(self):
+        with patch.object(service.semantic, "search", side_effect=service.semantic.Unavailable()) as search:
+            with patch.object(service._scope_slots, "acquire", return_value=False):
+                self.assertIsNone(service.supplement_hits("문의", "a", self.candidates, "internal", ["v"]))
+            self.assertIsNone(service.supplement_hits("문의", "a", self.candidates, "internal", []))
+            self.assertIsNone(service.supplement_hits("문의", "a", self.candidates, "internal", ["v"]))
+        search.assert_called_once_with("문의", "a", "policy", versions=["v"])
 
     @override_settings(VOC_POLICY_SCOPE_COVERAGE=True)
-    def test_version_change_aborts_before_materialization(self):
+    def test_rechecks_visibility_after_extra_http_call(self):
+        def insufficient(*args, pending, **kwargs):
+            pending["문의"] = (self.candidates, "internal")
+            return [], [], "hybrid"
+
         with (patch.object(service, "read_snapshot", side_effect=lambda: nullcontext(None)),
               patch.object(service, "check_scope") as auth,
               patch.object(service.semantic, "enabled", return_value=True),
-              patch.object(repository, "active_versions", side_effect=[["a", "b"], ["a"]]),
-              patch.object(repository, "staff_scopes", return_value=self.scopes),
+              patch.object(repository, "active_versions", side_effect=[["a", "b"], ["a", "b"], ["a"]]),
+              patch.object(repository, "scope_versions", return_value=["b"]),
               patch.object(service, "_start_dense", return_value=None),
-              patch.object(service, "policy_hits", return_value=[]),
-              patch.object(repository, "answer_candidates") as lookup):
+              patch.object(service.semantic, "search", return_value=["s1"]) as search,
+              patch.object(repository, "answer_candidates", side_effect=insufficient) as lookup):
             with self.assertRaises(DeskError):
-                service.policy_matches(None, "tenant", ["조회"], None)
-            self.assertEqual(auth.call_count, 2)
-            lookup.assert_not_called()
+                service.policy_matches(None, "a", ["문의"], None)
+            self.assertEqual(auth.call_count, 3)
+            self.assertEqual(search.call_count, 2)
+            lookup.assert_called_once()
+
+    @override_settings(VOC_POLICY_SCOPE_COVERAGE=True)
+    def test_balanced_never_requests_a_second_search(self):
+        with (patch.object(service, "read_snapshot", side_effect=lambda: nullcontext(None)),
+              patch.object(service, "check_scope"),
+              patch.object(service.semantic, "enabled", return_value=True),
+              patch.object(repository, "active_versions", return_value=["a", "b"]),
+              patch.object(repository, "scope_versions") as scopes,
+              patch.object(service, "_start_dense", return_value=None),
+              patch.object(service.semantic, "search", return_value=["s1"]) as search,
+              patch.object(repository, "answer_candidates", return_value=([], [], "hybrid"))):
+            service.policy_matches(None, "a", ["문의"], None)
+            search.assert_called_once()
+            scopes.assert_not_called()
