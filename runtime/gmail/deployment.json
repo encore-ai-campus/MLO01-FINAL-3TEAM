@@ -13,7 +13,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:9f247b67349eec47eca63aa85a946dff70f49a9c082c6721d8bd6cac956784a7",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:b23f0b0df91e3308e51ac2ccba4183f34606ad49e57acd83010eaf935215ae93",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "gmail"
               }
@@ -59,7 +59,7 @@
                   "wait",
                   "platform"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:c4dc4faf3b4b1092bdad2c081607d1289936639f946220b3322c1eefa1519458",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:2c8b9d07b6c6c0fd9594b448a577657818557c2a608490e76a279f7e9e98c18b",
                 "name": "migrate",
                 "resources": {
                   "limits": {
