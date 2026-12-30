@@ -25,7 +25,7 @@
         "containers": [
           {
             "name": "mcp-client-discord",
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:65c0e460884b3044d337371af651cd70d47647cb5c36ae2c0af2091ce37a0246",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:bf5c27258b6a60dedf16791644d6c5c2412eb213d22e7948c1f34bc1ff33c2b7",
             "imagePullPolicy": "IfNotPresent",
             "args": [
               "mcp",
