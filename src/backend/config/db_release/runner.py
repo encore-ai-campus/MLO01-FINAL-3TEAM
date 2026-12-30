@@ -13,6 +13,7 @@ import psycopg2
 from psycopg2 import sql
 
 from .catalog import SCOPES, compare, snapshot
+from .privileges import Blocked, Preflight
 
 ROOT = Path(__file__).parent
 TYPES = {"text", "uuid", "integer", "bigint", "boolean", "date", "timestamptz", "jsonb"}
@@ -22,10 +23,6 @@ LOCK = 4220271
 # creation time. V0003 leaves the pre-existing view and its output untouched.
 METRICS_BEFORE_V3 = "sha256:c97e7e36dfae0d5f9b1af219a62a6a4124cdace01bab4ac3714cd54a39c43f48"
 METRICS_WITH_V3 = "sha256:1cb83c817c6fdb96f8c4b23c1ae64b59bba9cbba5380d6f1d9479f5012915cb3"
-
-
-class Blocked(Exception):
-    pass
 
 
 def identifier(value):
@@ -106,7 +103,7 @@ def ddl(step):
     return sql.SQL("CREATE TABLE IF NOT EXISTS {} ({})").format(target, sql.SQL(", ").join(parts))
 
 
-def plan(directory):
+def plan(directory, *, requirements=None):
     items = []
     for i, path in enumerate(sorted(directory.iterdir()), 1):
         if not re.fullmatch(f"V{i:04d}__[a-z][a-z0-9_]*[.]json", path.name) or path.is_symlink():
@@ -116,6 +113,8 @@ def plan(directory):
         if not isinstance(steps, list) or not steps:
             raise Blocked("empty or malformed migration")
         items.append((path.name, hashlib.sha256(body).hexdigest(), [ddl(step) for step in steps]))
+        if requirements is not None:
+            requirements[path.name] = steps
     if not items:
         raise Blocked("missing migration series")
     return items
@@ -145,11 +144,31 @@ def verify(cur, scope, *, exact=False, upgrading=False):
     print(f"{scope} schema passed, {len(changes)} additional or renamed objects")
 
 
-def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations"):
-    if apply and scope != "platform":
-        raise Blocked("only platform accepts migrations")
-    migrations = plan(directory) if apply else []
+def inspect_pending(cur, migrations, requirements):
+    access = Preflight(cur)
+    history = access.history()
     done = []
+    if history:
+        cur.execute('SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE "C"')
+        done = cur.fetchall()
+        if done != [(name, digest) for name, digest, _ in migrations[:len(done)]]:
+            raise Blocked("unknown, reordered or modified migration history")
+        if len(done) < len(migrations):
+            access.columns("vip_release.history", "INSERT", ("version", "checksum"))
+    for name, _, _ in migrations[len(done):]:
+        access.inspect(name, requirements[name])
+    access.check()
+    return len(done), history
+
+
+def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations", preflight=False):
+    if apply and preflight:
+        raise Blocked("preflight must be read only")
+    if (apply or preflight) and scope != "platform":
+        raise Blocked("only platform accepts migrations")
+    requirements = {}
+    migrations = plan(directory, requirements=requirements) if apply or preflight else []
+    applied = 0
     with conn, conn.cursor() as cur:
         if apply:
             cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -161,20 +180,22 @@ def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations")
         if apply:
             # READ COMMITTED gives waiters a fresh history snapshot after the lock.
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
-            cur.execute("""CREATE TABLE IF NOT EXISTS vip_release.history (
-                version text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL
-                DEFAULT clock_timestamp())""")
-            cur.execute("SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE \"C\"")
-            done = cur.fetchall()
-            if done != [(name, digest) for name, digest, _ in migrations[:len(done)]]:
-                raise Blocked("unknown, reordered or modified migration history")
-            for name, digest, statements in migrations[len(done):]:
+        if apply or preflight:
+            applied, history = inspect_pending(cur, migrations, requirements)
+            if preflight:
+                print(f"privilege preflight passed, {len(migrations)-applied} pending migrations")
+                return
+            if not history:
+                cur.execute("""CREATE TABLE vip_release.history (
+                    version text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL
+                    DEFAULT clock_timestamp())""")
+            for name, digest, statements in migrations[applied:]:
                 for statement in statements:
                     cur.execute(statement)
                 cur.execute("INSERT INTO vip_release.history(version,checksum) VALUES (%s,%s)", (name, digest))
-        verify(cur, scope, exact=exact, upgrading=bool(done))
+        verify(cur, scope, exact=exact, upgrading=bool(applied))
     if apply:
-        print(f"committed {len(migrations)-len(done)} migrations")
+        print(f"committed {len(migrations)-applied} migrations")
 
 
 def wait_for_release(conn, *, attempts=24):
@@ -198,10 +219,10 @@ def wait_for_release(conn, *, attempts=24):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("apply", "check", "ci", "export", "wait"))
+    parser.add_argument("mode", choices=("apply", "check", "ci", "export", "wait", "preflight"))
     parser.add_argument("scope", choices=SCOPES)
     args = parser.parse_args()
-    dsn = (Path("/run/db/dsn").read_text().strip() if args.mode in ("apply", "check", "wait")
+    dsn = (Path("/run/db/dsn").read_text().strip() if args.mode in ("apply", "check", "wait", "preflight")
            else os.environ["DATABASE_URL"])
     if not dsn:
         raise Blocked("empty database connection")
@@ -215,7 +236,7 @@ def main():
                 cur.execute("SET TRANSACTION READ ONLY")
                 print(json.dumps(snapshot(cur, args.scope), sort_keys=True, indent=1))
         else:
-            run(conn, args.scope, args.mode == "apply", exact=args.mode == "ci")
+            run(conn, args.scope, args.mode == "apply", exact=args.mode == "ci", preflight=args.mode == "preflight")
 
 
 if __name__ == "__main__":
