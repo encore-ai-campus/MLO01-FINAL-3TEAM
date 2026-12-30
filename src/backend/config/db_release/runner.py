@@ -14,6 +14,7 @@ from psycopg2 import sql
 
 from .catalog import SCOPES, compare, snapshot
 from .privileges import Blocked, Preflight
+from .services import AccessBlocked, POLICY, service_access
 
 ROOT = Path(__file__).parent
 TYPES = {"text", "uuid", "integer", "bigint", "boolean", "date", "timestamptz", "jsonb"}
@@ -159,7 +160,24 @@ def inspect_pending(cur, migrations, requirements):
     for name, _, _ in migrations[len(done):]:
         access.inspect(name, requirements[name])
     access.check()
-    return len(done), history
+    for steps in requirements.values():
+        for step in steps:
+            if step["op"] == "create_table" and not POLICY.get(step["table"]):
+                raise Blocked(f"missing service policy for {step['table']}")
+    return len(done), history, access
+
+
+def execute_step(cur, step, statement, delegates):
+    role = delegates.get(step.get("table"))
+    if not role or step["op"] not in ("add_nullable", "create_index", "create_unique_nonnull_index"):
+        cur.execute(statement)
+        return
+    cur.execute("SELECT current_user")
+    original, = cur.fetchone()
+    cur.execute(sql.SQL("SET LOCAL ROLE {}").format(identifier(role)))
+    cur.execute(statement)
+    # On SQL failure the transaction rolls back, including the role change.
+    cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(original)))
 
 
 def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations", preflight=False):
@@ -182,21 +200,27 @@ def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations",
             # READ COMMITTED gives waiters a fresh history snapshot after the lock.
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
         if apply or preflight:
-            applied, history = inspect_pending(cur, migrations, requirements)
+            applied, history, access = inspect_pending(cur, migrations, requirements)
             if preflight:
-                print(f"privilege preflight passed, {len(migrations)-applied} pending migrations")
+                grants = service_access(cur, mode="plan", creating=access.creating)
+                print(f"privilege preflight passed, {len(migrations)-applied} pending migrations, "
+                      f"{grants} grants on existing objects")
                 return
             if not history:
                 cur.execute("""CREATE TABLE vip_release.history (
                     version text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL
                     DEFAULT clock_timestamp())""")
             for name, digest, statements in migrations[applied:]:
-                for statement in statements:
-                    cur.execute(statement)
+                for step, statement in zip(requirements[name], statements, strict=True):
+                    execute_step(cur, step, statement, access.delegates)
                 cur.execute("INSERT INTO vip_release.history(version,checksum) VALUES (%s,%s)", (name, digest))
         verify(cur, scope, exact=exact, upgrading=bool(applied))
+        if apply:
+            grants = service_access(cur, mode="apply")
+        elif scope == "platform" and not exact:
+            service_access(cur)
     if apply:
-        print(f"committed {len(migrations)-applied} migrations")
+        print(f"committed {len(migrations)-applied} migrations, {grants} service grants")
 
 
 def wait_for_release(conn, *, attempts=24):
@@ -212,7 +236,14 @@ def wait_for_release(conn, *, attempts=24):
                 cur.execute('SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE "C"')
                 if cur.fetchall() == wanted:
                     verify(cur, "platform")
-                    return
+                    # Web may still be reconciling ACLs with unchanged version history.
+                    try:
+                        service_access(cur)
+                    except AccessBlocked:
+                        if attempt + 1 == attempts:
+                            raise
+                    else:
+                        return
         if attempt + 1 < attempts:
             time.sleep(5)
     raise Blocked("platform migration is pending or revision differs")
