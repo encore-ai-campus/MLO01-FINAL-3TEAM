@@ -60,7 +60,7 @@ class OperationsDashboardsTests(unittest.TestCase):
             with self.subTest(uid=d["uid"]):
                 self.assertIn("voc-liquid-glass", d["tags"])
                 primary = [p for p in d["panels"] if p["type"] != "row"]
-                self.assertEqual(len(primary), 13)
+                self.assertEqual(len(primary), 12 if d["uid"] == "voc-agent-decisions" else 13)
                 self.assertEqual(sum(p["type"] == "stat" for p in primary), 6)
                 self.assertLessEqual(max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in primary), 21)
                 self.assertTrue(d["panels"][-1]["collapsed"])
@@ -92,6 +92,37 @@ class OperationsDashboardsTests(unittest.TestCase):
         for arch in ("amd64", "arm64"):
             self.assertTrue(any(f'arch="{arch}"' in q for q in queries))
         self.assertTrue(any("voc_ops_release_matches" in q for q in queries))
+
+    def test_agent_outcomes_group_by_reason_and_format(self):
+        import sqlite3
+        panels = {p["id"]: p for p in ops.agent_decisions()["panels"]}
+        self.assertNotIn(9, panels)
+        panel = panels[8]
+        query = panel["targets"][0]["rawSql"].replace(ops.PERIOD, "BETWEEN 1 AND 2")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("ATTACH ':memory:' AS voc_monitor")
+        db.execute("CREATE TABLE voc_monitor.agent_decisions "
+                   "(started_at, tools, decide_result, commit_result, commit_reason)")
+        db.executemany("INSERT INTO voc_monitor.agent_decisions VALUES (1, ?, ?, ?, ?)", [
+            ("HANDOFF", "HANDOFF", "HANDOFF", "CUSTOMER_REQUEST"),
+            ("HANDOFF", "HANDOFF", "HANDOFF", "CUSTOMER_REQUEST"),
+            ("HANDOFF", "HANDOFF", "HANDOFF", "UNSUPPORTED_REQUEST"),
+            ("SEARCH", "SEARCH", "ANSWER", None),
+        ])
+        self.assertCountEqual(db.execute(query).fetchall(), [
+            ("HANDOFF", "HANDOFF", "HANDOFF", "CUSTOMER_REQUEST", 2),
+            ("HANDOFF", "HANDOFF", "HANDOFF", "UNSUPPORTED_REQUEST", 1),
+            ("SEARCH", "SEARCH", "ANSWER", "—", 1),
+        ])
+        fields = panel["fieldConfig"]
+        self.assertTrue(fields["defaults"]["custom"]["wrapText"])
+        mappings = {o["matcher"]["options"]: prop["value"][0]["options"]
+                    for o in fields["overrides"] for prop in o["properties"] if prop["id"] == "mappings"}
+        self.assertEqual(mappings["이관 사유"]["UNSUPPORTED_REQUEST"]["text"], "지원하지 않는 요청")
+        for column in ("도구 선택", "결정", "최종 결과"):
+            self.assertEqual({k: v["color"] for k, v in mappings[column].items()},
+                             {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red"})
 
     def test_agent_reader_boundary(self):
         from liquid_dashboards import panels_recursive

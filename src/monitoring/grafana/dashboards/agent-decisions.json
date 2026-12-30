@@ -384,7 +384,7 @@
       "gridPos": {
         "x": 0,
         "y": 4,
-        "w": 10,
+        "w": 8,
         "h": 7
       },
       "description": "",
@@ -426,23 +426,202 @@
     },
     {
       "id": 8,
-      "title": "도구 선택 → 결정 → 최종 결과",
+      "title": "Agent 판단 및 처리 결과",
       "type": "table",
       "gridPos": {
-        "x": 10,
+        "x": 8,
         "y": 4,
-        "w": 8,
+        "w": 16,
         "h": 7
       },
-      "description": "",
+      "description": "도구는 시도 순서대로 표시합니다. 동일한 판단 경로도 이관 사유별로 나눠 집계합니다.",
       "fieldConfig": {
         "defaults": {
           "noValue": "미수집",
           "color": {
             "mode": "palette-classic"
+          },
+          "custom": {
+            "minWidth": 48,
+            "wrapText": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "도구 선택"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ASK": {
+                        "text": "ASK",
+                        "color": "yellow"
+                      },
+                      "ANSWER": {
+                        "text": "ANSWER",
+                        "color": "green"
+                      },
+                      "HANDOFF": {
+                        "text": "HANDOFF",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "결정"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ASK": {
+                        "text": "ASK",
+                        "color": "yellow"
+                      },
+                      "ANSWER": {
+                        "text": "ANSWER",
+                        "color": "green"
+                      },
+                      "HANDOFF": {
+                        "text": "HANDOFF",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "최종 결과"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ASK": {
+                        "text": "ASK",
+                        "color": "yellow"
+                      },
+                      "ANSWER": {
+                        "text": "ANSWER",
+                        "color": "green"
+                      },
+                      "HANDOFF": {
+                        "text": "HANDOFF",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "이관 사유"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "UNSUPPORTED_REQUEST": {
+                        "text": "지원하지 않는 요청"
+                      },
+                      "CUSTOMER_REQUEST": {
+                        "text": "고객의 상담사 요청"
+                      },
+                      "UNRESOLVED": {
+                        "text": "문의 미해결"
+                      },
+                      "MAX_QUESTIONS": {
+                        "text": "추가 질문 횟수 초과"
+                      },
+                      "INSUFFICIENT_EVIDENCE": {
+                        "text": "정책 근거 부족"
+                      },
+                      "ATTACHMENT_REQUIRED": {
+                        "text": "첨부파일 확인 필요"
+                      },
+                      "CONTEXT_LIMIT": {
+                        "text": "입력 한도 초과"
+                      },
+                      "AGENT_WORKER_UNAVAILABLE": {
+                        "text": "Agent 서비스 장애"
+                      },
+                      "INFERENCE_FAILED": {
+                        "text": "모델 추론 실패"
+                      },
+                      "MODEL_RESPONSE_TIMEOUT": {
+                        "text": "모델 응답 시간 초과"
+                      },
+                      "UNSAFE_OUTPUT": {
+                        "text": "답변 안전성 검사 실패"
+                      },
+                      "DELIVERY_FAILED": {
+                        "text": "답변 발송 실패"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "건수"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 64
+              }
+            ]
+          }
+        ]
       },
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -455,49 +634,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "voc-postgres"
           },
-          "rawSql": "\n            SELECT coalesce(tools,'—') AS \"도구\", coalesce(decide_result,'—') AS \"결정\",\n                   commit_result AS \"결과\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1,2,3 ORDER BY 4 DESC LIMIT 30",
-          "rawQuery": true,
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 9,
-      "title": "이관 사유",
-      "type": "table",
-      "gridPos": {
-        "x": 18,
-        "y": 4,
-        "w": 6,
-        "h": 7
-      },
-      "description": "",
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "미수집",
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "voc-postgres"
-          },
-          "rawSql": "\n            SELECT coalesce(commit_reason,'—') AS \"사유\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result='HANDOFF' GROUP BY 1 ORDER BY 2 DESC",
+          "rawSql": "\n        SELECT coalesce(tools,'—') AS \"도구 선택\", coalesce(decide_result,'—') AS \"결정\",\n               commit_result AS \"최종 결과\",\n               CASE WHEN commit_result='HANDOFF' THEN coalesce(nullif(commit_reason,''),'사유 미기록')\n                    ELSE '—' END AS \"이관 사유\", count(*) AS \"건수\"\n        FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1,2,3,4 ORDER BY 5 DESC,1,2,3,4",
           "rawQuery": true,
           "format": "table",
           "editorMode": "code"

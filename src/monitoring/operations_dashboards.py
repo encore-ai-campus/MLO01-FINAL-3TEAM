@@ -562,6 +562,44 @@ return {graphic:items};
     return dashboard("cicd", panels, time="now-6h")
 
 
+def agent_outcomes(source):
+    panel = sql(8, "Agent 판단 및 처리 결과", (8,4,16,7), f"""
+        SELECT coalesce(tools,'—') AS "도구 선택", coalesce(decide_result,'—') AS "결정",
+               commit_result AS "최종 결과",
+               CASE WHEN commit_result='HANDOFF' THEN coalesce(nullif(commit_reason,''),'사유 미기록')
+                    ELSE '—' END AS "이관 사유", count(*) AS "건수"
+        {source} GROUP BY 1,2,3,4 ORDER BY 5 DESC,1,2,3,4""",
+        description="도구는 시도 순서대로 표시합니다. 동일한 판단 경로도 이관 사유별로 나눠 집계합니다.")
+    reasons = {
+        "UNSUPPORTED_REQUEST": "지원하지 않는 요청", "CUSTOMER_REQUEST": "고객의 상담사 요청",
+        "UNRESOLVED": "문의 미해결", "MAX_QUESTIONS": "추가 질문 횟수 초과",
+        "INSUFFICIENT_EVIDENCE": "정책 근거 부족", "ATTACHMENT_REQUIRED": "첨부파일 확인 필요",
+        "CONTEXT_LIMIT": "입력 한도 초과", "AGENT_WORKER_UNAVAILABLE": "Agent 서비스 장애",
+        "INFERENCE_FAILED": "모델 추론 실패", "MODEL_RESPONSE_TIMEOUT": "모델 응답 시간 초과",
+        "UNSAFE_OUTPUT": "답변 안전성 검사 실패", "DELIVERY_FAILED": "답변 발송 실패",
+    }
+    colors = {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red"}
+    fields = panel["fieldConfig"]
+    fields["defaults"]["custom"] = {"minWidth": 48, "wrapText": True}
+    fields["overrides"] = [
+        {"matcher": {"id": "byName", "options": name}, "properties": [
+            {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+            {"id": "mappings", "value": [{"type": "value", "options": {
+                key: {"text": key, "color": color} for key, color in colors.items()}}]},
+        ]} for name in ("도구 선택", "결정", "최종 결과")
+    ]
+    fields["overrides"].extend([
+        {"matcher": {"id": "byName", "options": "이관 사유"}, "properties": [
+            {"id": "mappings", "value": [{"type": "value", "options": {
+                code: {"text": label} for code, label in reasons.items()}}]},
+        ]},
+        {"matcher": {"id": "byName", "options": "건수"}, "properties": [
+            {"id": "custom.width", "value": 64},
+        ]},
+    ])
+    return panel
+
+
 def agent_decisions():
     source = f"FROM voc_monitor.agent_decisions WHERE started_at {PERIOD}"
     stats = [
@@ -573,19 +611,13 @@ def agent_decisions():
                   kind="stat", description="시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.")
               for i, (title, condition) in enumerate(stats)]
     panels += [
-        sql(7, "처리 추이 · 5분 단위", (0,4,10,7), f"""
+        sql(7, "처리 추이 · 5분 단위", (0,4,8,7), f"""
             SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,
                    count(*) FILTER (WHERE commit_result='ASK') AS "질문",
                    count(*) FILTER (WHERE commit_result='ANSWER') AS "답변",
                    count(*) FILTER (WHERE commit_result='HANDOFF') AS "이관"
             {source} GROUP BY 1 ORDER BY 1""", kind="timeseries"),
-        sql(8, "도구 선택 → 결정 → 최종 결과", (10,4,8,7), f"""
-            SELECT coalesce(tools,'—') AS "도구", coalesce(decide_result,'—') AS "결정",
-                   commit_result AS "결과", count(*) AS "건"
-            {source} GROUP BY 1,2,3 ORDER BY 4 DESC LIMIT 30"""),
-        sql(9, "이관 사유", (18,4,6,7), f"""
-            SELECT coalesce(commit_reason,'—') AS "사유", count(*) AS "건"
-            {source} AND commit_result='HANDOFF' GROUP BY 1 ORDER BY 2 DESC"""),
+        agent_outcomes(source),
         sql(10, "정책 검색 이후", (0,11,8,5), f"""
             SELECT commit_result AS "결과", count(*) AS "건"
             {source} AND decide_result='SEARCH' GROUP BY 1 ORDER BY 2 DESC"""),
