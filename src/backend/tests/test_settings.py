@@ -235,9 +235,11 @@ class SettingsTests(TestCase):
                 self.assertContains(response, f'href="{path}" aria-current="page">{label}</a>')
                 self.assertEqual(agent.get(path).status_code, 403)
         work_page = self.client.get("/settings/messenger/")
-        sidebar = work_page.text.split('<nav class="desk-nav"', 1)[1].split("</nav>", 1)[0]
+        sidebar = html.fromstring(work_page.text).xpath('//nav[@class="desk-nav"]')[0]
         tabs = work_page.text.split('aria-label="업무 관리 메뉴"', 1)[1].split("</nav>", 1)[0]
-        self.assertLess(sidebar.index('href="/settings/staff/"'), sidebar.index('href="/settings/policies/manage/"'))
+        self.assertIn("/settings/policies/manage/", sidebar.xpath("./a/@href"))
+        self.assertIn("/settings/staff/", sidebar.xpath("./details//a/@href"))
+        self.assertNotIn("/settings/policies/manage/", sidebar.xpath("./details//a/@href"))
         self.assertNotIn('href="/settings/policies/manage/"', tabs)
         entry = self.client.get("/settings/policies/")
         self.assertEqual(entry.url, "/settings/policies/manage/")
