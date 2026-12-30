@@ -327,7 +327,7 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         # the original search ranking and the customer worker's evidence.
         if counselor and not detailed and not _CASE_CONTEXT.search(question):
             sources = [s for s in sources if not _order_example(s)]
-            if optimize:
+            if optimize and not ITEM_CODE.search(question):
                 sources = fee_sources(question, sources)
                 if not sources:
                     return empty

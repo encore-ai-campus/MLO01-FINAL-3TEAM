@@ -29,6 +29,7 @@ _SHIPPING_FEE = re.compile(r"운임|운송비|운송료|배송비|배송료|택�
 _RETURN = re.compile(r"교환|반품|회수|반송|재배송|재발송|왕복|취소|환불|착불")
 _AMOUNT = re.compile(r"\d[\d,]*\s*원(?!\s*(?:이상|이하|초과|미만|부터|까지))")
 _COST_CASE = re.compile(r"실결제액|실결제금액|할인 후|계산 예|계산 사례|가정하|예를 들")
+_WORKED_COST = re.compile(r"이\s*사례의\s*고객|이\s*사례에서|이\s*주문의\s*실결제")
 _ELAPSED = re.compile(r"(?:하루|이틀|사흘|나흘|며칠|\d+\s*(?:영업일|일|시간))\s*(?:째|동안|지나|지났|넘|경과)")
 _PERIOD = re.compile(r"\d+\s*(?:영업일|일|시간)\s*(?:이내|동안|이상|이후|경과|넘|내에|까지)")
 
@@ -49,15 +50,18 @@ def can_group(sources, *, question=""):
 
 def fee_sources(question, sources):
     """A one-off settlement or return fee cannot establish a general delivery price."""
-    if not _SHIPPING_FEE.search(question) or _RETURN.search(question):
+    if not _SHIPPING_FEE.search(question):
         return sources
+    # A tariff question about a return still needs the return rules, not
+    # arithmetic from one customer's worked order.
+    separate_fee = _RETURN.search(question)
     result = []
     for source in sources:
         heading = source["heading_path"].split("›")[-1]
-        if (_RETURN.search(heading) and not re.search(r"일반|기본(?!형)|예외|면제|제외|비교", heading)
+        if (not separate_fee and _RETURN.search(heading) and not re.search(r"일반|기본(?!형)|예외|면제|제외|비교", heading)
                 and not re.match(r"(?:일반|기본)(?:\s+|배송|운임|택배)", source["body_text"].lstrip())):
             continue
-        if _AMOUNT.search(heading) and _COST_CASE.search(heading):
+        if (_AMOUNT.search(heading) and _COST_CASE.search(heading)) or _WORKED_COST.search(source["body_text"]):
             continue
         result.append(source)
     return result

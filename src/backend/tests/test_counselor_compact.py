@@ -101,6 +101,22 @@ class CompactCounselorTests(SimpleTestCase):
                 self.assertEqual([line["조항"] for line in call.call_args.args[1]["자료"]],
                                  [row["heading_path"] for row in rows])
 
+    def test_shipping_rate_discards_calculated_order_even_for_exchange(self):
+        row = {**self.source(), "section_id": "base", "heading_path": "교환 요금",
+               "body_text": "고객 사유 교환 왕복 요금은 8,000원입니다."}
+        example = {**self.source(), "section_id": "order", "heading_path": "실결제액 28,000원 교환",
+                   "body_text": "A9 교환의 차액과 배송비는 18,000원입니다."}
+        case = {**example, "heading_path": "교환 주문", "body_text": "이 사례의 고객에게 청구할 비용은 18,000원입니다."}
+        for other in (example, case):
+            with self.subTest(heading=other["heading_path"]), patch.object(agent, "run_skill", side_effect=OSError) as call:
+                with self.assertRaises(OSError):
+                    agent.single_answer("일반 교환 왕복 배송비는 얼마인가요?", [other, row])
+                self.assertEqual([x["원문"] for x in call.call_args.args[1]["자료"]], [row["body_text"]])
+        with patch.object(agent, "run_skill", side_effect=OSError) as call:
+            with self.assertRaises(OSError):
+                agent.single_answer("A9 교환 배송비를 알려주세요", [example, row])
+            self.assertIn(example["body_text"], [x["원문"] for x in call.call_args.args[1]["자료"]])
+
     def test_comparison_uses_standard_payload(self):
         with patch.object(agent, "run_skill", side_effect=OSError) as invoke, self.assertRaises(OSError):
             agent.single_answer(self.question, self.candidates(), peer="현금 환불 기한은 어떻게 되나요?")
