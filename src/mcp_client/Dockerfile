@@ -9,7 +9,7 @@ COPY collector/__main__.py collector/events.py collector/pipeline.py collector/s
 COPY collector/mcp_mapping.py /app/src/collector/
 COPY collector/gmail_metadata.py /app/src/collector/
 COPY collector/capture_owner.py collector/mcp_tls.py collector/mcp_health.py collector/mcp_preflight.py /app/src/collector/
-COPY collector/mcp-discord-forms.example.json collector/mcp_discord_forms.py collector/mcp_alerts.py collector/mcp_runtime.py collector/mcp_audit.py collector/mcp_webhook.py /app/src/collector/
+COPY collector/mcp-discord-forms.example.json collector/mcp_discord_forms.py collector/mcp_alerts.py collector/mcp_runtime.py collector/mcp_control.py collector/mcp_audit.py collector/mcp_webhook.py /app/src/collector/
 COPY collector/mcp_auth.py collector/mcp_client.py collector/mcp_connector.py collector/mcp_profiles.py collector/mcp_source.py collector/mcp_schema.sql /app/src/collector/
 COPY collector/mcp_gmail.py collector/mcp_notion.py collector/notion_oauth.py collector/discord_mcp_server.py /app/src/collector/
 COPY collector/ticket_schema.sql collector/ticket_recontact_schema.sql collector/ticket_recontact_activation.sql collector/training_schema.sql collector/channel_intake_schema.sql collector/settings_schema.sql collector/followup_schema.sql /app/src/collector/

@@ -13,6 +13,7 @@ from mcp.types import ToolAnnotations
 from .discord_forms import form_reply
 from .discord_mcp_server import snowflake
 from .events import COMPANY, TEAM_DISCORD_CHANNEL as PARENT, TEAM_DISCORD_GUILD as GUILD, event_id, status
+from .mcp_control import StreamStore
 from .mcp_client import MCPContractError, call_tool, discover_tool
 from .mcp_audit import RangeUnavailable, run_window
 from .spool import Checkpoint, Scope
@@ -349,6 +350,8 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
                 scheduled += schedule(row, mode)
             log(source, "discord_mcp_intake", mode=mode, count=count, histories=scheduled,
                 tool_requests=1, elapsed_ms=round((clock()-started)*1000))
+            if isinstance(store, StreamStore):
+                store.state = "collecting"
             if alerts:
                 alerts.transition(source, "connection", False)
             if more or rows:

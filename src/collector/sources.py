@@ -284,6 +284,10 @@ def run_gmail():
         mailbox = gmail_get(session, "profile")["emailAddress"].casefold()
         last_state = None
         while True:
+            if (not getattr(store, "lease", None)
+                    and store.native_enabled(COMPANY, "gmail", mailbox, "") is not None):
+                time.sleep(int(os.environ.get("GMAIL_POLL_SECONDS", "15")))
+                continue
             labels = gmail_get(session, "labels").get("labels", [])
             label = next((x for x in labels if x["name"] == GMAIL_LABEL and x.get("type") == "user"), None)
             state = "waiting_label" if label is None else "ready"

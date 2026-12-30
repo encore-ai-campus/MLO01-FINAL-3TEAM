@@ -32,6 +32,31 @@ def validate_endpoint(endpoint):
         raise MCPContractError("MCP endpoint must use HTTPS or loopback HTTP")
 
 
+class MCPThrottle(Exception):
+    def __init__(self, quota, retry):
+        super().__init__("quota" if quota else "rate_limit")
+        self.quota = quota
+        self.retry = retry
+
+
+async def check_limit(response):
+    # The SDK replaces non-JSON-RPC HTTP failures with a generic MCPError.
+    if response.status_code != 429 or response.request.method != "POST":
+        return
+    value = response.headers.get("Retry-After", "")
+    retry = int(value) if value.isdecimal() and len(value) <= 9 else 60
+    quota = False
+    if "application/json" in response.headers.get("content-type", "").lower():
+        await response.aread()
+        try:
+            error = response.json().get("error", {})
+            quota = (error.get("status") == "RESOURCE_EXHAUSTED"
+                     or "quota" in str(error.get("message", "")).lower())
+        except (ValueError, AttributeError):
+            pass
+    raise MCPThrottle(quota, retry)
+
+
 @asynccontextmanager
 async def connect(endpoint, *, token=None, timeout=15.0, tls_context=None):
     validate_endpoint(endpoint)
@@ -46,6 +71,7 @@ async def connect(endpoint, *, token=None, timeout=15.0, tls_context=None):
 
     async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
                                  verify=tls_context if tls_context is not None else True) as http:
+        http.event_hooks["response"].append(check_limit)
         transport = streamable_http_client(endpoint, http_client=http)
         async with Client(transport, read_timeout_seconds=timeout, cache=None) as client:
             yield client

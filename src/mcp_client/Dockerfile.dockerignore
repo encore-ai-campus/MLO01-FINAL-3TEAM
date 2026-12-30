@@ -9,6 +9,7 @@
 !collector/events.py
 !collector/mcp_alerts.py
 !collector/mcp_runtime.py
+!collector/mcp_control.py
 !collector/mcp_audit.py
 !collector/mcp_mapping.py
 !collector/capture_owner.py

@@ -263,7 +263,8 @@ async def sync_group(group, store, *, once):
     first = group[0]
     token = await connection_token(first)
     async with connect(first.endpoint, token=token) as client:
-        results = await asyncio.gather(*(sync_source(s, store, client) for s in group),
+        results = await asyncio.gather(*(sync_source(s, store[s.scope] if isinstance(store, dict) else store, client)
+                                     for s in group),
                                        return_exceptions=True)
         for source, result in zip(group, results):
             if isinstance(result, BaseException):
@@ -280,7 +281,10 @@ async def run_mcp(path=None, *, once=False):
     if not once:
         from .mcp_runtime import run_hybrid
         return await run_hybrid(groups, store)
-    results = await asyncio.gather(*(sync_group(group, store, once=True) for group in groups),
+    from .mcp_control import control_group
+    signals = {s.scope: asyncio.Event() for s in sources}
+    results = await asyncio.gather(*(control_group(group, store, signals, set(), None, None, once=True)
+                                     for group in groups),
                                    return_exceptions=True)
     for group, result in zip(groups, results):
         if isinstance(result, BaseException):
