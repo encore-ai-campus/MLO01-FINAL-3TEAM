@@ -3,40 +3,85 @@
 {% block title %}채널 설정{% endblock %}
 {% block styles %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'preferences/channels.css' %}?v=7">
+  <link rel="stylesheet" href="{% static 'preferences/channels.css' %}?v=403-451">
 {% endblock %}
 {% block settings_content %}
-<div class="channel-page">
+<div class="channel-page" data-channels="{% url 'preferences:channel-status' %}">
   <h1 class="settings-personal-title">채널</h1>
-  <p class="desk-sub">채널 연동을 준비 중입니다. 지금은 연결 유형별 채널 목록을 확인할 수 있습니다.</p>
+  <p class="desk-sub">채널별로 수집을 켜거나 끌 수 있습니다. 수집을 중지해도 기존 데이터는 유지됩니다. 재개하면 원본에서 조회 가능한 중지 기간의 문의도 수집합니다.</p>
+  <p role="alert" hidden></p>
   <nav class="channel-tabs" aria-label="연결 유형">
     {% for key, title in channel_tabs %}
       <a href="?tab={{ key }}"{% if selected_tab == key %} aria-current="page"{% endif %}>{{ title }}</a>
     {% endfor %}
   </nav>
   <div class="channel-grid">
-    {% for name, category, badge, icon in channels %}
-    <section class="channel-card">
+    {% for channel in channels %}
+    <section class="channel-card"
+      {% if selected_tab != "all" and selected_tab != channel.badge|lower %}hidden{% endif %}
+      {% if channel.id %} data-id="{{ channel.id }}" data-revision="{{ channel.revision }}" data-status="{{ channel.state }}"{% endif %}>
       <div class="channel-brand">
-        {% if icon %}
-          <img width="32" height="32" alt="" src="{% static 'preferences/channels/' %}{{ icon }}.svg">
+        {% if channel.icon %}
+          <img width="32" height="32" alt="" src="{% static 'preferences/channels/' %}{{ channel.icon }}.svg">
         {% else %}
           <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <rect x="3" y="4" width="26" height="10" rx="3"/><rect x="3" y="18" width="26" height="10" rx="3"/>
             <path d="M8 9h3M8 23h3"/>
           </svg>
         {% endif %}
-        <span>{{ badge }}</span>
+        <span>{{ channel.badge }}</span>
       </div>
-      <h2>{{ name }}</h2>
-      <p class="channel-info">{{ category }}</p>
-      <button type="button" class="channel-toggle" disabled aria-label="{{ name }} 활성화 · 연동 준비 중">활성화</button>
+      <h2>{{ channel.name }}</h2>
+      <div class="channel-info">
+        <span>{{ channel.category }}</span>
+        {% if channel.id %}
+        <details>
+          <summary><span data-state aria-live="polite">{{ channel.label }}</span></summary>
+          <p>{{ channel.connection }} / {{ channel.stream }}<br>마지막 적재 · <span data-success>{{ channel.success }}</span></p>
+        </details>
+        {% endif %}
+      </div>
+      {% if channel.id %}
+      <form method="post" action="{% url 'preferences:channel-control' channel.id %}">
+        {% csrf_token %}
+        <label class="channel-toggle">
+          <input type="checkbox" role="switch" name="enabled"{% if channel.state == "offline" and not channel.enabled %} disabled{% endif %} aria-label="{{ channel.name }} 수집 · {{ channel.connection }} / {{ channel.stream }}"{% if channel.enabled %} checked{% endif %}>
+          <span class="channel-on">비활성화</span><span class="channel-off">활성화</span>
+        </label>
+      </form>
+      {% else %}
+      <button type="button" class="channel-toggle" disabled title="연결 미설정 또는 미지원" aria-label="{{ channel.name }} 활성화 · 연결 미설정 또는 미지원">활성화</button>
+      {% endif %}
     </section>
     {% endfor %}
   </div>
   <section class="pipeline" aria-labelledby="pipeline-title">
-    <h2 id="pipeline-title">통합 파이프라인 연결 상태</h2>
-    <p>채널 연동 후 이곳에서 활성화된 채널 수와 수집 상태를 확인할 수 있습니다.</p>
+    <div class="pipeline-heading">
+      <h2 id="pipeline-title">통합 파이프라인 연결 상태</h2>
+      <span class="desk-sub">전체 채널 기준 · 3초마다 갱신</span>
+    </div>
+    <p data-unavailable role="status" hidden>상태를 불러올 수 없습니다. 다시 연결하는 중입니다.</p>
+    <div data-pipeline>
+      <p class="pipeline-count" aria-live="polite"><strong data-active-count>{{ active_count }}</strong>개 채널 활성화</p>
+      <div class="pipeline-columns" aria-hidden="true">
+        <span>채널</span><span>연결 상태</span><span>수집 상태</span><span>마지막 적재</span>
+      </div>
+      {% for channel in channels %}
+        {% if channel.id %}
+        <div class="pipeline-row" data-stream="{{ channel.id }}" data-status="{{ channel.state }}">
+          <strong title="{{ channel.connection }} / {{ channel.stream }}">{{ channel.name }}</strong>
+          <span data-link-state aria-label="연결 상태">{{ channel.connection_label }}</span>
+          <span data-capture-state aria-label="수집 상태">{{ channel.collection_label }}</span>
+          <span data-last-success aria-label="마지막 적재">{{ channel.success }}</span>
+        </div>
+        {% endif %}
+      {% endfor %}
+      {% if not has_streams %}<p class="desk-sub">수집기가 등록한 연결이 없습니다.</p>{% endif %}
+    </div>
   </section>
 </div>
+{% endblock %}
+{% block scripts %}
+  {{ block.super }}
+  <script defer src="{% static 'preferences/channels.js' %}?v=403"></script>
 {% endblock %}

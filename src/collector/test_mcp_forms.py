@@ -290,3 +290,30 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    async def test_native_mailbox_excludes_legacy_checkpoint_even_while_paused(self):
+        from .spool import Checkpoint, Scope
+        scope = Scope("demo", "gmail", "mail", "VOC")
+        before = self.store.initialize(scope, Checkpoint("1"))
+        with self.store.connect() as db:
+            db.execute("""INSERT INTO voc.mcp_stream
+                (source_company_id,source_connection_id,stream,provider,route_type,route_connection,route_channel)
+                VALUES ('demo','shared','inbox','gmail','gmail','mail','')""")
+        for enabled in (False, True):
+            with self.store.connect() as db:
+                db.execute("UPDATE voc.mcp_stream SET enabled=%s", (enabled,))
+            self.assertFalse(self.store.save_page(scope, before, advance=Checkpoint("2")))
+            self.assertEqual(self.store.checkpoint(scope), before)
+
+    async def test_paused_native_form_does_not_create_a_thread(self):
+        from .mcp_control import register
+        with self.store.connect() as db:
+            register(db, [self.source])
+            db.execute("UPDATE voc.mcp_stream SET enabled=false")
+        interaction = Mock(guild_id=int(GUILD), channel_id=int(PARENT), user=Mock(id=2002),
+                           response=AsyncMock(), followup=AsyncMock())
+        self.forms.parent.create_thread = AsyncMock()
+        await self.forms.submit(interaction, "제목", "문의")
+        self.forms.parent.create_thread.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once()
+        self.assertFalse(self.events())

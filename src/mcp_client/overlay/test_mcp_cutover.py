@@ -1,4 +1,5 @@
 """Offline checks for the Gmail cutover boundary and reply metadata."""
+import asyncio
 import json
 from pathlib import Path
 import unittest
@@ -74,6 +75,19 @@ class Cutover(unittest.IsolatedAsyncioTestCase):
                 key.write_bytes(Fernet.generate_key())
                 with self.assertRaises(InvalidToken):
                     _read_oauth(path)
+
+    async def test_stop_between_reply_metadata_requests(self):
+        raw = dict(id="a", threadId="b", payload={"headers": []})
+        guard = Mock(side_effect=[None, asyncio.CancelledError()])
+        with (patch("collector.gmail_metadata.connection_token", return_value="test"),
+              patch("collector.gmail_metadata.httpx2.AsyncClient") as client):
+            response = Mock()
+            response.json.return_value = dict(id="a", threadId="b", payload={"headers": []})
+            get = AsyncMock(return_value=response)
+            client.return_value.__aenter__.return_value.get = get
+            with self.assertRaises(asyncio.CancelledError):
+                await attach_headers(self.source, [{"raw": raw}, {"raw": raw}], check_enabled=guard)
+            get.assert_awaited_once()
 
     async def test_metadata_identity(self):
         raw = dict(id="a", threadId="b", payload={"headers": []})

@@ -2,7 +2,7 @@ diff --git a/src/collector/mcp_client.py b/src/collector/mcp_client.py
 index 3992dcf..efad4f6 100644
 --- a/src/collector/mcp_client.py
 +++ b/src/collector/mcp_client.py
-@@ -32,8 +32,9 @@ async def connect(endpoint, *, token=None, timeout=15.0, tls_context=None):
+@@ -32,9 +32,10 @@ async def connect(endpoint, *, token=None, timeout=15.0, tls_context=None):
              raise MCPContractError("invalid MCP Bearer authentication configuration")
          headers["Authorization"] = f"Bearer {token}"
  
@@ -10,6 +10,7 @@ index 3992dcf..efad4f6 100644
      async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
 -                                 verify=tls_context if tls_context is not None else True) as http:
 +                                 verify=tls_context if tls_context is not None else verification(endpoint)) as http:
+         http.event_hooks["response"].append(check_limit)
          transport = streamable_http_client(endpoint, http_client=http)
          async with Client(transport, read_timeout_seconds=timeout, cache=None) as client:
              yield client
@@ -137,15 +138,6 @@ diff --git a/src/collector/mcp_source.py b/src/collector/mcp_source.py
 index 457a81e..5a30053 100644
 --- a/src/collector/mcp_source.py
 +++ b/src/collector/mcp_source.py
-@@ -260,7 +260,7 @@ async def sync_group(group, store, *, once):
-     first = group[0]
-     token = await connection_token(first)
-     async with connect(first.endpoint, token=token) as client:
--        results = await asyncio.gather(*(sync_source(s, store, client) for s in group),
-+        results = await asyncio.gather(*(sync_source(s, store[s.scope] if isinstance(store, dict) else store, client) for s in group),
-                                        return_exceptions=True)
-         for source, result in zip(group, results):
-             if isinstance(result, BaseException):
 @@ -274,6 +274,10 @@ async def run_mcp(path=None, *, once=False):
      sources = read_sources(path)
      store = CaptureStore(ROOT)
@@ -223,9 +215,9 @@ index 179cc60..d5aebdf 100644
 +            if store.lease:
 +                with store.connect():
 +                    pass
-             labels = gmail_get(session, "labels").get("labels", [])
-             label = next((x for x in labels if x["name"] == GMAIL_LABEL and x.get("type") == "user"), None)
-             state = "waiting_label" if label is None else "ready"
+             if (not getattr(store, "lease", None)
+                     and store.native_enabled(COMPANY, "gmail", mailbox, "") is not None):
+                 time.sleep(int(os.environ.get("GMAIL_POLL_SECONDS", "15")))
 diff --git a/src/collector/spool.py b/src/collector/spool.py
 index 31a7702..1d3b967 100644
 --- a/src/collector/spool.py
@@ -339,7 +331,7 @@ diff --git a/src/collector/mcp_gmail.py b/src/collector/mcp_gmail.py
          pending = [event for key, event in events.items() if key not in existing]
 +        if floor:
 +            from .gmail_metadata import attach_headers
-+            await attach_headers(source, pending)
++            await attach_headers(source, pending, check_enabled=getattr(store, "check_enabled", None))
          if window:
              if pending:
 diff --git a/src/collector/mcp_audit.py b/src/collector/mcp_audit.py

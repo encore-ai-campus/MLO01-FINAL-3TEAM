@@ -128,7 +128,7 @@ class TicketTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('data-emotion="부정">부정</span>', response.text)
 
-    def test_channel_catalog_is_read_only_and_restricted_to_technical_admins(self):
+    def test_channel_catalog_is_unconfigured_and_restricted_to_technical_admins(self):
         page = "/settings/channels/"
         self.assertEqual(self.client.get(page).status_code, 302)
         self.login()
@@ -145,11 +145,50 @@ class TicketTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200 if allowed else 403)
                 if allowed:
                     self.assertEqual(response.text.count('class="channel-toggle" disabled'), 10)
-                    self.assertNotIn("/api/settings/channels/", response.text)
+                    self.assertIn("/api/settings/channels/", response.text)
                     self.assertEqual(self.client.post(page).status_code, 405)
                     for tab, count in (("mcp", 4), ("api", 4), ("custom", 2), ("unknown", 10)):
                         html = self.client.get(page, {"tab": tab}).text
-                        self.assertEqual(html.count('class="channel-card"'), count)
+                        self.assertEqual(len(re.findall(r'<section class="channel-card"(?!\s+hidden)', html)), count)
+
+    def test_channel_switch_is_scoped_versioned_and_csrf_protected(self):
+        self.login()
+        api = "/api/settings/channels/"
+        self.cur.execute("""INSERT INTO voc.mcp_stream
+            (source_company_id,source_connection_id,stream,provider,route_type,route_connection,route_channel,heartbeat)
+            VALUES ('tenant-1','mail','voc','gmail','gmail','account','',now()),
+                   ('tenant-2','mail','voc','gmail','gmail','account','',now()) RETURNING id""")
+        own, other = [f"{api}{row[0]}/" for row in self.cur]
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.mcp_stream")
+        data = {"enabled": "true", "revision": "0"}
+        self.assertEqual(self.client.post(own, data).status_code, 403)
+        role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
+        self.cur.execute(role, ("engineer_admin", self.employees[0]))
+        self.addCleanup(self.cur.execute, role, ("agent", self.employees[0]))
+        self.assertEqual(self.client.post(other, data).status_code, 404)
+        self.assertEqual(self.client.get(own).status_code, 405)
+        self.assertEqual(self.client.post(api).status_code, 405)
+        browser = Client(enforce_csrf_checks=True)
+        browser.cookies = self.client.cookies
+        self.assertEqual(browser.post(own, data).status_code, 403)
+        html = self.client.get("/settings/channels/").text
+        self.assertEqual(html.count('role="switch"'), 1)
+        self.assertIn("csrfmiddlewaretoken", html)
+        token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', html)[1]
+        for _ in range(2):
+            self.assertEqual(browser.post(own, data, HTTP_X_CSRFTOKEN=token).status_code, 200)
+        row, = self.client.get(api).json()["channels"]
+        self.assertEqual((row["state"], row["revision"]), ("pending", "1"))
+        for state, label in (("quota", "할당량 초과"), ("rate_limit", "호출 제한")):
+            self.cur.execute("UPDATE voc.mcp_stream SET state=%s WHERE source_company_id='tenant-1'", (state,))
+            row, = self.client.get(api).json()["channels"]
+            self.assertEqual((row["enabled"], row["label"]), (True, label + " · 재시도 대기"))
+            self.assertIn(label, self.client.get("/settings/channels/").text)
+        data["enabled"] = "false"
+        self.assertEqual(self.client.post(own, data).status_code, 409)
+        data["revision"] = "1"
+        self.assertEqual(self.client.post(own, data).status_code, 200)
+        self.assertEqual(self.client.get(api).json()["channels"][0]["state"], "stopping")
 
     def test_super_admin_can_read_customer_work_pages_within_company(self):
         self.login()

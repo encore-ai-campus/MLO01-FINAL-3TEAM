@@ -8,8 +8,9 @@ import time
 import psycopg
 
 from .mcp_alerts import configured_alerts
+from .mcp_control import Membership, StreamStore, cancel, control_group
 from .mcp_auth import access_token, connection_token, NotionReauthorizationRequired
-from .mcp_client import connect, MCPContractError
+from .mcp_client import connect, MCPContractError, MCPThrottle
 from .mcp_source import sync_source
 from .mcp_audit import reconcile
 from .mcp_webhook import receiver
@@ -39,6 +40,8 @@ def backoff(attempt):
 def failure(error, attempt):
     if isinstance(error, BaseExceptionGroup):
         return failure(error.exceptions[0], attempt)
+    if isinstance(error, MCPThrottle):
+        return ("quota" if error.quota else "rate_limit"), error.retry
     response = getattr(error, "response", None)
     status = getattr(response, "status_code", None)
     # Some SDK transports wrap the HTTP status in an MCPError. Never log its payload.
@@ -80,7 +83,8 @@ class ToolSlots(asyncio.Semaphore):
 
 class LimitedTools:
     """Release the shared permit between pages and before PostgreSQL I/O."""
-    def __init__(self, client, slots):
+    def __init__(self, client, slots, guard=None):
+        self.guard = guard
         self.client = client
         self.slots = slots
         self.calls = 0
@@ -88,7 +92,7 @@ class LimitedTools:
 
     def new_counter(self):
         """Count a concurrent stream independently under the same global limit."""
-        return LimitedTools(self.client, self.slots)
+        return LimitedTools(self.client, self.slots, self.guard)
 
     def audit_due(self, scope, period, *, completed=False):
         now = asyncio.get_running_loop().time()
@@ -106,17 +110,21 @@ class LimitedTools:
 
     async def list_tools(self, **kwargs):
         async with self.slots:
+            if self.guard:
+                await asyncio.to_thread(self.guard.check_enabled)
             self.calls += 1
             return await self.client.list_tools(**kwargs)
 
     async def call_tool(self, *args):
         async with self.slots:
+            if self.guard:
+                await asyncio.to_thread(self.guard.check_enabled)
             self.calls += 1
             return await self.client.call_tool(*args)
 
 
 async def worker(s, store, client, wake, active, slots, alerts=None):
-    client = LimitedTools(client, slots)
+    client = LimitedTools(client, slots, store if isinstance(store, StreamStore) else None)
     poll = poll_interval(s)
     if s.gmail_direct:
         from .mcp_gmail import GmailCache
@@ -184,6 +192,8 @@ async def collect_live(s, store, client, wake, active, poll, period, alerts, *, 
                 result = await reconcile(s, store, reader)
             else:
                 result = await sync_source(s, store, client)
+                if isinstance(store, StreamStore):
+                    store.state = "collecting"
                 if alerts:
                     alerts.transition(s, "connection", False)
             log(s, "reconciled" if repair else "sync_complete",
@@ -199,7 +209,12 @@ async def collect_live(s, store, client, wake, active, poll, period, alerts, *, 
             if repair and kind == "rate_limit":
                 await asyncio.sleep(delay)
             if not repair:
-                if kind not in ("database", "contract_or_cursor", "rate_limit"):
+                if isinstance(store, StreamStore):
+                    store.state = kind if kind in ("quota", "rate_limit") else "failed"
+                # A provider limit on a shared MCP server must not reconnect sibling streams.
+                retry_here = kind in ("database", "contract_or_cursor", "rate_limit") or (
+                    kind == "quota" and not s.gmail_direct)
+                if not retry_here:
                     raise
                 attempt += 1
                 await asyncio.sleep(delay)
@@ -303,6 +318,13 @@ async def heartbeat(group, client, token, active):
 
 
 async def session(group, store, client, token, signals, hooks, slots, alerts=None):
+    if isinstance(store, Membership):
+        store.in_session = True
+        try:
+            return await live_session(group, store, client, token, signals, hooks, slots, alerts)
+        finally:
+            store.in_session = False
+            store.applied.set()
     active = set(hooks).intersection(s.scope for s in group)
     ready = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
@@ -312,6 +334,36 @@ async def session(group, store, client, token, signals, hooks, slots, alerts=Non
             log(s, "connected", mode="event" if s.scope in active else "poll")
             tasks.create_task(worker(s, store, client, signals[s.scope], active, slots, alerts))
         tasks.create_task(heartbeat(group, client, token, active))
+
+
+async def live_session(group, stores, client, token, signals, hooks, slots, alerts):
+    # Replace only the resource subscription when membership changes. Workers for
+    # unaffected streams keep their session, cursor, polling and audit deadlines.
+    running = {}
+    active = set()
+    listener = None
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(heartbeat(group, client, token, active))
+        while True:
+            stores.changed.clear()
+            members = [(s, stores[s.scope]) for s in group]
+            for scope, (bound, task) in list(running.items()):
+                if stores.get(scope) is not bound:
+                    await cancel(task)
+                    del running[scope]
+            await cancel(listener)
+            active.clear()
+            active.update(set(hooks).intersection(stores))
+            listener = tasks.create_task(listen([s for s, _ in members], client, signals, active,
+                                                asyncio.Event(), alerts))
+            for s, bound in members:
+                if s.scope not in running and stores.get(s.scope) is bound:
+                    log(s, "connected", mode="poll")
+                    task = tasks.create_task(worker(s, bound, client, signals[s.scope], active, slots, alerts))
+                    running[s.scope] = bound, task
+            if not stores.changed.is_set():
+                stores.applied.set()
+            await stores.changed.wait()
 
 
 async def supervise(group, store, signals, hooks, slots, alerts=None):
@@ -330,10 +382,25 @@ async def supervise(group, store, signals, hooks, slots, alerts=None):
             if s.gmail_direct and kind != "CredentialRotation":
                 delay = max(delay, poll_interval(s))
             attempt += 1
+            if isinstance(store, Membership):
+                if not group:
+                    return
+                s = group[0]
+                for bound in store.values():
+                    bound.state = kind if kind in ("quota", "rate_limit") else (
+                        "auth_error" if kind == "auth" else "reconnecting")
             if alerts and kind != "CredentialRotation":
                 alerts.transition(s, "connection", True, kind)
             log(s, "disconnected", reason=kind, attempt=attempt, retry=delay)
-            await asyncio.sleep(delay)
+            if isinstance(store, Membership):
+                try:
+                    await asyncio.wait_for(store.changed.wait(), delay)
+                    store.changed.clear()
+                except TimeoutError:
+                    pass
+                s = group[0]
+            else:
+                await asyncio.sleep(delay)
 
 
 async def run_hybrid(groups, store):
@@ -345,4 +412,4 @@ async def run_hybrid(groups, store):
         if alerts:
             tasks.create_task(alerts.run())
         for group in groups:
-            tasks.create_task(supervise(group, store, signals, hooks, slots, alerts))
+            tasks.create_task(control_group(group, store, signals, hooks, slots, alerts))

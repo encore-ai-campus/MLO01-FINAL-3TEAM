@@ -67,6 +67,12 @@ def parse_submission(body):
             raise ValueError
         if data["thread"] == CHANNEL_ID or data["category"] not in CATEGORIES:
             raise ValueError
+        cursor.execute("""
+            SELECT enabled FROM voc.mcp_stream WHERE source_company_id=%s AND route_type='discord'
+              AND route_connection=%s AND route_channel=%s FOR SHARE
+            """, (source_company, GUILD_ID, CHANNEL_ID))
+        if cursor.fetchone() == (False,):
+            raise DeskError(409, "FORM_PAUSED", "현재 문의 접수가 중지되었습니다.")
         initial = data["root"] == data["message"]
         for key, limit, required in (("name", 100, True), ("title", 50, initial), ("content", 1800 if initial else 4000, not data.get("attachment_ids"))):
             value = data[key]

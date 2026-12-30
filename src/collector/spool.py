@@ -83,6 +83,11 @@ class CaptureStore:
 
     def stage(self, event):
         with self.connect() as db:
+            if (event["origin"] != DISCORD_FORM_THREAD_DELETE and event["channel"] == "discord"
+                    and event["context"].get("form_parent") and not getattr(self, "lease", None)
+                    and self._native_enabled(db, event["company_id"], "discord", event["connection_id"],
+                                             event["context"]["form_parent"]) is not None):
+                return False
             if event["origin"] == DISCORD_FORM_THREAD_DELETE:
                 db.execute("""UPDATE voc.discord_form_intake SET deleted=true, pending_root=NULL,
                               reply_target=NULL WHERE """ + _FORM, form_key(event))
@@ -93,9 +98,26 @@ class CaptureStore:
             for event in events:
                 self._insert(db, event)
 
+    manages_mcp_stream = False
+
+    @staticmethod
+    def _native_enabled(db, company, kind, connection, channel):
+        row = db.execute("""SELECT enabled FROM voc.mcp_stream
+                            WHERE source_company_id=%s AND route_type=%s
+                              AND route_connection=%s AND route_channel=%s FOR SHARE""",
+                         (company, kind, connection, channel)).fetchone()
+        return row[0] if row else None
+
+    def native_enabled(self, company, kind, connection, channel):
+        with self.connect() as db:
+            return self._native_enabled(db, company, kind, connection, channel)
+
     def register_form(self, event):
         context = event["context"]
         with self.connect() as db:
+            if self._native_enabled(db, event["company_id"], "discord", event["connection_id"],
+                                    context["form_parent"]) is False:
+                raise ValueError("Discord intake is paused")
             db.execute("""INSERT INTO voc.discord_form_intake
                           (company_id,guild_id,parent_id,thread_id,root_message_id,requester_id,category_id,pending_root)
                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -143,6 +165,10 @@ class CaptureStore:
 
     def stage_discord_form(self, event, parent_id, thread_id, requester_id, category_id):
         with self.connect() as db:
+            if (not getattr(self, "lease", None)
+                    and self._native_enabled(db, event["company_id"], "discord",
+                                             event["connection_id"], parent_id) is not None):
+                raise ValueError("Discord intake managed by MCP")
             db.execute("""INSERT INTO voc.discord_form_intake
                           (company_id,guild_id,parent_id,thread_id,root_message_id,requester_id,category_id)
                           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
@@ -331,6 +357,13 @@ class CaptureStore:
                   notion_contacts=()):
         """Only the reader of this exact cursor may commit its page and move it."""
         with self.connect() as db:
+            if (scope.channel == "gmail" and not getattr(self, "lease", None)
+                    and self._native_enabled(db, scope.company, "gmail", scope.connection, "") is not None):
+                return False
+            if (scope.channel == "discord" and form_parent and not getattr(self, "lease", None)
+                    and not self.manages_mcp_stream
+                    and self._native_enabled(db, scope.company, "discord", scope.connection, form_parent) is not None):
+                return False
             if form_parent and not db.execute(
                     "SELECT 1 FROM voc.discord_form_intake WHERE NOT deleted AND " + _FORM + " FOR UPDATE",
                     (scope.company, scope.connection, form_parent, scope.source)).fetchone():
