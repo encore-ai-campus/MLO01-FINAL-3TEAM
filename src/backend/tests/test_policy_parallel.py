@@ -82,3 +82,65 @@ class ParallelPolicyTests(SimpleTestCase):
         self.run_search()
         self.dense.assert_not_called()
         self.bm25.assert_not_called()
+
+    def test_two_authorized_queries_overlap_only_outside_snapshot(self):
+        from config.timing import Queries, current, policy_stage
+
+        both = [Event(), Event()]
+        state = Queries(policy={})
+        self.addCleanup(current.reset, current.set(state))
+
+        def dense(question, company, kind, **options):
+            self.assertFalse(self.active)
+            self.assertEqual((company, kind, options["versions"]), ("a", "policy", ["v1"]))
+            index = int(question)
+            with policy_stage("vector"):
+                current.get().embedding_traces.append(question)
+                both[index].set()
+                self.assertTrue(both[1 - index].wait(3))
+            return [question]
+
+        self.dense.side_effect = dense
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
+            matches = service.policy_matches(None, "a", ["0", "1"], None)
+        self.assertEqual(list(matches), ["0", "1"])
+        self.assertEqual([c.args[4] for c in self.candidates.call_args_list], [["0"], ["1"]])
+        self.assertEqual(state.policy["vector"]["calls"], 2)
+        self.assertCountEqual(state.embedding_traces, ["0", "1"])
+        self.assertEqual(self.auth.call_count, 2)
+
+    def test_compound_search_rechecks_authorization_and_version(self):
+        for changed in ("company", "version"):
+            self.versions.side_effect = [["v1"], ["v2"]] if changed == "version" else None
+            self.auth.side_effect = [{"company_id": "a"}, {"company_id": "b"}] if changed == "company" else None
+            with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), self.assertRaises(DeskError):
+                service.policy_matches(None, "a", ["첫 질문", "다음 질문"], None)
+        self.candidates.assert_not_called()
+
+    def test_compound_search_falls_back_for_busy_pool_and_single_outage(self):
+        def lookup(part, *args, **kwargs):
+            self.assertEqual(get_ident(), self.main)
+            self.assertFalse(self.active)
+            if part == "두 번째":
+                raise service.semantic.Unavailable()
+            return [part]
+
+        self.dense.side_effect = lookup
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), patch.object(service._search_slots, "acquire", return_value=False):
+            service.policy_matches(None, "a", ["첫 번째", "두 번째", "세 번째"], None)
+        self.assertEqual([c.args[4] for c in self.candidates.call_args_list], [["첫 번째"], [], ["세 번째"]])
+
+    def test_unexpected_errors_join_worker_and_preserve_caller_failure(self):
+        finished = Event()
+
+        def lookup(part, *args, **kwargs):
+            if part == "첫 번째":
+                finished.set()
+                raise ValueError("worker")
+            raise RuntimeError("caller")
+
+        self.dense.side_effect = lookup
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), self.assertRaisesRegex(RuntimeError, "caller"):
+            service.policy_matches(None, "a", ["첫 번째", "두 번째"], None)
+        self.assertTrue(finished.is_set())
+        self.candidates.assert_not_called()

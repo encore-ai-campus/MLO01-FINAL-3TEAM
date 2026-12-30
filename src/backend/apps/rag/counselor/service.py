@@ -1,7 +1,7 @@
 """Session-bound counselor retrieval and generation, independent of HTTP transport."""
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import copy_context
 from threading import BoundedSemaphore
 
@@ -19,7 +19,7 @@ from apps.skills.policy.catalog import catalog_answer
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
 from config.database import read_snapshot
 from config.http import DeskError
-from config.timing import policy_stage
+from config.timing import Queries, current, policy_stage
 
 from . import context_rules, priority, routing
 
@@ -120,6 +120,36 @@ def _start_dense(clauses, company, versions, include_scores):
     return future
 
 
+def _compound_hits(clauses, company, versions, include_scores):
+    """Overlap one extra HTTP search outside both snapshots, never share a DB cursor."""
+    if len(clauses) < 2 or not settings.VOC_POLICY_PARALLEL_SEARCH:
+        return _dense_hits(clauses, company, versions, include_scores)
+
+    # copy_context alone shares the mutable request counters. Capture the first
+    # clause separately and merge its timings only after the HTTP work finishes.
+    parent = current.get()
+    metrics = Queries(policy={}) if parent and parent.policy is not None else None
+    token = current.set(metrics)
+    try:
+        first = _start_dense(clauses[:1], company, versions, include_scores)
+    finally:
+        current.reset(token)
+    if first is None:
+        return _dense_hits(clauses, company, versions, include_scores)
+    try:
+        remaining = _dense_hits(clauses[1:], company, versions, include_scores)
+    finally:
+        # Join without masking a simultaneous exception on the request thread.
+        wait([first])
+        if metrics is not None:
+            parent.embedding_traces.extend(metrics.embedding_traces)
+            for name, stage in metrics.policy.items():
+                dest = parent.policy.setdefault(name, {"calls": 0, "ms": 0})
+                dest["calls"] += stage["calls"]
+                dest["ms"] = round(dest["ms"] + stage["ms"], 3)
+    return {**first.result(), **remaining}
+
+
 def policy_matches(session, company, clauses, audit):
     # Only HTTP work runs on the worker. Never share a cursor across threads
     # or wait on inference while a read-only transaction is open.
@@ -137,7 +167,7 @@ def policy_matches(session, company, clauses, audit):
                                                            include_scores=include_scores)
                            for part in clauses}
 
-    hits = future.result() if future is not None else _dense_hits(clauses, company, versions, include_scores)
+    hits = future.result() if future is not None else _compound_hits(clauses, company, versions, include_scores)
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()

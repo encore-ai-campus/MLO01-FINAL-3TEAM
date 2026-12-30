@@ -4,6 +4,8 @@ from difflib import SequenceMatcher
 from http.client import HTTPException
 from pathlib import Path
 
+from django.conf import settings
+
 from apps.skills.ollama import instructions, run_skill
 from apps.skills.policy.retrieval import bm25_chunks, terms
 
@@ -79,6 +81,32 @@ def _single_followup(text):
             and len(INTERROGATIVE.findall(followup)) == 1)
 
 
+_MONEY = re.compile(r"(?<![\d,])(?:\d{1,3}(?:,\d{3})+|\d+)\s*원")
+_OTHER_REQUEST = re.compile(
+    r"[?？]\s*\S|[\n;,，·/]|각각|비교|차이|그리고|아울러|또한|또는|및\s"
+    r"|알려|궁금|부탁|주세요|주실|바랍니다|싶|문의|설명|알고|(?:인가요|나요|습니까)[.]\s*\S"
+)
+
+
+def _single_amount_query(question):
+    """Keep monetary inputs and their one requested result in the same retrieval query."""
+    if not _MONEY.search(question):
+        return False
+    # Ignore thousands separators only for planning. Preserve the original for
+    # lexical/vector search, answer generation and evidence verification.
+    text = _MONEY.sub(lambda m: m[0].replace(",", ""), question)
+    # A coordinated subject can precede a price condition ("운임과 수수료는 …면 얼마").
+    if _OTHER_REQUEST.search(text) or re.search(r"(?:과|와|랑)\s*[가-힣]+(?:은|는)\s", text):
+        return False
+    asks = list(INTERROGATIVE.finditer(text))
+    if len(asks) != 1 or not re.match(r"얼마(?!나)|몇\s*시", text[asks[0].start():]):
+        return False
+    # Coordination in the requested outputs ("수수료와 배송비는 얼마") is
+    # ambiguous. Only disregard coordination inside a prior statement or condition.
+    target = re.split(r"(?:습니다|어요|아요|해요|입니다)\.\s+|면\s+", text)[-1]
+    return not COMPOUND.search(target) and asks[0].start() >= len(text) - len(target)
+
+
 def plan_question(question, *, generate=None):
     compared = comparison_parts(question)
     if compared:
@@ -108,10 +136,12 @@ def plan_question(question, *, generate=None):
                 sentence = f"{sentence} (앞서 문의한 내용: {previous})"
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
-    if (generate is None and len(question) <= 160
-            and (not COMPOUND.search(question) or _single_followup(question))
-            and len(INTERROGATIVE.findall(question)) <= 1):
-        return {question: read_operation(question)}
+    if generate is None and len(question) <= 160:
+        if (len(INTERROGATIVE.findall(question)) <= 1
+                and (not COMPOUND.search(question) or _single_followup(question))):
+            return {question: read_operation(question)}
+        if settings.VOC_POLICY_PLAN_GUARD and _single_amount_query(question):
+            return {question: read_operation(question)}
     try:
         parts = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA).get("parts")
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS + 1:
