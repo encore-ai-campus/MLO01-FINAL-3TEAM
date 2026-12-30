@@ -22,6 +22,8 @@ CHAT_HANDLE = "chat.handle"
 TEAM_REPLY_EDIT = "quick_reply.team.edit"
 WORK_PERMISSIONS = (
     (TICKET_HANDLE, "티켓 상담"),
+    ("assignment.team.read", "소속 팀 업무 현황 조회"),
+    ("assignment.team.manage", "소속 팀 담당자 지정 및 재배정 (현황 조회 및 티켓 상담 필요)"),
     (CHAT_HANDLE, "채팅 상담"),
     (TEAM_REPLY_EDIT, "팀별 신속답변 편집"),
     (DASHBOARD_READ, "VoC 대시보드 접근"),

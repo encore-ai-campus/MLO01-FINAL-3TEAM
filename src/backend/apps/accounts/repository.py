@@ -75,6 +75,9 @@ def find_staff(cursor, token, *, include_password=False, lock=False):
                coalesce(to_jsonb(t)->>'restricted_menu_codes', '[]') AS restricted_menu_codes,
                {TICKET_READ} AS can_read,
                EXISTS (SELECT FROM staff_permission sp JOIN permission p USING(permission_id)
+                       WHERE sp.staff_user_id=s.staff_user_id AND p.code='assignment.team.read')
+                   AS team_workload,
+               EXISTS (SELECT FROM staff_permission sp JOIN permission p USING(permission_id)
                        WHERE sp.staff_user_id=s.staff_user_id AND p.code IN ('ticket.handle','chat.handle'))
                    AS can_lookup_policy,
                -- Before settings setup the permission does not exist and admins have dashboard access.

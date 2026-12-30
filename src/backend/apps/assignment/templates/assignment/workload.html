@@ -1,0 +1,159 @@
+{% extends 'preferences/base.html' %}
+{% block title %}실시간 업무 현황{% endblock %}
+{% block settings_content %}
+<style>
+.wl{font-size:14px;color:#232825;word-break:keep-all}
+.wl .flex,.wl .sync,.wl .crumb{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wl .flex{justify-content:space-between}
+.wl .sync,.wl small,.wl .hint,.wl .crumb{font-size:13px;color:#656d69}
+.wl .crumb{margin:0 0 18px;gap:12px}
+.wl .crumb a:hover{text-decoration:underline}
+.wl .sync:before{content:'';width:7px;height:7px;border-radius:50%;background:#159671;box-shadow:0 0 0 4px #e1f5ef}
+.wl .sync.error:before{background:#ba492d;box-shadow:none}
+.wl h2{font-size:21px;letter-spacing:-.5px}
+.wl h3{font-size:17px;margin:0}
+.wl .metrics{margin:19px 0 30px;border:1px solid #e3e5e4;display:grid;grid-template-columns:repeat(4,1fr);background:white;border-radius:12px;padding:22px 0}
+.wl .metrics div{padding:0 22px}
+.wl .metrics div+div{border-left:1px solid #e8e9e9}
+.wl strong{font-size:25px;margin-top:10px;display:block;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.wl strong small{font-size:14px;font-weight:500;letter-spacing:0}
+.wl .warm{color:#a05a0b}
+.wl .board{margin:12px 0;border:1px solid #e1e5e3;background:white;border-radius:12px;overflow:hidden}
+.wl .row{display:grid;align-items:center;grid-template-columns:1.5fr 1fr 2fr 1fr 1fr 16px;gap:22px;padding:19px 22px}
+.wl .staff .row{grid-template-columns:1.7fr 1fr 2fr 1fr 16px}
+.wl .tickets .row{grid-template-columns:1fr 3fr 1fr .85fr 1.25fr 16px}
+.wl .row+.row{border-top:1px solid #eee}
+.wl .row.label{padding-block:13px;background:#f6f8f7;font-size:13px;color:#5b635f}
+.wl a.row:hover{background:#f6faf9}
+.wl .row b{min-width:0;overflow-wrap:anywhere}
+.wl .row small{display:block;margin-top:5px;font-weight:400;word-break:normal}
+.wl .row i{font-style:normal;color:#66716c;font-size:20px}
+.wl .meter{display:block;background:#e8eeeb;border-radius:5px;height:6px;margin-top:8px;overflow:hidden}
+.wl .meter span{display:block;height:100%;background:#238771;border-radius:5px}
+.wl .tag{display:inline-block;justify-self:start;padding:5px 9px;border-radius:6px;font-weight:600;font-size:12px;color:#176652;background:#e2f5ef}
+.wl .tag.warn{background:#fff1dc;color:#965008}
+.wl .tag.off{color:#5e6462;background:#eee}
+.wl .empty{text-align:center;padding:30px}
+.wl .hint{line-height:1.7}
+.wl .sync button{min-height:32px}
+@media(max-width:950px){
+.wl .metrics{grid-template-columns:1fr 1fr;row-gap:20px}
+.wl .metrics div:nth-child(3){border:0}
+.wl .board .row{grid-template-columns:1fr 1fr;gap:12px;padding:16px}
+.wl .row.label,.wl .row i{display:none}
+.wl .row b{grid-column:1/-1}
+.wl [data-label]:before{content:attr(data-label) ' ';font-size:12px;color:#686868}
+.wl strong{font-size:21px}
+}
+.wl .tickets .row{grid-template-columns:1fr 2.8fr 1fr .85fr 1.15fr 98px;gap:14px}
+.wl a.detail{display:contents}
+.wl .split:has(.detail:hover){background:#f6faf9}
+.wl .split:has(.detail:focus-visible){outline:2px solid #196854;outline-offset:-2px}
+.wl a.queue-link{color:#995308;text-decoration:underline;text-underline-offset:4px}
+.wl .queue-link:hover,.wl .detail:hover b{color:#07634d}
+.wl button.assign{color:#116950;border-color:#c4ded5;font-size:13px;padding:0 9px}
+.wl button.assign:hover{background:#ecf8f2}
+#move{width:min(450px,94vw);border:1px solid #e3e6e4;border-radius:15px;padding:24px;color:#232825;box-shadow:0 16px 65px #152f2926}
+#move::backdrop{background:#0c24214d}
+#move h3{font-size:20px}
+#move label{display:block;margin-top:18px;font-weight:600}
+#move select,#move textarea{font:inherit;width:100%;padding:11px;border:1px solid #cbd4cf;border-radius:7px;margin-top:7px;background:white;color:inherit}
+#move .alert{padding:12px;line-height:1.6;background:#fff3e2;color:#894300;border-radius:8px;margin-top:12px}
+#move .end{justify-content:flex-end;margin-top:20px}
+#move button:disabled{opacity:.5}
+#feedback:not(:empty){margin-top:12px;padding:12px;background:#e4f6ee;color:#176652;border-radius:7px}
+@media(max-width:950px){.wl .tickets .row{grid-template-columns:1fr 1fr}.wl .tickets .label{display:none}}
+</style>
+<section class="wl">
+<div class="flex"><h2>실시간 업무 현황</h2>
+<div class="sync"><span id="sync-text" role="status">10초마다 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
+<p id="feedback" role="status"></p>
+<dialog id="move" aria-labelledby="move-title">
+<form id="move-form">{% csrf_token %}
+<h3 id="move-title"></h3><p id="move-sub" class="hint" style="margin-top:10px"></p>
+<label for="recipient">새 담당자</label><select id="recipient" name="recipient" required></select>
+<div class="alert" id="warning" hidden role="status"></div>
+<label for="reason">변경 사유 <small>선택</small></label>
+<textarea id="reason" name="reason" rows="2" maxlength="500" placeholder="예시 · 긴급 문의 대응을 위한 업무 분담"></textarea>
+<div class="alert" id="move-error" role="alert" hidden></div>
+<div class="flex end"><button type="button" class="desk-button" id="dismiss">취소</button><button class="desk-button desk-button-solid" id="commit" disabled>저장</button></div>
+</form></dialog>
+<div id="work-data" style="margin-top:16px">{% include 'assignment/workload_rows.html' %}</div>
+</section>
+<script>
+(()=>{
+ const out=document.querySelector('#work-data'),note=document.querySelector('#sync-text'),btn=document.querySelector('#reload-work');
+ const url=new URL(location.href);url.searchParams.set('fragment','1');
+ async function reload(){
+  if(btn.disabled||document.hidden||dialog.open)return;
+  btn.disabled=true;
+  try{
+   const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8500)});
+   if([401,403,404].includes(res.status)||res.redirected){
+    out.replaceChildren();location.replace('/settings/workload/');return;
+   }
+   const html=await res.text();
+   if(!res.ok||!html.includes('data-work-summary'))throw Error();
+   const focus=out.contains(document.activeElement)?document.activeElement.href:null;
+   if(dialog.open)return;
+   out.innerHTML=html;
+   if(focus)Array.from(out.querySelectorAll('a')).find(a=>a.href===focus)?.focus({preventScroll:true});
+   note.textContent='10초마다 갱신';note.parentElement.classList.remove('error');
+  }catch(e){note.textContent='갱신 실패 · 마지막 조회 결과';note.parentElement.classList.add('error')}
+  finally{btn.disabled=false}
+ }
+ const el=id=>document.getElementById(id),dialog=el('move'),form=el('move-form'),select=el('recipient'),warning=el('warning'),err=el('move-error'),save=el('commit');
+ let action,choices=[],busy=false;
+ function showError(message){err.textContent=message;err.hidden=false}
+ function preview(){
+  const p=choices.find(x=>x.id===select.value);
+  const over=p&&p.cap!==2147483647&&p.held>=p.cap;
+  warning.hidden=!over; save.disabled=!p;
+  save.textContent=over?'한도 초과 확인 후 배정':action.expected?'재배정':'담당자 지정';
+  if(over)warning.textContent=p.name+' 님의 보유량이 '+p.held+'건에서 '+(p.held+1)+'건으로 늘어나 한도 '+p.cap+'건을 초과합니다. 기존 티켓은 유지됩니다.';
+ }
+ select.onchange=()=>{err.hidden=true;preview()};
+ el('dismiss').onclick=()=>dialog.close();
+ dialog.oncancel=e=>{if(busy)e.preventDefault()};
+ out.addEventListener('click',async e=>{
+  const button=e.target.closest('.assign');if(!button)return;
+  const current=action={...button.dataset};
+  form.reset();err.hidden=warning.hidden=true;save.disabled=true;choices=[];
+  el('feedback').textContent='';
+  el('move-title').textContent=button.textContent;
+  el('move-sub').textContent='#'+action.number+' · 현재 담당자 '+action.current+' · '+button.closest('.row').querySelector('b').textContent;
+  save.textContent=button.textContent;
+  select.replaceChildren(new Option('팀원 조회 중…',''));dialog.showModal();
+  try{
+   const response=await fetch(current.url+'?expected='+current.expected,{cache:'no-store'});
+   const data=await response.json();
+   if(current!==action)return;
+   if(!response.ok)throw Error(data.error||'담당자를 조회할 수 없습니다.');
+   choices=data.choices;
+   select.replaceChildren(new Option(choices.length?'담당자를 선택하세요':'배정 가능한 팀원이 없습니다',''));
+   for(const p of choices)select.add(new Option(p.name+' · '+(p.team||'팀 없음')+' · '+p.held+' / '+(p.cap===2147483647?'무제한':p.cap+'건')+' · '+p.email,p.id));
+  }catch(ex){if(current===action){select.replaceChildren(new Option('조회 실패',''));showError(ex.message)}}
+ });
+ form.onsubmit=async e=>{
+  e.preventDefault();if(busy||save.disabled)return;
+  const body=new FormData(form),p=choices.find(x=>x.id===select.value);
+  body.set('expected',action.expected);
+  if(!warning.hidden)body.set('confirm',p.held+'/'+p.cap);
+  busy=save.disabled=select.disabled=el('dismiss').disabled=true;
+  err.hidden=true;
+  try{
+   const res=await fetch(action.url,{method:'POST',body});
+   const data=await res.json();
+   if(data.warning){Object.assign(p,data.choice);showError('보유량이 바뀌었습니다. 초과 건수를 다시 확인해 주세요.');return}
+   if(!res.ok)throw Error(data.error||'담당자를 변경하지 못했습니다.');
+   dialog.close();el('feedback').textContent='#'+data.number+' 담당자 변경  ·  '+action.current+' → '+data.name;
+   if(btn.disabled){while(btn.disabled)await new Promise(r=>setTimeout(r,80))}
+   await reload();
+  }catch(ex){showError(ex.message)}
+  finally{busy=select.disabled=el('dismiss').disabled=false;preview()}
+ };
+ btn.onclick=reload;setInterval(reload,10000);document.addEventListener('visibilitychange',reload);
+ window.addEventListener('pageshow',e=>{if(e.persisted)reload()});
+})();
+</script>
+{% endblock %}

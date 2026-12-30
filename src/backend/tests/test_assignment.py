@@ -145,6 +145,24 @@ class AssignmentTests(unittest.TestCase):
         save(team, reset="1")
         self.assertEqual(policy(0), (True, 5, "immediate"))
 
+    def test_team_workload_visibility_does_not_grant_reassignment(self):
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        url = reverse("assignment:workload")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                            "WHERE code='assignment.team.read'", (self.staff[0],))
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(url, {"team": self.teams[1], "fragment": 1}).status_code, 403)
+        event, ticket = self.ticket()
+        self.result(event, self.categories[0])
+        change = reverse("assignment:workload-assign", args=[ticket])
+        self.assertEqual(self.client.get(change, {"expected": self.staff[0]}).status_code, 403)
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                            "WHERE code='assignment.team.manage'", (self.staff[0],))
+        self.assertEqual(self.client.get(change, {"expected": self.staff[0]}).status_code, 200)
+        self.assertEqual(self.client.post(change, {"expected": self.staff[0],
+                                                   "recipient": self.staff[1]}).status_code, 422)
+
     def test_category_names_are_company_scoped_and_keep_ticket_reply_and_route_ids(self):
         category = self.categories[0]
         path = reverse("assignment:category-routes")

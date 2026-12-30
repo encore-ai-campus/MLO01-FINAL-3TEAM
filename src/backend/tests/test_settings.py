@@ -536,7 +536,8 @@ class SettingsTests(TestCase):
         owner = self.session(operator)
         self.assertNotContains(owner.get("/settings/staff/"), 'href="/settings/permissions/"')
         listing = owner.get("/settings/permissions/")
-        grants = ["analytics.read", "chat.handle", "quick_reply.team.edit", "ticket.handle"]
+        grants = ["analytics.read", "assignment.team.manage", "assignment.team.read",
+                  "chat.handle", "quick_reply.team.edit", "ticket.handle"]
         self.assertNotContains(listing, f"/settings/permissions/{peer}/")
         for staff in (self.admin, self.agent):
             with self.subTest(staff=staff):
