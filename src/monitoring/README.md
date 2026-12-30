@@ -1,6 +1,6 @@
 # VoC 모니터링
 
-Grafana는 5개 운영 메인 대시보드와 1개 단계 상세 화면을 제공한다. 실제 Canary Rollout과 독립 모델 서비스 지표를 구분한다.
+Grafana는 7개 운영 메인 대시보드와 1개 단계 상세 화면을 제공한다. 실제 Canary Rollout과 독립 모델 서비스 지표를 구분한다.
 
 ### 회사별 모델 운영 기록
 
@@ -52,7 +52,32 @@ Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local
 | [임베딩·검색](/d/voc-embedding) | 활성 백엔드·Standby, 요청 유형별 P95·성공률·큐, Failover/Failback, 인덱스 대기 |
 | [학습 및 품질](/d/voc-model-guard) | 학습 실행/등록, 실제 평가셋별 F1·행 수, 기존 DB 워커 정책 |
 | [CI/CD](/d/voc-cicd) | develop CI, AMD64·ARM64 빌드 시간, GHCR 게시, 운영 커밋 일치, 웹 응답 및 실패율 |
+| [Agent 판단 추적](/d/voc-agent-decisions) | 도구 선택·재시도, 인자명, 결정, 최종 결과, 이관 사유와 소요 시간 |
 | [단계 상세](/d/voc-pipeline-stage) | 원본 ID, 수집/저장/검토 시각, 정제 작업 기록 |
+
+### Agent 판단 추적
+
+V0008 적용 후 Worker와 Grafana를 갱신한다. 기존 PostgreSQL 데이터 소스 `voc-postgres`가
+`voc_monitor.agent_decisions` 뷰를 1분마다 조회한다. 전체 회사의 실행을 시작 시각 기준으로 집계한다.
+한 실행에 여러 번 시도한 도구는 호출 순서대로 표시한다. 상세 표에서 실행 ID로 대조할 수 있다.
+`SEARCH → SEARCH → HANDOFF`는 모델이 검색을 선택하고 Agent도 검색을 진행한 뒤 이관한 경우다.
+이관 사유로 정책 근거 부족과 입력 한도 초과 등을 구분한다.
+`ANSWER`는 DB에 답변을 저장한 시점이다. 고객에게 전달됐는지는 발송 상태를 별도로 확인한다.
+
+배포 전 기록에는 새 항목을 소급 입력하지 않는다. 결정 전에 중단된 실행에도 빈 값이 있을 수 있다.
+공용 대시보드는 인자명만 제공한다. 권한이 있는 운영자는 아래 쿼리에서 실행 ID를 바인딩해
+제한된 인자 값을 확인한다. 이메일·전화번호·URL 등은 패턴으로 마스킹하며 자유 문장에 남을 수 있는
+개인정보를 고려해 조회 결과를 외부에 공유하지 않는다.
+
+```sql
+SELECT c.ordinal, c.tool_name, c.tool_arguments, c.result_code,
+       r.decide_result, r.decide_reason, r.outcome AS commit_result, r.reason_code
+FROM voc.agent_run r
+LEFT JOIN voc.agent_call c ON c.run_id = r.run_id AND c.stage = 'intent'
+WHERE r.run_id = $1 ORDER BY c.ordinal;
+```
+
+### 공통 설정
 
 기본 조회 범위 1시간(임베딩 30분, 학습/품질 24시간, CI/CD 6시간), 30초 갱신. Prometheus 보관 기간은 기존 6시간이므로 장기간 모델 지표가 필요하면 보관 용량과 기간을 별도로 결정한다. 상태는 현재 시점, 누적 기록은 선택 기간을 구분한다. 요청이 없으면 비율/P95는 미정이며 미수집을 정상 0으로 보정하지 않는다. 활성 Rollout/Intel preview/독립 서비스의 카운터를 합산하지 않는다. 기존 30초 전체 SLO, 비용, 고정 평가셋 및 상담사 수정률은 계측이 완료될 때까지 표시하지 않는다.
 

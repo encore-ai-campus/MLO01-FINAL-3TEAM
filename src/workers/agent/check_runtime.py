@@ -124,6 +124,8 @@ def main(host, name):
                 assert limited.once()=="HANDOFF"
                 send.assert_called_once()
                 assert send.call_args.args[0].full_url.endswith("/tokenize")
+            expected = "HANDOFF" if stage == "intent" else "SEARCH"
+            assert scalar("SELECT decide_result FROM voc.agent_run WHERE run_id=%s", limited.run_id) == expected
             assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="CONTEXT_LIMIT"
             assert scalar("SELECT result_code FROM voc.agent_call WHERE run_id=%s AND stage=%s",
                           limited.run_id,stage)=="CONTEXT_LIMIT"
@@ -145,6 +147,12 @@ def main(host, name):
             codes = db.execute("SELECT result_code FROM voc.agent_call WHERE run_id=%s",
                                (rejected.run_id,)).fetchall()
             assert codes == [("INVALID_TOOL",), ("INVALID_TOOL",)]
+            expected = response["name"] if response["name"] in ("ASK", "SEARCH") else "UNKNOWN"
+            trace = db.execute("""SELECT tools, invalid_calls, decide_result, decide_reason, commit_result
+                                  FROM voc_monitor.agent_decisions WHERE run_id=%s""",
+                               (rejected.run_id,)).fetchone()
+            assert trace == (f"{expected} → {expected}", 2, "HANDOFF", "INFERENCE_FAILED", "HANDOFF"), trace
+            assert not scalar("SELECT count(tool_arguments) FROM voc.agent_call WHERE run_id=%s", rejected.run_id)
             assert scalar("SELECT count(*) FROM voc.agent_handoff WHERE ticket_id=%s",target)==1
             assert not scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type='agent'",target)
         print("OK D07 invalid tools rejected and recorded",flush=True)
@@ -190,6 +198,14 @@ def main(host, name):
               patch.object(semantic, "query_revision", return_value="fixture"),
               patch.object(repository, "hybrid_candidates", wraps=repository.hybrid_candidates) as fusion):
             assert a.once()=="ANSWER",a.outcome
+            assert scalar("SELECT tool_arguments FROM voc.agent_call WHERE run_id=%s AND stage='intent'",
+                          a.run_id) == {"query": question}
+            with db.transaction():
+                db.execute("SET LOCAL ROLE voc_monitor_reader")
+                trace = db.execute("""SELECT tools, argument_keys, decide_result, commit_result
+                                      FROM voc_monitor.agent_decisions WHERE run_id=%s""", (a.run_id,)).fetchone()
+                assert trace == ("SEARCH", "query", "SEARCH", "ANSWER"), trace
+            assert not scalar("SELECT has_column_privilege('voc_monitor_reader','voc.agent_call','tool_arguments','SELECT')")
             assert list(map(str,index.call_args.kwargs["versions"])) == [str(public)]
             dense, lexical = fusion.call_args.args
             for rows in (dense, lexical):

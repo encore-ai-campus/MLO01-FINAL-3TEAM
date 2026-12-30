@@ -126,6 +126,12 @@ class Preflight:
                 self.functions(("voc.agent_open_at(timestamptz)", "voc.route_agent_input()",
                                 "voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[])",
                                 "voc.agent_service_handoff(uuid,uuid,bigint,text)"))
+            elif op == "install_agent_decision_v1":
+                self.language("plpgsql")
+                self.owner("voc.agent_call")
+                self.owner("voc.agent_run")
+                self.schema("voc_monitor", create=True)
+                self.owner("voc_monitor.agent_decisions", replace=True)
             elif op == "install_mcp_stream_v1":
                 self.schema("voc", create=True)
                 if self.relation("voc.mcp_stream"):

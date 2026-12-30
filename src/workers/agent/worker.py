@@ -27,6 +27,7 @@ class Ports:
     reserve: Callable[[Job, Decision], bool]
     handoff: Callable[[Job, Decision], bool]
     current: Callable[[Job], bool]
+    record_decision: Callable[[Job, Decision], None] | None = None
 
 
 class State(TypedDict, total=False):
@@ -45,6 +46,12 @@ def build_worker(ports: Ports):
         return {"conversation": c}
 
     def decide(state: State):
+        result = choose(state)
+        if ports.record_decision and "decision" in result:
+            ports.record_decision(state["job"], result["decision"])
+        return result
+
+    def choose(state: State):
         c = state["conversation"]
         if c.attachment_required or c.over_limit:
             reason = "ATTACHMENT_REQUIRED" if c.attachment_required else "CONTEXT_LIMIT"

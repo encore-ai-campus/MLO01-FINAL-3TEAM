@@ -282,6 +282,28 @@ BEGIN
         CREATE OR REPLACE VIEW voc_monitor.agent_metrics AS SELECT * FROM voc.agent_metrics;
     END IF;
 END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM information_schema.columns WHERE table_schema='voc'
+               AND table_name='agent_run' AND column_name='decide_result') THEN
+        CREATE OR REPLACE VIEW voc_monitor.agent_decisions AS
+        SELECT r.started_at, r.finished_at, r.run_id, r.revision,
+               a.attempts, a.invalid_calls, a.tools, a.call_results, a.argument_keys,
+               r.decide_result, r.decide_reason, r.outcome AS commit_result, r.reason_code AS commit_reason
+        FROM voc.agent_run r
+        CROSS JOIN LATERAL (
+            SELECT count(*) AS attempts,
+                   count(*) FILTER (WHERE c.result_code='INVALID_TOOL') AS invalid_calls,
+                   string_agg(coalesce(c.tool_name,'—'),' → ' ORDER BY c.ordinal) AS tools,
+                   string_agg(coalesce(c.result_code,'…'),' → ' ORDER BY c.ordinal) AS call_results,
+                   string_agg(CASE WHEN c.tool_arguments ? 'question' THEN 'question'
+                                   WHEN c.tool_arguments ? 'query' THEN 'query'
+                                   WHEN c.tool_arguments ? 'reason' THEN 'reason'
+                                   ELSE '—' END,' → ' ORDER BY c.ordinal) AS argument_keys
+            FROM voc.agent_call c WHERE c.run_id=r.run_id AND c.stage='intent'
+        ) a;
+    END IF;
+END $$;
 GRANT USAGE ON SCHEMA voc_monitor TO voc_monitor_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA voc_monitor TO voc_monitor_reader;
 COMMIT;

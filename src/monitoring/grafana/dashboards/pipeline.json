@@ -63,6 +63,14 @@
       "keepTime": true,
       "includeVars": false,
       "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "07 · Agent 판단",
+      "url": "/d/voc-agent-decisions",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
     }
   ],
   "templating": {

@@ -10,6 +10,7 @@ PAGES = {
     "embedding": "04 · 임베딩 및 검색",
     "model-guard": "05 · 모델 학습 및 품질",
     "cicd": "06 · CI/CD",
+    "agent-decisions": "07 · Agent 판단 추적",
     "pipeline-stage": "상세 · 문의 처리 단계",
 }
 MAIN = tuple(PAGES)[:-1]
@@ -25,7 +26,8 @@ FRESH_SECONDS = 60
 def links():
     titles = {"overview": "01 · 운영", "pipeline": "02 · 파이프라인",
               "deployment": "03 · 분류·Canary", "embedding": "04 · 임베딩",
-              "model-guard": "05 · 학습·품질", "cicd": "06 · CI/CD"}
+              "model-guard": "05 · 학습·품질", "cicd": "06 · CI/CD",
+              "agent-decisions": "07 · Agent 판단"}
     return [{"type": "link", "title": titles[n], "url": "/d/voc-" + n,
              "keepTime": True, "includeVars": False, "targetBlank": False} for n in MAIN]
 
@@ -560,10 +562,59 @@ return {graphic:items};
     return dashboard("cicd", panels, time="now-6h")
 
 
+def agent_decisions():
+    source = f"FROM voc_monitor.agent_decisions WHERE started_at {PERIOD}"
+    stats = [
+        ("전체 실행", "true"), ("추가 질문 확정", "commit_result='ASK'"),
+        ("정책 검색 결정", "decide_result='SEARCH'"), ("답변 확정", "commit_result='ANSWER'"),
+        ("상담사 이관", "commit_result='HANDOFF'"), ("도구 오류 발생 실행", "invalid_calls>0"),
+    ]
+    panels = [sql(i+1, title, (4*i,0,4,4), f'SELECT count(*) AS "건" {source} AND {condition}',
+                  kind="stat", description="시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.")
+              for i, (title, condition) in enumerate(stats)]
+    panels += [
+        sql(7, "처리 추이 · 5분 단위", (0,4,10,7), f"""
+            SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,
+                   count(*) FILTER (WHERE commit_result='ASK') AS "질문",
+                   count(*) FILTER (WHERE commit_result='ANSWER') AS "답변",
+                   count(*) FILTER (WHERE commit_result='HANDOFF') AS "이관"
+            {source} GROUP BY 1 ORDER BY 1""", kind="timeseries"),
+        sql(8, "도구 선택 → 결정 → 최종 결과", (10,4,8,7), f"""
+            SELECT coalesce(tools,'—') AS "도구", coalesce(decide_result,'—') AS "결정",
+                   commit_result AS "결과", count(*) AS "건"
+            {source} GROUP BY 1,2,3 ORDER BY 4 DESC LIMIT 30"""),
+        sql(9, "이관 사유", (18,4,6,7), f"""
+            SELECT coalesce(commit_reason,'—') AS "사유", count(*) AS "건"
+            {source} AND commit_result='HANDOFF' GROUP BY 1 ORDER BY 2 DESC"""),
+        sql(10, "정책 검색 이후", (0,11,8,5), f"""
+            SELECT commit_result AS "결과", count(*) AS "건"
+            {source} AND decide_result='SEARCH' GROUP BY 1 ORDER BY 2 DESC"""),
+        sql(11, "재시도 · 도구 호출 순서", (8,11,8,5), f"""
+            SELECT call_results AS "호출 결과", tools AS "도구", count(*) AS "건"
+            {source} AND attempts>1 GROUP BY 1,2 ORDER BY 3 DESC"""),
+        sql(12, "미확정 실행", (16,11,8,5), f"""
+            SELECT commit_result AS "상태", count(*) AS "건"
+            {source} AND commit_result IN ('RUNNING','FAILED','STALE','ABANDONED') GROUP BY 1 ORDER BY 2 DESC"""),
+        sql(13, "최근 실행 · LLM 선택과 최종 처리 비교", (0,16,24,5), f"""
+            SELECT started_at AS "시작", tools AS "선택 도구", argument_keys AS "인자명",
+                   decide_result AS "결정", decide_reason AS "결정 사유",
+                   commit_result AS "최종 상태", commit_reason AS "최종 사유", run_id AS "실행 ID"
+            {source} ORDER BY started_at DESC LIMIT 100""",
+            description="도구는 재시도 순서입니다. 이전 기록이나 결정 이전에 중단된 실행은 일부 값이 비어 있습니다."),
+        row(14, "실행별 호출 및 처리 시간", 21, [
+            sql(15, "실행 상세 · 최근 500건", (0,22,24,10), f"""
+                SELECT run_id, revision, started_at, attempts, tools, argument_keys, call_results,
+                       decide_result, decide_reason, commit_result, commit_reason,
+                       round(extract(epoch FROM finished_at-started_at)*1000) AS "소요 시간(ms)"
+                {source} ORDER BY started_at DESC LIMIT 500""")]),
+    ]
+    return dashboard("agent-decisions", panels, refresh="1m")
+
+
 def documents(old):
-    # Build seven managed UIDs. Existing panel IDs used by lineage links are retained where practical.
+    # Build managed UIDs. Existing panel IDs used by lineage links are retained where practical.
     from liquid_dashboards import apply
-    return apply([overview(), pipeline(old), classification(old), embedding(), lifecycle(old), cicd(),
+    return apply([overview(), pipeline(old), classification(old), embedding(), lifecycle(old), cicd(), agent_decisions(),
                   dashboard("pipeline-stage",[moved(old.STAGE_DETAIL,21,(0,0,24,18))],
                             variables=[{**old.filter_variable,"hide":0}])])
 
