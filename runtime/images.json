@@ -10,9 +10,9 @@
     "source": "v2:50696767914e26189b9089a49d5d253e3724b46c706225261bf620386916649f"
   },
   "collector": {
-    "digest": "sha256:fc62e77c76b946574bd8381603547c9906f1c59fe1366f559ba64d1e0e47bb11",
-    "revision": "432191db6941c83bcbf1ae9bb1b1b523816f5695",
-    "source": "v2:15face6822d1de305a72aa1742fdc6ed4ee18a643132dcb60cc76c71cc95c046"
+    "digest": "sha256:42bbe53d194e976d4d2babe0f906886128147d60a4f8ab85d64d74238c9a0b5b",
+    "revision": "c629fe4b2ca48564a78122ef2b2a8588f4fb6a09",
+    "source": "v2:9f701b1e706cc8016cb9afbe277717b1de23c6b55b992c07f4d707bbc1e1ec54"
   },
   "embedding": {
     "digest": "sha256:b1cd732cae1f402e5c0c51deffed5df7598ac41535fc93c0d34e307bf2b63d6d",
