@@ -54,11 +54,16 @@ def choice_check(name, values):
 
 
 def ddl(step):
-    if step.get("op") == "install_notion_gmail_v1":
-        # Fixed projection upgrade only. No caller-supplied SQL or file paths.
-        body = (ROOT / "notion_gmail_v1.sql").read_text(encoding="utf-8")
-        if step != {"op": "install_notion_gmail_v1", "sha256": hashlib.sha256(body.encode()).hexdigest()}:
-            raise Blocked("unexpected Notion Gmail projection migration")
+    # Only reviewed, fixed upgrades. No caller-supplied SQL or file paths.
+    upgrades = {
+        "install_notion_gmail_v1": "notion_gmail_v1.sql",
+        "install_agent_always_on_v1": "agent_always_on_v1.sql",
+    }
+    op = step.get("op")
+    if op in upgrades:
+        body = (ROOT / upgrades[op]).read_text(encoding="utf-8")
+        if step != {"op": op, "sha256": hashlib.sha256(body.encode()).hexdigest()}:
+            raise Blocked("unexpected SQL migration")
         return sql.SQL(body)
     schema, table = step["table"].split(".")
     if schema not in ("public", "voc", "knowledge"):

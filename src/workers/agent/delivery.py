@@ -86,8 +86,6 @@ def dispatch(db, bot, request=delivery.request_json):
             return "STALE"
         if not db.execute("SELECT voc.agent_delivery_ready(%s,%s,%s)", (company,ticket,key)).fetchone()[0]:
             return "CANCELLED"
-        if not db.execute("SELECT voc.agent_open_at(voc.agent_now())").fetchone()[0]:
-            return fail(db, company, ticket, key, rev, "GPU_OUTSIDE_HOURS")
         db.execute("""UPDATE ticket_message SET agent_attempts=agent_attempts+1,
                       agent_last_attempt_at=clock_timestamp(),agent_error_code=NULL
                       WHERE ticket_id=%s AND request_key=%s""", (ticket,key))

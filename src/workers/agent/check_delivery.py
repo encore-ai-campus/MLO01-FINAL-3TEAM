@@ -203,8 +203,13 @@ def exercise(db, scalar, submit, runner, company, public, staff):
     assert state(queue(right)[0])=="WAITING_CUSTOMER"
     scalar("SELECT pg_temp.intake('7700','7701','2025-12-22 18:00+09','저녁 문의')")
     assert state(queue(left)[0])=="WAITING_CUSTOMER"
-    assert scalar("SELECT agent_state FROM ticket WHERE source_event_id=%s",right)=="HANDOFF"
-    print("OK E02 D01 D02 D06 interleaved, sixteenth, replay and cutoff",flush=True)
+    assert state(queue(right)[0])=="PENDING"
+    db.execute("""CREATE OR REPLACE FUNCTION voc.agent_now() RETURNS timestamptz LANGUAGE sql VOLATILE
+                  AS $$ SELECT '2025-12-22 18:01+09'::timestamptz $$""")
+    assert runner.claim().ticket==str(queue(right)[0])
+    assert runner.step("ASK","구매일이 언제인가요?")=="ASK" and attempt()=="sent"
+    assert state(queue(right)[0])=="WAITING_CUSTOMER"
+    print("OK E02 D01 D02 D06 interleaved, sixteenth, replay and evening follow-up",flush=True)
 
     active=prepare("7900")
     # Switch off new intake only. In-flight replies must still settle.
