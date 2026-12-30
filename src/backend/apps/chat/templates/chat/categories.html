@@ -15,7 +15,7 @@
         <input type="hidden" name="previous" value="{{ editing }}">
         <p class="policy-original">현재 이름<strong>{{ editing }}</strong></p>
       {% endif %}
-      <label for="{{ form.name.id_for_label }}">{% if editing %}새 이름{% else %}{{ kind_label }} · 새 카테고리{% endif %}</label>
+      <label for="{{ form.name.id_for_label }}">{% if editing %}새 이름{% else %}{{ kind_label }}에서만 사용할 새 카테고리{% endif %}</label>
       <div class="policy-add-row">
         {{ form.name }}
         {% if not editing %}<button class="desk-button desk-button-solid" type="submit" name="action" value="add"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>추가</button>{% endif %}

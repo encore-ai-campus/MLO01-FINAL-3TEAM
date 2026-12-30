@@ -18,7 +18,7 @@ class ParallelPolicyTests(SimpleTestCase):
         self.versions = self.enterContext(patch.object(service.repository, "active_versions", return_value=["v1"]))
         self.bm25 = self.enterContext(patch.object(service.repository, "lexical_chunks", return_value=["b1"]))
         self.dense = self.enterContext(patch.object(service.semantic, "search", return_value=["d1"]))
-        self.candidates = self.enterContext(patch.object(service.repository, "answer_candidates"))
+        self.candidates = self.enterContext(patch.object(service.repository, "answer_candidates", return_value=([], [], "keyword")))
 
     @contextmanager
     def snapshot(self):
