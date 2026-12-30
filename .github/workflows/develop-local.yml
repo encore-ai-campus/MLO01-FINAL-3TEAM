@@ -108,6 +108,9 @@ jobs:
         run: |
           PYTHONPATH=src/backend python -m unittest discover -s src/infra/web-delivery -p 'test_db_*.py'
           bash src/infra/web-delivery/verify-upgrade.sh
+          for db in postgres vip_upgrade_ci; do
+            psql -X -v ON_ERROR_STOP=1 "${DATABASE_URL%/*}/$db" -f src/infra/web-delivery/verify_channel_access.sql
+          done
       - name: Test Django and browser logic
         run: |
           # Keep Django on psycopg2 until the collector integration tests need psycopg 3.
@@ -119,6 +122,7 @@ jobs:
           (cd src/backend && python manage.py test --tag=collector)
           (cd src/workers/embedding && python -m unittest discover)
           PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_reply collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
+          FORM_TEST_DSN="$DATABASE_URL" PYTHONPATH=src python -m unittest collector.test_mcp_control
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_notion_gmail.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
