@@ -130,6 +130,8 @@ def just_registered(request, key):
 @never_cache
 @require_GET
 def routing_history(request):
+    from apps.rag.counselor.routing import CLOSE_GAP
+
     with read_snapshot() as cursor:
         actor, _, _ = access.verified_identity(request, cursor)
         if not actor.get("can_lookup_policy") or "lineage" in actor["restricted_menu_codes"]:
@@ -137,7 +139,7 @@ def routing_history(request):
         history = trace.routing_history(cursor, actor["company_id"])
     return render(request, "chat/routing_history.html", {
         "actor": actor, "active": "settings", "management_section": "policy",
-        "routing_page": True, "strategy": settings.VOC_POLICY_ROUTING, **history,
+        "routing_page": True, "strategy": settings.VOC_POLICY_ROUTING, "close_gap": CLOSE_GAP, **history,
     })
 
 

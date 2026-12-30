@@ -68,3 +68,15 @@
   .routing-choice { min-width: 0; }
   .routing-info dl { grid-template-columns: minmax(0,1fr); }
 }
+.routing-window { display: flex; gap: 6px 16px; justify-content: space-between; flex-wrap: wrap; align-items: baseline; }
+.routing-window strong { color: #5347a1; }
+.routing-guide { border-radius: 12px; padding: 12px 18px; background: var(--desk-soft); }
+.routing-guide summary { cursor: pointer; color: #5347a1; font-size: 13px; font-weight: 600; }
+.routing-guide[open] summary { margin-bottom: 10px; }
+.routing-guide dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 14px 24px; padding: 16px 0 6px; }
+.policy-routing .routing-guide dt { font-size: 13px; font-weight: 600; color: var(--heading); }
+.routing-guide dd { color: var(--desk-muted); margin-top: 4px; font-size: 13px; }
+.routing-guide h3 { margin-top: 12px; font-size: 14px; }
+.routing-guide ol { padding-left: 20px; margin: 8px 0; font-size: 13px; }
+.routing-guide li + li { margin-top: 5px; }
+.routing-guide li::marker { color: #5347a1; font-weight: 600; }

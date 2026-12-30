@@ -21,7 +21,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import policy_stage
 
-from . import priority, routing
+from . import context_rules, priority, routing
 
 
 class CounselorRAG:
@@ -247,6 +247,12 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                     if entry.get("rule_priority"):
                         entry["routing"]["reason_codes"].append("RULE_PRIORITY")
                     selected = entry["routing"]["selected_mode"]
+                if settings.VOC_POLICY_CONTEXT_RULES and selected == "standard" and not peers.get(part):
+                    focused = context_rules.for_generation(part, sources)
+                    if focused is not sources and "routing" in entry:
+                        reason = "BEFORE_PICKUP" if context_rules.before_pickup(part) else "DUPLICATE_APPROVAL"
+                        entry["routing"]["reason_codes"].append(reason)
+                    sources = focused
                 answers[part] = safe_answer(part, sources, peer=peers.get(part), detailed=selected == "detailed",
                                             audit=entry if audit is not None else None)
     if route.gpu_notice:
