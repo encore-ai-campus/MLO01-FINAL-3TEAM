@@ -1,0 +1,736 @@
+{
+  "uid": "voc-agent-decisions",
+  "title": "07 · Agent 판단 추적",
+  "tags": [
+    "VoC",
+    "voc-operations-v2",
+    "voc-liquid-glass"
+  ],
+  "schemaVersion": 41,
+  "version": 3,
+  "editable": false,
+  "timezone": "Asia/Seoul",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "links": [
+    {
+      "type": "link",
+      "title": "01 · 운영",
+      "url": "/d/voc-overview",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "02 · 파이프라인",
+      "url": "/d/voc-pipeline",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "03 · 분류·Canary",
+      "url": "/d/voc-deployment",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "04 · 임베딩",
+      "url": "/d/voc-embedding",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "05 · 학습·품질",
+      "url": "/d/voc-model-guard",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "06 · CI/CD",
+      "url": "/d/voc-cicd",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "07 · Agent 판단",
+      "url": "/d/voc-agent-decisions",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "전체 실행",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "description": "시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT count(*) AS \"건\" FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND true",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 2,
+      "title": "추가 질문 확정",
+      "type": "stat",
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "description": "시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT count(*) AS \"건\" FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result='ASK'",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 3,
+      "title": "정책 검색 결정",
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "description": "시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT count(*) AS \"건\" FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND decide_result='SEARCH'",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 4,
+      "title": "답변 확정",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "description": "시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT count(*) AS \"건\" FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result='ANSWER'",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 5,
+      "title": "상담사 이관",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "description": "시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT count(*) AS \"건\" FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result='HANDOFF'",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 6,
+      "title": "도구 오류 발생 실행",
+      "type": "stat",
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "description": "시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "SELECT count(*) AS \"건\" FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND invalid_calls>0",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 7,
+      "title": "처리 추이 · 5분 단위",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 10,
+        "h": 7
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,\n                   count(*) FILTER (WHERE commit_result='ASK') AS \"질문\",\n                   count(*) FILTER (WHERE commit_result='ANSWER') AS \"답변\",\n                   count(*) FILTER (WHERE commit_result='HANDOFF') AS \"이관\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1 ORDER BY 1",
+          "rawQuery": true,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "도구 선택 → 결정 → 최종 결과",
+      "type": "table",
+      "gridPos": {
+        "x": 10,
+        "y": 4,
+        "w": 8,
+        "h": 7
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT coalesce(tools,'—') AS \"도구\", coalesce(decide_result,'—') AS \"결정\",\n                   commit_result AS \"결과\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1,2,3 ORDER BY 4 DESC LIMIT 30",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 9,
+      "title": "이관 사유",
+      "type": "table",
+      "gridPos": {
+        "x": 18,
+        "y": 4,
+        "w": 6,
+        "h": 7
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT coalesce(commit_reason,'—') AS \"사유\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result='HANDOFF' GROUP BY 1 ORDER BY 2 DESC",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 10,
+      "title": "정책 검색 이후",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 8,
+        "h": 5
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT commit_result AS \"결과\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND decide_result='SEARCH' GROUP BY 1 ORDER BY 2 DESC",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 11,
+      "title": "재시도 · 도구 호출 순서",
+      "type": "table",
+      "gridPos": {
+        "x": 8,
+        "y": 11,
+        "w": 8,
+        "h": 5
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT call_results AS \"호출 결과\", tools AS \"도구\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND attempts>1 GROUP BY 1,2 ORDER BY 3 DESC",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 12,
+      "title": "미확정 실행",
+      "type": "table",
+      "gridPos": {
+        "x": 16,
+        "y": 11,
+        "w": 8,
+        "h": 5
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT commit_result AS \"상태\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result IN ('RUNNING','FAILED','STALE','ABANDONED') GROUP BY 1 ORDER BY 2 DESC",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 13,
+      "title": "최근 실행 · LLM 선택과 최종 처리 비교",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 5
+      },
+      "description": "도구는 재시도 순서입니다. 이전 기록이나 결정 이전에 중단된 실행은 일부 값이 비어 있습니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT started_at AS \"시작\", tools AS \"선택 도구\", argument_keys AS \"인자명\",\n                   decide_result AS \"결정\", decide_reason AS \"결정 사유\",\n                   commit_result AS \"최종 상태\", commit_reason AS \"최종 사유\", run_id AS \"실행 ID\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz ORDER BY started_at DESC LIMIT 100",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 14,
+      "title": "실행별 호출 및 처리 시간",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 15,
+          "title": "실행 상세 · 최근 500건",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 24,
+            "h": 10
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "voc-postgres"
+              },
+              "rawSql": "\n                SELECT run_id, revision, started_at, attempts, tools, argument_keys, call_results,\n                       decide_result, decide_reason, commit_result, commit_reason,\n                       round(extract(epoch FROM finished_at-started_at)*1000) AS \"소요 시간(ms)\"\n                FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz ORDER BY started_at DESC LIMIT 500",
+              "rawQuery": true,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -23,7 +23,7 @@ from apps.skills.policy.planning import MAX_PARTS, plan_question, comparison_pee
 from apps.chat import customer_policy
 from apps.semantic import Unavailable
 from .db import connection_options, pulse
-from .domain import Conversation, Evidence, parse_tool
+from .domain import Conversation, Decision, Evidence, parse_tool
 from .probe_local import ENDPOINT, BASE, CLIENT, TOOLS, instructions
 from .worker import Job, Ports, build_worker
 
@@ -99,7 +99,27 @@ class InterruptedInference(OSError):
 
 
 class InvalidTool(ValueError):
-    pass
+    tool_name = None
+
+
+def audit_tool(raw):
+    """Keep only expected scalar arguments. Never persist arbitrary model payloads."""
+    if not isinstance(raw, dict):
+        return None, None
+    name = raw.get("name")
+    if name not in ("ASK", "SEARCH", "HANDOFF"):
+        return ("UNKNOWN" if isinstance(name, str) else None), None
+    choice = parse_tool(raw, 0)  # Preserve ASK even when the question limit forces HANDOFF.
+    if not choice:
+        return name, None
+    value = choice.value
+    if name != "HANDOFF":
+        value = re.sub(r"(?i)https?://\S+|\S+@\S+|\+?\d(?:[ .()-]*\d){3,}|"
+                       r"(?:bearer|token|password|api[_ -]?key|비밀번호)\s*[:=]?\s*\S+|"
+                       r"[A-Za-z0-9_-]{24,}", "[MASKED]", value)
+        value = re.sub(r"[\x00-\x1f\ud800-\udfff]", " ", value)[:256]
+    key = {"ASK": "question", "SEARCH": "query", "HANDOFF": "reason"}[name]
+    return name, json.dumps({key: value})
 
 
 def check_context(payload, timeout):
@@ -144,13 +164,17 @@ def chat(payload, timeout):
         raise ContextLimit
     msg = choice["message"]
     if "tools" in payload:
+        function = None
         try:
             call, = msg.get("tool_calls") or []
             function = call["function"]
             args = json.loads(function["arguments"])
             return {"name": function["name"], "arguments": args}, result["usage"]
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            raise InvalidTool("invalid tool envelope") from exc
+            error = InvalidTool("invalid tool envelope")
+            if isinstance(function, dict):
+                error.tool_name = function.get("name")
+            raise error from exc
     return json.loads(msg["content"]), result["usage"]
 
 
@@ -251,7 +275,7 @@ class Runner:
             except Exception as exc:
                 future.set_exception(exc)
         Thread(target=request,daemon=True).start()
-        usage, code = {}, "FAILED"
+        answer, usage, code = None, {}, "FAILED"
         try:
             while not future.done():
                 remaining = limit-time.monotonic()
@@ -277,7 +301,9 @@ class Runner:
         except InterruptedInference:
             code = "INTERRUPTED"
             raise
-        except InvalidTool:
+        except InvalidTool as exc:
+            if answer is None:
+                answer = {"name": exc.tool_name}
             code = "INVALID_TOOL"
             raise
         except ContextLimit:
@@ -290,13 +316,15 @@ class Runner:
             raise ValueError("invalid model payload") from exc
         finally:
             self.last_error = code
+            tool, arguments = audit_tool(answer) if stage == "intent" else (None, None)
             cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
             with self.connect() as db:
                 db.execute("""UPDATE voc.agent_call SET finished_at=clock_timestamp(),
-                              input_tokens=%s,output_tokens=%s,cached_tokens=%s,result_code=%s
+                              input_tokens=%s,output_tokens=%s,cached_tokens=%s,result_code=%s,
+                              tool_name=%s,tool_arguments=%s::jsonb
                               WHERE run_id=%s AND ordinal=%s""",
                            (usage.get("prompt_tokens"),
-                            usage.get("completion_tokens"),cached,code,self.run_id,self.ordinal))
+                            usage.get("completion_tokens"),cached,code,tool,arguments,self.run_id,self.ordinal))
 
     def intent(self, conversation):
         messages = [{"role":"user" if role=="customer" else "assistant","content":text}
@@ -380,17 +408,27 @@ class Runner:
             return None
         return Evidence(company,"\n".join(answers),True,True,True)
 
+    def record_decision(self, job, choice):
+        # A later context error during search must not overwrite the original decision.
+        with self.connect() as db:
+            db.execute('''UPDATE voc.agent_run SET decide_result=%s, decide_reason=%s
+                          WHERE run_id=%s AND worker_id=%s AND ticket_id=%s AND revision=%s
+                            AND outcome='RUNNING' AND decide_result IS NULL''',
+                       (choice.kind, choice.value if choice.kind == "HANDOFF" else None,
+                        self.run_id, self.worker, job.ticket, job.revision))
+
     def once(self):
         job = self.claim()
         if not job:
             return "IDLE"
         graph = build_worker(Ports(lambda _: self.input,self.intent,self.search,self.complete,
-                                   self.complete,self.current))
+                                   self.complete,self.current,self.record_decision))
         try:
             result = graph.invoke({"job":job})["outcome"]
         except LostJob:
             return self.outcome
         except ContextLimit:
+            self.record_decision(job, Decision("HANDOFF", "CONTEXT_LIMIT"))
             return self.step("HANDOFF","CONTEXT_LIMIT")
         return self.outcome or result
 

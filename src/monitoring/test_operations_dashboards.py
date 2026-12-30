@@ -25,7 +25,7 @@ class OperationsDashboardsTests(unittest.TestCase):
 
     def test_navigation_and_layout(self):
         docs = ops.documents(legacy)
-        self.assertEqual(len(docs), 7)
+        self.assertEqual(len(docs), 8)
         for d in docs:
             with self.subTest(uid=d["uid"]):
                 self.assertIn(ops.TAG, d["tags"])
@@ -82,7 +82,7 @@ class OperationsDashboardsTests(unittest.TestCase):
             self.assertEqual(links[0]["title"], "06 · CI/CD")
             self.assertTrue(links[0]["keepTime"])
         ci = next(doc for doc in docs if doc["uid"] == "voc-cicd")
-        self.assertEqual(len(ci["links"]), 6)
+        self.assertEqual(len(ci["links"]), 7)
         self.assertEqual(ci["time"]["from"], "now-6h")
         queries = [t["expr"] for p in ci["panels"] for t in p.get("targets", [])]
         for q in queries:
@@ -92,6 +92,16 @@ class OperationsDashboardsTests(unittest.TestCase):
         for arch in ("amd64", "arm64"):
             self.assertTrue(any(f'arch="{arch}"' in q for q in queries))
         self.assertTrue(any("voc_ops_release_matches" in q for q in queries))
+
+    def test_agent_reader_boundary(self):
+        from liquid_dashboards import panels_recursive
+        for panel in panels_recursive(ops.agent_decisions()["panels"]):
+            for target in panel.get("targets", []):
+                query = target["rawSql"]
+                self.assertIn("voc_monitor.agent_decisions", query)
+                self.assertIn(ops.PERIOD, query)
+                self.assertNotIn("tool_arguments", query)
+                self.assertNotIn("voc.agent_", query)
 
     def test_measurement_contracts(self):
         docs = {x["uid"]: x for x in ops.documents(legacy)}

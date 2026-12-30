@@ -17,12 +17,23 @@ class WorkerTests(TestCase):
         self.reserve = Mock(return_value=True)
         self.handoff = Mock(return_value=True)
         self.current = Mock(return_value=True)
+        self.record = Mock()
         self.worker = build_worker(Ports(self.load, self.intent, self.search,
-                                         self.reserve, self.handoff, self.current))
+                                         self.reserve, self.handoff, self.current, self.record))
 
     def invoke(self, name, **args):
         self.intent.return_value = {"name": name, "arguments": args}
         return self.worker.invoke({"job": self.job})["outcome"]
+
+    def test_audit_redaction(self):
+        import json
+        from .runtime import audit_tool
+        name, encoded = audit_tool({"name": "ASK", "arguments": {
+            "question": "환불 test@example.org 010-1234-5678 비밀번호=secret https://example.org"}})
+        self.assertEqual(name, "ASK")
+        self.assertEqual(json.loads(encoded)["question"].split(), ["환불"] + ["[MASKED]"] * 4)
+        self.assertEqual(audit_tool({"name": "SEARCH", "arguments": {"query": {"key": "x"}}}),
+                         ("SEARCH", None))
 
     def test_ask(self):
         self.assertEqual(self.invoke("ASK", question="사용 여부는?"), "ASK")
@@ -35,6 +46,8 @@ class WorkerTests(TestCase):
         self.handoff.assert_called_once_with(self.job, Decision("HANDOFF", "MAX_QUESTIONS"))
         self.assertEqual(self.invoke("SEARCH", query="환불"), "ANSWER")
         self.search.assert_called_once_with("a", "환불")
+        self.assertEqual([c.args[1] for c in self.record.call_args_list],
+                         [Decision("HANDOFF", "MAX_QUESTIONS"), Decision("SEARCH", "환불")])
         self.reserve.assert_called_once_with(self.job, Decision("ANSWER", "7일"))
 
     def test_human_requested(self):

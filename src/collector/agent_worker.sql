@@ -1,4 +1,11 @@
 -- Worker entry points. Lock ticket before outbox, never hold either during model calls.
+ALTER TABLE voc.agent_call
+    ADD COLUMN IF NOT EXISTS tool_name text,
+    ADD COLUMN IF NOT EXISTS tool_arguments jsonb;
+ALTER TABLE voc.agent_run
+    ADD COLUMN IF NOT EXISTS decide_result text,
+    ADD COLUMN IF NOT EXISTS decide_reason text;
+CREATE INDEX IF NOT EXISTS agent_run_started_at ON voc.agent_run(started_at DESC);
 ALTER TABLE voc.agent_run ADD COLUMN IF NOT EXISTS policy_versions uuid[] NOT NULL DEFAULT '{}';
 CREATE OR REPLACE FUNCTION voc.agent_now() RETURNS timestamptz LANGUAGE sql VOLATILE AS $$
     SELECT clock_timestamp()
@@ -183,6 +190,7 @@ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='voc_agent_worker') THEN
         -- Do not let workers overwrite their own ownership proof or read internal messages.
         REVOKE INSERT,UPDATE ON voc.agent_run,voc.agent_worker FROM voc_agent_worker;
+        GRANT UPDATE (decide_result,decide_reason) ON voc.agent_run TO voc_agent_worker;
         REVOKE SELECT,UPDATE ON voc.agent_outbox FROM voc_agent_worker;
         REVOKE SELECT (ticket_id,ticket_message_id,sender_type,message_type,delivery_status,
                        body,created_at,sent_at) ON public.ticket_message FROM voc_agent_worker;
