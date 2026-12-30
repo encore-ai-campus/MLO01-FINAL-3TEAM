@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import psycopg2
+from django.template.loader import render_to_string
 from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
 from lxml import html
@@ -21,6 +22,35 @@ from apps.accounts.repository import token_digest
 from apps.accounts.services import hasher
 from apps.preferences import training_inputs
 from tests.database import use_database
+
+
+class KnowledgeMenuTests(SimpleTestCase):
+    def sidebar(self, section="policy", **overrides):
+        actor = {"is_company_admin": True, "can_view_engineering": True, "restricted_menu_codes": []}
+        return html.fromstring(render_to_string("includes/sidebar.html", {
+            "actor": actor | overrides, "active": "settings", "management_section": section,
+        }))
+
+    def test_policy_link_follows_canary_outside_settings(self):
+        nav = self.sidebar()
+        documents = reverse("policy:documents")
+        links = nav.xpath("./a/@href")
+        self.assertEqual(links.index(documents), links.index(reverse("preferences:canary-deployment")) + 1)
+        self.assertEqual(links.index(reverse("preferences:lineage")), links.index(documents) + 1)
+        self.assertEqual(nav.xpath('.//a[@aria-current="page"]/@href'), [documents])
+        self.assertFalse(nav.xpath("./details[@open] | ./details/summary[@data-active]"))
+
+    def test_other_settings_keep_their_active_state(self):
+        nav = self.sidebar(section="work", can_view_work_settings=True)
+        self.assertTrue(nav.xpath("./details[@open]/summary[@data-active]"))
+        self.assertEqual(nav.xpath('.//a[@aria-current="page"]/@href'), [reverse("preferences:messenger")])
+        self.assertNotIn(reverse("policy:documents"), nav.xpath("./details//a/@href"))
+
+    def test_policy_link_only_requires_company_admin(self):
+        documents = reverse("policy:documents")
+        self.assertIn(documents, self.sidebar(restricted_menu_codes=["canary"]).xpath("./a/@href"))
+        self.assertIn(documents, self.sidebar(can_view_engineering=False).xpath("./a/@href"))
+        self.assertNotIn(documents, self.sidebar(is_company_admin=False).xpath(".//a/@href"))
 
 
 @override_settings(MLFLOW_TRACKING_URI="https://mlflow.test", MLFLOW_TRACKING_TOKEN="registry-token")
