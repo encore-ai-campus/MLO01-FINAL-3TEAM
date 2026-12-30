@@ -5,6 +5,11 @@ from unicodedata import normalize
 
 HANGUL = re.compile(r"[가-힣]")
 TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-_./+][A-Za-z0-9]+)*")
+# Keep a literal code only when the source explicitly identifies its role.
+NAMED_CODE = re.compile(
+    r"(?:제품명|제품 코드|모델명|모델 번호|오류 코드|에러 코드|주문번호|식별자)"
+    r"\s*[:=]?\s*([A-Za-z][A-Za-z0-9_-]{2,31})(?![A-Za-z0-9_./+-])"
+)
 SENTENCES = re.compile(r"[.!?。！？]+")
 
 
@@ -12,7 +17,8 @@ def korean_prose(text, source):
     """Every sentence needs Hangul. Mask only source-backed names, codes and numbers."""
     source = normalize("NFC", source)
     literals = set(TOKEN.findall(source))
-    names = set(re.findall(r"(?<![A-Za-z])[A-Z][a-z]+(?=[가-힣])", source))
+    names = set(NAMED_CODE.findall(source))
+    names.update(re.findall(r"(?<![A-Za-z])[A-Z][a-z]+(?=[가-힣])", source))
     for pair in re.finditer(r"\b([A-Z][a-z]+) ([A-Z][a-z]+)(?![A-Za-z])", source):
         names.update(pair.groups())
 

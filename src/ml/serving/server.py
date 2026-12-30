@@ -1,4 +1,6 @@
 import asyncio
+from concurrent.futures import Future
+from threading import Lock
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
 from importlib import import_module
@@ -106,7 +108,35 @@ def _validated_prediction(kind, result):
     return prediction
 
 
+class HandoffCalls:
+    """Share a running call on this replica. Do not cache completed ticket data."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.pending = {}
+
+    def run(self, key, compute):
+        with self.lock:
+            future = self.pending.get(key)
+            owner = future is None
+            if owner:
+                self.pending[key] = future = Future()
+        if not owner:
+            return future.result()
+        try:
+            result = compute()
+            future.set_result(result)
+            return result
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                del self.pending[key]
+
+
 def create_app() -> FastAPI:
+    calls = HandoffCalls()
     registry = CollectorRegistry()
     if revision := os.getenv("MODEL_REPLICA_SET"):
         registry.register(ContainerResources(revision))
@@ -207,6 +237,13 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/predict", response_model=PredictResponse, response_model_exclude_unset=True)
     def predict(payload: PredictRequest, request: Request):
+        if payload.handoff_input:
+            # Include the complete validated payload (kind, domain, revision input,
+            # features and request id), not just the shared event trace id.
+            return calls.run(payload.model_dump_json(), lambda: infer(payload, request))
+        return infer(payload, request)
+
+    def infer(payload: PredictRequest, request: Request):
         state = request.app.state
         kind = payload.analysis_kind
         analysis = (kind == "sentiment" and state.replica_set

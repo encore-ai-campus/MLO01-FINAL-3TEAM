@@ -92,6 +92,31 @@ def prepare(messages, channel):
     return [chosen[i] for i in sorted(chosen)], True, customer_chars
 
 
+def evidence_blocks(rows, request):
+    """Group adjacent sentences within a single message for the model only."""
+    blocks = []
+    for row in rows:
+        if (len(rows) > 8 and blocks and row is not request
+                and blocks[-1]["number"] != (request or {}).get("number")
+                and blocks[-1]["source_id"] == row["source_id"]
+                and blocks[-1]["role"] == row["role"]
+                and len(blocks[-1]["text"]) + 1 + len(row["text"]) <= 420):
+            blocks[-1]["text"] += " " + row["text"]
+            blocks[-1]["sentences"].append(row["number"])
+        else:
+            blocks.append({**row, "sentences": [row["number"]]})
+    return blocks
+
+
+def expand_sources(result, blocks):
+    sources = result.get("sources")
+    mapping = {b["number"]: b["sentences"] for b in blocks}
+    if (not isinstance(sources, list) or not sources
+            or any(type(n) is not int or n not in mapping for n in sources)):
+        raise ValueError("실제 사용한 원문 번호를 쓰세요.")
+    return {**result, "sources": [i for n in sources for i in mapping[n]]}
+
+
 def validate_summary(result, by_number, request, max_sentences, max_chars):
     text = result.get("summary")
     if not isinstance(text, str) or not (0 < len(text.strip()) <= max_chars):
@@ -255,18 +280,22 @@ def summarize(messages, channel, *, audit=None):
         if request and any(r["role"] == "customer" and r["number"] > request["number"]
                            and not korean_prose(r["text"], r["text"]) for r in rows):
             request = None  # The later turn may supersede the detected request.
+        blocks = evidence_blocks(rows, request)
         schema = {"type": "object", "additionalProperties": False, "required": ["topic", "summary", "sources"], "properties": {
             "topic": {"type": "string", **({"enum": [""]} if foreign else {})}, "summary": {"type": "string"},
-            "sources": {"type": "array", "minItems": 1, "maxItems": min(len(rows), 8),
-                        "items": {"type": "integer", "enum": list(by_number)}},
+            "sources": {"type": "array", "minItems": 1, "maxItems": min(len(blocks), 8),
+                        "items": {"type": "integer", "enum": [b["number"] for b in blocks]}},
         }}
         data = {"출력 언어": "한국어", "한도": f"최대 {max_sentences}문장, 공백 포함 {max_chars}자",
                 "상담 자료": [{"번호": r["number"], "화자": "고객" if r["role"] == "customer" else "상담사",
-                            "내용": r["text"]} for r in rows]}
+                            "내용": r["text"]} for r in blocks]}
         if request and not foreign:
             data["반드시 반영할 최종 고객 요청"] = request["text"]
         elif request:
             data["최종 요청의 원문 번호"] = request["number"]
+        if request and len(rows) > 8:
+            data["근거 작성 규칙"] = (f"sources에 최종 요청 {request['number']}번과 "
+                                  "사용한 금액, 수치, 제품명의 근거 번호를 빠짐없이 넣으세요.")
         if feedback:
             data["다시 쓰기"] = feedback
         try:
@@ -280,6 +309,7 @@ def summarize(messages, channel, *, audit=None):
             if untranslated:
                 last = customers[-1]["text"]
                 result = {**result, "summary": report_question(result.get("summary"), last)}
+            result = expand_sources(result, blocks)
             text, evidence = validate_summary(result, by_number, request, max_sentences, length_limit)
             if len(text) <= max_chars:
                 topic = result.get("topic")
