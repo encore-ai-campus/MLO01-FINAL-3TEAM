@@ -4,6 +4,7 @@ from . import views, rules, workload
 
 app_name = "assignment"
 urlpatterns = [
+    path("settings/workload/release/", workload.release_tickets, name="release"),
     path("settings/workload/", workload.workload, name="workload"),
     path("settings/workload/<uuid:ticket_id>/assign/", workload.manage_ticket, name="workload-assign"),
     path("settings/assignment/", rules.dashboard, name="index"),

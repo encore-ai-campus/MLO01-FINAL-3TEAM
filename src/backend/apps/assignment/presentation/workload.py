@@ -2,9 +2,9 @@ from uuid import UUID
 
 from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
+from django.db import connection, transaction
 from django.http import JsonResponse
 from django.shortcuts import render
-from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
@@ -17,9 +17,9 @@ from apps.tickets import action_repository as repo
 from apps.tickets.actions import write_ticket
 from apps.tickets.repository import TICKET_COLUMNS, TICKET_FROM
 
-# Same active-work condition as assignment.repository.team_policies.
-ACTIVE = """t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
-            AND t.manually_closed_at IS NULL"""
+from ..capacity import ACTIVE, manual_snapshot
+from ..workload_cache import REFRESH_SECONDS, snapshot, workload_changed
+
 ROOT = "/settings/workload/"
 
 
@@ -40,7 +40,8 @@ def metrics(members):
 @never_cache
 @require_GET
 def workload(request):
-    with read_snapshot() as cur:
+    # Always authorize the current session, even on a snapshot hit.
+    with connection.cursor() as cur:
         actor = current_actor(session_token(request), cur)
         admin = actor["is_company_admin"]
         own = actor["team_id"]
@@ -54,8 +55,26 @@ def workload(request):
         key = request.GET.get("team", "") if admin else own
         if not admin and request.GET.get("team", own) != own:
             raise DeskError(403, "WORKLOAD_TEAM", "소속 팀만 조회할 수 있습니다.")
-        person = request.GET.get("staff", "")
-        scope = None if admin else own
+        can_manage = manager(cur, actor)
+
+    scope = None if admin else own
+    waiting = request.GET.get("waiting") == "1"
+    person = "" if waiting else request.GET.get("staff", "")
+    filters = (scope, key, person, waiting)
+    data = snapshot(
+        cid, filters, lambda: _load_workload(cid, *filters),
+        refresh=request.headers.get("X-Workload-Refresh") == "1",
+    )
+    template = "assignment/workload_rows.html" if request.GET.get("fragment") == "1" else "assignment/workload.html"
+    return render(request, template, dict(
+        data, actor=actor, admin=admin, active="settings", management_section="work",
+        management_tab="workload", can_manage=can_manage, waiting=waiting,
+        root=ROOT, refresh_seconds=REFRESH_SECONDS,
+    ))
+
+
+def _load_workload(cid, scope, key, person, waiting):
+    with read_snapshot() as cur:
         cur.execute(
             """SELECT team_id,name FROM team WHERE company_id=%s
                        AND (%s::uuid IS NULL OR team_id=%s) ORDER BY name,team_id""",
@@ -105,8 +124,6 @@ def workload(request):
         members = [p for t in groups for p in t["people"]]
         member = None
         tickets = []
-        waiting = request.GET.get("waiting") == "1"
-        can_manage = manager(cur, actor)
         if waiting:
             where = ""
             args = [cid]
@@ -140,28 +157,9 @@ def workload(request):
             tickets = fetch_rows(cur)
         summary = metrics(members)
         summary["waiting"] = sum(t["waiting"] for t in groups)
-    template = (
-        "assignment/workload_rows.html" if request.GET.get("fragment") == "1" else "assignment/workload.html"
-    )
-    return render(
-        request,
-        template,
-        dict(
-            actor=actor,
-            active="settings",
-            management_section="work",
-            management_tab="workload",
-            admin=admin,
-            teams=groups,
-            selected=selected,
-            member=member,
-            waiting=waiting,
-            can_manage=can_manage,
-            summary=summary,
-            tickets=tickets,
-            now=timezone.localtime(),
-            root=ROOT,
-        ),
+    return dict(
+        teams=groups, selected=selected, member=member, tickets=tickets,
+        summary=summary,
     )
 
 
@@ -178,7 +176,7 @@ def manager(cur, actor):
     return repo.can_conduct(cur, actor)
 
 
-def eligible(cur, actor, ticket, recipient=None):
+def validate_change(cur, actor, ticket):
     cid = actor["company_id"]
     team = ticket["assigned_team_id"]
     previous = ticket["assignee_id"]
@@ -198,6 +196,13 @@ def eligible(cur, actor, ticket, recipient=None):
         )
     if repo.has_unsettled_reply(cur, ticket["ticket_id"]):
         raise DeskError(409, "REPLY", "답변 발송 결과를 확인한 뒤 변경해 주세요.")
+
+
+def eligible(cur, actor, ticket, recipient=None):
+    cid = actor["company_id"]
+    team = ticket["assigned_team_id"]
+    previous = ticket["assignee_id"]
+    validate_change(cur, actor, ticket)
     if recipient:
         cur.execute(
             "SELECT 1 FROM staff_user WHERE company_id=%s AND staff_user_id=%s FOR UPDATE", (cid, recipient)
@@ -244,9 +249,7 @@ def manage_ticket(request, ticket_id):
             if not options:
                 raise DeskError(422, "RECIPIENT", "같은 팀에서 상담 권한이 있는 다른 팀원을 선택해 주세요.")
             target = options[0]
-            if target["cap"] != UNLIMITED and target["held"] >= target["cap"]:
-                if data.get("confirm") != f"{target['held']}/{target['cap']}":
-                    return JsonResponse({"warning": True, "choice": target}, status=409)
+            audit = manual_snapshot(cur, actor, ticket, recipient, "workload")
             reason = request.POST.get("reason", "").strip()
             if len(reason) > 500:
                 raise DeskError(422, "REASON", "사유는 500자까지 입력해 주세요.")
@@ -259,9 +262,66 @@ def manage_ticket(request, ticket_id):
                 "INSERT INTO event_type(code) VALUES ('ticket_manually_assigned') ON CONFLICT (code) DO NOTHING"
             )
             repo.add_event(
-                cur, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason or None
+                cur, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason or None, capacity=audit
             )
             schedule_reassignment_refill(actor["company_id"], ticket)
             return JsonResponse({"name": target["name"], "number": ticket["ticket_number"]})
+    except DeskError as exc:
+        return JsonResponse({"error": exc.message}, status=exc.status)
+
+@never_cache
+@require_http_methods(["POST"])
+def release_tickets(request):
+    from ..repository import record_event
+    from ..services import refill_team
+
+    try:
+        ids = sorted({UUID(v) for v in request.POST.getlist("ticket")})
+        expected = UUID(request.POST.get("expected", ""))
+        if not 1 <= len(ids) <= 100:
+            raise ValueError
+    except ValueError:
+        return JsonResponse({"error": "담당자와 선택한 티켓(1~100건)을 확인하세요."}, status=422)
+
+    teams = set()
+    try:
+        with transaction.atomic(), connection.cursor() as cur:
+            actor = current_actor(session_token(request), cur)
+            cid = actor["company_id"]
+            if not manager(cur, actor):
+                raise DeskError(403, "SCOPE", "배정을 해제할 권한이 없습니다.")
+            for tid in ids:
+                ticket = repo.lock_ticket(cur, actor, tid)
+                if ticket is None:
+                    raise DeskError(404, "MISSING", "티켓을 찾을 수 없습니다.")
+                team = ticket["assigned_team_id"]
+                if not actor["is_company_admin"] and str(team) != actor["team_id"]:
+                    raise DeskError(403, "SCOPE", "이 팀의 배정을 해제할 권한이 없습니다.")
+                if str(ticket["assignee_id"]) != str(expected):
+                    raise DeskError(409, "CHANGED", "담당자가 변경됐습니다. 새로고침해 주세요.")
+                validate_change(cur, actor, ticket)
+                teams.add(team)
+
+            cur.execute("SELECT team_id FROM staff_user WHERE company_id=%s AND staff_user_id=%s", (cid, expected))
+            teams.add(cur.fetchone()[0])
+            cur.execute("""
+                UPDATE ticket SET assignee_id=NULL, updated_at=clock_timestamp()
+                WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
+            """, (cid, [str(tid) for tid in ids]))
+            cur.execute("INSERT INTO event_type(code) VALUES ('ticket_unassigned') ON CONFLICT (code) DO NOTHING")
+            for tid in ids:
+                record_event(cur, tid, "ticket_unassigned", actor=actor["staff_user_id"],
+                             details={"previous_owner": expected})
+            # Release the full selection before applying FIFO and after_all.
+            for team in sorted(filter(None, teams), key=str):
+                refill_team(cur, cid, team)
+            refill_team(cur, cid, None)
+            workload_changed(cid)
+            cur.execute("""
+                SELECT count(assignee_id),count(*) FILTER (WHERE assignee_id=%s)
+                FROM ticket WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
+            """, (expected, cid, [str(tid) for tid in ids]))
+            assigned, returned = cur.fetchone()
+        return JsonResponse({"count": len(ids), "assigned": assigned, "returned": returned})
     except DeskError as exc:
         return JsonResponse({"error": exc.message}, status=exc.status)

@@ -61,7 +61,7 @@ def parse_query(data, *, default_statuses=(), default_sort="default"):
         days = int(data["days"]) if "days" in data else None
         start = date.fromisoformat(data["start"]) if "start" in data else None
         end = date.fromisoformat(data["end"]) if "end" in data else None
-        if (scope not in ("all", "mine") or view not in LEGACY_LIST_VIEWS
+        if (scope not in ("all", "mine", "unassigned") or view not in LEGACY_LIST_VIEWS
                 or search_by not in ("title", "customer", "id") or len(q) > 50 or page < 1):
             raise ValueError
     except (ValueError, OverflowError):

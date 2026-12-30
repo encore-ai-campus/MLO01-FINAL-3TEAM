@@ -20,7 +20,7 @@
 .wl .warm{color:#a05a0b}
 .wl .board{margin:12px 0;border:1px solid #e1e5e3;background:white;border-radius:12px;overflow:hidden}
 .wl .row{display:grid;align-items:center;grid-template-columns:1.5fr 1fr 2fr 1fr 1fr 16px;gap:22px;padding:19px 22px}
-.wl .staff .row{grid-template-columns:1.7fr 1fr 2fr 1fr 16px}
+.wl .staff .row{grid-template-columns:1.7fr 1fr 2fr minmax(139px,1.35fr) 16px}
 .wl .tickets .row{grid-template-columns:1fr 3fr 1fr .85fr 1.25fr 16px}
 .wl .row+.row{border-top:1px solid #eee}
 .wl .row.label{padding-block:13px;background:#f6f8f7;font-size:13px;color:#5b635f}
@@ -63,54 +63,98 @@
 #move button:disabled{opacity:.5}
 #feedback:not(:empty){margin-top:12px;padding:12px;background:#e4f6ee;color:#176652;border-radius:7px}
 @media(max-width:950px){.wl .tickets .row{grid-template-columns:1fr 1fr}.wl .tickets .label{display:none}}
+.wl .ticket-actions,.wl .queue-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wl .ticket-actions button,.wl .queue-tools .desk-button{font-size:13px;padding:0 10px;min-height:34px;height:auto}
+.wl .queue-tools{margin:14px 0}.wl .queue-tools a[aria-current=true]{background:#e3f3ec;color:#11634c;border-color:#bcdacc}
+.wl .pick-label,.wl .ticket-no{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.wl .pick-label{cursor:pointer}
+.wl .pick-mobile{display:none}
+@media(max-width:950px){.wl .pick-mobile{display:flex}}
+.wl .pick,.wl .pick-all{margin:0;cursor:pointer;flex:none;width:16px;height:16px;accent-color:#116950;vertical-align:middle}
+@media(min-width:951px){.wl .tickets .row{grid-template-columns:122px minmax(90px,2fr) 1fr 1fr 1fr 186px;gap:10px}}
 </style>
 <section class="wl">
 <div class="flex"><h2>실시간 업무 현황</h2>
-<div class="sync"><span id="sync-text" role="status">10초마다 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
+<div class="sync"><span id="sync-text" role="status">1분마다 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
 <p id="feedback" role="status"></p>
 <dialog id="move" aria-labelledby="move-title">
 <form id="move-form">{% csrf_token %}
 <h3 id="move-title"></h3><p id="move-sub" class="hint" style="margin-top:10px"></p>
 <label for="recipient">새 담당자</label><select id="recipient" name="recipient" required></select>
-<div class="alert" id="warning" hidden role="status"></div>
 <label for="reason">변경 사유 <small>선택</small></label>
-<textarea id="reason" name="reason" rows="2" maxlength="500" placeholder="예시 · 긴급 문의 대응을 위한 업무 분담"></textarea>
+<textarea id="reason" name="reason" rows="2" maxlength="500" placeholder="예시 · 담당 업무 변경에 따른 업무 분담"></textarea>
 <div class="alert" id="move-error" role="alert" hidden></div>
 <div class="flex end"><button type="button" class="desk-button" id="dismiss">취소</button><button class="desk-button desk-button-solid" id="commit" disabled>저장</button></div>
 </form></dialog>
 <div id="work-data" style="margin-top:16px">{% include 'assignment/workload_rows.html' %}</div>
 </section>
+{% if can_manage %}{% include 'assignment/release.html' %}{% endif %}
 <script>
 (()=>{
  const out=document.querySelector('#work-data'),note=document.querySelector('#sync-text'),btn=document.querySelector('#reload-work');
+ out.addEventListener('change',event=>{
+   const bulk=out.querySelector('#bulk-release');
+   if(!bulk)return;
+   const rows=out.querySelectorAll('.pick');
+   if(event.target.matches('.pick-all')){
+     for(const row of rows)row.checked=event.target.checked;
+   }
+   const count=out.querySelectorAll('.pick:checked').length;
+   for(const master of out.querySelectorAll('.pick-all')){
+     master.checked=count>0 && count===rows.length;
+     master.indeterminate=count>0 && count<rows.length;
+   }
+   bulk.disabled=count===0 || count>100;
+   bulk.textContent=count?'선택 배정 해제 ('+count+'건)':'선택 배정 해제';
+   if(count>100)bulk.textContent+=' · 한 번에 최대 100건';
+ });
  const url=new URL(location.href);url.searchParams.set('fragment','1');
- async function reload(){
-  if(btn.disabled||document.hidden||dialog.open)return;
+ const interval={{ refresh_seconds }} * 1000;
+ let timer;
+ function schedule(ms=interval){
+   clearTimeout(timer);
+   if(!document.hidden)timer=setTimeout(()=>reload(),ms);
+ }
+ function nextPoll(){
+   const remaining=Number(out.querySelector('[data-work-summary]')?.dataset.refreshMs);
+   schedule(remaining || interval);
+ }
+ function editing(){
+   return dialog.open||document.querySelector('#release-box[open],.pick:checked');
+ }
+ async function reload(force=false){
+  if(btn.disabled)return;
+  if(!force&&(document.hidden||editing())){schedule();return}
+  clearTimeout(timer);
   btn.disabled=true;
+  let updated=false;
   try{
-   const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8500)});
+   const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8500),
+      headers:force?{'X-Workload-Refresh':'1'}:{}});
    if([401,403,404].includes(res.status)||res.redirected){
     out.replaceChildren();location.replace('/settings/workload/');return;
    }
    const html=await res.text();
    if(!res.ok||!html.includes('data-work-summary'))throw Error();
    const focus=out.contains(document.activeElement)?document.activeElement.href:null;
-   if(dialog.open)return;
+   if(dialog.open||document.querySelector('#release-box[open]')||(!force&&editing()))return;
+   const selected=new Set(Array.from(out.querySelectorAll('.pick:checked'),x=>x.value));
    out.innerHTML=html;
+   for(const box of out.querySelectorAll('.pick'))box.checked=selected.has(box.value);
+   out.dispatchEvent(new Event('change'));
+   updated=true;
    if(focus)Array.from(out.querySelectorAll('a')).find(a=>a.href===focus)?.focus({preventScroll:true});
-   note.textContent='10초마다 갱신';note.parentElement.classList.remove('error');
+   note.textContent='1분마다 갱신';note.parentElement.classList.remove('error');
   }catch(e){note.textContent='갱신 실패 · 마지막 조회 결과';note.parentElement.classList.add('error')}
-  finally{btn.disabled=false}
+  finally{btn.disabled=false;if(updated)nextPoll();else schedule()}
  }
- const el=id=>document.getElementById(id),dialog=el('move'),form=el('move-form'),select=el('recipient'),warning=el('warning'),err=el('move-error'),save=el('commit');
+ const el=id=>document.getElementById(id),dialog=el('move'),form=el('move-form'),select=el('recipient'),err=el('move-error'),save=el('commit');
  let action,choices=[],busy=false;
  function showError(message){err.textContent=message;err.hidden=false}
  function preview(){
   const p=choices.find(x=>x.id===select.value);
-  const over=p&&p.cap!==2147483647&&p.held>=p.cap;
-  warning.hidden=!over; save.disabled=!p;
-  save.textContent=over?'한도 초과 확인 후 배정':action.expected?'재배정':'담당자 지정';
-  if(over)warning.textContent=p.name+' 님의 보유량이 '+p.held+'건에서 '+(p.held+1)+'건으로 늘어나 한도 '+p.cap+'건을 초과합니다. 기존 티켓은 유지됩니다.';
+  save.disabled=!p;
+  save.textContent=action.expected?'재배정':'담당자 지정';
  }
  select.onchange=()=>{err.hidden=true;preview()};
  el('dismiss').onclick=()=>dialog.close();
@@ -118,7 +162,7 @@
  out.addEventListener('click',async e=>{
   const button=e.target.closest('.assign');if(!button)return;
   const current=action={...button.dataset};
-  form.reset();err.hidden=warning.hidden=true;save.disabled=true;choices=[];
+  form.reset();err.hidden=true;save.disabled=true;choices=[];
   el('feedback').textContent='';
   el('move-title').textContent=button.textContent;
   el('move-sub').textContent='#'+action.number+' · 현재 담당자 '+action.current+' · '+button.closest('.row').querySelector('b').textContent;
@@ -131,29 +175,29 @@
    if(!response.ok)throw Error(data.error||'담당자를 조회할 수 없습니다.');
    choices=data.choices;
    select.replaceChildren(new Option(choices.length?'담당자를 선택하세요':'배정 가능한 팀원이 없습니다',''));
-   for(const p of choices)select.add(new Option(p.name+' · '+(p.team||'팀 없음')+' · '+p.held+' / '+(p.cap===2147483647?'무제한':p.cap+'건')+' · '+p.email,p.id));
+   for(const p of choices)select.add(new Option(p.name+' · '+(p.team||'팀 없음')+' · 미처리 '+p.held+'건 / 자동 배정 한도 '+(p.cap===2147483647?'무제한':p.cap+'건')+' · '+p.email,p.id));
   }catch(ex){if(current===action){select.replaceChildren(new Option('조회 실패',''));showError(ex.message)}}
  });
  form.onsubmit=async e=>{
   e.preventDefault();if(busy||save.disabled)return;
-  const body=new FormData(form),p=choices.find(x=>x.id===select.value);
+  const body=new FormData(form);
   body.set('expected',action.expected);
-  if(!warning.hidden)body.set('confirm',p.held+'/'+p.cap);
   busy=save.disabled=select.disabled=el('dismiss').disabled=true;
   err.hidden=true;
   try{
    const res=await fetch(action.url,{method:'POST',body});
    const data=await res.json();
-   if(data.warning){Object.assign(p,data.choice);showError('보유량이 바뀌었습니다. 초과 건수를 다시 확인해 주세요.');return}
    if(!res.ok)throw Error(data.error||'담당자를 변경하지 못했습니다.');
    dialog.close();el('feedback').textContent='#'+data.number+' 담당자 변경  ·  '+action.current+' → '+data.name;
    if(btn.disabled){while(btn.disabled)await new Promise(r=>setTimeout(r,80))}
-   await reload();
+   await reload(true);
   }catch(ex){showError(ex.message)}
   finally{busy=select.disabled=el('dismiss').disabled=false;preview()}
  };
- btn.onclick=reload;setInterval(reload,10000);document.addEventListener('visibilitychange',reload);
+ btn.onclick=()=>reload(true);
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(timer);else reload()});
  window.addEventListener('pageshow',e=>{if(e.persisted)reload()});
+ nextPoll();
 })();
 </script>
 {% endblock %}

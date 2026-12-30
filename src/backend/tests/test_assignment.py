@@ -1,6 +1,7 @@
 """Exercise category assignment with the existing PostgreSQL ticket schema."""
 import json
 import os
+import select
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -12,7 +13,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
-from django.db import DataError, connection
+from django.db import DataError, connection, transaction
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
@@ -67,6 +68,8 @@ class AssignmentTests(unittest.TestCase):
         for schema in ("capture_schema.sql","knowledge_schema.sql","embedding_schema.sql","agent_schema.sql","agent_intake.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
+        from apps.assignment.workload_cache import subscription
+        cls.addClassCleanup(subscription.close)
 
     @staticmethod
     def create_database(dsn, name, statement):
@@ -117,6 +120,209 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
+    def queued(self):
+        event, tid = self.ticket()
+        self.result(event, self.categories[0])
+        return tid
+
+    def release(self, tid, expected=None):
+        return self.client.post(reverse("assignment:release"), {"ticket": tid, "expected": expected or self.staff[0]})
+
+    def owner(self, tid):
+        return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
+
+    def test_workload_notification_only_after_commit(self):
+        from apps.assignment.workload_cache import CHANNEL, _tenant, workload_changed
+
+        with closing(psycopg2.connect(self.dsn)) as listener:
+            listener.autocommit = True
+            with listener.cursor() as cur:
+                cur.execute(f"LISTEN {CHANNEL}")
+            with transaction.atomic():
+                workload_changed(self.company)
+                transaction.set_rollback(True)
+            self.assertFalse(select.select([listener], [], [], 0.1)[0])
+            with transaction.atomic():
+                workload_changed(self.company)
+                workload_changed(self.company)
+                self.assertFalse(select.select([listener], [], [], 0)[0])
+            self.assertTrue(select.select([listener], [], [], 3)[0])
+            listener.poll()
+            self.assertEqual([n.payload for n in listener.notifies], [_tenant(self.company)])
+
+    def test_release_original_fifo_same_owner(self):
+        first, later = self.queued(), self.queued()
+        result = self.release(first)
+        self.assertEqual(result.json(), {"count": 1, "assigned": 1, "returned": 1})
+        self.assertEqual(self.owner(first), self.staff[0])
+        self.assertIsNone(self.owner(later))
+
+    def test_release_other_and_unassigned(self):
+        first, second = self.queued(), self.queued()
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertEqual(self.release(first).json()["assigned"], 0)
+        self.assertIsNone(self.owner(first))
+        listing = self.client.get("/tickets/", {"scope": "unassigned"})
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn(first, listing.content.decode())
+        self.assertNotIn("긴급 티켓", listing.content.decode())
+        self.assertEqual(self.release(first).status_code, 409)
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0],self.staff[1]))
+        self.assertEqual(self.client.post(reverse("assignment:workload-assign",args=[first]),
+                         {"expected":"","recipient":self.staff[0]}).status_code,200)
+        self.assertEqual(self.release(first).json(), {"count": 1, "assigned": 1, "returned": 0})
+        self.assertEqual(self.owner(first),self.staff[1])
+        self.assertIsNone(self.owner(second))
+
+    def test_release_bulk_after_all_and_stale(self):
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=3,refill_mode='immediate' WHERE staff_user_id=%s",(self.staff[0],))
+        a,b,c,d = [self.queued() for _ in range(4)]
+        self.cursor.execute("UPDATE staff_assignment_policy SET refill_mode='after_all' WHERE staff_user_id=%s",(self.staff[0],))
+        self.assertEqual(self.release([a,b,d]).status_code,409)
+        self.assertEqual(self.owner(a),self.staff[0])
+        self.assertEqual(self.release([a,b]).json()["assigned"],0)
+        self.assertIsNone(self.owner(a))
+        self.assertEqual(self.release(c).status_code,200)
+        self.assertEqual([self.owner(t) for t in (a,b,c,d)], [self.staff[0]]*3+[None])
+
+    def test_release_authorization(self):
+        tid = self.queued()
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s",(self.staff[0],))
+        self.assertEqual(self.release(tid).status_code,403)
+        self.assertEqual(self.owner(tid),self.staff[0])
+
+    def test_capacity_race(self):
+        # Two distinct tickets compete for the last slot, one via a manual assignment.
+        from apps.assignment.services import refill_team
+        from django.db import transaction
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        event, queued = self.ticket()
+        self.result(event, self.categories[0])
+        _, manual = self.ticket()
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true WHERE company_id=%s", (self.company,))
+        start = Barrier(2)
+
+        def run(auto):
+            try:
+                start.wait(timeout=10)
+                if auto:
+                    with transaction.atomic(), connection.cursor() as cur:
+                        return refill_team(cur, self.company, self.teams[0])
+                return self.client.post(reverse("tickets:assign", args=[manual]), {"recipient_id": self.staff[0]}).status_code
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(run, [True, False]))
+        self.assertIn(results, ([1, 302], [0, 302]))
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s", self.staff[0]), 1 + results[0])
+
+    def test_capacity_workload_manual(self):
+        for index in [0, 1]:
+            event, ticket = self.ticket()
+            self.result(event, self.categories[index])
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[1], self.staff[0]))
+        path = reverse("assignment:workload-assign", args=[ticket])
+        data = {"expected": self.staff[1], "recipient": self.staff[0]}
+        self.assertEqual(self.client.post(path, data).status_code, 200)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+
+    def test_capacity_channels(self):
+        def issue(index):
+            event, ticket = self.ticket()
+            self.result(event, self.categories[index])
+            return ticket
+
+        first, second, waiting = issue(0), issue(1), issue(0)
+        self.assertEqual(self.client.post(reverse("tickets:assign", args=[waiting]),
+                                          {"recipient_id": self.staff[0]}).status_code, 302)
+        self.assertEqual(self.client.post(reverse("tickets:transfer", args=[first]),
+                                          {"recipient_id": self.staff[1], "reason": "직접 이관"}).status_code, 302)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", first), self.staff[1])
+        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[second]),
+                                          {"expected_assignee": self.staff[1], "assignment_reason": "인수"}).status_code, 302)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s", self.staff[0]), 2)
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", issue(0)))
+
+    def test_capacity_mixed_immediate(self):
+        from apps.assignment.services import refill_after_completion
+        uid = self.staff[0]
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='immediate' WHERE staff_user_id=%s", (uid,))
+        def assign_one():
+            event, ticket = self.ticket()
+            self.result(event, self.categories[0])
+            return ticket
+
+        def held():
+            return self.insert("""SELECT count(*) FROM visible_ticket WHERE assignee_id=%s
+                                AND status<>'답변완료' AND manually_closed_at IS NULL""", uid)
+
+        tickets = [assign_one() for _ in range(5)]
+        extra = assign_one()
+        self.assertEqual(self.client.post(reverse("tickets:assign", args=[extra]), {"recipient_id":uid}).status_code, 302)
+        self.assertEqual(held(), 6)
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (tickets[0],))
+        refill_after_completion(tickets[0])
+        self.assertEqual(held(), 5)
+        # Simulate a resolved inquiry returning to the same owner.
+        self.cursor.execute("UPDATE ticket SET status='미처리',recontact_pending_at=now() WHERE ticket_id=%s", (tickets[0],))
+        waiting = assign_one()
+        self.assertEqual(held(), 6)
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (extra,))
+        refill_after_completion(extra)
+        self.assertEqual(held(), 5)
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting))
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (tickets[1],))
+        refill_after_completion(tickets[1])
+        self.assertEqual(held(), 5)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting), uid)
+
+    def test_capacity_after_all_includes_manual(self):
+        from apps.assignment.services import refill_after_completion
+        uid = self.staff[0]
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='after_all' WHERE staff_user_id=%s",(uid,))
+        _, manual = self.ticket()
+        self.assertEqual(self.client.post(reverse("tickets:assign", args=[manual]), {"recipient_id":uid}).status_code, 302)
+        for _ in range(6):
+            event, ticket = self.ticket()
+            self.assertIsNone(self.result(event, self.categories[0])["assignee_uuid"])
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (manual,))
+        refill_after_completion(manual)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s AND status='미처리'",uid),5)
+
+    def test_capacity_accept(self):
+        for index in [0, 1]:
+            event, ticket = self.ticket()
+            self.result(event, self.categories[index])
+        request = self.insert("""INSERT INTO collab_request(ticket_id,requester_id,recipient_id,request_type,status,memo)
+            VALUES (%s,%s,%s,'transfer','pending','인계') RETURNING collab_request_id""", ticket, self.staff[1], self.staff[0])
+        url = reverse("tickets:accept-transfer", args=[ticket, request])
+        res = self.client.post(url)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+
+    def test_capacity_lower(self):
+        import re
+        url = reverse("assignment:common")
+        form = dict(enabled="on", capacity="fixed", batch_size=1, refill_mode="after_all")
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        form.update(batch_size=3, refill_mode="immediate")
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        for _ in range(3):
+            event, ticket = self.ticket()
+            self.result(event, self.categories[0])
+        form.update(batch_size=1)
+        res = self.client.post(url, form)
+        self.assertEqual(res.status_code, 409, res.content)
+        self.assertIn("1명이 총 2건", res.text)
+        self.assertEqual(self.insert("SELECT batch_size FROM staff_assignment_policy WHERE staff_user_id=%s", self.staff[0]), 3)
+        form["confirm_lower"] = re.search(r'name="confirm_lower" value="([^"]+)"', res.text)[1]
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        event, new = self.ticket()
+        self.result(event, self.categories[0])
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", new))
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s", self.staff[0]), 3)
+
     def test_assignment_defaults_adopt_legacy_values_and_preserve_explicit_overrides(self):
         common = reverse("assignment:common")
         team = reverse("assignment:team", args=[self.teams[0]])
@@ -144,6 +350,58 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(policy(0), (False, 7, "immediate"))
         save(team, reset="1")
         self.assertEqual(policy(0), (True, 5, "immediate"))
+
+    def test_workload_cache_checks_access_and_refreshes_on_demand(self):
+        from apps.assignment.presentation import workload
+        url = reverse("assignment:workload")
+        person = dict(team=self.teams[0], staff=self.staff[0], fragment=1)
+        other = Client()
+        login = {"email": f"agent@{self.tenant}.test", "password": "TestPass12!"}
+        self.assertEqual(other.post("/api/auth/login", login, content_type="application/json").status_code, 200)
+        with patch.object(workload, "_load_workload", wraps=workload._load_workload) as load:
+            self.assertIn("1분마다 갱신", self.client.get(url, {**person, "fragment": 0}).content.decode())
+            self.assertEqual(other.get(url, person).status_code, 200)
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(other.get(url, person, HTTP_X_WORKLOAD_REFRESH="1").status_code, 200)
+            self.assertEqual(self.client.get(url, person).status_code, 200)
+            self.assertEqual(load.call_count, 2)
+            self.assertEqual(self.client.get(url, dict(team=self.teams[0], fragment=1)).status_code, 200)
+            self.assertEqual(load.call_count, 3)
+            self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[1],))
+            self.assertEqual(other.get(url, person).status_code, 403)
+            self.assertEqual(load.call_count, 3)
+
+    def test_workload_cached_queues_follow_assignment_reassignment_release(self):
+        first = self.queued()
+        # Disabled admins without any tickets are intentionally hidden in the workload view.
+        # Use two actual agents, one of whom manages assignment for this team.
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE company_id=%s", (self.company,))
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                            "WHERE code IN ('assignment.team.read','assignment.team.manage')", (self.staff[0],))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        self.assertEqual(self.release(first).status_code, 200)
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s",
+                            (self.teams[0], self.staff[1]))
+
+        def listed(**filters):
+            response = self.client.get(reverse("assignment:workload"),
+                                       dict(team=self.teams[0], fragment=1, **filters))
+            self.assertEqual(response.status_code, 200)
+            return str(first) in response.content.decode()
+        change = reverse("assignment:workload-assign", args=[first])
+        self.assertTrue(listed(waiting=1))
+        self.assertFalse(listed(staff=self.staff[0]))
+        self.assertEqual(self.client.post(change, {"expected": "", "recipient": self.staff[0]}).status_code, 200)
+        self.assertFalse(listed(waiting=1))
+        self.assertTrue(listed(staff=self.staff[0]))
+        self.assertFalse(listed(staff=self.staff[1]))
+        self.assertEqual(self.client.post(change, {"expected": self.staff[0], "recipient": self.staff[1]}).status_code, 200)
+        self.assertFalse(listed(staff=self.staff[0]))
+        self.assertTrue(listed(staff=self.staff[1]))
+        self.assertFalse(listed(waiting=1))
+        self.assertEqual(self.release(first, expected=self.staff[1]).status_code, 200)
+        self.assertTrue(listed(waiting=1))
+        self.assertFalse(listed(staff=self.staff[1]))
 
     def test_team_workload_visibility_does_not_grant_reassignment(self):
         self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))

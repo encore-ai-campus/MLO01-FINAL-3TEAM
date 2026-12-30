@@ -242,13 +242,13 @@ def quick_replies(cursor, actor, ticket_id, *, same_category=True):
 
 
 def add_event(cursor, ticket_id, actor, code, *, request=None, recipient=None, reason=None,
-              from_status=None, to_status=None):
+              from_status=None, to_status=None, capacity=None):
     cursor.execute("""
         INSERT INTO ticket_event
-            (ticket_id,event_type_id,actor_id,recipient_id,collab_request_id,transfer_reason,from_status,to_status,created_at)
-        VALUES (%s,(SELECT event_type_id FROM event_type WHERE code=%s),%s,%s,%s,%s,%s,%s,clock_timestamp())
+            (ticket_id,event_type_id,actor_id,recipient_id,collab_request_id,transfer_reason,from_status,to_status,created_at,detail_json)
+        VALUES (%s,(SELECT event_type_id FROM event_type WHERE code=%s),%s,%s,%s,%s,%s,%s,clock_timestamp(),%s::jsonb)
         RETURNING ticket_event_id
-    """, (ticket_id, code, actor["staff_user_id"], recipient, request, reason, from_status, to_status))
+    """, (ticket_id, code, actor["staff_user_id"], recipient, request, reason, from_status, to_status, json.dumps(capacity or {})))
     return cursor.fetchone()[0]
 
 

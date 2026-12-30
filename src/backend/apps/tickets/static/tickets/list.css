@@ -141,3 +141,6 @@
 .ticket-date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .ticket-date-fields input { border: 1px solid var(--desk-line); border-radius: 6px; padding: 5px; font: inherit; }
 #inline-filters { margin-block: 10px; }
+
+.ticket-tabs .tab-count { margin-left: 5px; padding: 2px 7px; border-radius: 12px; background: var(--desk-soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ticket-tabs [aria-current] .tab-count { background: #ffffff30; }

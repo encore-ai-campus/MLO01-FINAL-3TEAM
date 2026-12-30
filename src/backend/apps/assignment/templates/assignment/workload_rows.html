@@ -3,43 +3,53 @@
 {% if waiting %}{% if selected %}<a href="?team={{ selected.key }}">{{ selected.name }}</a> › {% endif %}<b>담당자 미지정</b>{% elif member %}<a href="{{ root }}?team={{ selected.key }}">{{ selected.name }}</a> › <b>{{ member.name }}</b>
 {% elif selected %}<b>{{ selected.name }}</b>{% else %}<b>전체 팀</b>{% endif %}
 <span style="margin-left:auto">{{ now|date:"H:i:s" }} 기준</span></nav>
-<div class="metrics" data-work-summary>
+<div class="metrics" data-work-summary data-refresh-ms="{{ refresh_ms }}">
 {% if member %}
 <div><small>담당자</small><strong>{{ member.name }}</strong></div>
-<div><small>보유 티켓</small><strong>{{ member.held }} <small>건</small></strong></div>
-<div><small>개인 한도</small><strong>{{ member.limit }}{% if member.limit != '무제한' %} <small>건</small>{% endif %}</strong></div>
+<div><small>미처리 티켓</small><strong>{{ member.held }} <small>건</small></strong></div>
+<div><small>자동 배정 한도</small><strong>{{ member.limit }}{% if member.limit != '무제한' %} <small>건</small>{% endif %}</strong></div>
 <div><small>자동 배정</small><strong>{{ member.auto|yesno:"ON,OFF" }}</strong></div>
 {% else %}
 <div><small>팀원</small><strong>{{ summary.count }} <small>명</small></strong></div>
-<div><small>보유 티켓</small><strong>{{ summary.held }} <small>건</small></strong></div>
-<div><small>한도 도달·초과</small><strong>{{ summary.full }} <small>명</small></strong></div>
+<div><small>미처리 티켓</small><strong>{{ summary.held }} <small>건</small></strong></div>
+<div><small>자동 배정 한도 도달·초과</small><strong>{{ summary.full }} <small>명</small></strong></div>
 <div><small>담당자 미지정</small><strong><a class="queue-link" href="?waiting=1{% if selected %}&amp;team={{ selected.key }}{% endif %}" aria-label="담당자 미지정 {{ summary.waiting }}건 보기">{{ summary.waiting }} <small>건 ›</small></a></strong></div>
 {% endif %}
 </div>
 {% if member or waiting %}
-<div class="flex"><h3>{% if waiting %}담당자 미지정{% else %}보유 티켓{% endif %} · {{ tickets|length }}건</h3><small>접수 시각이 빠른 순</small></div>
+<div class="flex"><h3>{% if waiting %}담당자 미지정{% else %}미처리 티켓{% endif %} · {{ tickets|length }}건</h3><small>{% if waiting %}접수 순{% else %}<a href="?waiting=1&amp;team={{ selected.key }}">담당자 미지정 {{ summary.waiting }}건 ›</a>{% endif %}</small></div>
+<div class="queue-tools">
+{% if member and can_manage and tickets %}
+<label class="pick-label pick-mobile"><input type="checkbox" class="pick-all">전체 선택</label>
+<button type="button" class="desk-button" data-release data-owner="{{ member.staff_user_id }}" disabled id="bulk-release">선택 배정 해제</button>
+<small>해제한 티켓은 접수 순서에 따라 즉시 자동 배정 대상이 됩니다.</small>
+{% endif %}</div>
 <div class="board tickets">
-<div class="row label"><span>티켓번호</span><span>제목</span><span>{% if waiting %}담당 부서{% else %}카테고리{% endif %}</span><span>처리 상태</span><span>접수 시각</span><span>담당자</span></div>
+<div class="row label"><span>{% if member and can_manage and tickets %}<label class="pick-label"><input type="checkbox" class="pick-all" aria-label="미처리 티켓 전체 선택">티켓번호</label>{% else %}티켓번호{% endif %}</span><span>제목</span><span>{% if waiting %}담당 부서{% else %}카테고리{% endif %}</span><span>처리 상태</span><span>접수 시각</span><span>담당자</span></div>
 {% for t in tickets %}<div class="row split">
-<a class="detail" href="{% url 'tickets:detail' t.ticket_id %}"><span>#{{ t.ticket_number }}</span><b>{{ t.title }}</b><span>{% if waiting %}{{ t.team_name|default:"부서 미지정" }}{% else %}{{ t.category|default:"미분류" }}{% endif %}</span><span class="tag">{{ t.status }}</span><span>{{ t.created_at|date:"m/d H:i" }}</span></a>
-{% if can_manage %}<button class="desk-button assign" type="button" data-url="{% url 'assignment:workload-assign' t.ticket_id %}" data-number="{{ t.ticket_number }}" data-expected="{{ member.staff_user_id|default:'' }}" data-current="{{ member.name|default:'미지정' }}">{% if waiting %}담당자 지정{% else %}재배정{% endif %}</button>{% else %}<small>조회 전용</small>{% endif %}</div>
+<span class="ticket-no">{% if member and can_manage %}<input type="checkbox" class="pick" value="{{ t.ticket_id }}" aria-label="#{{ t.ticket_number }} 선택"> {% endif %}#{{ t.ticket_number }}</span>
+<a class="detail" href="{% url 'tickets:detail' t.ticket_id %}"><b>{{ t.title }}
+</b><span>{% if waiting %}{{ t.team_name|default:"부서 미지정" }}{% else %}{{ t.category|default:"미분류" }}{% endif %}</span><span class="tag">{{ t.status }}</span><span>{{ t.created_at|date:"m/d H:i" }}</span></a>
+{% if can_manage %}<div class="ticket-actions">
+{% if member %}<button type="button" class="desk-button" data-release data-id="{{ t.ticket_id }}" data-owner="{{ member.staff_user_id }}" data-num="{{ t.ticket_number }}">배정 해제</button>{% endif %}
+<button class="desk-button assign" type="button" data-url="{% url 'assignment:workload-assign' t.ticket_id %}" data-number="{{ t.ticket_number }}" data-expected="{{ member.staff_user_id|default:'' }}" data-current="{{ member.name|default:'미지정' }}">{% if waiting %}담당자 지정{% else %}재배정{% endif %}</button></div>{% else %}<small>조회 전용</small>{% endif %}</div>
 {% empty %}<p class="empty">{% if waiting %}담당자가 없는 티켓이 없습니다.{% else %}현재 보유한 티켓이 없습니다.{% endif %}</p>{% endfor %}</div>
 {% elif selected %}
-<div class="flex"><h3>{{ selected.name }} · 팀원별 현황</h3><small>팀원을 선택해 보유 티켓을 확인하세요.</small></div>
+<div class="flex"><h3>{{ selected.name }} · 팀원별 현황</h3><small>팀원을 선택해 미처리 티켓을 확인하세요.</small></div>
 <div class="board staff">
-<div class="row label"><span>팀원</span><span>자동 배정</span><span>보유 건수 / 개인 한도</span><span>한도 상태</span></div>
+<div class="row label"><span>팀원</span><span>자동 배정</span><span>미처리 건수 / 자동 배정 한도</span><span>자동 배정 한도 상태</span></div>
 {% for p in selected.people %}
 <a class="row" href="?team={{ selected.key }}&amp;staff={{ p.staff_user_id }}"><b>{{ p.name }}<small>{{ p.email }}</small></b>
 <span data-label="자동 배정">{{ p.auto|yesno:"ON,OFF" }}</span>{% include 'assignment/work_meter.html' with item=p %}
-{% if p.over %}<span class="tag warn">한도 초과</span>{% elif p.full %}<span class="tag warn">한도 도달</span>{% else %}<span class="tag">여유 있음</span>{% endif %}<i>›</i></a>
+{% if p.over %}<span class="tag warn">자동 배정 한도 초과</span>{% elif p.full %}<span class="tag warn">자동 배정 한도 도달</span>{% else %}<span class="tag">여유 있음</span>{% endif %}<i>›</i></a>
 {% empty %}<p class="empty">등록된 팀원이 없습니다.</p>{% endfor %}</div>
 {% else %}
 <div class="flex"><h3>팀별 현황</h3><small>팀을 선택해 팀원별 업무량을 확인하세요.</small></div>
 <div class="board teams">
-<div class="row label"><span>소속 팀</span><span>팀원</span><span>보유 건수 / 한도 합계</span><span>한도 도달·초과</span><span>담당자 미지정</span></div>
+<div class="row label"><span>소속 팀</span><span>팀원</span><span>미처리 건수 / 자동 배정 한도 합계</span><span>자동 배정 한도 도달·초과</span><span>담당자 미지정</span></div>
 {% for t in teams %}
 <div class="row split"><a class="detail" href="?team={{ t.key }}"><b>{{ t.name }}</b><span data-label="팀원">{{ t.count }}명</span>{% include 'assignment/work_meter.html' with item=t %}
-<span data-label="한도 도달·초과">{{ t.full }}명</span></a><a aria-label="{{ t.name }} 미지정 {{ t.waiting }}건 보기" href="?waiting=1&amp;team={{ t.key }}" data-label="미지정" class="tag queue-link {% if t.waiting %}warn{% else %}off{% endif %}">{{ t.waiting }}건 ›</a><a href="?team={{ t.key }}" aria-label="{{ t.name }} 팀원 보기">›</a></div>
+<span data-label="자동 배정 한도 도달·초과">{{ t.full }}명</span></a><a aria-label="{{ t.name }} 미지정 {{ t.waiting }}건 보기" href="?waiting=1&amp;team={{ t.key }}" data-label="미지정" class="tag queue-link {% if t.waiting %}warn{% else %}off{% endif %}">{{ t.waiting }}건 ›</a><a href="?team={{ t.key }}" aria-label="{{ t.name }} 팀원 보기">›</a></div>
 {% empty %}<p class="empty">등록된 팀이 없습니다.</p>{% endfor %}</div>
 {% endif %}
-<p class="hint">보유 건수는 담당자가 맡고 있는 티켓 중 답변 완료, 수동 종료, 기존 문의에 연결된 건을 제외해 집계합니다.{% if not member %}<br>보유 건수는 담당자의 소속 팀 기준이며, 미지정 건수는 문의의 담당 부서 기준입니다.{% endif %}</p>
+<p class="hint">담당자의 전체 미처리 티켓이 자동 배정 한도에 도달하면 신규 자동 배정을 멈춥니다. 수동 배정, 이관, 재문의는 한도와 관계없이 허용되며 미처리 건수에 포함됩니다.<br>미처리 건수는 담당자가 맡고 있는 티켓 중 답변 완료, 수동 종료, 기존 문의에 연결된 건을 제외해 집계합니다.{% if not member %}<br>미처리 건수는 담당자의 소속 팀 기준이며, 미지정 건수는 문의의 담당 부서 기준입니다.{% endif %}</p>
