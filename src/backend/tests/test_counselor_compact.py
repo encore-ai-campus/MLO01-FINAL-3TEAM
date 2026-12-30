@@ -89,6 +89,18 @@ class CompactCounselorTests(SimpleTestCase):
         self.assertEqual(invoke.call_args.args[0].name, "compose.md")
         self.assertEqual(invoke.call_args.args[1]["자료"][0]["원문"], self.sentence)
 
+    def test_return_fees_keep_individual_headings_even_for_equal_prices(self):
+        rows = [{**self.source(), "section_id": str(n), "heading_path": heading,
+                 "body_text": "왕복 배송비는 8,000원입니다."}
+                for n, heading in enumerate(("회수 비용", "교환 주문 사례"))]
+        for question in ("교환 배송비가 얼마인가요?", "반품 왕복 운임은요?"):
+            with self.subTest(question=question), patch.object(agent, "run_skill", side_effect=OSError) as call:
+                with self.assertRaises(OSError):
+                    agent.single_answer(question, rows)
+                self.assertEqual(call.call_args.args[0].name, "compose.md")
+                self.assertEqual([line["조항"] for line in call.call_args.args[1]["자료"]],
+                                 [row["heading_path"] for row in rows])
+
     def test_comparison_uses_standard_payload(self):
         with patch.object(agent, "run_skill", side_effect=OSError) as invoke, self.assertRaises(OSError):
             agent.single_answer(self.question, self.candidates(), peer="현금 환불 기한은 어떻게 되나요?")

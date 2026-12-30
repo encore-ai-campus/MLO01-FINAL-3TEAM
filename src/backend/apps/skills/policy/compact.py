@@ -25,22 +25,26 @@ def compact_materials(display, identities):
     return groups
 
 
-def can_group(sources):
-    """Retain the original layout for isolated rules, dated cases and mixed formats."""
-    if len(sources) < 2 or any(has_dated_example(row["body_text"]) for row in sources):
-        return False
-    # Table rows carry their own condition and action fields. Grouping them
-    # alongside prose can obscure which condition applies to each answer.
-    structured = {" | " in row["body_text"] and " · " in row["body_text"] for row in sources}
-    return len(structured) == 1
-
-
 _SHIPPING_FEE = re.compile(r"운임|운송비|운송료|배송비|배송료|택배비|배송\s*(?:요금|비용)")
 _RETURN = re.compile(r"교환|반품|회수|반송|재배송|재발송|왕복|취소|환불|착불")
 _AMOUNT = re.compile(r"\d[\d,]*\s*원(?!\s*(?:이상|이하|초과|미만|부터|까지))")
 _COST_CASE = re.compile(r"실결제액|실결제금액|할인 후|계산 예|계산 사례|가정하|예를 들")
 _ELAPSED = re.compile(r"(?:하루|이틀|사흘|나흘|며칠|\d+\s*(?:영업일|일|시간))\s*(?:째|동안|지나|지났|넘|경과)")
 _PERIOD = re.compile(r"\d+\s*(?:영업일|일|시간)\s*(?:이내|동안|이상|이후|경과|넘|내에|까지)")
+
+
+def can_group(sources, *, question=""):
+    """Retain the original layout for isolated rules, dated cases and mixed formats."""
+    # Keep the title beside each fee. A worked exchange can have the same
+    # price as the general return tariff but is not its governing rule.
+    if _SHIPPING_FEE.search(question) and _RETURN.search(question):
+        return False
+    if len(sources) < 2 or any(has_dated_example(row["body_text"]) for row in sources):
+        return False
+    # Table rows carry their own condition and action fields. Grouping them
+    # alongside prose can obscure which condition applies to each answer.
+    structured = {" | " in row["body_text"] and " · " in row["body_text"] for row in sources}
+    return len(structured) == 1
 
 
 def fee_sources(question, sources):

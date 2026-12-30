@@ -393,7 +393,7 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
             request["답변 형식"] = "한 원문으로 답하면 그 번호와 원문 표시만, 결론이 없으면 빈 claims를 반환한다."
     payload = {**request, "자료": display}
     draft_payload = payload
-    if optimize and can_group(sources):
+    if optimize and can_group(sources, question=question):
         compose = compose.with_name("compact.md")
         sections = (evidence[s]["section_id"] for s in source_ids)
         draft_payload = draft_materials(request, display, sections)
