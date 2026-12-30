@@ -327,6 +327,27 @@ class CaptureStore:
             """, (scope.company, scope.connection, list(ids)))
             return {row[0] for row in rows}
 
+    @staticmethod
+    def _save_notion_contacts(db, scope, contacts):
+        # Filter before ON CONFLICT: even a rejected UPDATE otherwise locks the row.
+        # Recheck the timestamp after a conflict with a concurrent writer.
+        for start in range(0, len(contacts), 10000):
+            ids, times, emails = map(list, zip(*contacts[start:start + 10000]))
+            db.execute("""
+                INSERT INTO voc.notion_form_contact AS c (event_id, edited_at, submitted_email)
+                SELECT x.id::uuid, x.edited::timestamptz, x.email
+                FROM unnest(%s::text[], %s::text[], %s::text[]) AS x(id,edited,email)
+                LEFT JOIN voc.notion_form_contact AS old ON old.event_id=x.id::uuid
+                WHERE (old.event_id IS NULL OR old.edited_at < x.edited::timestamptz
+                       OR (old.edited_at=x.edited::timestamptz AND old.submitted_email IS DISTINCT FROM x.email))
+                  AND EXISTS (SELECT FROM voc.capture_outbox o WHERE o.event_id=x.id
+                              AND o.company_id=%s AND o.channel='mcp' AND o.connection_id=%s)
+                ON CONFLICT (event_id) DO UPDATE
+                SET edited_at=excluded.edited_at, submitted_email=excluded.submitted_email
+                WHERE c.edited_at <= excluded.edited_at
+                  AND (c.edited_at,c.submitted_email) IS DISTINCT FROM (excluded.edited_at,excluded.submitted_email)
+            """, (ids, times, emails, scope.company, scope.connection))
+
     def save_page(self, scope, expected, events=(), *, advance=None, issues=(), form_parent=None,
                   notion_contacts=()):
         """Only the reader of this exact cursor may commit its page and move it."""
@@ -341,20 +362,10 @@ class CaptureStore:
             for event in events:
                 self._insert(db, event)
             if notion_contacts:
-                # Include published rows whose envelope was cleared. Ignore uncaptured baseline pages.
-                db.cursor().executemany("""
-                    INSERT INTO voc.notion_form_contact AS c (event_id, edited_at, submitted_email)
-                    SELECT event_id::uuid, %s, %s FROM voc.capture_outbox
-                    WHERE company_id=%s AND channel='mcp' AND connection_id=%s AND event_id=%s
-                    ON CONFLICT (event_id) DO UPDATE
-                    SET edited_at=excluded.edited_at, submitted_email=excluded.submitted_email
-                    WHERE c.edited_at <= excluded.edited_at
-                      AND (c.edited_at,c.submitted_email) IS DISTINCT FROM (excluded.edited_at,excluded.submitted_email)
-                """, ((edited, email, scope.company, scope.connection, ident)
-                      for ident, edited, email in notion_contacts))
+                self._save_notion_contacts(db, scope, notion_contacts)
             db.cursor().executemany("INSERT INTO voc.capture_issue VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                            ((*scope, reason, ref, now()) for reason, ref in issues))
-            if advance is not None:
+            if advance is not None and advance != current:
                 db.execute("UPDATE voc.collector_checkpoint SET position=%s, phase=%s WHERE " + _SCOPE,
                            (*advance, *scope))
         return True

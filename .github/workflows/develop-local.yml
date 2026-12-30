@@ -52,6 +52,7 @@ jobs:
           close_linked_issue 409 feature/409
           close_linked_issue 419 feature/419
           close_linked_issue 450 feature/450
+          close_linked_issue 480 feature/480
   classification:
     uses: ./.github/workflows/classification-worker.yml
   serving:

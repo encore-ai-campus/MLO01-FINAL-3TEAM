@@ -226,6 +226,60 @@ class HistoricalCoverage(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.execute("SELECT * FROM ticket_message").fetchall(),
                                  [(ticket, "first@example.com", "thread-1")])
 
+    async def test_notion_repair_races_live_and_retries_atomically(self):
+        from .mcp_notion import sync_notion
+        from .mcp_client import MCPContractError
+        source = test_mcp.direct_example("notion")
+        row = {"url": "https://www.notion.so/" + "b"*32, "문의자": "QA", "문의 내용": "offline",
+               "생성 시각": "2026-01-01T00:00:00Z", "수정 시각": "2026-01-01T00:00:00Z",
+               "이메일": "old@example.test"}
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def pages(source, client):
+            if client == "slow":
+                started.set()
+                await resume.wait()
+            yield [dict(row, 이메일=client) if client != "slow" else row]
+
+        def stored():
+            with self.store.connect() as db:
+                return db.execute("SELECT submitted_email FROM voc.notion_form_contact").fetchall()
+
+        async def collect(value, repair=False):
+            return await sync_notion(source, self.store, value, reconcile=repair)
+
+        with patch("collector.mcp_notion.view_pages", pages):
+            await collect(row["이메일"])
+            slow = asyncio.create_task(collect("slow", True))
+            await asyncio.wait_for(started.wait(), 5)
+            await collect("new@example.test")
+            resume.set()
+            with self.assertRaisesRegex(MCPContractError, "Concurrent"):
+                await slow
+            self.assertEqual(stored(), [("new@example.test",)])
+            with self.store.connect() as db:
+                db.execute("DELETE FROM voc.notion_form_contact")
+            self.assertEqual((await collect("new@example.test", True)).new, 0)
+            self.assertEqual(stored(), [("new@example.test",)])
+            before = self.store.checkpoint(source.scope)
+            save = self.store._save_notion_contacts
+
+            def fail_after_write(*args):
+                save(*args)
+                raise RuntimeError("injected failure")
+
+            with patch.object(self.store, "_save_notion_contacts", fail_after_write):
+                with self.assertRaisesRegex(RuntimeError, "injected"):
+                    await collect(None)
+            self.assertEqual(self.store.checkpoint(source.scope), before)
+            self.assertEqual(stored(), [("new@example.test",)])
+            await collect(None)
+            self.assertEqual(stored(), [(None,)])
+            with self.store.connect() as db:
+                db.execute("UPDATE voc.notion_form_contact SET edited_at='2030-01-01',submitted_email='future@example.test'")
+            await collect(None, True)
+            self.assertEqual(stored(), [("future@example.test",)])
+
     def seed(self, end, holes):
         state = self.store.initialize(self.scope, Checkpoint(f"website:{end}"))
         c = connector_for(self.s)
