@@ -9,6 +9,7 @@ RUN apt-get update \
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ .
+COPY collector/mcp_client.py collector/mcp_reply.py ./collector/
 COPY operator-console/ /app/operator-console/
 COPY contracts/training-snapshot.json /app/contracts/
 COPY monitoring/grafana/dashboards/ /app/monitoring/grafana/dashboards/

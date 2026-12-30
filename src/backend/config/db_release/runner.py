@@ -18,6 +18,10 @@ ROOT = Path(__file__).parent
 TYPES = {"text", "uuid", "integer", "bigint", "boolean", "date", "timestamptz", "jsonb"}
 DEFAULTS = {"empty_object": "'{}'::jsonb", "clock": "clock_timestamp()"}
 LOCK = 4220271
+# PostgreSQL expands the unused m.* fields in the agent_metrics CTE at view
+# creation time. V0003 leaves the pre-existing view and its output untouched.
+METRICS_BEFORE_V3 = "sha256:c97e7e36dfae0d5f9b1af219a62a6a4124cdace01bab4ac3714cd54a39c43f48"
+METRICS_WITH_V3 = "sha256:1cb83c817c6fdb96f8c4b23c1ae64b59bba9cbba5380d6f1d9479f5012915cb3"
 
 
 class Blocked(Exception):
@@ -42,15 +46,30 @@ def names(values):
     return sql.SQL(", ").join(map(identifier, values))
 
 
+def choice_check(name, values):
+    if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
+        raise Blocked("invalid choices")
+    return sql.SQL(" CHECK ({} IN ({}))").format(
+        identifier(name), sql.SQL(", ").join(map(sql.Literal, values)))
+
+
 def ddl(step):
     schema, table = step["table"].split(".")
     if schema not in ("public", "voc", "knowledge"):
         raise Blocked("unmanaged schema")
     target = sql.SQL("{}.{}").format(identifier(schema), identifier(table))
     keys = set(step) - {"table", "op"}
-    if step["op"] == "add_nullable" and keys == {"name", "type"}:
-        return sql.SQL("ALTER TABLE ONLY {} ADD COLUMN IF NOT EXISTS {}").format(
-            target, column(step["name"], step["type"]))
+    if step["op"] == "add_nullable" and keys in (
+            {"name", "type"}, {"name", "type", "choices"}, {"name", "type", "references_self"}):
+        clause = column(step["name"], step["type"])
+        if "choices" in step:
+            clause += choice_check(step["name"], step["choices"])
+        if "references_self" in step:
+            clause += sql.SQL(" REFERENCES {} ({})").format(target, identifier(step["references_self"]))
+        return sql.SQL("ALTER TABLE ONLY {} ADD COLUMN IF NOT EXISTS {}").format(target, clause)
+    if step["op"] == "create_unique_nonnull_index" and keys == {"name", "column"}:
+        return sql.SQL("CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} ({}) WHERE {} IS NOT NULL").format(
+            identifier(step["name"]), target, identifier(step["column"]), identifier(step["column"]))
     if step["op"] == "create_index" and keys == {"name", "columns"}:
         return sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} ({})").format(
             identifier(step["name"]), target, names(step["columns"]))
@@ -69,11 +88,7 @@ def ddl(step):
         if name in defaults:
             clause += sql.SQL(" DEFAULT ") + sql.SQL(DEFAULTS[defaults[name]])
         if name in choices:
-            values = choices[name]
-            if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
-                raise Blocked("invalid choices")
-            clause += sql.SQL(" CHECK ({} IN ({}))").format(
-                identifier(name), sql.SQL(", ").join(map(sql.Literal, values)))
+            clause += choice_check(name, choices[name])
         parts.append(clause)
     parts.append(sql.SQL("PRIMARY KEY ({})").format(names(step["primary_key"])))
     return sql.SQL("CREATE TABLE IF NOT EXISTS {} ({})").format(target, sql.SQL(", ").join(parts))
@@ -98,9 +113,15 @@ def contract(scope):
     return json.loads((ROOT / (scope + ".json")).read_text())
 
 
-def verify(cur, scope, *, exact=False):
+def verify(cur, scope, *, exact=False, upgrading=False):
     expected = contract(scope)
-    changes = list(compare(expected, snapshot(cur, scope)))
+    actual = snapshot(cur, scope)
+    # Upgrade CI uses exact=True too. Fresh-install CI still requires the new view.
+    if ((upgrading or not exact) and scope == "platform"
+            and expected["relation"].get("voc.agent_metrics") == METRICS_WITH_V3
+            and actual["relation"].get("voc.agent_metrics") == METRICS_BEFORE_V3):
+        expected["relation"]["voc.agent_metrics"] = METRICS_BEFORE_V3
+    changes = list(compare(expected, actual))
     # A leftover historical CHECK can still reject traffic even if the new
     # constraint exists. Ignore unrelated archive tables, never remove them.
     issues = [r for r in changes if exact or r[0] in ("missing", "changed") or (
@@ -116,6 +137,7 @@ def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations")
     if apply and scope != "platform":
         raise Blocked("only platform accepts migrations")
     migrations = plan(directory) if apply else []
+    done = []
     with conn, conn.cursor() as cur:
         if apply:
             cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -138,7 +160,7 @@ def run(conn, scope, apply=False, *, exact=False, directory=ROOT / "migrations")
                 for statement in statements:
                     cur.execute(statement)
                 cur.execute("INSERT INTO vip_release.history(version,checksum) VALUES (%s,%s)", (name, digest))
-        verify(cur, scope, exact=exact)
+        verify(cur, scope, exact=exact, upgrading=bool(done))
     if apply:
         print(f"committed {len(migrations)-len(done)} migrations")
 

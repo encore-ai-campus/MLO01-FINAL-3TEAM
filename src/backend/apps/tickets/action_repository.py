@@ -18,7 +18,7 @@ CONDUCT = f"""
 """
 MESSAGE_FIELDS = """
     ticket_message_id, ticket_id, staff_user_id, sender_type,
-    message_type, body, delivery_status, created_at
+    message_type, body, delivery_status, delivery_route, provider_message_id, created_at
 """
 
 
@@ -50,11 +50,89 @@ def has_unsettled_reply(cursor, ticket_id):
     return cursor.fetchone() is not None
 
 
+def claim_approved_reply(cursor, ticket_id, staff_id, ticket_message_id, route):
+    cursor.execute(f"""
+        UPDATE ticket_message SET delivery_status='sending', delivery_route=%s,
+            delivery_started_at=CASE WHEN %s <> 'discord_mcp' THEN clock_timestamp() END
+        WHERE ticket_message_id=%s AND ticket_id=%s AND staff_user_id=%s
+          AND sender_type='staff' AND message_type='reply' AND delivery_status='approved'
+          AND request_key IS NOT NULL AND reply_source_event_id IS NOT NULL
+          AND linked_ticket_id IS NULL AND source_event_id IS NULL
+          AND sent_at IS NULL AND provider_message_id IS NULL AND delivery_route IS NULL
+          AND delivery_started_at IS NULL AND delivery_recorded_at IS NULL
+        RETURNING {MESSAGE_FIELDS}, reply_source_event_id
+    """, (route, route, ticket_message_id, ticket_id, staff_id))
+    return next(iter(fetch_rows(cursor)), None)
+
+
+def sent_via_other_route(cursor, message_id):
+    # The ticket lock serializes competing requests even if the clients use different keys.
+    cursor.execute("""
+        SELECT 1 FROM ticket_message m JOIN ticket_message prior
+          ON prior.ticket_id=m.ticket_id AND prior.reply_source_event_id=m.reply_source_event_id
+        WHERE m.ticket_message_id=%s AND prior.delivery_status='sent'
+          AND prior.sender_type='staff' AND prior.message_type='reply' AND prior.linked_ticket_id IS NULL
+          AND coalesce(prior.delivery_route IN ('gmail_direct','discord_direct'), true)
+              <> (m.delivery_route IN ('gmail_direct','discord_direct'))
+          AND prior.body=m.body
+          AND ARRAY(SELECT ROW(filename,content_type,content) FROM ticket_message_attachment
+                    WHERE ticket_message_id=prior.ticket_message_id ORDER BY filename,content_type,content)
+            = ARRAY(SELECT ROW(filename,content_type,content) FROM ticket_message_attachment
+                    WHERE ticket_message_id=m.ticket_message_id ORDER BY filename,content_type,content)
+        LIMIT 1
+    """, (message_id,))
+    return cursor.fetchone() is not None
+
+
+def record_reply_result(cursor, ticket_id, message_id, route, result, sent_at):
+    cursor.execute(f"""
+        UPDATE ticket_message SET delivery_status=%s, provider_message_id=%s, provider_thread_id=%s, sent_at=%s,
+            delivery_recorded_at=clock_timestamp()
+        WHERE ticket_id=%s AND ticket_message_id=%s AND delivery_route=%s
+          AND delivery_status='sending' AND delivery_recorded_at IS NULL
+          AND sent_at IS NULL AND provider_message_id IS NULL
+        RETURNING {MESSAGE_FIELDS}
+    """, (result.status, result.provider_message_id, result.provider_thread_id, sent_at, ticket_id, message_id, route))
+    return next(iter(fetch_rows(cursor)), None)
+
+
 def reply_source(cursor, ticket_id, source_event=None):
     cursor.execute("""
-        SELECT t.company_id, s.source_channel_type AS source_kind, s.source_connection_id AS connection_id, s.source_message_id,
+        SELECT t.company_id, t.ticket_id, s.source_channel_type AS source_kind, s.source_connection_id AS connection_id, s.source_message_id,
                s.source_conversation_id, s.source_channel_id, s.sender_ref AS reply_address,
+               CASE WHEN s.source_channel_type='mcp' AND b.origin='mcp_tool'
+                 AND (b.source_company_id,b.source_channel_type,b.source_connection_id,b.source_message_id)
+                     =(s.source_company_id,s.source_channel_type,s.source_connection_id,s.source_message_id)
+                 AND b.context_json->>'provider'='notion' AND b.context_json->>'connection_type'='DIRECT'
+                 AND t.source_event_id=s.event_id AND b.context_json ? 'notion_form'
+                 AND b.context_json->>'tool'='notion-query-data-sources'
+                 AND b.context_json->>'stream_id'=s.source_channel_id
+                 AND b.context_json->>'external_id'=s.source_conversation_id
+                 AND b.context_json#>>'{mapped,conversation_id}'=s.source_conversation_id
+                 AND b.context_json#>>'{mapped,sender}'=s.sender_ref
+                 AND s.sender_ref=s.source_connection_id||':'||(b.context_json->>'external_sender')
+                 THEN b.context_json->>'external_sender' END AS notion_requester,
+               b.context_json#>>'{notion_form,submitted_email}' AS submitted_email,
                s.source_company_id, route.source_channel_id AS intake_channel_id,
+               root.source_channel_type='mcp' AND s.source_channel_type='gmail' AS notion_followup,
+               CASE WHEN root.source_channel_type='mcp' AND s.source_channel_type='gmail' THEN EXISTS (
+                   SELECT FROM ticket_message sent
+                   JOIN voc.ticket_source_connection account ON account.company_id=t.company_id
+                     AND account.source_company_id=s.source_company_id AND account.source_channel_type='gmail'
+                     AND account.source_connection_id=s.source_connection_id AND account.source_channel_id=''
+                   WHERE sent.ticket_id=t.ticket_id AND sent.reply_source_event_id=t.source_event_id
+                     AND sent.sender_type='staff' AND sent.message_type='reply'
+                     AND sent.delivery_route='notion_gmail_send' AND sent.delivery_status='sent'
+                     AND sent.sent_at IS NOT NULL AND sent.provider_message_id <> ''
+                     AND sent.delivery_mailbox=s.source_connection_id
+                     AND sent.provider_thread_id=s.source_conversation_id
+                     AND sent.provider_message_id<>s.source_message_id
+                     AND sent.delivery_recipient=s.sender_ref
+                     AND root.source_company_id=s.source_company_id
+                     AND root.context_json->>'provider'='notion'
+                     AND (b.source_company_id,b.source_channel_type,b.source_connection_id,b.source_message_id)
+                         =(s.source_company_id,s.source_channel_type,s.source_connection_id,s.source_message_id)
+               ) END AS matched_first_email,
                s.source_channel_type='discord' AND voc.is_team_discord_room(s.source_connection_id,route.source_channel_id)
                    AS team_discord_route,
                root.team_discord_ticket,
@@ -71,7 +149,7 @@ def reply_source(cursor, ticket_id, source_event=None):
         JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
         JOIN voc.bronze_message b ON b.event_id=s.event_id
         LEFT JOIN LATERAL (
-            SELECT origin.source_company_id,origin.source_connection_id,origin.source_message_id,origin.context_json,
+            SELECT origin.source_channel_type,origin.source_company_id,origin.source_connection_id,origin.source_message_id,origin.context_json,
                    origin.source_channel_type='discord' AND voc.is_team_discord_room(origin.source_connection_id,
                        coalesce(origin.context_json->>'form_parent',origin.context_json->>'channel_id')) AS team_discord_ticket
             FROM voc.bronze_message origin WHERE origin.event_id=t.source_event_id
@@ -88,16 +166,42 @@ def reply_source(cursor, ticket_id, source_event=None):
     source = next(iter(fetch_rows(cursor)), None)
     # Validate the selected message after ordering. A bad latest destination must not
     # turn a reply into a send to an older eligible conversation.
-    if source and source["intake_channel_id"] is None and not source["team_discord_ticket"]:
+    if source and source["notion_followup"]:
+        if not source["matched_first_email"]:
+            return None
+    elif source and source["intake_channel_id"] is None and not source["team_discord_ticket"]:
         return None
+    if source and source["source_kind"] == "mcp":
+        if not source["notion_requester"] or not gmail_reply.valid_form_address(source["submitted_email"]):
+            return None
+        source["reply_address"] = source["submitted_email"]
     if source and (source["team_discord_ticket"] or source["team_discord_route"]):
         if not (source["team_discord_ticket"] and source["team_discord_route"] and source["matches_form_thread"]):
             return None
     if source and source["source_kind"] == "gmail":
         headers = json.loads(source.pop("headers") or "[]")
+        sender = source["reply_address"]
         gmail_reply.apply_headers(source, headers if isinstance(headers, list) else [])
+        if source["notion_followup"] and (not sender or source["reply_address"] != sender
+                                          or not gmail_reply.matches_from(headers, sender)):
+            return None
         source["original_subject"] = source["original_subject"] or ""
     return source
+
+
+def first_email_reserved(cursor, ticket_id):
+    cursor.execute("""SELECT 1 FROM ticket_message WHERE ticket_id=%s
+        AND delivery_route='notion_gmail_send' AND delivery_status IN ('sending','unknown','sent')""", (ticket_id,))
+    return cursor.fetchone() is not None
+
+
+def bind_gmail_delivery(cursor, message_id, source):
+    cursor.execute("""UPDATE ticket_message SET delivery_mailbox=%s, delivery_recipient=%s
+        WHERE ticket_message_id=%s AND ticket_id=%s AND delivery_route IN ('notion_gmail_send','gmail_mcp')
+          AND delivery_status='sending' AND delivery_mailbox IS NULL""",
+        (source.get("gmail_mailbox", source["connection_id"]), source["reply_address"], message_id, source["ticket_id"]))
+    if cursor.rowcount != 1:
+        raise ValueError("Gmail claim changed")
 
 
 def options(cursor, actor, ticket):

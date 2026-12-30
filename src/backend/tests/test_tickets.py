@@ -16,7 +16,7 @@ from uuid import uuid4
 import psycopg2
 from argon2 import PasswordHasher
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, override_settings
+from django.test import Client, override_settings, tag
 from django.urls import reverse
 from django.utils import timezone
 from docx import Document
@@ -2447,6 +2447,80 @@ class TicketTests(unittest.TestCase):
         """, (ticket,))
         self.assertEqual(self.cur.fetchone()[0], 1)
 
+    @patch("apps.tickets.delivery.send_reply")
+    def test_claim_reply_requires_approved_staff_message_and_pinned_inquiry(self, send):
+        from django.db import transaction
+        from apps.tickets import actions
+
+        self.login()
+        self.grant_conduct()
+        ticket_id = self.tickets[2]
+        self.assign_unassigned_ticket(ticket_id)
+        token = self.client.cookies["voc_session"].value
+        self.cur.execute("SELECT source_event_id FROM ticket WHERE ticket_id=%s", (self.tickets[-1],))
+        foreign_event = self.cur.fetchone()[0]
+        with actions.write_ticket(token, ticket_id) as (cursor, actor, ticket):
+            cursor.execute("""
+                INSERT INTO ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,
+                    delivery_status,created_at,request_key,reply_source_event_id)
+                SELECT ticket_id,assignee_id,'추가 확인 부탁드립니다','staff','reply','approved',
+                       now(),%s,source_event_id FROM ticket WHERE ticket_id=%s
+                RETURNING ticket_message_id
+            """, (uuid4(), ticket_id))
+            message_id = cursor.fetchone()[0]
+            for column, value in (
+                ("message_type", "memo"), ("sender_type", "customer"), ("message_type", "inquiry"),
+                ("linked_ticket_id", self.tickets[0]), ("staff_user_id", self.employees[1]),
+                ("request_key", None), ("reply_source_event_id", None), ("reply_source_event_id", foreign_event),
+                ("provider_message_id", "already-sent"), ("sent_at", timezone.now()), ("body", " "),
+                ("delivery_status", None), ("delivery_status", "internal_only"), ("delivery_status", "failed"),
+                ("delivery_status", "sending"), ("delivery_status", "unknown"), ("delivery_status", "sent"),
+            ):
+                with self.subTest(column=column, value=value), self.assertRaises(DeskError), transaction.atomic():
+                    cursor.execute(f"UPDATE ticket_message SET {column}=%s WHERE ticket_message_id=%s",
+                                   (value, message_id))
+                    actions.claim_reply(cursor, actor, ticket, message_id)
+            with self.assertRaises(DeskError):
+                actions.claim_reply(cursor, actor, ticket, uuid4())
+            original = actions.repo.reply_source(cursor, ticket_id)
+            for field, value in (("company_id", uuid4()), ("source_event_id", uuid4()),
+                                 ("source_conversation_id", None), ("source_message_id", ""),
+                                 ("source_channel_id", " "), ("reply_address", None)):
+                with self.subTest(field=field), patch.object(
+                    actions.repo, "reply_source", return_value={**original, field: value},
+                ), self.assertRaises(DeskError) as denied, transaction.atomic():
+                    actions.claim_reply(cursor, actor, ticket, message_id)
+                self.assertEqual(denied.exception.code, "REPLY_ROUTE_UNAVAILABLE")
+            message, route = actions.claim_reply(cursor, actor, ticket, message_id)
+            self.assertEqual((message["delivery_status"], message["body"]), ("sending", "추가 확인 부탁드립니다"))
+            self.assertEqual((route["source_channel_id"], route["source_message_id"]), ("101", "1"))
+            with self.assertRaises(DeskError) as duplicate:
+                actions.claim_reply(cursor, actor, ticket, message_id)
+            self.assertEqual(duplicate.exception.code, "DELIVERY_UNCERTAIN")
+            transaction.set_rollback(True)
+        send.assert_not_called()
+
+    @patch("apps.tickets.delivery.send_reply")
+    def test_changed_conversation_rolls_back_reply_before_delivery(self, send):
+        from apps.tickets import actions
+
+        self.login()
+        self.grant_conduct()
+        ticket_id = self.tickets[2]
+        self.assign_unassigned_ticket(ticket_id)
+        request_key = uuid4()
+        with actions.connection.cursor() as cursor:
+            original = actions.repo.reply_source(cursor, ticket_id)
+        changed = dict(original, source_conversation_id="other-thread")
+        with patch.object(actions.repo, "reply_source", side_effect=[original, changed]):
+            with self.assertRaises(DeskError) as denied:
+                actions.store_message(self.client.cookies["voc_session"].value, ticket_id,
+                                      "reply", "추가 질문", request_key)
+        self.assertEqual(denied.exception.code, "REPLY_ROUTE_CHANGED")
+        self.cur.execute("SELECT 1 FROM ticket_message WHERE request_key=%s", (str(request_key),))
+        self.assertIsNone(self.cur.fetchone())
+        send.assert_not_called()
+
     def test_reply_uses_collected_discord_route_and_completes_only_sent_ticket(self):
         self.login()
         self.grant_conduct()
@@ -2706,6 +2780,519 @@ class TicketTests(unittest.TestCase):
             provider.assert_called_once()
         self.assertNotEqual(self.client.get(f"/api/tickets/{unsure}").json()["ticket"]["status"], "해결")
 
+
+    def reply_fixture(self):
+        from threading import current_thread
+        from apps.tickets import actions, reply_grants
+
+        self.login()
+        self.grant_conduct()
+        ticket = self.tickets[0]
+        self.assign_unassigned_ticket(ticket)
+        token = self.client.cookies["voc_session"].value
+        self.cur.execute("SELECT status FROM ticket WHERE ticket_id=%s", (ticket,))
+        self.addCleanup(self.cur.execute, "UPDATE ticket SET status=%s WHERE ticket_id=%s",
+                        (self.cur.fetchone()[0], ticket))
+        keys = []
+        self.addCleanup(lambda: self.cur.execute("DELETE FROM ticket_message WHERE request_key=ANY(%s::uuid[])", (keys,)))
+
+        def send(key, *, via_mcp=False, **kwargs):
+            keys.append(str(key))
+            if via_mcp:
+                # Simulate two web workers with different rollout settings during the race.
+                worker = current_thread()
+                with patch.object(reply_grants, "configured_provider",
+                                  side_effect=lambda _: "gmail" if current_thread() is worker else None), \
+                        patch.object(reply_grants, "build_grant", return_value=object()):
+                    return actions.store_message(token, ticket, "reply", "발송 경합 검증", key, **kwargs)["message"]
+            return actions.store_message(token, ticket, "reply", "발송 경합 검증", key, **kwargs)["message"]
+        return send
+
+    @patch("apps.tickets.delivery.send_reply")
+    def test_reply_mcp_and_direct_race_and_late_result(self, direct):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from django.db import connection
+        from apps.tickets import action_repository as repo, delivery
+
+        send = self.reply_fixture()
+        started, release = Event(), Event()
+        key = uuid4()
+
+        def slow_reply(*args, **kwargs):
+            started.set()
+            if not release.wait(10):
+                raise TimeoutError()
+            return "accepted-once"
+
+        def first():
+            try:
+                return send(key, via_mcp=True)
+            finally:
+                connection.close()
+
+        with patch.object(delivery, "send_gmail_mcp_reply", side_effect=slow_reply) as mcp, ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(first)
+            try:
+                self.assertTrue(started.wait(10))
+                self.assertEqual(send(key)["delivery_status"], "sending")
+                with self.assertRaises(DeskError) as denied:
+                    send(uuid4())
+                self.assertEqual(denied.exception.code, "DELIVERY_UNCERTAIN")
+            finally:
+                release.set()
+            result = pending.result(timeout=10)
+            self.assertEqual(send(key), result)
+            self.assertEqual((result["delivery_route"], result["provider_message_id"]), ("gmail_mcp", "accepted-once"))
+            with self.assertRaises(DeskError) as duplicate:
+                send(uuid4())
+            self.assertEqual(duplicate.exception.code, "REPLY_ALREADY_SENT")
+            with connection.cursor() as cursor:
+                self.assertIsNone(repo.record_reply_result(cursor, result["ticket_id"], result["ticket_message_id"],
+                                                          "gmail_mcp", delivery.ReplyResult("unknown"), None))
+            self.assertEqual(send(key), result)
+            mcp.assert_called_once()
+        direct.assert_not_called()
+
+    @patch("apps.tickets.delivery.send_gmail_mcp_reply")
+    @patch("apps.tickets.delivery.send_reply")
+    def test_reply_explicit_retry_once_and_cross_route_replay(self, direct, mcp):
+        from apps.tickets.delivery import DeliveryError
+
+        send = self.reply_fixture()
+        direct.side_effect = [DeliveryError("failed"), "direct-1"]
+        failed = send(uuid4())
+        self.assertEqual(failed["delivery_status"], "failed")
+        retry = failed["ticket_message_id"]
+        with self.assertRaises(DeskError):
+            send(uuid4(), retry_message=retry, via_mcp=True)
+        key = uuid4()
+        sent = send(key, retry_message=retry)
+        self.assertEqual(send(key, via_mcp=True), sent)
+        self.assertEqual((sent["delivery_status"], sent["delivery_route"]), ("sent", "gmail_direct"))
+        with self.assertRaises(DeskError) as stale:
+            send(uuid4(), retry_message=retry)
+        self.assertEqual(stale.exception.code, "INVALID_RETRY_MESSAGE")
+        with self.assertRaises(DeskError) as duplicate:
+            send(uuid4(), via_mcp=True)
+        self.assertEqual(duplicate.exception.code, "REPLY_ALREADY_SENT")
+        self.cur.execute("""SELECT delivery_started_at <= delivery_recorded_at, retry_of_message_id::text
+                            FROM ticket_message WHERE request_key=%s""", (str(key),))
+        self.assertEqual(self.cur.fetchone(), (True, str(retry)))
+        self.assertEqual(direct.call_count, 2)
+        mcp.assert_not_called()
+
+    @patch("apps.tickets.delivery.send_gmail_mcp_reply")
+    @patch("apps.tickets.delivery.send_reply", side_effect=TimeoutError)
+    def test_reply_timeout_blocks_retry_and_other_route(self, direct, mcp):
+        send = self.reply_fixture()
+        key = uuid4()
+        result = send(key)
+        self.assertEqual(result["delivery_status"], "unknown")
+        self.assertEqual(send(key, via_mcp=True), result)
+        with self.assertRaises(DeskError):
+            send(uuid4(), retry_message=result["ticket_message_id"])
+        with self.assertRaises(DeskError) as denied:
+            send(uuid4(), via_mcp=True)
+        self.assertEqual(denied.exception.code, "DELIVERY_UNCERTAIN")
+        direct.assert_called_once()
+        mcp.assert_not_called()
+
+    @patch("apps.tickets.delivery.send_gmail_mcp_reply", return_value="mcp-2")
+    @patch("apps.tickets.delivery.send_reply", return_value="direct-1")
+    def test_cross_route_duplicate_compares_attachments(self, direct, mcp):
+        send = self.reply_fixture()
+        file = dict(filename="test.txt", content_type="text/plain", content="YWJj")
+        send(uuid4(), files=[file])
+        with self.assertRaises(DeskError) as blocked:
+            send(uuid4(), files=[file], via_mcp=True)
+        self.assertEqual(blocked.exception.code, "REPLY_ALREADY_SENT")
+        result = send(uuid4(), files=[dict(file, content="ZGVm")], via_mcp=True)
+        self.assertEqual(result["provider_message_id"], "mcp-2")
+        direct.assert_called_once()
+        mcp.assert_called_once()
+
+    def configure_reply(self, company, provider, connection, **account):
+        from apps.tickets import reply_grants
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(reply_grants, "SECRET_DIR", root))
+        self.enterContext(patch.dict(os.environ, VOC_MCP_REPLY_PROVIDERS=provider))
+        path = root / f"{company}.json"
+        path.write_text(json.dumps({"company_id": str(company), provider: {connection: account}}), encoding="utf-8")
+        return path
+
+    @patch("apps.tickets.delivery.send_reply")
+    def test_missing_reply_binding_blocks_direct_and_replay(self, direct):
+        from apps.tickets import reply_grants
+
+        send = self.reply_fixture()
+        key = uuid4()
+        with patch.dict(os.environ, VOC_MCP_REPLY_PROVIDERS="gmail"), TemporaryDirectory() as folder, \
+                patch.object(reply_grants, "SECRET_DIR", Path(folder)):
+            failed = send(key)
+            self.assertEqual((failed["delivery_route"], failed["delivery_status"]), ("gmail_mcp", "failed"))
+            with patch.object(reply_grants, "build_grant") as resolve:
+                self.assertEqual(send(key), failed)
+                resolve.assert_not_called()
+        direct.assert_not_called()
+
+    def assert_mcp_delivery(self, ticket, event, key, route, body, external_id):
+        # Read from the independent fixture connection after the replay, not the API response.
+        self.cur.execute("""
+            SELECT t.status, m.staff_user_id::text, m.sender_type, m.message_type, m.body,
+                   m.delivery_route, m.delivery_status, m.provider_message_id,
+                   m.delivery_started_at <= m.delivery_recorded_at AND m.sent_at IS NOT NULL
+            FROM ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id
+            WHERE t.ticket_id=%s AND m.reply_source_event_id=%s AND m.request_key=%s
+        """, (ticket, event, str(key)))
+        self.assertEqual(self.cur.fetchall(), [
+            ("답변완료", str(self.employees[0]), "staff", "reply", body, route, "sent", external_id, True),
+        ])
+
+    @tag("collector")
+    @patch("apps.tickets.delivery.send_reply")
+    def test_notion_first_gmail(self, direct):
+        from mcp.server import MCPServer
+        from mcp.types import ToolAnnotations
+        from collector import mcp_client
+        from collector.mcp_connector import connector_for
+        from collector.mcp_notion import map_row
+        from collector.mcp_source import configured_source
+        from apps.tickets import actions, delivery, gmail_oauth, gmail_reply
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute((SRC / "collector" / "mcp_schema.sql").read_text(encoding="utf-8"))
+        self.cur.execute("SELECT company_id FROM company WHERE email_domain='qa1.test'")
+        company = str(self.cur.fetchone()[0])
+        settings, = json.loads((SRC / "collector" / "mcp-notion.example.json").read_text(encoding="utf-8"))
+        settings.pop("oauth_file")
+        source = configured_source(dict(settings, company="tenant-1"))
+        mailbox, recipient = "mcp@example.test", "customer@example.test"
+        row = {"url": "https://www.notion.so/" + uuid4().hex, "문의자": "테스트 고객",
+               "문의 내용": "배송 문의", "문의 제목": "배송", "답변 받을 이메일": recipient,
+               "수정 시각": "2026-06-01T10:00:00Z", "생성 시각": "2026-06-01T10:00:00Z"}
+        page, _, event = map_row(connector_for(source), row)
+        # #450 supplies this property on the original Notion event.
+        event["context"]["notion_form"] = {"submitted_email": recipient}
+        root, credentials = self.gmail_connection(company, mailbox)
+        credentials["scopes"].append(gmail_reply.EMAIL_SCOPE)
+        gmail_oauth.save(root, credentials)
+        path = self.configure_reply(company, "notion_gmail", source.connection, source_company_id=source.company,
+                                    stream_id=source.stream, mailbox=mailbox)
+        data = json.loads(path.read_text())
+        data["gmail"] = {mailbox: dict(source_company_id=source.company)}
+        path.write_text(json.dumps(data))
+        self.cur.execute("""INSERT INTO channel(company_id,type,name) VALUES (%s,'mcp','Notion') RETURNING channel_id""",
+                         (company,))
+        channel = self.cur.fetchone()[0]
+        self.cur.execute("""INSERT INTO voc.ticket_source_connection VALUES (%s,'mcp',%s,%s,%s,%s)""",
+                         (source.company, source.connection, source.stream, company, channel))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.ticket_source_connection WHERE channel_id=%s", (channel,))
+        self.cur.execute("""INSERT INTO voc.bronze_message VALUES
+            (%s,%s,'mcp',%s,%s,'mcp_tool',clock_timestamp(),%s,%s)""",
+            (event["event_id"], source.company, source.connection, event["source_message_id"],
+             json.dumps(event["context"]), json.dumps(row)))
+        self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,
+            source_channel_type,source_connection_id,source_message_id,source_conversation_id,source_channel_id,
+            message_kind,sender_ref,body_text,body_version,received_at,source_metadata_json)
+            VALUES (4,%s,%s,'mcp',%s,%s,%s,%s,'customer_inquiry',%s,'배송 문의',1,clock_timestamp(),'{}')
+        """, (event["event_id"], source.company, source.connection, event["source_message_id"], page,
+              source.stream, event["context"]["mapped"]["sender"]))
+        self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s",
+                        (event["event_id"],))
+        self.cur.execute("SELECT ticket_id FROM ticket WHERE source_event_id=%s", (event["event_id"],))
+        ticket = self.cur.fetchone()[0]
+        self.assign_unassigned_ticket(ticket)
+
+        server = MCPServer("gmail-offline")
+        writes = []
+
+        @server.tool(annotations=ToolAnnotations(read_only_hint=False), structured_output=True)
+        def send_message(to: list[str], subject: str, body: str) -> dict[str, str]:
+            writes.append((to, subject, body))
+            return dict(id="new-1", threadId="thread-1")
+
+        replies = []
+
+        @server.tool(annotations=ToolAnnotations(read_only_hint=False), structured_output=True)
+        def reply(messageId: str, body: str, replyAll: bool) -> dict[str, str]:
+            replies.append((messageId, body, replyAll))
+            return dict(id="sent-2", threadId="thread-1")
+
+        def send(key, address=recipient, original=event["event_id"]):
+            return actions.store_message(self.client.cookies["voc_session"].value, ticket, "reply", "배송 확인",
+                                         key, expected_source=original, expected_recipient=address
+                                         )["message"]["delivery_status"]
+
+        def submit(value):
+            self.cur.execute("""UPDATE voc.bronze_message SET context_json=jsonb_set(context_json,
+                '{notion_form}',%s::jsonb) WHERE event_id=%s""",
+                (json.dumps({"submitted_email": value}), event["event_id"]))
+
+        profile = {"email": mailbox, "email_verified": True}
+        with patch.object(mcp_client, "streamable_http_client", return_value=server) as transport, \
+                patch.object(delivery, "gmail_access_token", return_value="fake-token"), \
+                patch.object(delivery, "request_json", return_value=profile):
+            for invalid in (None, "", "x@localhost", "a@b.test,c@d.test", "a@b.test\r\nCc:x@y.test"):
+                submit(invalid)
+                with self.assertRaises(DeskError):
+                    send(uuid4(), invalid)
+            submit(recipient)
+            with self.assertRaises(DeskError):
+                send(uuid4(), "other@example.test")
+            detail_url = reverse("tickets:detail", args=[ticket])
+            self.assertIn(f'name="gmail_recipient" value="{recipient}"', self.client.get(detail_url).text)
+
+            def change_address(*args, **kwargs):
+                submit("changed@example.test")
+                return profile
+
+            with patch.object(delivery, "request_json", side_effect=change_address):
+                self.assertEqual(send(uuid4()), "failed")
+            submit(recipient)
+            transport.assert_not_called()
+            key = uuid4()
+            self.assertEqual(send(key), "sent")
+            self.assertEqual(send(key), "sent")
+            with self.assertRaises(DeskError):
+                send(uuid4())
+            self.assertEqual(writes, [([recipient], "[Ticats] 접수하신 문의에 대한 답변입니다.", "배송 확인")])
+            self.assertNotIn('name="gmail_recipient"', self.client.get(detail_url).text)
+            self.assert_mcp_delivery(ticket, event["event_id"], key, "notion_gmail_send", "배송 확인", "new-1")
+
+            # Simulate #450 attaching an inbound Gmail message to the original ticket.
+            inbound = str(uuid4())
+            headers = [{"name": "Message-ID", "value": "<rfc@example.test>"}, {"name": "From", "value": recipient}]
+            self.cur.execute("""INSERT INTO voc.bronze_message VALUES
+                (%s,%s,'gmail',%s,'inbound-2','gmail_api',clock_timestamp(),'{}',%s)""",
+                (inbound, source.company, mailbox, json.dumps({"payload": {"headers": headers}})))
+            self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,
+                source_channel_type,source_connection_id,source_message_id,source_conversation_id,message_kind,
+                sender_ref,body_text,body_version,received_at,source_metadata_json)
+                VALUES (4,%s,%s,'gmail',%s,'inbound-2','thread-1','customer_inquiry',%s,'재문의',1,
+                        clock_timestamp(),'{"label_ids":[],"to_addresses":[]}')""", (inbound, source.company, mailbox, recipient))
+            self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s",
+                            (inbound,))
+            self.cur.execute("UPDATE ticket_message SET ticket_id=%s WHERE source_event_id=%s", (ticket, inbound))
+            self.assertEqual(self.cur.rowcount, 1)
+            self.assertIn(f'name="gmail_source_event" value="{inbound}"', self.client.get(detail_url).text)
+            for changed in ([headers[0], {"name": "From", "value": "other@example.test"}],
+                            [*headers, {"name": "Reply-To", "value": "other@example.test"}]):
+                self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s",
+                                 (json.dumps({"payload": {"headers": changed}}), inbound))
+                with self.assertRaises(DeskError):
+                    send(uuid4(), original=inbound)
+            self.cur.execute("UPDATE voc.bronze_message SET raw_payload_json=%s WHERE event_id=%s",
+                             (json.dumps({"payload": {"headers": headers}}), inbound))
+            self.cur.execute("UPDATE ticket_message SET delivery_status='failed' WHERE request_key=%s", (str(key),))
+            with self.assertRaises(DeskError):
+                send(uuid4(), original=inbound)
+            self.cur.execute("UPDATE ticket_message SET delivery_status='sent' WHERE request_key=%s", (str(key),))
+            for field in ("delivery_recipient", "provider_thread_id", "delivery_mailbox"):
+                self.cur.execute(f"UPDATE ticket_message SET {field}='other' WHERE request_key=%s", (str(key),))
+                with self.assertRaises(DeskError):
+                    send(uuid4(), original=inbound)
+                self.cur.execute("""UPDATE ticket_message SET delivery_mailbox=%s,delivery_recipient=%s,
+                    provider_thread_id='thread-1' WHERE request_key=%s""", (mailbox, recipient, str(key)))
+            with self.assertRaises(DeskError):
+                send(uuid4())
+            follow_key = uuid4()
+            self.assertEqual(send(follow_key, original=inbound), "sent")
+            self.assertEqual(send(follow_key, original=inbound), "sent")
+            self.assertEqual(replies, [("inbound-2", "배송 확인", False)])
+            self.assertEqual(len(writes), 1)
+            self.assert_mcp_delivery(ticket, inbound, follow_key, "gmail_mcp", "배송 확인", "sent-2")
+            self.cur.execute("""SELECT provider_thread_id,delivery_mailbox,delivery_recipient
+                FROM ticket_message WHERE ticket_id=%s AND request_key=%s""", (ticket, str(follow_key)))
+            self.assertEqual(self.cur.fetchone(), ("thread-1", mailbox, recipient))
+        direct.assert_not_called()
+        self.cur.execute("""SELECT provider_thread_id,delivery_mailbox,delivery_recipient
+            FROM ticket_message WHERE ticket_id=%s AND request_key=%s""", (ticket, str(key)))
+        self.assertEqual(self.cur.fetchone(), ("thread-1", mailbox, recipient))
+
+    @tag("collector")
+    @patch("apps.tickets.delivery.send_reply")
+    def test_discord_mcp_reply_checks_registration_and_approved_message(self, direct):
+        from unittest.mock import AsyncMock, Mock
+        from collector import mcp_client
+        from collector.discord_mcp_server import COMPANY, GUILD, PARENT, create_reply_server
+        from collector.spool import CaptureStore
+        from apps.tickets import actions
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute((SRC / "collector" / "capture_schema.sql").read_text(encoding="utf-8"))
+        self.cur.execute("SELECT company_id FROM company WHERE email_domain='qa1.test'")
+        company = str(self.cur.fetchone()[0])
+        self.cur.execute("""INSERT INTO voc.ticket_source_connection
+            (source_company_id,source_channel_type,source_connection_id,source_channel_id,company_id,channel_id)
+            SELECT %s,'discord',%s,%s,company_id,channel_id FROM channel WHERE company_id=%s AND type='discord'
+        """, (COMPANY, GUILD, PARENT, company))
+        self.addCleanup(self.cur.execute, "DELETE FROM voc.ticket_source_connection WHERE source_connection_id=%s",
+                        (GUILD,))
+        event = str(uuid4())
+        context = dict(form_parent=PARENT, channel_id="801", is_thread=True, form_requester="2002",
+                       form_root="810", form_title="모의 문의")
+        self.cur.execute("""INSERT INTO voc.bronze_message VALUES
+            (%s,%s,'discord',%s,'810','discord_history',clock_timestamp(),%s,'{}')""",
+            (event, COMPANY, GUILD, json.dumps(context)))
+        self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,
+            source_channel_type,source_connection_id,source_message_id,source_conversation_id,source_channel_id,
+            message_kind,sender_ref,body_text,body_version,received_at,source_metadata_json)
+            VALUES (4,%s,%s,'discord',%s,'810','801','801','customer_inquiry','2002','문의',1,clock_timestamp(),'{}')
+        """, (event, COMPANY, GUILD))
+        self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s", (event,))
+        self.cur.execute("SELECT ticket_id FROM ticket WHERE source_event_id=%s", (event,))
+        ticket = self.cur.fetchone()[0]
+        self.assign_unassigned_ticket(ticket)
+        forms = Mock(guild_id=GUILD, parent_id=PARENT, threads={"801": ("810", "2002", None)},
+                     store=CaptureStore(SRC, self.dsn))
+        forms.client.user.id = 9
+        http = forms.client.http = AsyncMock()
+        http.get_channel.return_value = dict(id="801", type=12, guild_id=GUILD, parent_id=PARENT)
+        http.get_thread_member.return_value = dict(id="801", user_id="2002")
+        http.get_message.return_value = dict(id="810", channel_id="801", author={"id": "9", "bot": True})
+        threads = {"801": [http.get_message.return_value]}
+
+        async def post_reply(channel, *, params):
+            messages = threads[str(channel)]
+            reference = params.payload["message_reference"]
+            self.assertEqual(reference["channel_id"], str(channel))
+            self.assertEqual(reference["message_id"], messages[0]["id"])
+            sent = dict(id="820", channel_id=str(channel), author={"id": "9"},
+                        message_reference=reference, content=params.payload["content"])
+            messages.append(sent)
+            return sent
+
+        http.send_message.side_effect = post_reply
+        self.configure_reply(company, "discord", GUILD, source_company_id=COMPANY, parent_id=PARENT,
+                             endpoint="https://bot.example.test/mcp", token="fake")
+
+        def send(key):
+            return actions.store_message(self.client.cookies["voc_session"].value, ticket, "reply", "확인했습니다",
+                                         key)["message"]
+
+        scope = (COMPANY, GUILD, PARENT, "801")
+        with patch.object(mcp_client, "streamable_http_client", return_value=create_reply_server(forms, company)):
+            self.assertEqual(send(uuid4())["delivery_status"], "failed")
+            http.get_channel.assert_not_awaited()
+            self.cur.execute("""INSERT INTO voc.discord_form_intake
+                (company_id,guild_id,parent_id,thread_id,root_message_id,requester_id,category_id)
+                VALUES (%s,%s,%s,%s,'810','2002','')""", scope)
+            self.addCleanup(self.cur.execute, "DELETE FROM voc.discord_form_intake WHERE thread_id='801'")
+            key = uuid4()
+            claim = forms.store.discord_reply
+            replays = []
+
+            def claim_twice(*args):
+                first = claim(*args)
+                replays.append(claim(*args))
+                return first
+
+            with patch.object(forms.store, "discord_reply", side_effect=claim_twice):
+                reply = send(key)
+            self.assertEqual(replays, [None])
+            self.assertEqual(reply["delivery_status"], "sent")
+            self.assertEqual(reply["delivery_route"], "discord_mcp")
+            self.assertEqual(send(key)["ticket_message_id"], reply["ticket_message_id"])
+            self.assertIsNone(forms.store.discord_reply(reply["ticket_message_id"], company, scope, "810", "2002", "810"))
+        direct.assert_not_called()
+        http.send_message.assert_awaited_once()
+        root, answer = threads["801"]
+        self.assertEqual((answer["message_reference"]["message_id"], answer["content"]), (root["id"], "확인했습니다"))
+        self.assert_mcp_delivery(ticket, event, key, "discord_mcp", "확인했습니다", answer["id"])
+        # Even a direct call in the sending state cannot be claimed through MCP.
+        self.cur.execute("""UPDATE ticket_message SET delivery_status='sending',delivery_route='discord_direct',
+            delivery_started_at=NULL,delivery_recorded_at=NULL,sent_at=NULL,provider_message_id=NULL
+            WHERE request_key=%s""", (str(key),))
+        self.assertIsNone(forms.store.discord_reply(reply["ticket_message_id"], company, scope, "810", "2002", "810"))
+
+    @patch("apps.tickets.delivery.send_reply")
+    def test_gmail_mcp_reply_uses_pinned_message_and_never_falls_back(self, direct):
+        from mcp.server import MCPServer
+        from mcp.types import ToolAnnotations
+        from collector import mcp_client
+        from apps.tickets import actions, delivery, gmail_oauth, gmail_reply
+
+        self.login()
+        self.grant_conduct()
+        self.cur.execute("SELECT company_id FROM company WHERE email_domain='qa1.test'")
+        company = self.cur.fetchone()[0]
+        mailbox = "mcp@example.test"
+        root, credentials = self.gmail_connection(company, mailbox)
+        credentials["scopes"].append(gmail_reply.EMAIL_SCOPE)
+        gmail_oauth.save(root, credentials)
+        self.configure_reply(company, "gmail", mailbox, source_company_id="tenant-1")
+        event = str(uuid4())
+        raw = {"payload": {"headers": [{"name": "Message-ID", "value": "<rfc@example.test>"}]}}
+        self.cur.execute("""INSERT INTO voc.bronze_message VALUES
+            (%s,'tenant-1','gmail',%s,'gmail-original','gmail_api',clock_timestamp(),'{}',%s)""",
+            (event, mailbox, json.dumps(raw)))
+        self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,source_channel_type,
+            source_connection_id,source_message_id,source_conversation_id,message_kind,sender_ref,body_text,
+            body_version,received_at,source_metadata_json) VALUES (4,%s,'tenant-1','gmail',%s,'gmail-original',
+            'gmail-thread','customer_inquiry','customer@example.test','문의',1,clock_timestamp(),
+            '{"label_ids":[],"to_addresses":[]}')""", (event, mailbox))
+        self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s", (event,))
+        self.cur.execute("SELECT ticket_id FROM ticket WHERE source_event_id=%s", (event,))
+        ticket = self.cur.fetchone()[0]
+        self.assign_unassigned_ticket(ticket)
+        server = MCPServer("gmail-offline")
+        thread = [dict(id="gmail-original", threadId="gmail-thread", body="문의")]
+
+        @server.tool(annotations=ToolAnnotations(read_only_hint=False), structured_output=True)
+        def reply(messageId: str, body: str, replyAll: bool) -> dict[str, str]:
+            original = next(item for item in thread if item["id"] == messageId)
+            receipt = {"id": f"sent-{len(thread)}", "threadId": original["threadId"]}
+            thread.append(dict(receipt, parent=messageId, body=body, replyAll=replyAll))
+            return receipt if len(thread) == 2 else dict(receipt, threadId="wrong-thread")
+
+        def send(key):
+            return actions.store_message(self.client.cookies["voc_session"].value, ticket, "reply", "추가 질문",
+                                         key, expected_source=event, expected_recipient="customer@example.test",
+                                         require_preview=True)
+
+        profile = {"email": "other@example.test", "email_verified": True}
+
+        def google(url, *args, **kwargs):
+            from django.db import connection
+            self.assertFalse(connection.in_atomic_block)
+            if url == "https://oauth2.googleapis.com/token":
+                return {"scope": " ".join(credentials["scopes"]), "access_token": "fake-token"}
+            self.assertEqual(url, "https://openidconnect.googleapis.com/v1/userinfo")
+            self.assertEqual(kwargs["authorization"], "Bearer fake-token")
+            return profile
+
+        with patch.object(mcp_client, "streamable_http_client", return_value=server) as transport, \
+                patch.object(delivery, "request_json", side_effect=google) as auth:
+            denied = send(uuid4())
+            self.assertEqual(denied["message"]["delivery_status"], "failed")
+            transport.assert_not_called()
+            profile["email"] = mailbox
+            key = uuid4()
+            for _ in range(2):
+                self.assertEqual(send(key)["message"]["delivery_status"], "sent")
+            self.assertEqual(auth.call_count, 4)
+            self.assertEqual(transport.call_args.args[0], "https://gmailmcp.googleapis.com/mcp/v1")
+            self.assertEqual(transport.call_args.kwargs["http_client"].headers["Authorization"], "Bearer fake-token")
+            self.assertEqual(thread[1:], [dict(id="sent-1", threadId="gmail-thread", parent="gmail-original",
+                                               body="추가 질문", replyAll=False)])
+            self.assert_mcp_delivery(ticket, event, key, "gmail_mcp", "추가 질문", thread[1]["id"])
+            self.assertEqual(send(uuid4())["message"]["delivery_status"], "unknown")
+            with self.assertRaises(DeskError) as refused:
+                send(uuid4())
+            self.assertEqual(refused.exception.code, "DELIVERY_UNCERTAIN")
+            self.assertEqual(transport.call_count, 2)
+            self.assertEqual(len(thread), 3)
+        direct.assert_not_called()
+        self.cur.execute("""SELECT delivery_status,provider_message_id,sent_at IS NOT NULL
+            FROM ticket_message WHERE ticket_id=%s AND reply_source_event_id=%s AND delivery_route='gmail_mcp'
+              AND delivery_recorded_at IS NOT NULL ORDER BY created_at""", (ticket, event))
+        self.assertEqual(self.cur.fetchall(), [
+            ("failed", None, False), ("sent", "sent-1", True), ("unknown", None, False),
+        ])
 
     def test_gmail_counselor_round_trip_and_uncertain_delivery(self):
         from apps.tickets import delivery, gmail_oauth, gmail_reply

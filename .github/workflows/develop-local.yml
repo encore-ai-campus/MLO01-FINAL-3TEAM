@@ -49,6 +49,7 @@ jobs:
           close_linked_issue 331 feature/331
           close_linked_issue 374 feature/374
           close_linked_issue 406 feature/406
+          close_linked_issue 409 feature/409
           close_linked_issue 419 feature/419
   classification:
     uses: ./.github/workflows/classification-worker.yml
@@ -107,13 +108,15 @@ jobs:
           bash src/infra/web-delivery/verify-upgrade.sh
       - name: Test Django and browser logic
         run: |
-          (cd src/backend && python manage.py test && node --test tests/*.mjs)
+          # Keep Django on psycopg2 until the collector integration tests need psycopg 3.
+          (cd src/backend && python manage.py test --exclude-tag=collector && node --test tests/*.mjs)
       - name: Collector, observability and release controller
         run: |
           ruby .github/discord-notifications/test_notify.rb
           pip install -r src/collector/requirements.txt numpy prometheus-client==0.22.1
+          (cd src/backend && python manage.py test --tag=collector)
           (cd src/workers/embedding && python -m unittest discover)
-          PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
+          PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_reply collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_discord_form_intake.sql
           psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f src/collector/test_message_analysis.sql
           (cd src/monitoring && python -m unittest discover)

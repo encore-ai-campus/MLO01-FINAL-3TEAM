@@ -20,6 +20,7 @@
         <input type="hidden" name="message_type" value="reply">
         {% if gmail_route.recipient %}
           <p class="detail-caption" data-gmail-recipient>Gmail 회신 · 받는 사람 <strong>{{ gmail_route.recipient }}</strong></p>
+          {% if gmail_route.initial %}<p class="detail-caption">고객이 폼에 입력한 주소입니다. 발송 전 주소와 본문·첨부파일에 민감정보가 있는지 확인해 주세요.</p>{% endif %}
           <input type="hidden" name="gmail_source_event" value="{{ gmail_route.event }}">
           <input type="hidden" name="gmail_recipient" value="{{ gmail_route.recipient }}">
         {% endif %}

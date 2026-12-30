@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          env:
+            - name: DISCORD_MCP_REPLY_CA_FILE
+              value: /run/secrets/discord-reply-ca/ca.crt
+          volumeMounts:
+            - name: discord-reply-ca
+              mountPath: /run/secrets/discord-reply-ca
+              readOnly: true
+            - name: mcp-replies
+              mountPath: /run/secrets/mcp-replies
+              readOnly: true
+      volumes:
+        - name: discord-reply-ca
+          secret:
+            secretName: discord-reply-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: mcp-replies
+          secret:
+            secretName: mcp-replies

@@ -1,0 +1,27 @@
+[
+  {
+    "op": "add_nullable",
+    "table": "public.ticket_message",
+    "name": "delivery_route",
+    "type": "text",
+    "choices": ["gmail_direct", "discord_direct", "gmail_mcp", "discord_mcp", "notion_gmail_send"]
+  },
+  {"op":"add_nullable","table":"public.ticket_message","name":"provider_thread_id","type":"text"},
+  {"op":"add_nullable","table":"public.ticket_message","name":"delivery_mailbox","type":"text"},
+  {"op":"add_nullable","table":"public.ticket_message","name":"delivery_recipient","type":"text"},
+  {"op": "add_nullable", "table": "public.ticket_message", "name": "delivery_started_at", "type": "timestamptz"},
+  {"op": "add_nullable", "table": "public.ticket_message", "name": "delivery_recorded_at", "type": "timestamptz"},
+  {
+    "op": "add_nullable",
+    "table": "public.ticket_message",
+    "name": "retry_of_message_id",
+    "type": "uuid",
+    "references_self": "ticket_message_id"
+  },
+  {
+    "op": "create_unique_nonnull_index",
+    "table": "public.ticket_message",
+    "name": "ticket_reply_retry_once",
+    "column": "retry_of_message_id"
+  }
+]

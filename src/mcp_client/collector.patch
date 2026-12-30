@@ -2,14 +2,14 @@ diff --git a/src/collector/mcp_client.py b/src/collector/mcp_client.py
 index 3992dcf..efad4f6 100644
 --- a/src/collector/mcp_client.py
 +++ b/src/collector/mcp_client.py
-@@ -32,7 +32,9 @@ async def connect(endpoint, *, token=None, timeout=15.0):
+@@ -32,8 +32,9 @@ async def connect(endpoint, *, token=None, timeout=15.0, tls_context=None):
              raise MCPContractError("invalid MCP Bearer authentication configuration")
          headers["Authorization"] = f"Bearer {token}"
  
--    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False) as http:
 +    from .mcp_tls import verification
-+    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
-+                                 verify=verification(endpoint)) as http:
+     async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
+-                                 verify=tls_context if tls_context is not None else True) as http:
++                                 verify=tls_context if tls_context is not None else verification(endpoint)) as http:
          transport = streamable_http_client(endpoint, http_client=http)
          async with Client(transport, read_timeout_seconds=timeout, cache=None) as client:
              yield client
@@ -48,9 +48,9 @@ index c2d3f8c..656867b 100644
          raise MCPContractError("Invalid Discord form registration")
  
  
-@@ -131,8 +135,8 @@ async def serve_forms(forms, bus):
-     async with asyncio.TaskGroup() as tasks:
-         monitor_task = tasks.create_task(monitor())
+@@ -141,8 +145,8 @@ async def serve_forms(forms, bus):
+             replies = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18769))
+             tasks.create_task(replies.serve())
          try:
 -            await server.run_streamable_http_async(
 -                host="127.0.0.1", port=18767, stateless_http=True, json_response=False)
@@ -58,7 +58,7 @@ index c2d3f8c..656867b 100644
 +            await serve(server)
          finally:
              monitor_task.cancel()
- 
+             if replies:
 diff --git a/src/collector/mcp_notion.py b/src/collector/mcp_notion.py
 index 80a4da0..8fae270 100644
 --- a/src/collector/mcp_notion.py
@@ -252,34 +252,21 @@ diff --git a/src/collector/test_mcp_forms.py b/src/collector/test_mcp_forms.py
 index b5ddd40..24aa046 100644
 --- a/src/collector/test_mcp_forms.py
 +++ b/src/collector/test_mcp_forms.py
-@@ -67,16 +67,19 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
-                     author={"id": "2002"} if offset else {"bot": True, "id": "9"},
-                     content="fixture body", type=0)
- 
--    async def submit(self, room):
-+    async def submit(self, room, *, files=False):
-         self.rows[room] = []
-         raw = self.message(room, 0)
-+        if files:
-+            raw.update(content="", attachments=[{"id": "123", "filename": "sample.png"}])
-         thread = Mock(id=room, send=AsyncMock(return_value=Mock(id=int(raw["id"]))), add_user=AsyncMock())
-         self.forms.parent.create_thread = AsyncMock(return_value=thread)
-         self.http.get_message = AsyncMock(return_value=raw)
-         user = Mock(id=2002, display_name="고객")
-         interaction = Mock(guild_id=int(GUILD), channel_id=int(PARENT), user=user,
-                            response=AsyncMock(), followup=AsyncMock())
--        await self.forms.submit(interaction, "제목", raw["content"])
-+        attachments = [Mock(to_file=AsyncMock(return_value=Mock()))] if files else []
-+        await self.forms.submit(interaction, "제목", raw["content"], attachments=attachments)
-         thread.add_user.assert_awaited_once_with(user)
-         self.assertEqual(self.forms.parent.create_thread.await_args.kwargs["type"], discord.ChannelType.private_thread)
- 
-@@ -85,6 +88,21 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
+@@ -85,6 +85,30 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
              return {ident: json.loads(data) for ident, data in db.execute(
                  "SELECT source_message_id,envelope FROM voc.capture_outbox")}
  
 +    async def test_attachment_only_root_and_reply(self):
-+        await self.submit(10, files=True)
++        # The form UI submits text. Simulate an already registered attachment-only root.
++        from .events import make_event
++        self.rows[10] = []
++        raw = dict(self.message(10, 0), content="", attachments=[{"id": "123", "filename": "sample.png"}])
++        event = make_event("discord", GUILD, raw["id"], "discord_history", raw,
++                           channel_id="10", channel_name=self.forms.parent.name, is_thread=True,
++                           form_parent=PARENT, form_root=raw["id"], form_requester="2002",
++                           form_requester_name="customer", form_title="attachment", attachment_only=True)
++        self.store.register_form(event)
++        self.forms.threads["10"] = (raw["id"], "2002", None)
 +        root, = self.store.pending_forms(*TEAM, 10)
 +        with self.assertRaises(ValueError):
 +            validate_root(dict(root, raw=dict(root["raw"], attachments=[{}])), "9")
@@ -296,7 +283,7 @@ index b5ddd40..24aa046 100644
      async def test_loopback_transport(self):
          with socket.socket() as sock:
              sock.bind(("127.0.0.1", 0))
-@@ -274,10 +292,13 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
+@@ -274,10 +298,13 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
                      self.assertEqual(await sync_source(fixture("website", "CUSTOMER_MCP"),
                                                         self.store, LimitedTools(other, slots)), 1)
                      web_time = time.monotonic()-web_start

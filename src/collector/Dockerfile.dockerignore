@@ -16,6 +16,7 @@
 !collector/mcp_webhook.py
 !collector/mcp_auth.py
 !collector/mcp_client.py
+!collector/mcp_reply.py
 !collector/mcp_connector.py
 !collector/mcp_profiles.py
 !collector/mcp_source.py

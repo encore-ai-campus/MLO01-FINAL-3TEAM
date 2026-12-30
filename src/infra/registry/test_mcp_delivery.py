@@ -19,7 +19,9 @@ class DeliveryTests(unittest.TestCase):
             subprocess.run([sys.executable, str(build), str(context)], check=True)
             collector = context / "collector"
             self.assertIn("self.lease.check(db)", (collector / "spool.py").read_text(encoding="utf-8"))
-            self.assertIn("verify=verification(endpoint)", (collector / "mcp_client.py").read_text(encoding="utf-8"))
+            client = (collector / "mcp_client.py").read_text(encoding="utf-8")
+            self.assertIn("from .mcp_tls import verification", client)
+            self.assertIn("verify=tls_context if tls_context is not None else verification(endpoint)", client)
 
     def test_prefer_second_k3s_node_without_pinning(self):
         peer = {"podSelector": {"matchLabels": {"app": "postgres"}}}

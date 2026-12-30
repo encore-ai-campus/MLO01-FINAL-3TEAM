@@ -1,7 +1,9 @@
 """Ticketz access to approved tools on a remote MCP endpoint."""
 
 import json
+import ssl
 from contextlib import asynccontextmanager
+from types import MappingProxyType
 from urllib.parse import urlsplit
 
 import httpx2
@@ -9,6 +11,13 @@ from jsonschema import ValidationError, validate
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from referencing import Registry
+
+
+REPLY_TOOLS = MappingProxyType({
+    "gmail": "reply",
+    "notion_gmail": "send_message",
+    "discord": "send_voc_reply",
+})
 
 
 class MCPContractError(ValueError):
@@ -24,15 +33,19 @@ def validate_endpoint(endpoint):
 
 
 @asynccontextmanager
-async def connect(endpoint, *, token=None, timeout=15.0):
+async def connect(endpoint, *, token=None, timeout=15.0, tls_context=None):
     validate_endpoint(endpoint)
+    if tls_context is not None and (not isinstance(tls_context, ssl.SSLContext)
+                                    or tls_context.verify_mode != ssl.CERT_REQUIRED or not tls_context.check_hostname):
+        raise MCPContractError("MCP requires certificate and hostname verification")
     headers = {}
     if token is not None:
         if urlsplit(endpoint).scheme != "https" or not token or any(char.isspace() for char in token):
             raise MCPContractError("invalid MCP Bearer authentication configuration")
         headers["Authorization"] = f"Bearer {token}"
 
-    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False) as http:
+    async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=False,
+                                 verify=tls_context if tls_context is not None else True) as http:
         transport = streamable_http_client(endpoint, http_client=http)
         async with Client(transport, read_timeout_seconds=timeout, cache=None) as client:
             yield client
@@ -54,11 +67,16 @@ async def listed_tools(client):
     raise MCPContractError("MCP tool discovery page limit exceeded")
 
 
+def require_collection_tool(tool):
+    if (tool.name in REPLY_TOOLS.values() or tool.name == "notion-create-comment"
+            or (tool.annotations and tool.annotations.read_only_hint is False)):
+        raise MCPContractError("configured MCP tool is marked as writable or reserved for replies")
+
+
 async def discover_tool(client, name):
     async for tool in listed_tools(client):
         if tool.name == name:
-            if tool.annotations and tool.annotations.read_only_hint is False:
-                raise MCPContractError("configured MCP tool is marked as writable")
+            require_collection_tool(tool)
             return tool
     raise MCPContractError("configured MCP tool was not found")
 
@@ -71,8 +89,12 @@ def validate_arguments(schema, arguments):
 
 
 async def call_tool(client, tool, arguments):
+    require_collection_tool(tool)
     validate_arguments(tool.input_schema, arguments)
-    result = await client.call_tool(tool.name, arguments)
+    return tool_payload(await client.call_tool(tool.name, arguments))
+
+
+def tool_payload(result):
     if result.is_error:
         raise MCPContractError("MCP tool returned an error")
     if isinstance(result.structured_content, dict):

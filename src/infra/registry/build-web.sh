@@ -12,14 +12,15 @@ esac
 test "$(git rev-parse HEAD)" = "$sha"
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
-paths=(src/backend src/operator-console src/contracts/training-snapshot.json src/monitoring/grafana/dashboards)
+paths=(src/backend src/operator-console src/contracts/training-snapshot.json src/monitoring/grafana/dashboards
+       src/collector/mcp_client.py src/collector/mcp_reply.py)
 if git cat-file -e "$sha:src/.dockerignore" 2>/dev/null; then
   paths+=(src/.dockerignore)
 fi
 # Reject tracked credentials or model files in the selected image context.
-python3 - "$sha" <<'PY'
+python3 - "$sha" "${paths[@]}" <<'PY'
 import re, subprocess, sys
-names = subprocess.check_output(["git","ls-tree","-r","--name-only",sys.argv[1],"src/backend","src/operator-console","src/contracts/training-snapshot.json","src/monitoring/grafana/dashboards"],text=True).splitlines()
+names = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", sys.argv[1], "--", *sys.argv[2:]], text=True).splitlines()
 deny = re.compile(r"(^|/)(\.env(?:\.[^/]*)?|\.local|credentials(?:\.[^/]*)?|[^/]+\.(?:pem|key|p12|pfx|sqlite3|safetensors))($|/)",re.I)
 if any(deny.search(name) for name in names):
     raise SystemExit("Refusing tracked sensitive-file pattern in image context")
