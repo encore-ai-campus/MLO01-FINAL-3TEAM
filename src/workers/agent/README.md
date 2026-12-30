@@ -16,7 +16,9 @@ Agent는 티켓의 회사 ID와 질문으로 `apps.chat.customer_policy.search`�
 
 ## 배포 시 GPU 연결
 
-추론 Worker에 웹과 동일하게 `VOC_LLM_PROVIDER=aws_gpu`를 지정한다. `VOC_AWS_GPU_HOST`에는 Tailscale 호스트명만 넣고 https:// 및 /v1은 제외한다. `VOC_AWS_GPU_API_KEY`는 Secret으로 주입하거나 /run/secrets/voc_aws_gpu_api_key 파일로 마운트한다. 사설 CA 사용 시 `VOC_AWS_GPU_CA_FILE`에 마운트 경로를 지정한다. `VOC_AWS_GPU_MODEL`은 서버에 등록된 이름을 사용하며 기본값은 웹과 동일하다.
+추론 Worker에 웹과 동일하게 `VOC_LLM_PROVIDER=aws_gpu`를 지정한다. `VOC_AWS_GPU_HOST`에는 Tailscale 호스트명만 넣고 https:// 및 /v1은 제외한다. `VOC_AWS_GPU_API_KEY`는 Secret으로 주입하거나 /run/secrets/voc_aws_gpu_api_key 파일로 마운트한다. 사설 CA 사용 시 `VOC_AWS_GPU_CA_FILE`에 마운트 경로를 지정한다. AWS 모드에서는 첫 추론 직전에 인증된 GET /v1/models로 모델을 확인한다. 조회 결과는 프로세스별로 60초간 보관하고 만료 후 다음 요청에서 갱신한다. 모델이 하나면 해당 ID를 사용한다. 여러 개면 목록에 있는 VOC_AWS_GPU_MODEL 값으로만 선택한다.
+
+모델이 사라졌거나 응답 모델이 다르면 캐시를 비우고 기존 재시도 한도 안에서 다시 조회한다. 조회 실패, 빈 목록, 모호한 선택이 계속되면 기존 상담사 이관 절차를 따른다. 각 추론 시도의 모델 ID는 voc.agent_call에 기록한다. 모델 목록만 조회하고 추론하지 않은 경우 호출 기록을 생성하지 않는다.
 
 AWS 모드에서는 OPENAI_BASE_URL을 무시하고 다른 제공자로 재시도하지 않는다. /v1/chat/completions에서 도구 호출과 JSON Schema 출력을 지원해야 한다. Agent는 입력 한도 확인용 POST /tokenize와 복구용 GET /health도 필요하다. 실제 환경에서 프록시 경로와 인증을 확인한 뒤 신규 문의를 활성화한다. 로컬 테스트는 제공자를 비우거나 local로 두고 기존 OPENAI_BASE_URL을 사용한다.
 

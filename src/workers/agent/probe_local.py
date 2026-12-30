@@ -11,7 +11,7 @@ from .worker import Job, Ports, build_worker
 
 
 ENDPOINT = Endpoint()
-BASE, MODEL, CLIENT = ENDPOINT.base, ENDPOINT.model, ENDPOINT.client
+BASE, CLIENT = ENDPOINT.base, ENDPOINT.client
 
 
 @lru_cache(maxsize=1)
@@ -35,23 +35,25 @@ TOOLS = [
 
 
 def main():
-    with CLIENT.open(ENDPOINT.request("/models"), timeout=10) as response:
-        models = json.load(response)["data"]
-    assert MODEL in [m["id"] for m in models]
+    model = ENDPOINT.resolve_model()
+    if not ENDPOINT.aws:
+        with CLIENT.open(ENDPOINT.request("/models"), timeout=10) as response:
+            models = json.load(response)["data"]
+        assert model in [m["id"] for m in models]
     digest = lambda data: hashlib.sha256(data.encode()).hexdigest()
-    print(json.dumps({"model": MODEL, "prompt_sha256": digest(instructions()),
+    print(json.dumps({"model": model, "prompt_sha256": digest(instructions()),
                       "tools_sha256": digest(json.dumps(TOOLS, ensure_ascii=False, sort_keys=True))}))
     observations = []
 
     def intent(conversation):
-        payload = dict(model=MODEL, tools=TOOLS, temperature=0, max_tokens=160, tool_choice="auto",
+        payload = dict(model=ENDPOINT.resolve_model(), tools=TOOLS, temperature=0, max_tokens=160, tool_choice="auto",
                        chat_template_kwargs={"enable_thinking": False},
                        messages=[{"role": "system", "content": instructions()},
                                  {"role": "user", "content": conversation.turns[-1][1]}])
         request = ENDPOINT.request("/chat/completions", payload)
         start = time.monotonic()
         with CLIENT.open(request, timeout=300) as response:
-            result = ENDPOINT.decode(response)
+            result = ENDPOINT.decode(response, payload["model"])
         calls = result["choices"][0]["message"].get("tool_calls") or []
         observations.append({"ms": round(1000 * (time.monotonic() - start)),
                              "tools": [c["function"]["name"] for c in calls], "usage": result["usage"]})
