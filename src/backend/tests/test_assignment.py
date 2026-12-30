@@ -304,12 +304,14 @@ class AssignmentTests(unittest.TestCase):
                                SELECT %s,'추가질문','agent','reply',now(),run_id,'ASK',gen_random_uuid(),'sent',now(),'79'
                                FROM voc.agent_run WHERE run_id=%s""", (ticket,run))
         self.discord_message("960", root+"0", root=root, received="2025-12-22 18:00+09", body="마지막")
+        self.assertEqual(self.insert("SELECT agent_state FROM ticket WHERE ticket_id=%s", ticket), "PENDING")
+        self.assertTrue(self.insert("SELECT voc.handoff_agent(%s,%s,7,'CUSTOMER_REQUEST')", self.company, ticket))
         self.cursor.execute("""UPDATE voc.ticket_message_analysis SET sentiment_state='succeeded',
                                sentiment='부정',softening_state='failed' WHERE event_id=%s""", (event,))
         self.assertEqual(self.cursor.rowcount, 1)
         page = self.client.get(f"/tickets/{ticket}/")
         self.assertEqual(page.text.count("data-agent-handoff"), 1)
-        self.assertIn("GPU_OUTSIDE_HOURS", page.text)
+        self.assertIn("CUSTOMER_REQUEST", page.text)
         self.assertIn("<strong>Agent</strong>", page.text)
         self.assertEqual(source_text(ticket, None)[2], "\n".join(["처음"]+["부정"*1800]*5+["마지막"]))
         self.assertTrue(assign_form_tickets(self.company))

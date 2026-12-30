@@ -4,7 +4,7 @@ import sys
 import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -219,22 +219,31 @@ def main(host, name):
         print("OK public evidence, citations, pre-send revocation and private-only fallback",flush=True)
 
         target = submit("6400","6400")
+        started, finish = Event(), Event()
+
         def slow(payload, timeout):
-            time.sleep(.22)
-            return {"name":"ASK","arguments":{"question":"추가 질문"}}, {}
+            started.set()
+            assert finish.wait(5)
+            return {"name":"ASK","arguments":{"question":"제품을 사용하셨나요?"}}, {}
+
         b.model=slow
         with ThreadPoolExecutor(1) as pool:
             task=pool.submit(b.once)
-            for _ in range(100):
-                if scalar("SELECT count(*) FROM voc.agent_call c JOIN voc.agent_run r USING(run_id) WHERE ticket_id=%s",target):
-                    break
-                time.sleep(.01)
+            assert started.wait(5)
             initial=scalar("SELECT heartbeat_at FROM voc.agent_worker WHERE worker_id=%s",b.worker)
             time.sleep(.09)
             assert scalar("SELECT heartbeat_at FROM voc.agent_worker WHERE worker_id=%s",b.worker)>initial
             clock(18)
-            assert task.result(timeout=3)=="HANDOFF"
-        assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="GPU_OUTSIDE_HOURS"
+            finish.set()
+            assert task.result(timeout=3)=="ASK"
+        assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",target)=="SENDING"
+        assert not scalar("SELECT EXISTS(SELECT FROM voc.agent_handoff WHERE ticket_id=%s)",target)
+        # A new customer message supersedes the queued question.
+        submit("6400","6401","상담사 연결 부탁드립니다.")
+        request = scalar("SELECT request_key FROM ticket_message WHERE agent_run_id=%s",b.run_id)
+        assert not scalar(check,company,target,request)
+        assert b.claim().ticket==str(target)
+        assert b.step("HANDOFF","CUSTOMER_REQUEST")=="HANDOFF"
         clock(14)
         target = submit("6500","6500")
         attempts=[]
@@ -244,7 +253,7 @@ def main(host, name):
         b.model=fail
         assert b.once()=="HANDOFF" and len(attempts)==2
         assert scalar("SELECT reason_code FROM voc.agent_handoff WHERE ticket_id=%s",target)=="MODEL_RESPONSE_TIMEOUT"
-        print("OK live heartbeat, 18:00 cut-off, retry budget",flush=True)
+        print("OK live heartbeat, question across 18:00, retry budget",flush=True)
         from .check_delivery import exercise
         exercise(db,scalar,submit,a,company,public,staff)
         if os.getenv("AGENT_LOAD_TEST")=="1" and name=="fresh":

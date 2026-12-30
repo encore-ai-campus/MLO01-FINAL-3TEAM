@@ -1,9 +1,8 @@
 -- Active only after the explicit service activation row is installed.
+-- Compatibility for older Delivery pods during the rolling update.
 CREATE OR REPLACE FUNCTION voc.agent_open_at(stamp timestamptz)
 RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
-    SELECT extract(isodow FROM local_at) <= 5 AND local_at::time >= time '13:00'
-           AND local_at::time < time '18:00'
-    FROM (SELECT stamp AT TIME ZONE 'Asia/Seoul' AS local_at) k
+    SELECT true
 $$;
 
 CREATE OR REPLACE FUNCTION voc.agent_intake() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -99,7 +98,6 @@ BEGIN
       AND s.message_kind='customer_inquiry';
     SELECT unavailable_since INTO outage FROM voc.agent_watch WHERE service='discord-agent' FOR SHARE;
     reason := CASE WHEN attachment THEN 'ATTACHMENT_REQUIRED'
-                   WHEN NOT voc.agent_open_at(stamp) THEN 'GPU_OUTSIDE_HOURS'
                    WHEN stamp>=outage+interval '5 minutes' OR EXISTS (
                        SELECT FROM voc.agent_outage WHERE confirmed_at<=stamp AND stamp<recovered_at
                    ) OR EXISTS (SELECT FROM voc.agent_outage_target WHERE ticket_id=t.ticket_id)

@@ -78,10 +78,10 @@ def exercise(host):
         fixture = Path("collector/test_agent_intake.sql").read_text()
         db.execute(fixture[fixture.index("CREATE FUNCTION pg_temp.intake"):fixture.index("DO $$")])
         db.execute("""CREATE OR REPLACE FUNCTION voc.agent_now() RETURNS timestamptz LANGUAGE sql VOLATILE
-                      AS $$ SELECT '2025-12-22 14:00+09'::timestamptz $$""")
+                      AS $$ SELECT '2025-12-28 03:00+09'::timestamptz $$""")
 
         def submit(root):
-            event = scalar("SELECT pg_temp.intake(%s,%s,'2025-12-22 13:59+09',%s)",root,root,root)
+            event = scalar("SELECT pg_temp.intake(%s,%s,'2025-12-28 02:59+09',%s)",root,root,root)
             return scalar("SELECT ticket_id FROM ticket WHERE source_event_id=%s",event)
 
         assert cli("worker") == "IDLE"

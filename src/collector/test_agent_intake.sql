@@ -29,9 +29,9 @@ DECLARE
     txt text;
 BEGIN
     INSERT INTO voc.agent_watch(service,enabled_at,last_checked_at) VALUES('discord-agent',stamp,stamp);
-    ASSERT NOT voc.agent_open_at(stamp-interval '1 ms');
-    ASSERT voc.agent_open_at(stamp) AND voc.agent_open_at(stamp+interval '5 hours'-interval '1 ms');
-    ASSERT NOT voc.agent_open_at(stamp+interval '5 hours') AND NOT voc.agent_open_at(stamp+interval '5 days');
+    -- Older Delivery images must still be able to send during a rolling update.
+    ASSERT (SELECT bool_and(voc.agent_open_at(hour)) FROM
+            generate_series(stamp,stamp+interval '7 days',interval '1 hour') hour);
     e:=pg_temp.intake('900','900',stamp-interval '1 ms');
     PERFORM pg_temp.intake('900','901',stamp);
     ASSERT (SELECT agent_state IS NULL FROM ticket WHERE source_event_id=e);
@@ -81,8 +81,13 @@ BEGIN
     INSERT INTO category(domain_id,name) SELECT domain_id,'수동' FROM company WHERE company_id=owner
         RETURNING category_id INTO category;
     e:=pg_temp.intake('920','920',stamp+interval '5 hours','저녁',jsonb_build_object('form_category_id',category));
-    ASSERT (SELECT reason_code='GPU_OUTSIDE_HOURS' AND category_id=category FROM ticket JOIN voc.agent_handoff USING(ticket_id) WHERE source_event_id=e);
+    ASSERT EXISTS(SELECT FROM ticket JOIN voc.agent_outbox USING(ticket_id)
+                  WHERE source_event_id=e AND agent_state='PENDING' AND category_id=category);
+    ASSERT voc.handoff_agent(owner,(SELECT ticket_id FROM ticket WHERE source_event_id=e),1,'CUSTOMER_REQUEST');
     ASSERT NOT EXISTS(SELECT FROM voc.ticket_analysis_outbox WHERE event_id=e AND analysis_kind='category');
+    e:=pg_temp.intake('921','921','2025-12-27 00:00+09','주말 자정 문의');
+    ASSERT EXISTS(SELECT FROM ticket JOIN voc.agent_outbox USING(ticket_id)
+                  WHERE source_event_id=e AND agent_state='PENDING' AND pending_count=1);
     e:=pg_temp.intake('925','925',stamp);
     PERFORM pg_temp.intake('925','926',stamp+interval '9 seconds');
     ASSERT (SELECT due_at=stamp+interval '10 seconds' FROM ticket JOIN voc.agent_outbox USING(ticket_id)

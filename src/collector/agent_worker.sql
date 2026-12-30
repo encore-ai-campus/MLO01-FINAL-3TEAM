@@ -108,12 +108,10 @@ BEGIN
           WHERE v.company_id=tenant AND v.version_id=ANY(ids)
           ORDER BY v.version_id FOR SHARE OF d,v;
     END IF;
-    -- A concurrent policy edit may have held the lock past lease or business hours.
+    -- A concurrent policy edit may have held the lock past the lease deadline.
     IF item.lease_until<=clock_timestamp() THEN RETURN 'STALE'; END IF;
     stamp:=voc.agent_now();
-    IF NOT voc.agent_open_at(stamp) THEN
-        action:='HANDOFF'; content:='GPU_OUTSIDE_HOURS';
-    ELSIF EXISTS (SELECT FROM voc.agent_watch WHERE service='discord-agent'
+    IF EXISTS (SELECT FROM voc.agent_watch WHERE service='discord-agent'
                   AND unavailable_since <= stamp-interval '5 minutes') THEN
         action:='HANDOFF'; content:='AGENT_WORKER_UNAVAILABLE';
     ELSIF action='RENEW' THEN
@@ -238,7 +236,7 @@ BEGIN
     ) OR EXISTS (
         SELECT FROM voc.agent_outbox o JOIN public.ticket t USING(ticket_id)
         WHERE t.ticket_id=target AND (o.deferred_reason=reason OR
-            (reason IN ('DELIVERY_FAILED','GPU_OUTSIDE_HOURS') AND t.agent_state='SENDING'))
+            (reason='DELIVERY_FAILED' AND t.agent_state='SENDING'))
     ) THEN
         RETURN voc.handoff_agent(tenant,target,rev,reason);
     END IF;
