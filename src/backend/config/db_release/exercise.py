@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import os
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 import psycopg2
@@ -72,6 +73,67 @@ def check_reply(conn, message_id):
                 raise AssertionError("invalid reply accepted")
 
 
+def check_writer(conn, execute):
+    """Reproduce a restricted history writer against separately owned tables."""
+    execute("""CREATE ROLE vip_ci_history_writer NOLOGIN;
+               GRANT USAGE ON SCHEMA vip_release, public, voc TO vip_ci_history_writer;
+               GRANT SELECT(version,checksum) ON vip_release.history TO vip_ci_history_writer""")
+    try:
+        execute("SET ROLE vip_ci_history_writer")
+        # No migration is pending. Do not require historical owner rights or CREATE.
+        run(conn, "platform", preflight=True)
+        run(conn, "platform", True)
+        execute("RESET ROLE")
+        execute("""DELETE FROM vip_release.history WHERE version >= 'V0006';
+                   GRANT INSERT(version,checksum) ON vip_release.history TO vip_ci_history_writer""")
+        # Restrict the fixture to the deployed six versions, even when new ones ship.
+        with TemporaryDirectory() as path:
+            bundle = Path(path)
+            for filename in sorted((ROOT / "migrations").glob("*.json"))[:6]:
+                copyfile(filename, bundle / filename.name)
+            # CI installs the policy in public. Older deployments keep it in voc.
+            execute("ALTER TABLE public.staff_assignment_policy SET SCHEMA voc")
+            execute("SET ROLE vip_ci_history_writer")
+            for check in (True, False):
+                try:
+                    run(conn, "platform", apply=not check, preflight=check, directory=bundle)
+                except Blocked as exc:
+                    message = str(exc)
+                    for reason in ("V0006__", "public.company requires OWNER", "public.team requires OWNER",
+                                   "voc.staff_assignment_policy requires OWNER", "permission requires INSERT (code,name)",
+                                   "permission requires SELECT (code)"):
+                        assert reason in message, message
+                    assert "V0005" not in message and "vip_ci_history_writer" not in message
+                else:
+                    raise AssertionError("a writer without table ownership must be blocked")
+            execute("RESET ROLE")
+            # INSERT alone cannot satisfy ON CONFLICT (code).
+            execute("ALTER TABLE voc.staff_assignment_policy SET SCHEMA public")
+            execute("GRANT INSERT(code,name) ON public.permission TO vip_ci_history_writer")
+            execute("SET ROLE vip_ci_history_writer")
+            try:
+                run(conn, "platform", preflight=True, directory=bundle)
+            except Blocked as exc:
+                assert "public.staff_assignment_policy requires OWNER" in str(exc)
+                assert "permission requires INSERT" not in str(exc)
+                assert "permission requires SELECT (code)" in str(exc)
+            else:
+                raise AssertionError("missing conflict key privilege")
+            execute("RESET ROLE")
+        assert execute("SELECT count(*) FROM vip_release.history") == 5
+        run(conn, "platform", preflight=True)
+        assert execute("SELECT count(*) FROM vip_release.history") == 5
+        run(conn, "platform", True, exact=True)
+    finally:
+        execute("""RESET ROLE;
+                   REVOKE INSERT(code,name) ON public.permission FROM vip_ci_history_writer;
+                   REVOKE SELECT(version,checksum), INSERT(version,checksum)
+                       ON vip_release.history FROM vip_ci_history_writer;
+                   REVOKE USAGE ON SCHEMA vip_release, public, voc FROM vip_ci_history_writer;
+                   DROP ROLE vip_ci_history_writer""")
+    print("restricted history writer, pending permission diagnostics and owner replay passed")
+
+
 def main():
     with closing(connect()) as conn:
         def execute(statement):
@@ -90,6 +152,8 @@ def main():
         run(conn, "platform", exact=True)
         message_id = seed_reply(execute)
         execute("CREATE SCHEMA vip_release; DROP TABLE voc.collection_audit; DROP INDEX public.agent_deadlines")
+        run(conn, "platform", preflight=True)
+        assert execute("SELECT to_regclass('vip_release.history') IS NULL")
         rejected()
         try:
             wait_for_release(conn, attempts=1)
@@ -105,6 +169,7 @@ def main():
             list(pool.map(lambda _: apply(), range(3)))
         wait_for_release(conn, attempts=1)
         run(conn, "platform", True, exact=True)
+        check_writer(conn, execute)
         check_reply(conn, message_id)
         assert execute("SELECT count(*) FROM vip_release.history") == len(list((ROOT / "migrations").glob("*.json")))
         execute("ALTER TABLE voc.collection_audit ADD CONSTRAINT unexpected CHECK (lane <> 'recent')")
