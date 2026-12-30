@@ -27,6 +27,9 @@ SENTIMENTS = {"긍정", "중립", "부정", "매우 부정"}
 FIELDS = {"sentiment": ("sentiment", "sentiment_status"), "category": ("category_id", "category_status")}
 LEASE_SECONDS = 45
 HTTP_TIMEOUT = 10
+# A handoff evaluates every window. Cover connect + read and leave time to commit.
+HANDOFF_TIMEOUT = 75
+HANDOFF_LEASE = 2 * HANDOFF_TIMEOUT + LEASE_SECONDS
 MAX_ATTEMPTS = 3
 READY = Path("/tmp/worker-ready")
 
@@ -476,11 +479,13 @@ def claim(cn, config):
                 WHERE request_id=%(request_id)s AND attempt_no=%(attempt_count)s AND served_route IS NOT NULL
             """, job).fetchone()
             job["retry_version"] = previous["served_version"] if previous else None
+        job["handoff_input"] = ticket.get("agent_state") == "HANDOFF"
+        lease = HANDOFF_LEASE if job["handoff_input"] else LEASE_SECONDS
         job["attempt_count"] += 1
         cn.execute("""
             UPDATE voc.classification_job SET state='running', attempt_count=%s,
                 ready_at=clock_timestamp()+%s*interval '1 second' WHERE request_id=%s
-        """, (job["attempt_count"], LEASE_SECONDS, job["request_id"]))
+        """, (job["attempt_count"], lease, job["request_id"]))
         cn.execute("""
             INSERT INTO voc.classification_attempt(request_id,attempt_no,assigned_route,assigned_version) VALUES(%s,%s,%s,%s)
         """, (job["request_id"], job["attempt_count"], None if job["route"] == "traefik" else job["route"],
@@ -489,7 +494,6 @@ def claim(cn, config):
             SELECT model_text FROM voc.model_text_history WHERE company_id=%(company_id)s AND event_id=%(event_id)s
               AND preprocess_version=%(preprocess_version)s AND body_version=%(body_version)s
         """, job).fetchone()
-        job["handoff_input"] = ticket.get("agent_state") == "HANDOFF"
         if job["analysis_kind"] == "category" and job["handoff_input"]:
             feature = cn.execute("""
                 SELECT body AS model_text FROM voc.agent_category_input
@@ -637,7 +641,8 @@ def predict(job, rollout=None):
     headers = None
     try:
         try:
-            with urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            timeout = HANDOFF_TIMEOUT if job.get("handoff_input") else HTTP_TIMEOUT
+            with urlopen(request, timeout=timeout) as response:
                 headers = getattr(response, "headers", None)
                 raw = response.read(65537)
         finally:

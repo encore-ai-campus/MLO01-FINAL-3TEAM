@@ -45,19 +45,19 @@ def handoff_scores(tokenizer, model, text, task, features, *, device="cpu"):
                         padding=True, return_tensors="pt")
     windows.pop("overflow_to_sample_mapping")
     special = windows.pop("special_tokens_mask")
-    total = 0
-    weighted = 0
-    for i, mask in enumerate(special):
-        size = int((mask == 0).sum())
-        if size:
-            inputs = {name: tensor[i:i+1] for name, tensor in windows.items()}
-            if device != "cpu":
-                inputs = {k: v.to(device) for k, v in inputs.items()}
-            logits = model(**inputs, task=task, customer_features=features).logits
-            weighted += size * logits.softmax(dim=-1)[0]
-            total += size
+    sizes = (special == 0).sum(dim=1)
+    total = int(sizes.sum())
     if not total:
         raise ValueError("Empty handoff input")
+    # Batch windows of one ticket only. Cap activation memory even on long threads.
+    weighted = 0
+    for start in range(0, len(sizes), 4):
+        part = slice(start, start + 4)
+        inputs = {name: tensor[part].to(device) for name, tensor in windows.items()}
+        count = sizes[part].to(device).unsqueeze(1)
+        context = features.expand(len(count), -1) if features is not None else None
+        logits = model(**inputs, task=task, customer_features=context).logits
+        weighted = weighted + (logits.float().softmax(dim=-1) * count).sum(dim=0)
     return weighted / total
 
 

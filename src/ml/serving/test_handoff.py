@@ -16,14 +16,21 @@ class HandoffTest(unittest.TestCase):
         raw.pre_tokenizer = pre_tokenizers.Whitespace()
         tokenizer = PreTrainedTokenizerFast(tokenizer_object=raw, pad_token="[PAD]", unk_token="[UNK]")
         tokens = []
+        batches = []
 
         def model(input_ids, attention_mask, **kwargs):
-            ids = input_ids[attention_mask.bool()].tolist()
-            tokens.extend(ids)
-            return SimpleNamespace(logits=torch.tensor([[0., 8.] if 3 in ids else [8., 0.]]))
+            batches.append(len(input_ids))
+            self.assertEqual(tuple(kwargs["customer_features"].shape), (len(input_ids), 4))
+            logits = []
+            for row, mask in zip(input_ids, attention_mask):
+                ids = row[mask.bool()].tolist()
+                tokens.extend(ids)
+                logits.append([0., 8.] if 3 in ids else [8., 0.])
+            return SimpleNamespace(logits=torch.tensor(logits))
 
         model.max_length = 256
-        scores = handoff_scores(tokenizer, model, "가 " * 8300 + "끝", "commerce", None)
+        scores = handoff_scores(tokenizer, model, "가 " * 8300 + "끝", "commerce", torch.ones(1, 4))
+        self.assertEqual(batches, [4] * 8 + [1])
         self.assertEqual(tokens, [2]*8300 + [3])
         self.assertAlmostEqual(scores.sum().item(), 1., places=5)
         self.assertAlmostEqual(scores[1].item(), (8301 % 256)/8301, delta=.001)

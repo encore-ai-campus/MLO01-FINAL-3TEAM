@@ -1,3 +1,4 @@
+from concurrent.futures import Future, ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from server import create_app
+from server import HandoffCalls, create_app
 from voc_models.tickets import read_domain_map
 
 DOMAIN_ID = "f7adfece-886c-4e9d-8aa6-427a875bbf69"
@@ -19,6 +20,42 @@ REQUEST = {
     "domain_id": DOMAIN_ID,
     "model_text": "주문한 상품이 사흘째 도착하지 않았어요.",
 }
+
+
+class HandoffCallTests(unittest.TestCase):
+    def test_overlap_shares_one_call_and_failure_does_not_poison_next_attempt(self):
+        for failed in (False, True):
+            calls = HandoffCalls()
+            started, joined = Event(), Event()
+            observed = []
+
+            class ObservedFuture(Future):
+                def result(self, *args, **kwargs):
+                    joined.set()
+                    return super().result(*args, **kwargs)
+
+            def compute():
+                observed.append(1)
+                started.set()
+                self.assertTrue(joined.wait(3))
+                if failed:
+                    raise ValueError("test")
+                return "ok"
+
+            with patch("server.Future", ObservedFuture), ThreadPoolExecutor(2) as pool:
+                first = pool.submit(calls.run, "job", compute)
+                self.assertTrue(started.wait(3))
+                self.assertEqual(calls.run("other", lambda: "independent"), "independent")
+                other = pool.submit(calls.run, "job", compute)
+                for item in (first, other):
+                    if failed:
+                        with self.assertRaises(ValueError):
+                            item.result(timeout=4)
+                    else:
+                        self.assertEqual(item.result(timeout=4), "ok")
+            self.assertEqual(observed, [1])
+            self.assertEqual(calls.pending, {})
+            self.assertEqual(calls.run("job", lambda: "fresh"), "fresh")
 
 
 class ModelServerTests(unittest.TestCase):

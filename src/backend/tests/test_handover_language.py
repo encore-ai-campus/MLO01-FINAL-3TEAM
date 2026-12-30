@@ -16,6 +16,39 @@ def result(text, sources=(1,), topic=""):
 
 
 class KoreanHandoverTest(TestCase):
+    def test_grounded_code_requires_matching_source_and_label(self):
+        self.assertTrue(korean_prose("오류 코드 ERR_LIMIT 발생을 문의했다.", "오류 코드: ERR_LIMIT"))
+        self.assertFalse(korean_prose("오류 코드 ERR_OTHER 발생을 문의했다.", "오류 코드: ERR_LIMIT"))
+        self.assertFalse(korean_prose("제품명 refund를 문의했다.", "refund please"))
+
+    def test_long_evidence_keeps_turns_request_and_original_numbers(self):
+        rows = [dict(source_id="a", role="customer", text=f"확인 문장 {i}.", number=i)
+                for i in range(1, 10)]
+        rows.append(dict(source_id="b", role="customer", text="배송을 확인해 주세요.", number=10))
+        rows.append(dict(source_id="c", role="staff", text="확인 중입니다.", number=11))
+        blocks = skill.evidence_blocks(rows, rows[9])
+        self.assertEqual([b["sentences"] for b in blocks], [list(range(1, 10)), [10], [11]])
+        expanded = skill.expand_sources(result("배송을 문의했다.", [1, 10]), blocks)
+        self.assertEqual(expanded["sources"], list(range(1, 11)))
+        with self.assertRaises(ValueError):
+            skill.expand_sources(result("배송을 문의했다.", [2]), blocks)
+        by_number = {r["number"]: r for r in rows}
+        for bad in ("999건 배송을 문의했다.", "5만원 배송을 문의했다."):
+            with self.assertRaises(ValueError):
+                skill.validate_summary(result(bad, expanded["sources"]), by_number, rows[9], 3, 180)
+
+    def test_long_inquiry_requires_final_request_and_no_cross_turn_citation(self):
+        rows = skill.prepare([message(" ".join(f"배송 {i}건." for i in range(10))),
+                              message("환불을 요청합니다.", "last")], "discord")[0]
+        blocks = skill.evidence_blocks(rows, rows[-1])
+        by_number = {r["number"]: r for r in rows}
+        for ns in ([1], [11]):
+            candidate = skill.expand_sources(result("배송 9건의 환불을 요청했다.", ns), blocks)
+            with self.assertRaises(ValueError):
+                skill.validate_summary(candidate, by_number, rows[-1], 3, 180)
+        valid = skill.expand_sources(result("배송 9건의 환불을 요청했다.", [1, 11]), blocks)
+        self.assertEqual(skill.validate_summary(valid, by_number, rows[-1], 3, 180)[1], ["c", "last"])
+
     def test_direct_korean_answer_for_different_languages_and_short_inputs(self):
         for body, expected in (
             ("Can I get a refund?", "환불 가능 여부를 문의했다."),

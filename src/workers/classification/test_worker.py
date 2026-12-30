@@ -18,6 +18,18 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_handoff_budget_is_bounded_by_lease(self):
+        for handoff, budget in ((False, 10), (True, 75)):
+            job = dict(model_url="http://fixture", request_id=uuid4(), domain_id=str(uuid4()),
+                       analysis_kind="category", model_text="본문", model_version="v1",
+                       handoff_input=handoff)
+            response = dict(request_id=str(job["request_id"]), analysis_kind="category",
+                            label="delivery", model_version="v1")
+            with patch.object(worker, "urlopen", return_value=BytesIO(worker.json.dumps(response).encode())) as post:
+                self.assertEqual(worker.predict(job), "delivery")
+                self.assertEqual(post.call_args.kwargs["timeout"], budget)
+        self.assertGreater(worker.HANDOFF_LEASE, 2 * worker.HANDOFF_TIMEOUT)
+
     def test_poll_interval(self):
         with patch.dict(os.environ, clear=True):
             self.assertEqual(worker.idle_seconds(), 0.5)
@@ -350,6 +362,21 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(worker.dispatch(self.cn, config))
         claimed = [worker.claim(self.cn, config)[1] for _ in range(2)]
         return {job["analysis_kind"]: job for job in claimed}
+
+    def test_handoff_lease_prevents_reclaim_before_http_budget(self):
+        for _ in range(2):
+            self.assertTrue(worker.dispatch(self.cn, self.config))
+        self.cn.execute("UPDATE ticket SET agent_state='HANDOFF' WHERE source_event_id=%s", (self.event,))
+        self.cn.execute("UPDATE voc.classification_job SET ready_at=now()+interval '1 day' "
+                        "WHERE event_id=%s AND analysis_kind='category'", (self.event,))
+        job = worker.claim(self.cn, self.config)[1]
+        self.assertTrue(job["handoff_input"])
+        remaining = self.cn.execute("SELECT extract(epoch FROM ready_at-clock_timestamp()) AS secs "
+                                    "FROM voc.classification_job WHERE request_id=%s",
+                                    (job["request_id"],)).fetchone()["secs"]
+        self.assertGreater(remaining, 2 * worker.HANDOFF_TIMEOUT)
+        self.assertEqual(worker.claim(self.cn, self.config), (False, None))
+        worker.finish(self.cn, job, label="중립", config=self.config)
 
     def test_two_workers_overlap_on_one_ticket_without_duplicate_attempts(self):
         # Neither model may return until both independent consumers are in predict.
