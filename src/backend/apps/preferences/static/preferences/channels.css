@@ -1,4 +1,5 @@
 .channel-page { container-type: inline-size; }
+.channel-page [role="alert"] { color: var(--error); margin-top: 12px; }
 .channel-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 22px; }
 .channel-tabs a {
   padding: 8px 18px;
@@ -27,6 +28,7 @@
   margin-top: 24px;
   align-items: start;
 }
+.channel-grid > p { grid-column: 1 / -1; }
 .channel-card {
   padding: 18px;
   background: var(--paper);
@@ -41,23 +43,54 @@
 .channel-brand img[src$="/discord-icon.svg"] { padding: 6px; background: #5865f2; border-radius: 50%; }
 .channel-brand span { padding: 4px 10px; background: var(--desk-soft); border-radius: 20px; font-size: 14px; }
 .channel-card h2 { margin: 16px 0 10px; font-size: 21px; }
-.channel-info { color: var(--desk-muted); font-size: 16px; line-height: 22px; }
-.channel-toggle:disabled {
+.channel-info { display: flex; gap: 8px; justify-content: space-between; color: var(--desk-muted); line-height: 22px; }
+.channel-info > span { flex: none; font-size: 16px; }
+.channel-info details { text-align: right; font-size: 12px; }
+.channel-info summary { cursor: pointer; }
+.channel-info details p { margin-top: 6px; line-height: 1.6; }
+.channel-card:is([data-status$="error"], [data-status="offline"], [data-status="quota"], [data-status="rate_limit"]) summary { color: var(--error); }
+.channel-toggle { display: block; position: relative; margin-top: 14px; }
+.channel-toggle input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+button.channel-toggle:disabled {
   width: 100%;
-  margin-top: 14px;
-  padding: 0;
-  border: 1px solid #d6d6d6;
-  border-radius: 24px;
   background: var(--paper);
-  color: var(--desk-muted);
-  line-height: 38px;
-  font-size: 16px;
+  padding: 0;
   cursor: not-allowed;
   opacity: 1;
 }
+button.channel-toggle:disabled,
+.channel-toggle span {
+  display: block;
+  text-align: center;
+  line-height: 38px;
+  border: 1px solid #d6d6d6;
+  border-radius: 24px;
+  color: var(--desk-muted);
+  font-size: 16px;
+  font-weight: 500;
+}
+.channel-toggle .channel-on { background: #dcf6e6; border-color: transparent; color: #087741; }
+.channel-toggle input:checked ~ .channel-off,
+.channel-toggle input:not(:checked) ~ .channel-on { display: none; }
+.channel-toggle input:focus-visible ~ span { outline: 2px solid var(--primary); outline-offset: 3px; }
+.channel-toggle input:hover ~ span { border-color: currentColor; }
+.channel-toggle input:disabled { cursor: wait; }
+.channel-toggle input:disabled ~ span { opacity: .65; }
 @container (max-width: 860px) { .channel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (max-width: 570px) { .channel-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .pipeline { margin-top: 28px; padding-top: 26px; border-top: 1px solid var(--desk-line); }
-.pipeline h2 { margin-bottom: 18px; font-size: 20px; }
-.pipeline p { padding: 20px; background: var(--paper); border-radius: 14px; text-align: center; color: var(--desk-muted); }
+.pipeline-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 18px; }
+.pipeline-heading h2 { font-size: 20px; }
+.pipeline-count { padding: 20px; background: var(--paper); border-radius: 14px; text-align: center; color: #076a35; font-size: 24px; font-weight: 700; }
+.pipeline-columns, .pipeline-row { display: grid; grid-template-columns: 1.1fr 1fr 1fr 1.3fr; align-items: center; gap: 10px; padding: 15px 18px; border-bottom: 1px solid var(--desk-line); font-size: 14px; overflow-wrap: anywhere; }
+.pipeline-columns, .pipeline-row [data-last-success] { color: var(--desk-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pipeline-row[data-status="off"] span { color: var(--desk-muted); }
+.pipeline-row:is([data-status="waiting"], [data-status="connected"], [data-status="collecting"]) [data-capture-state] { color: #087741; font-weight: 600; }
+.pipeline-row:is([data-status$="error"], [data-status="offline"], [data-status="quota"], [data-status="rate_limit"]) span:not([data-last-success]), .pipeline [data-unavailable] { color: var(--error); }
+@container (max-width: 690px) {
+  .pipeline-columns { display: none; }
+  .pipeline-row { grid-template-columns: 1fr; padding-inline: 0; }
+  .pipeline-row span { display: flex; justify-content: space-between; gap: 8px; }
+  .pipeline-row span::before { content: attr(aria-label); color: var(--desk-muted); }
+}

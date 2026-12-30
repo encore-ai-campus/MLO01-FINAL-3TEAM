@@ -136,6 +136,12 @@ def queue_submission(data):
         source_company, domain = routes[0]
         if data.get("event") == "thread_delete":
             return record_deletion(cursor, source_company, data)
+        cursor.execute("""
+            SELECT enabled FROM voc.mcp_stream WHERE source_company_id=%s AND route_type='discord'
+              AND route_connection=%s AND route_channel=%s FOR SHARE
+            """, (source_company, GUILD_ID, CHANNEL_ID))
+        if cursor.fetchone() == (False,):
+            raise DeskError(409, "FORM_PAUSED", "현재 문의 접수가 중지되었습니다.")
         initial = data["root"] == data["message"]
         if initial:
             cursor.execute("""

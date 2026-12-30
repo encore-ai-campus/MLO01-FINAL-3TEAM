@@ -115,6 +115,13 @@ class DiscordForms:
     def allowed(self, interaction):
         return interaction.guild_id == self.parent.guild.id and interaction.channel_id == self.parent_id
 
+    async def paused(self):
+        if getattr(self.store, "lease", None) or not hasattr(self.store, "native_enabled"):
+            return False
+        enabled = await asyncio.to_thread(self.store.native_enabled, COMPANY, "discord",
+                                          self.guild_id, str(self.parent_id))
+        return enabled is False or (enabled is True and not self.via_mcp)
+
     async def submit(self, interaction, title, details, category_id=None):
         title, details = title.strip(), details.strip()
         if not self.allowed(interaction) or not title or not details:
@@ -122,6 +129,9 @@ class DiscordForms:
             return
         if (self.categories or category_id is not None) and category_id not in {value for _, value in self.categories}:
             await interaction.response.send_message("접수 가능한 유형이 변경되었습니다. 문의 양식을 다시 열어 주세요.", ephemeral=True)
+            return
+        if await self.paused():
+            await interaction.response.send_message("현재 문의 접수가 중지되었습니다.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         thread = None
@@ -178,6 +188,8 @@ class DiscordForms:
     async def capture(self, message, raw):
         if message.get("guild_id") == self.guild_id:
             event = self.followup(message, raw, "discord_gateway", message.get("channel_id"))
+            if event and await self.paused():
+                return
             if event and self.via_mcp:
                 await asyncio.to_thread(self.store.mark_reply, event)
                 if self.bus:
@@ -217,7 +229,7 @@ class DiscordForms:
 
     async def recover(self):
         while True:
-            if self.client.is_ready():
+            if self.client.is_ready() and not await self.paused():
                 for room, (root, _, _) in list(self.threads.items()):
                     scope = Scope(COMPANY, "discord", self.guild_id, room)
                     state = await asyncio.to_thread(self.store.initialize, scope, Checkpoint(root))
@@ -230,7 +242,8 @@ class DiscordForms:
                             advance = Checkpoint(page[-1]["id"])
                             events = [self.followup(message, message, "discord_history", room) for message in page]
                             saved = await asyncio.to_thread(self.store.save_page, scope, state,
-                                                            [event for event in events if event], advance=advance)
+                                                            [event for event in events if event], advance=advance,
+                                                            form_parent=str(self.parent_id))
                             if not saved or len(page) < 100:
                                 break
                             state = advance

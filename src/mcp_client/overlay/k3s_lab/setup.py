@@ -88,6 +88,7 @@ def prepare(db):
         db.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'lab419'")
         db.execute(f"GRANT USAGE ON SCHEMA voc TO {role}")
         db.execute(f"GRANT SELECT ON voc.capture_owner TO {role}")
+        db.execute(f"GRANT SELECT,INSERT,UPDATE ON voc.mcp_stream TO {role}")
         db.execute(f"GRANT SELECT,INSERT ON voc.capture_outbox,voc.capture_issue TO {role}")
         db.execute(f"GRANT SELECT,INSERT,UPDATE ON voc.collector_checkpoint,voc.collection_audit TO {role}")
         if channel == "notion":

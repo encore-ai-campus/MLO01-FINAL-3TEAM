@@ -13,18 +13,19 @@ from .test_mcp import GmailStore, fixture, Checkpoint
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
     async def test_blocked_connection_does_not_hold_up_another(self):
+        from . import mcp_control
         first = fixture()
         second = replace(first, connection="other")
         done = asyncio.Event()
 
-        async def run(group, store, *, once):
+        async def run(group, store, *args, once):
             if group[0] == first:
                 await asyncio.wait_for(done.wait(), 1)
             else:
                 done.set()
 
         with patch.object(source, "read_sources", return_value=[first, second]), patch.object(
-                source, "sync_group", run):
+                mcp_control, "control_group", run):
             await source.run_mcp(once=True)
 
     async def test_recover_22_and_repair_hole_without_moving_checkpoint(self):

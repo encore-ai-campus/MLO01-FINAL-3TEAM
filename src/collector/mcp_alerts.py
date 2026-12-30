@@ -43,6 +43,10 @@ class Alerts:
         except asyncio.QueueFull:
             print("MCP alert queue full; notification dropped", flush=True)
 
+    def forget(self, source, *, connection=False):
+        self.subscribed.discard(source.scope)
+        self.started.pop((source.company, source.connection, None if connection else source.stream), None)
+
     def subscription(self, source, accepted, error=None):
         if accepted:
             self.subscribed.add(source.scope)

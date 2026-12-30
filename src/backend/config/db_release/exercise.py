@@ -151,7 +151,8 @@ def main():
 
         run(conn, "platform", exact=True)
         message_id = seed_reply(execute)
-        execute("CREATE SCHEMA vip_release; DROP TABLE voc.collection_audit; DROP INDEX public.agent_deadlines")
+        execute("CREATE SCHEMA vip_release; DROP TABLE voc.collection_audit, voc.mcp_stream; "
+                "DROP INDEX public.agent_deadlines")
         run(conn, "platform", preflight=True)
         assert execute("SELECT to_regclass('vip_release.history') IS NULL")
         rejected()
@@ -169,7 +170,11 @@ def main():
             list(pool.map(lambda _: apply(), range(3)))
         wait_for_release(conn, attempts=1)
         run(conn, "platform", True, exact=True)
+        stream = execute("""INSERT INTO voc.mcp_stream
+            (source_company_id,source_connection_id,stream,provider,route_connection,route_channel,enabled,revision,state)
+            VALUES ('fixture','mail','inbox','gmail','mail','inbox',true,3,'quota') RETURNING id""")
         check_writer(conn, execute)
+        assert execute(f"SELECT enabled AND revision=3 AND state='quota' FROM voc.mcp_stream WHERE id={stream}")
         check_reply(conn, message_id)
         assert execute("SELECT count(*) FROM vip_release.history") == len(list((ROOT / "migrations").glob("*.json")))
         execute("ALTER TABLE voc.collection_audit ADD CONSTRAINT unexpected CHECK (lane <> 'recent')")

@@ -63,7 +63,7 @@ def preflight(db, channel):
         raise PermissionError("capture transfer trigger not installed")
     tables = {"collection_audit": "SELECT INSERT UPDATE", "capture_outbox": "SELECT INSERT",
               "collector_checkpoint": "SELECT INSERT UPDATE", "capture_issue": "SELECT INSERT",
-              "capture_owner": "SELECT"}
+              "capture_owner": "SELECT", "mcp_stream": "SELECT INSERT UPDATE"}
     if channel == "discord":
         tables["discord_form_intake"] = "SELECT UPDATE"
         # #417's receipt trigger locks the ticket on a follow-up, even if

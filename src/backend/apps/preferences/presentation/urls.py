@@ -5,6 +5,8 @@ from . import canary, channels, lineage, model_operations, training, views
 app_name = "preferences"
 urlpatterns = [
     path("settings/channels/", channels.page, name="channels"),
+    path("api/settings/channels/", channels.status, name="channel-status"),
+    path("api/settings/channels/<int:stream_id>/", channels.control, name="channel-control"),
     path("lineage/", lineage.page, name="lineage"),
     path("canary-deployment/", canary.page, name="canary-deployment"),
     path("api/canary-deployment/status/", canary.status, name="canary-status"),

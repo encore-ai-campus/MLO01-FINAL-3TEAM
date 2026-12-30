@@ -53,6 +53,7 @@ def choice_check(name, values):
 def ddl(step):
     # Only reviewed, fixed upgrades. No caller-supplied SQL or file paths.
     upgrades = {
+        "install_mcp_stream_v1": "mcp_stream_v1.sql",
         "install_assignment_rules_v1": "assignment_rules_v1.sql",
         "install_notion_gmail_v1": "notion_gmail_v1.sql",
         "install_agent_always_on_v1": "agent_always_on_v1.sql",
