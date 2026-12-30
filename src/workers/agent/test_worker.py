@@ -156,7 +156,7 @@ class TokenBudgetTests(TestCase):
         from . import runtime
 
         for tools in ([], runtime.TOOLS):
-            payload = dict(model=runtime.MODEL, max_tokens=512,
+            payload = dict(model=runtime.ENDPOINT.resolve_model(), max_tokens=512,
                            messages=[{"role":"user","content":"가상 문의"}],
                            chat_template_kwargs={"enable_thinking":False})
             if tools:

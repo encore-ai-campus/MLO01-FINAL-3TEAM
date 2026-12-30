@@ -36,7 +36,8 @@ SELECT pg_get_functiondef('voc.mark_inquiry_intake()'::regprocedure) LIKE '%peer
 
 그룹이 없을 때 건너뛴 권한은 그룹 생성 후 재적용한다. 각 전용 LOGIN에 CONNECT와 해당 그룹 하나만 INHERIT로 부여한다. 추론 계정은 SET ROLE voc_agent_worker도 가능해야 한다. 각 URL에는 같은 플랫폼 DB의 서비스 호스트, 포트, DB명, 전용 사용자와 인증 정보, 클러스터 TLS 옵션을 넣는다. 특수 문자는 URI 인코딩한다.
 
-- agent-gpu에 VOC_AWS_GPU_HOST(호스트명만), VOC_AWS_GPU_API_KEY, 선택적으로 VOC_AWS_GPU_MODEL과 VOC_AWS_GPU_CA_FILE을 설정한다. 별도 CA는 agent-gpu-ca를 /config/gpu에 마운트한다. 웹과 동일한 Tailscale DNS, TLS 및 인증으로 /v1/chat/completions 도구 호출과 JSON Schema, /tokenize, /health 지원을 확인한다.
+- agent-gpu에 VOC_AWS_GPU_HOST(호스트명만), VOC_AWS_GPU_API_KEY, 복수 모델 선택용 VOC_AWS_GPU_MODEL과 선택적인 VOC_AWS_GPU_CA_FILE을 설정한다. 별도 CA는 agent-gpu-ca를 /config/gpu에 마운트한다. 웹과 동일한 Tailscale DNS, TLS 및 인증으로 GET /v1/models, /v1/chat/completions 도구 호출과 JSON Schema, /tokenize, /health 지원을 확인한다.
+- 단일 모델 교체 시 Agent 배포 설정을 바꿀 필요가 없다. 복수 모델을 제공하면 Worker 환경변수 VOC_AWS_GPU_MODEL에 사용할 ID가 연결됐는지 확인한다. 새 모델에 맞는 도구 호출 파서와 JSON Schema 지원은 GPU 서버에서 별도로 확인한다.
 - agent-policy에 웹의 VOC_EMBEDDING_POLICY_QUERY_URL, VOC_EMBEDDING_INDEX_URL, VOC_EMBEDDING_QUERY_REVISION과 필요한 경우 VOC_EMBEDDING_API_TOKEN을 넣는다. 스케줄 가능한 노드의 /config/embedding/tokenizer.json이 해당 버전과 일치하고 UID 65532가 읽을 수 있어야 한다. hostPath 금지 환경은 최초 적용 전에 같은 위치에 읽기 전용 PVC 등을 연결한다.
 - agent-discord에 VOC_AGENT_BOT_ID, VOC_DISCORD_REPLY_SOURCE_COMPANY, VOC_DISCORD_REPLY_PARENT_ID, discord_token을 넣는다. 토큰은 발송 Pod의 /run/secrets/discord_token에만 마운트한다. 상위 채널은 검증용이다. 발송 대상은 원본 문의에서 찾은 비공개 스레드다. 서버·회사·채널 매핑, 봇의 스레드 접근 및 발송 권한을 확인한다. 노출된 토큰은 교체한다.
 

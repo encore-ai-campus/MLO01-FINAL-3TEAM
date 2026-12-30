@@ -24,7 +24,7 @@ from apps.chat import customer_policy
 from apps.semantic import Unavailable
 from .db import connection_options, pulse
 from .domain import Conversation, Evidence, parse_tool
-from .probe_local import ENDPOINT, BASE, CLIENT, MODEL, TOOLS, instructions
+from .probe_local import ENDPOINT, BASE, CLIENT, TOOLS, instructions
 from .worker import Job, Ports, build_worker
 
 REVISION = None if ENDPOINT.aws else "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c"
@@ -126,11 +126,17 @@ def chat(payload, timeout):
         if remaining <= 0:
             raise TimeoutError
         with CLIENT.open(request, timeout=remaining) as response:
-            result = ENDPOINT.decode(response)
+            result = ENDPOINT.decode(response, payload["model"])
     except (ConnectionError, HTTPException) as error:
         raise InterruptedInference from error
     except HTTPError as error:
-        if error.code == 400 and b"context" in error.read(8192).lower():
+        body = error.read(8192).lower() if error.code == 400 else b""
+        # Both intent and structured generation already retry once. Re-resolve
+        # before that attempt so each audit row describes one actual model.
+        if error.code == 404 or (b"model" in body and any(
+                marker in body for marker in (b"not found", b"notfound", b"does not exist", b"unknown model"))):
+            ENDPOINT.invalidate(payload.get("model"))
+        elif error.code == 400 and b"context" in body:
             raise ContextLimit from error
         raise
     choice, = result["choices"]
@@ -226,12 +232,17 @@ class Runner:
             started = time.monotonic()
         if limit <= started:
             raise TimeoutError
+        model_id = ENDPOINT.resolve_model(limit - started)
+        if time.monotonic() >= limit:
+            raise TimeoutError
+        if ENDPOINT.aws and not self.current(self.job):
+            raise LostJob
         self.ordinal += 1
         with self.connect() as db:
             db.execute("""INSERT INTO voc.agent_call(run_id,ordinal,stage,provider,model_id,model_revision,
                           prompt_name,prompt_version) VALUES(%s,%s,%s,'vllm',%s,%s,%s,%s)""",
-                       (self.run_id,self.ordinal,stage,MODEL,REVISION,stage,hashlib.sha256(prompt.encode()).hexdigest()))
-        payload = dict(model=MODEL, temperature=0, max_tokens=512, chat_template_kwargs={"enable_thinking":False},
+                       (self.run_id,self.ordinal,stage,model_id,REVISION,stage,hashlib.sha256(prompt.encode()).hexdigest()))
+        payload = dict(model=model_id, temperature=0, max_tokens=512, chat_template_kwargs={"enable_thinking":False},
                        messages=[{"role":"system","content":prompt},*messages], **options)
         future = Future()
         def request():

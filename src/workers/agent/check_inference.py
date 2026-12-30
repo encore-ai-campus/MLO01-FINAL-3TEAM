@@ -4,12 +4,12 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .runtime import chat, MODEL, TOOLS, instructions
+from .runtime import chat, ENDPOINT, TOOLS, instructions
 
 
 def sample(size):
     text = ("일반 상품 구매 내역입니다. " * size)+"어제 산 상품의 환불 기준을 알려 주세요."
-    payload=dict(model=MODEL, tools=TOOLS, temperature=0, max_tokens=160, tool_choice="auto",
+    payload=dict(model=ENDPOINT.resolve_model(), tools=TOOLS, temperature=0, max_tokens=160, tool_choice="auto",
                  chat_template_kwargs={"enable_thinking":False},
                  messages=[{"role":"system","content":instructions()},{"role":"user","content":text}])
     start=time.monotonic()
