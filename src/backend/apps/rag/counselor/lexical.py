@@ -2,6 +2,7 @@
 import math
 import re
 from collections import Counter, OrderedDict, defaultdict
+from itertools import chain
 from sys import getsizeof
 from threading import Lock
 
@@ -44,17 +45,22 @@ class Index:
         self.size = size + getsizeof(self.postings) + sum(
             getsizeof(word) + getsizeof(rows) for word, rows in self.postings.items())
 
-    def search(self, question, limit, *, include_scores=False):
-        if not self.total:
+    def search(self, question, limit, *, include_scores=False, other=None):
+        # Recover full-corpus IDF without storing the same postings twice.
+        total = self.total + (other.total if other else 0)
+        count = self.count + (other.count if other else 0)
+        if not total:
             return {} if include_scores else []
-        avg = self.total / self.count
+        avg = total / count
         scores = defaultdict(list)
         for term in set(terms(question)):
             rows = self.postings.get(term, ())
-            if not rows:
+            more = other.postings.get(term, ()) if other else ()
+            df = len(rows) + len(more)
+            if not df:
                 continue
-            idf = math.log1p((self.count - len(rows) + 0.5) / (len(rows) + 0.5))
-            for chunk, section, length, freq in rows:
+            idf = math.log1p((count - df + 0.5) / (df + 0.5))
+            for chunk, section, length, freq in chain(rows, more):
                 norm = 1.2 * (0.25 + 0.75 * length / avg)
                 scores[chunk, section].append(idf * freq * 2.2 / (freq + norm))
         best = {}
@@ -72,14 +78,14 @@ class StaffIndexes:
         self.entries = OrderedDict()
         self.lock = Lock()
 
-    def get(self, key, revision, load):
+    def get(self, key, revision, load, *, build=Index):
         with self.lock:
             previous = self.entries.get(key)
             if previous and previous[0] == revision:
                 self.entries.move_to_end(key)
                 return previous[1]
         # Do not hold a lock across database reads or tokenization.
-        index = Index(load())
+        index = build(load())
         if index.size <= self.budget:
             with self.lock:
                 old = self.entries.pop(key, None)

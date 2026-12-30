@@ -386,6 +386,15 @@ def active_versions(cursor, company, today):
     return [row[0] for row in cursor]
 
 
+def scope_versions(cursor, company, versions, kind):
+    cursor.execute("""
+        SELECT v.version_id FROM knowledge.document_version v
+        JOIN knowledge.document d USING(company_id, document_id)
+        WHERE v.company_id=%s AND v.version_id=ANY(%s::uuid[]) AND d.document_kind=%s
+    """, (company, versions, kind))
+    return [row[0] for row in cursor]
+
+
 def _active_chunks(tables):
     return f"""
     JOIN {tables.items} i USING(item_id)
@@ -402,16 +411,22 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
     scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
     args = (company, model, revision, *params)
 
+    from django.conf import settings
+
+    split = customer_versions is _STAFF and tables is WebTables and settings.VOC_POLICY_SCOPE_COVERAGE
+
     def rows():
-        cursor.execute("""
+        extra = ", d.document_kind='customer'" if split else ""
+        cursor.execute(f"""
             SELECT c.chunk_id::text,s.section_id,
-                   concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char))
+                   concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char)){extra}
         """ + scope, args)
         return cursor
 
     if customer_versions is not _STAFF or tables is not WebTables:
         return bm25_chunks(question, rows(), limit, company=company)
 
+    from apps.rag.counselor import coverage
     from apps.rag.counselor.lexical import indexes, query_for_index
 
     # Same REPEATABLE READ snapshot as rows(). Track eligible chunk membership,
@@ -420,14 +435,20 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
     with policy_stage("bm25_revision"):
         cursor.execute("""
             SELECT sha256(convert_to(string_agg(
-                json_build_array(c.chunk_id,c.xmin::text,s.section_id,s.xmin::text,d.title)::text,
+                json_build_array(c.chunk_id,c.xmin::text,s.section_id,s.xmin::text,d.title,d.document_kind)::text,
                 ',' ORDER BY c.chunk_id), 'UTF8'))
         """ + scope, args)
         stamp = cursor.fetchone()[0]
     if stamp is None:
         return {} if include_scores else []
     with policy_stage("bm25_index"):
-        index = indexes.get((str(company), model, revision), bytes(stamp), rows)
+        if split:
+            index = indexes.get((str(company), model, revision, "split"), bytes(stamp), rows,
+                                build=coverage.SplitIndex)
+        else:
+            index = indexes.get((str(company), model, revision), bytes(stamp), rows)
+    if split:
+        return index.search(query_for_index(question), limit)
     return index.search(query_for_index(question), limit, include_scores=include_scores)
 
 
@@ -446,13 +467,21 @@ def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, cu
 
 
 def answer_candidates(cursor, company, question, today, hits, model, revision, limit, *,
-                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None):
+                      audit=None, customer_versions=_STAFF, tables=WebTables, staff_lexical_hits=None,
+                      pending=None, supplement=None):
     staff = customer_versions is _STAFF and tables is WebTables
     record_scores = staff and audit is not None
     rrf_scores = {} if record_scores else None
     lexical_hits = None
-    dense = matched_chunks(cursor, company, hits, today, model, revision, limit,
-                           customer_versions=customer_versions, tables=tables) if hits else []
+
+    if staff:
+        from apps.rag.counselor import coverage
+
+    def lookup(keys, maximum=limit):
+        return matched_chunks(cursor, company, keys, today, model, revision, maximum,
+                              customer_versions=customer_versions, tables=tables) if keys else []
+
+    dense = lookup(hits)
     dense_ranks = {row["section_id"]: (rank, row["hit_span"]) for rank, row in enumerate(dense, 1)}
     spans = {}
     lexical = []
@@ -464,12 +493,25 @@ def answer_candidates(cursor, company, question, today, hits, model, revision, l
                 lexical_hits = lexical_chunks(cursor, company, question, today, model, revision, limit,
                                               customer_versions=customer_versions, tables=tables,
                                               include_scores=record_scores)
-            lexical = matched_chunks(cursor, company, lexical_hits, today, model, revision, limit,
-                                     customer_versions=customer_versions, tables=tables) if lexical_hits else []
+            scoped = lexical_hits if staff and isinstance(lexical_hits, coverage.Candidates) else None
+            if scoped:
+                lexical_hits = scoped.overall
+            lexical = lookup(lexical_hits)
         with policy_stage("fusion"):
             ranked = hybrid_candidates(dense, lexical, question=question,
                                        rrf_scores=rrf_scores) if lexical else dense[:6]
-        for match in dense + lexical:
+            kind = scoped.missing(ranked) if scoped and lexical else None
+            if kind and pending is not None:
+                pending[question] = (scoped, kind)
+            if kind and supplement and kind == supplement[0]:
+                original = ranked
+                ranked = coverage.supplement(original, *supplement, question, lambda keys: lookup(keys, len(keys)))
+                if record_scores:
+                    audit["scope_additions"] = [
+                        {"section_id": row["section_id"], "chunk_id": row["chunk_id"], "rank": rank}
+                        for rank, row in enumerate(ranked, 1) if row not in original
+                    ]
+        for match in dense + lexical + ranked:
             # Shared FAQ version hints are never rendered or persisted.
             match.pop("shared_version", None)
             spans.setdefault(match["section_id"], set()).add(tuple(match["hit_span"]))
