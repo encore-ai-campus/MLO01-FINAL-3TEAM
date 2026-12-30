@@ -110,6 +110,33 @@ class TestGmailDirect(unittest.IsolatedAsyncioTestCase):
                      "sender": "customer@example.test", "plaintextBody": "body", "subject": "title",
                      "date": "2026-01-01T00:00:00Z", "internalDate": "1767225600000"}, **overrides)
 
+    async def test_gmail_session_cache_and_replies(self):
+        from .mcp_gmail import GmailCache
+        from .mcp_runtime import LimitedTools, ToolSlots
+
+        client = LimitedTools(self.client, ToolSlots(2))
+        client.gmail_cache = GmailCache()
+        src = replace(self.source, gmail_label="Optional")
+        self.pages[None]["threads"].append({"id": "thread"})
+        self.messages["thread"].append(self.mail("first", "label1"))
+        with patch(__package__ + ".mcp_gmail.time.time", return_value=1767225601):
+            self.assertEqual(await sync_source(src, self.store, client), 1)
+            self.assertEqual(client.calls, 4)
+            reader = client.auditor()
+            self.messages["thread"].append(self.mail("reply", "label1"))
+            self.assertEqual(await sync_source(src, self.store, reader), 1)
+            self.assertEqual(reader.calls, 2)
+            self.assertEqual(self.client.list_tools.await_count, 1)
+            client.gmail_cache.expires = 0
+            self.assertEqual(await sync_source(src, self.store, client), 0)
+            self.assertEqual(self.client.list_tools.await_count, 2)
+            self.assertEqual(client.calls, 8)
+            client.gmail_cache.invalidate()
+            self.client.list_tools.return_value.tools[1].annotations.read_only_hint = False
+            with self.assertRaises(MCPContractError):
+                await sync_source(src, self.store, client)
+            self.assertFalse(client.gmail_cache.tools)
+
     async def test_inbound_thread_and_empty_body(self):
         messages = self.messages["thread"]
         messages.extend([self.mail("read", "INBOX"), self.mail("unread", "UNREAD"),

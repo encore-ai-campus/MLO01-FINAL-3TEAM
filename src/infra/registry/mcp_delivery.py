@@ -68,6 +68,7 @@ def render(channel, image, db_peer, *, namespace="voc-live", active=False, versi
     if channel == "gmail":
         volumes.append(dict(name="oauth-key", secret=dict(secretName=name+"-oauth-key", defaultMode=0o440)))
         mounts.append(dict(name="oauth-key", mountPath="/run/oauth-key", readOnly=True))
+        env.append(dict(name="MCP_GMAIL_SECONDS", value="600"))
         env.append(dict(name="MCP_GMAIL_KEY_FILE", value="/run/oauth-key/key"))
 
     def probe(mode):

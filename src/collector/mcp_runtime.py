@@ -27,6 +27,11 @@ def log(s, event, **fields):
                           stream=s.stream, event=event, **fields)), flush=True)
 
 
+def poll_interval(s):
+    return s.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 600) if s.gmail_direct
+                              else seconds("MCP_POLL_SECONDS", 60))
+
+
 def backoff(attempt):
     return random.uniform(.8, 1) * min(60, 2 ** min(6, attempt))
 
@@ -36,6 +41,13 @@ def failure(error, attempt):
         return failure(error.exceptions[0], attempt)
     response = getattr(error, "response", None)
     status = getattr(response, "status_code", None)
+    # Some SDK transports wrap the HTTP status in an MCPError. Never log its payload.
+    if type(error).__name__ == "MCPError":
+        message = str(error).lower()
+        if "quota" in message or "resource_exhausted" in message or "too many requests" in message:
+            return "quota", 60
+        if "unauthenticated" in message or "permission_denied" in message:
+            return "auth", 300
     if status == 429:
         value = response.headers.get("Retry-After", "")
         return "rate_limit", int(value) if value.isdecimal() else 60
@@ -72,6 +84,7 @@ class LimitedTools:
         self.client = client
         self.slots = slots
         self.calls = 0
+        self.gmail_cache = None
 
     def new_counter(self):
         """Count a concurrent stream independently under the same global limit."""
@@ -87,7 +100,9 @@ class LimitedTools:
         return deadlines.setdefault(scope, now + period)
 
     def auditor(self):
-        return LimitedTools(self.new_counter(), getattr(self.slots, "background", asyncio.Semaphore(1)))
+        reader = LimitedTools(self.new_counter(), getattr(self.slots, "background", asyncio.Semaphore(1)))
+        reader.gmail_cache = self.gmail_cache
+        return reader
 
     async def list_tools(self, **kwargs):
         async with self.slots:
@@ -102,8 +117,10 @@ class LimitedTools:
 
 async def worker(s, store, client, wake, active, slots, alerts=None):
     client = LimitedTools(client, slots)
-    poll = s.poll_seconds or (seconds("MCP_GMAIL_SECONDS", 10) if s.gmail_direct
-                              else seconds("MCP_POLL_SECONDS", 60))
+    poll = poll_interval(s)
+    if s.gmail_direct:
+        from .mcp_gmail import GmailCache
+        client.gmail_cache = GmailCache()
     period = s.reconcile_seconds or seconds("MCP_RECONCILE_SECONDS", 1800)
     if s.discord_forms:
         from .mcp_discord_forms import run_forms
@@ -133,8 +150,10 @@ async def audit_loop(s, store, client, period):
                     elapsed_ms=round((clock()-started)*1000))
             except Exception as error:
                 kind, delay = failure(error, 0)
+                if client.gmail_cache:
+                    client.gmail_cache.invalidate()
                 log(s, "audit_failed", lane=lane, reason=kind, retry=max(delay, period))
-                if kind in ("rate_limit", "auth"):
+                if kind in ("rate_limit", "quota", "auth"):
                     await asyncio.sleep(max(0, delay - period))
                     break
         due = client.audit_due(s.scope, period, completed=True)
@@ -172,6 +191,10 @@ async def collect_live(s, store, client, wake, active, poll, period, alerts, *, 
             attempt = 0
         except Exception as error:
             kind, delay = failure(error, attempt)
+            if s.gmail_direct:
+                if client.gmail_cache:
+                    client.gmail_cache.invalidate()
+                delay = max(delay, poll)
             log(s, "audit_failed" if repair else "sync_failed", reason=kind, retry=delay)
             if repair and kind == "rate_limit":
                 await asyncio.sleep(delay)
@@ -262,7 +285,7 @@ async def heartbeat(group, client, token, active):
     interval = seconds("MCP_HEARTBEAT_SECONDS", 10)
     if all(v.gmail_direct for v in group):
         # Polls check connectivity. Refresh OAuth on the same cadence.
-        interval = min(v.poll_seconds or seconds("MCP_GMAIL_SECONDS", 10) for v in group)
+        interval = min(map(poll_interval, group))
     tick = 0
     while True:
         await asyncio.sleep(interval)
@@ -304,6 +327,8 @@ async def supervise(group, store, signals, hooks, slots, alerts=None):
             if time.monotonic() - started > 60:
                 attempt = 0
             kind, delay = failure(error, attempt)
+            if s.gmail_direct and kind != "CredentialRotation":
+                delay = max(delay, poll_interval(s))
             attempt += 1
             if alerts and kind != "CredentialRotation":
                 alerts.transition(s, "connection", True, kind)

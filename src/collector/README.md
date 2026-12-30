@@ -656,7 +656,7 @@ docker compose logs -f mcp
   구독 승인 후 첫 조회를 수행하고, 조회 중 여러 알림이 도착하면 한 번 더 확인합니다.
 - `MCP_CONCURRENCY=8`은 상시 수집의 동시 Tool 요청 수입니다. 페이지 사이와 DB 저장 중에는 자리를 반환합니다.
   한 연결의 전송 장애는 해당 세션 전체의 재접속을 유발할 수 있습니다.
-- `MCP_GMAIL_SECONDS=10`은 DIRECT Gmail의 조회 완료 후 다음 조회까지의 대기 시간입니다.
+- `MCP_GMAIL_SECONDS=600`은 DIRECT Gmail의 조회 완료 후 다음 조회까지의 대기 시간입니다.
   Gmail 전용 연결은 증분 조회로 통신 상태를 확인하며 별도 헬스체크 요청을 보내지 않습니다.
   기존 중첩 조회를 유지하고 `MCP_GMAIL_REPAIR_MINUTES=60` 범위를 별도로 대조합니다. Pub/Sub를 사용하지 않습니다.
 - `MCP_POLL_SECONDS=60`은 나머지 구독 불가 스트림의 기본값입니다. `MCP_RECONCILE_SECONDS=1800`마다
