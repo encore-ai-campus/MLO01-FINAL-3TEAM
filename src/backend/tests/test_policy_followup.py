@@ -88,7 +88,7 @@ class FollowupTests(SimpleTestCase):
             token = result["followup"]["token"]
             answer = json.loads(ask(question="동관", continuation=token).content)
             self.assertEqual(answer, {"answer": "7일", "quotes": [{"id": 1}],
-                                      "display_answer": "안녕하세요. 상담사님, “(동관) 도서 대출 기간은?”에 대해 안내드리겠습니다.\n7일"})
+                                      "display_answer": "안녕하세요, 상담사님.\n7일"})
             self.assertEqual(questions, [self.question, "(동관) 도서 대출 기간은?"])
             self.assertEqual(actor.call_count, 4)
             actor.return_value = dict(self.actor, can_lookup_policy=False)

@@ -324,6 +324,14 @@ def _can_quote(text):
     return len(text) <= 120 and re.fullmatch(r"[^.!?。！？|\n]+다\.", text) is not None
 
 
+# Keep ordinary lookups concise. A second claim is reserved for a requested
+# comparison, exception or a separate step, without a second verification call.
+_MULTI_GUIDANCE = re.compile(
+    r"각각|절차|예외|비교|차이|둘 다|함께|동시|순서|유의|주의|그리고|뿐만 아니라|"
+    r"(?:언제|어디|누구|어떻|얼마|무엇|어떤).+(?:언제|어디|누구|어떻|얼마|무엇|어떤)"
+)
+
+
 def single_answer(question, sources, *, peer=None, audit=None, generate=None, detailed=False):
     # The customer worker injects its generator, including its own model,
     # retry policy and prompts. Only the web counselor uses the short path.
@@ -401,6 +409,8 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
     claim_schema = {"type": "object", "required": ["text", "lines"], "additionalProperties": False, "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 350}, "lines": ref_schema}}
     max_claims = 3 if detailed else 1
+    if counselor and not detailed and len(display) > 1 and _MULTI_GUIDANCE.search(question):
+        max_claims = 2
     schema = {"type": "object", "additionalProperties": False, "required": ["claims"],
               "properties": {"claims": {"type": "array", "maxItems": max_claims, "items": claim_schema}}}
     if counselor and not detailed:
@@ -409,7 +419,7 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                 row["발췌 가능"] = True
         # A short, standalone policy entry can be selected verbatim. Never
         # constrain a paragraph, comparison, exception or multi-source synthesis.
-        if (not peer and display and all(row.get("발췌 가능") for row in display)
+        if (max_claims == 1 and not peer and display and all(row.get("발췌 가능") for row in display)
                 and all(_can_quote(s["body_text"]) and not EXCEPTION.match(s["body_text"]) for s in sources)
                 and not re.search(r"비교|각각|차이|모두|별로|함께|동시|예외|합계|절차", question)):
             claim_schema["properties"] = {
@@ -446,7 +456,9 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                 and len(re.split(r"[.!?。！？]\s*\S", clarification.strip())) == 1):
             return {"answer": clarification.strip(), "quotes": []}
         return empty
-    if counselor and not detailed and isinstance(claims[0], dict) and claims[0].get("text") == "원문":
+    if counselor and not detailed and any(isinstance(c, dict) and c.get("text") == "원문" for c in claims):
+        if len(claims) != 1:
+            return empty
         refs = line_ids(claims[0].get("lines"), displayed_ids)
         if len(refs) != 1 or len(claims[0]["lines"]) != 1 or not display[refs[0] - 1].get("발췌 가능"):
             return empty
@@ -519,8 +531,17 @@ def _prepare_claim(question, claim, source_ids, displayed_ids, evidence, materia
             text = original
         anchors = direct or complete
         sections = {evidence[i]["section_id"] for i in anchors}
-        ids = [i for i in ids if i in anchors or (evidence[i]["section_id"] in sections
-               and EXCEPTION.match(evidence[i]["text"]))]
+        # A deadline may be followed by an independent instruction without a
+        # number. Do not discard it before verification or mix in a table row.
+        def supports_anchor(i):
+            row = evidence[i]
+            if row["section_id"] not in sections:
+                return False
+            return EXCEPTION.match(row["text"]) or (
+                counselor and "|" not in row["text"] and not quantities(row["text"])
+            )
+
+        ids = [i for i in ids if i in anchors or supports_anchor(i)]
     if not complete and len({evidence[i]["section_id"] for i in ids}) > 1 and values:
         return None
     if counselor and len(ids) == 1:
@@ -559,6 +580,12 @@ def _checked_answer(question, review, review_ids, verdict, evidence, counselor):
     if (not ids or not numbers(text) <= numbers(" ".join(cited))
             or not values <= set().union(*(quantities(row) for row in cited))):
         return empty
+    # A number in one sentence does not verify another instruction. If the
+    # verifier drops a supporting sentence, only a verbatim answer is safe.
+    if counselor and values and text not in cited:
+        omitted = (evidence[i] for i in review_ids if i not in ids)
+        if any(not quantities(row["text"]) and "|" not in row["text"] for row in omitted):
+            return empty
     # Preserve the relation between labels, conditions and values in structured rows.
     # A model rewrite must also preserve negation; a true quotation cannot reverse it.
     if len(cited) == 1:

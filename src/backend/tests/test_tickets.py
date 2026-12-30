@@ -1273,7 +1273,7 @@ class TicketTests(unittest.TestCase):
         result = self.client.post(endpoint, {"question": "사용한 이용권의 환불은?"})
         self.assertEqual(result.status_code, 200, result.text)
         self.assertTrue(result.json()["display_answer"].startswith(
-            "안녕하세요. 시험 상담사님, “사용한 이용권의 환불은?”에 대해 안내드리겠습니다.\n"))
+            "안녕하세요, 시험 상담사님.\n"))
         self.assertIn("담당 부서 개별 심사", result.json()["quotes"][0]["text"])
         self.assertEqual(result.json()["quotes"][0]["location"], "표 1 · 2행")
         self.assertEqual(send(b"broken", "2025-01-01").status_code, 422)

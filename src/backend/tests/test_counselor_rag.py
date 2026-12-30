@@ -58,7 +58,7 @@ class CounselorTests(SimpleTestCase):
                 data = self.post("/api/policies/answer", question=question, name="가짜")
                 self.assertEqual(events.call_args.kwargs["mode"], expected)
                 self.assertEqual(data["display_answer"],
-                                 f"안녕하세요. 김상담님, “{question}”에 대해 안내드리겠습니다.\n"
+                                 "안녕하세요, 김상담님.\n"
                                  "환불은 구매일부터 7일 이내 신청합니다.\n배송비 3,000원은 제외됩니다.")
                 self.assertEqual(data["answer"], text)
                 self.assertEqual(data["quotes"][0]["text"], text)
@@ -72,7 +72,7 @@ class CounselorTests(SimpleTestCase):
         with patch.object(service, "answer_events", return_value=[{"result": result}]):
             data = self.rag.answer("신청 기한", mode="detailed")
         self.assertEqual(data["display_answer"].splitlines(), [
-            "안녕하세요. 이상담님, “신청 기한”에 대해 안내드리겠습니다.",
+            "안녕하세요, 이상담님.",
             "신청은 2026. 12. 31.까지 가능합니다.", "환불 수수료는 1,000원입니다.",
             "환불 비율은 50%입니다.", "결제 방식에 따라 다릅니다.", "연장할 수 없습니다.", "취소는 불가능합니다.",
             "규정에는 “위험이 크다.”라고 명시되어 있습니다.",
@@ -86,7 +86,7 @@ class CounselorTests(SimpleTestCase):
         combined = agent.combine_answers({"목록": catalog, "금액": reply, "기한": missing})
         with patch.object(service, "answer_events", return_value=[{"result": combined}]):
             data = self.rag.answer("목록과 금액, 기한")
-        self.assertTrue(data["greeting"].startswith("안녕하세요. 상담사님,"))
+        self.assertTrue(data["greeting"].startswith("안녕하세요, 상담사님."))
         self.assertEqual([p["display_answer"] for p in data["parts"]],
                          ["목록입니다.\n\n1. 신규 규정이다.", "2026. 12. 1. 이후에는 3.5%입니다.\n면제되지 않습니다.",
                           missing["answer"]])
