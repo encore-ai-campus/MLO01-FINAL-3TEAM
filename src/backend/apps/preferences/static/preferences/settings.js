@@ -62,6 +62,7 @@ function loadDialog(page, url) {
   remoteDialog.querySelector('h2').textContent = page.querySelector('.desk-heading h1, .desk-heading h2, .policy-heading h1')?.textContent;
   remoteBody.replaceChildren(...content.childNodes);
   remoteError.hidden = true;
+  remoteBody.dispatchEvent(new Event('settings:loaded'));
   const invalid = remoteBody.querySelector('[aria-invalid="true"]');
   if (invalid) invalid.focus();
   return true;
@@ -91,6 +92,7 @@ document.addEventListener('click', async event => {
 
   const link = event.target.closest('a[data-settings-modal]');
   if (link) {
+    if (link.dataset.settingsModal === 'nested' && !remoteDialog.contains(link)) return;
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (fetchingDialog) return;
@@ -178,7 +180,7 @@ document.addEventListener('submit', async event => {
         const row = document.getElementById(`policy-document-${form.dataset.policyMove}`);
         if (row) {
           row.closest('details').open = true;
-          row.querySelector('[data-settings-modal]').focus({preventScroll: true});
+          row.querySelector('.policy-version-title a')?.focus({preventScroll: true});
           row.scrollIntoView({block: 'nearest'});
         }
         showNotice(`‘${data.get('category')}’ 카테고리로 이동했습니다.`);

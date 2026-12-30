@@ -106,7 +106,6 @@
               </div>
               <div class="policy-document-actions">
                 <a class="desk-button" href="{% url 'policy:history' item.document_id %}?back={{ list_url|urlencode:'' }}">버전 정보</a>
-                <a class="desk-button" data-settings-modal aria-haspopup="dialog" href="{% url 'policy:document_category' item.document_id %}?back={{ list_url|urlencode:'' }}">카테고리 변경</a>
                 <a class="desk-button" href="{% url 'policy:revise' item.document_id %}{% if not target or item.document_id != target.document_id %}?back={{ list_url|urlencode:'' }}{% endif %}#policy-revision">개정판 등록</a>
                 <a class="desk-button" href="{% url 'policy:delete' item.document_id %}?back={{ list_url|urlencode:'' }}">문서 삭제</a>
               </div>

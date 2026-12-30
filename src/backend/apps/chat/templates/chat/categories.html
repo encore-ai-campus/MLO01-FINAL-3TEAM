@@ -3,19 +3,19 @@
 {% block policy_heading %}{% if editing %}카테고리 이름 변경{% else %}카테고리 편집{% endif %}{% endblock %}
 {% block policy_heading_actions %}<a class="desk-button" href="{{ back_url }}">뒤로가기</a>{% endblock %}
 {% block policy_content %}
-<div data-settings-modal-content data-settings-size="policy">
+<div data-settings-modal-content data-settings-size="{% if editing %}policy{% else %}policy-bulk{% endif %}">
   <div class="policy-editor">
-    <p class="policy-shared">
+    {% if editing %}<p class="policy-shared">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18"/></svg>
       {{ kind_label }}에서만 사용하는 카테고리입니다.
-    </p>
+    </p>{% endif %}
     <form method="post" class="settings-form policy-category-form"{% if editing %} data-policy-rename{% endif %}>
       {% csrf_token %}<input type="hidden" name="document_kind" value="{{ document_kind }}"><input type="hidden" name="back" value="{{ back_url }}">
       {% if editing %}
         <input type="hidden" name="previous" value="{{ editing }}">
         <p class="policy-original">현재 이름<strong>{{ editing }}</strong></p>
       {% endif %}
-      <label for="{{ form.name.id_for_label }}">{% if editing %}새 이름{% else %}새 카테고리{% endif %}</label>
+      <label for="{{ form.name.id_for_label }}">{% if editing %}새 이름{% else %}{{ kind_label }} · 새 카테고리{% endif %}</label>
       <div class="policy-add-row">
         {{ form.name }}
         {% if not editing %}<button class="desk-button desk-button-solid" type="submit" name="action" value="add"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>추가</button>{% endif %}
@@ -23,41 +23,81 @@
       {{ form.name.errors }}
       {% if editing %}
         <div class="settings-actions">
-          <a class="desk-button settings-dialog-cancel" data-settings-modal href="{{ editor_url }}">취소</a>
+          <a class="desk-button settings-dialog-cancel" data-settings-modal="nested" href="{{ editor_url }}">취소</a>
           <button class="desk-button desk-button-solid" type="submit" name="action" value="rename">이름 변경</button>
         </div>
       {% endif %}
     </form>
     {% if not editing %}
-    <section aria-label="등록된 카테고리">
-      <h3>등록된 카테고리 <span>{{ names|length }}</span></h3>
-      <ul class="policy-category-list">
-        {% for name in names %}
-        <li>
-          <div class="policy-category-row">
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18"/></svg>
-            <strong>{{ name }}</strong>
-            <a class="policy-icon" data-settings-modal href="{{ editor_url }}&amp;edit={{ name|urlencode:'' }}" aria-label="{{ name }} 카테고리 이름 변경" title="이름 변경">
+    <section class="policy-bulk" aria-label="등록된 카테고리와 문서" data-policy-bulk>
+      {% if bulk_error %}<p class="bulk-warning" role="alert" tabindex="-1">{{ bulk_error }}</p>{% endif %}
+      <div class="bulk-overview">
+        <label hidden data-bulk-enhance><input type="checkbox" data-bulk-all> 전체 선택</label>
+        <button type="button" hidden data-bulk-enhance data-bulk-expand>모두 펼치기</button>
+      </div>
+      <ul class="bulk-tree">
+        {% for folder in folders %}
+        <li class="bulk-group">
+          <label class="bulk-folder-check" hidden data-bulk-enhance>
+            <input type="checkbox" data-bulk-folder aria-label="{{ folder.name }} 문서 전체 선택"{% if not folder.items %} disabled{% endif %}>
+          </label>
+          <details data-bulk-documents{% if forloop.first and folder.items %} open{% endif %}>
+            <summary>
+              <svg class="bulk-caret" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+              <svg class="bulk-folder" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18"/></svg>
+              <strong>{{ folder.name }}</strong>
+              <span class="bulk-count">{{ folder.items|length }}</span>
+            </summary>
+            {% for item in folder.items %}
+              <label class="bulk-document">
+                <input type="checkbox" form="policy-batch" name="selected" value="{{ item.token }}"{% if item.selected %} checked{% endif %}>
+                <span>{{ item.title }}</span>
+                <small>v{{ item.latest }} {% if item.source_format %}<span class="policy-extension">.{{ item.source_format|lower }}</span>{% endif %}</small>
+              </label>
+            {% empty %}<p class="bulk-empty">등록된 문서가 없습니다.</p>{% endfor %}
+          </details>
+          {% if not folder.unassigned %}
+            <a class="policy-icon bulk-rename" data-settings-modal="nested" href="{{ editor_url }}&amp;edit={{ folder.name|urlencode:'' }}" aria-label="{{ folder.name }} 카테고리 이름 변경" title="이름 변경">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/></svg>
             </a>
-          </div>
-          <details name="category-delete">
-            <summary class="policy-icon" aria-label="{{ name }} 카테고리 삭제" title="삭제">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>
-            </summary>
-            <form method="post">
-              {% csrf_token %}<input type="hidden" name="document_kind" value="{{ document_kind }}"><input type="hidden" name="back" value="{{ back_url }}"><input type="hidden" name="name" value="{{ name }}">
-              <strong>‘{{ name }}’ 카테고리를 삭제할까요?</strong>
-              <p>{{ kind_label }}의 해당 문서만 미분류로 이동합니다. 원본과 버전 기록은 유지됩니다.</p>
-              <div class="settings-actions">
-                <button class="desk-button" type="button" data-cancel-delete>취소</button>
-                <button class="desk-button" name="action" value="delete">삭제 확인</button>
-              </div>
-            </form>
-          </details>
+            <details name="category-delete" class="bulk-remove">
+              <summary class="policy-icon" aria-label="{{ folder.name }} 카테고리 삭제" title="카테고리 삭제">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>
+              </summary>
+              <form method="post">
+                {% csrf_token %}<input type="hidden" name="document_kind" value="{{ document_kind }}"><input type="hidden" name="back" value="{{ back_url }}"><input type="hidden" name="name" value="{{ folder.name }}">
+                <strong>‘{{ folder.name }}’ 카테고리를 삭제할까요?</strong>
+                <p>이 폴더의 문서 {{ folder.items|length }}개를 미분류로 옮깁니다. 원본과 버전 기록은 유지됩니다.</p>
+                <div class="settings-actions">
+                  <button class="desk-button" type="button" data-cancel-delete>취소</button>
+                  <button class="desk-button bulk-danger" type="submit" name="action" value="delete">카테고리 삭제</button>
+                </div>
+              </form>
+            </details>
+          {% endif %}
         </li>
-        {% empty %}<li class="policy-no-categories">첫 카테고리를 추가해 문서를 분류해 보세요.</li>{% endfor %}
+        {% endfor %}
       </ul>
+      <form id="policy-batch" class="settings-form bulk-actions" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="document_kind" value="{{ document_kind }}">
+        <input type="hidden" name="back" value="{{ back_url }}">
+        <div class="bulk-selection">
+          <strong role="status" data-bulk-count>문서 선택</strong>
+          <button type="button" data-bulk-clear hidden>선택 해제</button>
+          <span>최대 100개</span>
+        </div>
+        <div class="bulk-buttons">
+          <select name="destination" aria-label="이동할 카테고리" required>
+            <option value="" disabled selected>이동할 카테고리</option>
+            {% for name in names %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+            <option value="">미분류</option>
+          </select>
+          <button class="desk-button desk-button-solid" type="submit" name="action" value="move">이동</button>
+          <button class="desk-button" type="submit" name="action" value="edit" formnovalidate>문서 수정</button>
+          <button class="desk-button settings-danger" type="submit" name="action" value="confirm_delete" formnovalidate>문서 삭제</button>
+        </div>
+      </form>
     </section>
     {% endif %}
   </div>

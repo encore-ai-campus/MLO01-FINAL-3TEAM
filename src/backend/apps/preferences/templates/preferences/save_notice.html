@@ -3,6 +3,8 @@
   {% elif request.GET.category_action == 'add' and request.GET.saved == '1' %}카테고리가 추가되었습니다.
   {% elif request.GET.category_action == 'rename' and request.GET.updated == '1' %}카테고리 이름이 변경되었습니다.
   {% elif request.GET.category_action == 'delete' and request.GET.deleted == '1' %}카테고리가 삭제되었습니다.
+  {% elif request.GET.category_action == 'save_titles' and request.GET.updated == '1' %}선택한 문서의 제목이 저장되었습니다.
+  {% elif request.GET.category_action == 'move' and request.GET.updated == '1' %}선택한 문서를 이동했습니다.
   {% elif management_section == 'policy' and request.GET.updated == '1' %}문서 분류가 변경되었습니다.
   {% elif management_section == 'policy' and request.GET.deleted == '1' %}문서 삭제가 완료되었습니다.
   {% elif request.GET.changed == '1' %}비밀번호 변경이 완료되었습니다

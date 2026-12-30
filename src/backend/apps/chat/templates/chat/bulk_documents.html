@@ -1,0 +1,51 @@
+{% extends "chat/management_base.html" %}
+{% block title %}{% if stage == "edit" %}선택 문서 수정{% else %}선택 문서 삭제{% endif %}{% endblock %}
+{% block policy_heading %}{% if stage == "edit" %}선택 문서 수정{% else %}선택 문서 삭제{% endif %}{% endblock %}
+{% block policy_content %}
+<div data-settings-modal-content data-settings-size="policy-bulk">
+  <form method="post" class="policy-editor settings-form bulk-confirm">
+    {% csrf_token %}
+    <input type="hidden" name="document_kind" value="{{ document_kind }}">
+    <input type="hidden" name="back" value="{{ back_url }}">
+    {% if bulk_error %}<p class="bulk-warning" role="alert" tabindex="-1">{{ bulk_error }}</p>{% endif %}
+    <h3 tabindex="-1">{{ kind_label }} <span>선택한 문서 {{ items|length }}개</span></h3>
+    {% if stage == "edit" %}
+      <p class="policy-hint">제목을 수정한 뒤 저장하세요. 원본 파일은 개정판을 등록해 변경할 수 있습니다.</p>
+    {% else %}
+      <p class="bulk-warning">선택한 문서의 모든 버전과 원본, 검색 근거 및 관련 추적 기록을 삭제합니다. 삭제 후에는 복구할 수 없습니다.</p>
+    {% endif %}
+    <ul class="bulk-tree">
+      {% for item in items %}
+        <li>
+          <input type="hidden" name="selected" value="{{ item.token }}">
+          <div class="bulk-review">
+            <small>{{ item.category }} · v{{ item.latest }} {% if item.source_format %}<span class="policy-extension">.{{ item.source_format|lower }}</span>{% endif %}</small>
+            {% if stage == "edit" %}
+              <a href="{% url 'policy:revise' item.document_id %}?back={{ back_url|urlencode:'' }}#policy-revision" target="_blank" rel="noopener">개정판 등록 ↗</a>
+            {% endif %}
+          </div>
+          {% if stage == "edit" %}
+            <input aria-label="{{ item.title }} 문서명" name="title_{{ item.document_id }}" type="text" required maxlength="160" value="{{ item.edit_title }}">
+          {% else %}
+            <strong>{{ item.title }}</strong>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+    {% if stage == "delete" %}
+      <input type="hidden" name="intent" value="{{ intent }}">
+      <label class="settings-password-field">현재 비밀번호
+        <input type="password" autocomplete="current-password" name="current_password" required>
+      </label>
+    {% endif %}
+    <div class="settings-actions">
+      <a class="desk-button settings-dialog-cancel" data-settings-modal="nested" href="{{ editor_url }}">취소</a>
+      {% if stage == "edit" %}
+        <button class="desk-button desk-button-solid" type="submit" name="action" value="save_titles">제목 저장</button>
+      {% elif stage == "delete" and intent %}
+        <button class="desk-button bulk-danger" type="submit" name="action" value="delete_documents">문서 {{ items|length }}개 삭제</button>
+      {% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}
