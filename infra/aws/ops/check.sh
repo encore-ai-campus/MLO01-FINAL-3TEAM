@@ -29,6 +29,7 @@ gitleaks dir --no-banner --redact=100 "$tmp"
 for script in ops/*.sh gpu/*.sh ticket-gpu/runtime/*.sh web/proxy.sh.tftpl; do bash -n "$script"; done
 ruby ops/test_workflows.rb
 python3 -B ops/test_contract.py
+(cd gpu && python3 -B -m unittest test_model_compat)
 
 # Forward only the optional provider mirror configuration and the executable path.
 offline_terraform() {

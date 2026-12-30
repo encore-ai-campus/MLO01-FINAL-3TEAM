@@ -37,7 +37,7 @@ bash infra/aws/ops/check.sh
 
 - **프록시** 초기 구성은 `/readyz`에 200, 나머지 요청에 503을 반환한다. 사설 `UPSTREAM_IP`를 지정한다. `render.py proxy-http` 출력은 `http` 영역에 한 번만, `render.py proxy` 출력은 각 `server` 영역에 포함한다. 두 설정을 함께 적용한다. [측정 및 복구 방법](WEB_LATENCY.md)을 참고한다. 신뢰 인증서와 `$vip_host`를 별도로 준비하고 내부 리스너에서 TLS와 실제 요청을 확인한다.
 - **GPU 통신** `python3 infra/aws/ops/render.py gpu`는 Tailscale의 `GPU_IP`, `NAMESPACE`, `TF_VAR_environment`로 단일 대상의 TCP 443 송신 정책을 생성한다. 각 생성 명령은 출력을 저장소 밖 보호된 파일로 리다이렉트한다. 생성만으로 설정이 적용되지는 않는다.
-- **GPU 서비스** 모델 볼륨과 임시 NVMe 마운트, 모델 파일, TLS 키와 인증서, `model.env`, `inference.env`를 별도로 준비한다. `serve.sh`, `scratch.sh`, `vip-gemma.service`, `vip-stop.*`은 호스트에 별도 설치한다. Docker 저장 경로를 변경하는 `scratch.sh`는 기존 데이터가 없는 전용 호스트에서만 사용한다.
+- **GPU 서비스** 모델 볼륨과 임시 NVMe 마운트, 모델 파일, TLS 키와 인증서, `model.env`, `inference.env`를 별도로 준비한다. `serve.sh`, `vip_model_compat.py`, `scratch.sh`, `vip-gemma.service`, `vip-stop.*`은 호스트에 별도 설치한다. Docker 저장 경로를 변경하는 `scratch.sh`는 기존 데이터가 없는 전용 호스트에서만 사용한다.
 - **일정** 온프레미스 인증 추론과 재부팅 후 서비스 기동을 확인하기 전에는 `onprem_gpu_verified = false`를 유지한다. 활성화 시 매일 한국 시간 09시에 시작하고 18시에 정지한다. 호스트의 보조 정지 타이머는 별도다. 읽기 전용 `ops/gpu-status.sh`는 `TF_VAR_account`, `TF_VAR_environment`, `TF_VAR_project`, `GPU_ID`로 대상과 일정을 확인한다.
 
 ### 지식 문서 업로드와 WAF 본문 크기
@@ -61,3 +61,5 @@ Gemma 서버는 `--max-num-seqs 8`로 기동한다. 기존 컨테이너를 시�
 - 각 추론 호출은 독립적인 자동 커밋 세션에서 PostgreSQL 권고 잠금 하나를 얻는다. 추론 중 트랜잭션을 유지하지 않는다. 세션 종료 시 잠금이 해제된다. 트랜잭션 풀링을 거치지 않는 연결이 필요하다.
 - 대기 중인 세션까지 포함해 웹 프로세스당 최대 7개의 추가 DB 연결이 필요하다. 획득 대기 한도는 10초이며 DB 오류 시 우회 호출하지 않는다. `policy_gpu_wait`와 분류 라우팅 지표를 함께 확인한다.
 - 신규 Pod로 교체가 끝나야 모든 웹 요청이 공유 제한에 참여한다. 애플리케이션과 GPU 서버 변경은 별도로 배포한다.
+
+[Gemma 4 26B A4B 준비와 확인 절차](gpu/MODEL.md)
