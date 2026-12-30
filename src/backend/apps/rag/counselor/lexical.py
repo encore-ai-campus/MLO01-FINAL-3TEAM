@@ -1,10 +1,24 @@
 """Process-local staff-only BM25 postings. Never cache final hits or source text."""
 import math
+import re
 from collections import Counter, OrderedDict, defaultdict
 from sys import getsizeof
 from threading import Lock
 
-from apps.skills.policy.retrieval import terms
+from django.conf import settings
+
+from apps.skills.policy.retrieval import search_text, terms
+
+
+def query_for_index(question):
+    """Expand parcel freight wording in staff BM25 only, never in model input."""
+    query = search_text(question)
+    if (settings.VOC_POLICY_FREIGHT_SYNONYMS
+            and re.search(r"운임|운송비|운송료", question)
+            and re.search(r"배송|택배|도서산간|도서\s*지역|섬\s*지역", question)
+            and not re.search(r"반품|반송|회수|교환|착불|재배송|재발송|배송비", question)):
+        return query + " 배송 요금 배송비"
+    return query
 
 
 class Index:

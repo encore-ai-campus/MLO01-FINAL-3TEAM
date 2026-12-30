@@ -4,7 +4,7 @@ from pathlib import Path
 
 from config.timing import policy_stage
 from apps.skills.policy.keywords import keywords
-from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates, search_text
+from apps.skills.policy.retrieval import bm25_chunks, hybrid_candidates
 from config.database import fetch_rows
 from .original_column import original_column
 
@@ -412,7 +412,7 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
     if customer_versions is not _STAFF or tables is not WebTables:
         return bm25_chunks(question, rows(), limit, company=company)
 
-    from apps.rag.counselor.lexical import indexes
+    from apps.rag.counselor.lexical import indexes, query_for_index
 
     # Same REPEATABLE READ snapshot as rows(). Track eligible chunk membership,
     # edits to the chunk or section, and mutable titles without fetching bodies.
@@ -428,7 +428,7 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
         return {} if include_scores else []
     with policy_stage("bm25_index"):
         index = indexes.get((str(company), model, revision), bytes(stamp), rows)
-    return index.search(search_text(question), limit, include_scores=include_scores)
+    return index.search(query_for_index(question), limit, include_scores=include_scores)
 
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF, tables=WebTables):

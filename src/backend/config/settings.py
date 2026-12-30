@@ -77,6 +77,7 @@ VOC_TRAINING_MODEL_NAME = os.getenv("VOC_TRAINING_MODEL_NAME", "voc-bert")
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
 ROOT_URLCONF = "config.urls"
 # legacy disables routing. Shadow records decisions without changing generation.
+VOC_POLICY_FREIGHT_SYNONYMS = os.getenv("VOC_POLICY_FREIGHT_SYNONYMS", "0").strip() == "1"
 VOC_POLICY_COMPACT_EVIDENCE = os.getenv("VOC_POLICY_COMPACT_EVIDENCE", "0").strip() == "1"
 VOC_POLICY_ROUTING = os.getenv("VOC_POLICY_ROUTING", "shadow").strip().lower()
 VOC_POLICY_UPLOAD_BUCKET = os.getenv("VOC_POLICY_UPLOAD_BUCKET", "").strip()
