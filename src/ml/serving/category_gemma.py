@@ -15,7 +15,7 @@ from uuid import UUID
 
 LOG = logging.getLogger("uvicorn.error")
 KST = timezone(timedelta(hours=9))
-MODEL = "google/gemma-4-E4B-it-qat-w4a16-ct"
+MODEL = "xbill9/gemma-4-26B-A4B-it-qat-q4_0-w4a16-ct"
 BUDGET = 1.7
 BACKOFF = (2, 4, 8, 16, 30)
 WARMUP_TIMEOUT = 12

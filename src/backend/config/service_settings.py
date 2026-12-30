@@ -13,7 +13,7 @@ def secret(name, filename):
 
 
 AWS_GPU_HOST = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net")
-DEFAULT_GPU_MODEL = "google/gemma-4-E4B-it-qat-w4a16-ct"
+DEFAULT_GPU_MODEL = "xbill9/gemma-4-26B-A4B-it-qat-q4_0-w4a16-ct"
 
 
 def aws_gpu_settings(provider):
