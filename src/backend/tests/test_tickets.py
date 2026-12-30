@@ -1271,6 +1271,14 @@ class TicketTests(unittest.TestCase):
             if version == 1:
                 self.addCleanup(self.delete_test_policy, document)
             self.assertEqual((source_format, bytes(original), number), (fmt, content, version))
+            listing = self.client.get(reverse("policy:documents"))
+            self.assertContains(listing, f'최신 v{version}')
+            self.assertContains(listing, f'<span class="policy-extension">.{fmt}</span>')
+            if version == 4:
+                prior = self.client.get(reverse("policy:documents"), {"q": "상담.xlsm"})
+                self.assertContains(prior, "검색 일치 v2")
+                self.assertContains(prior, '<span class="policy-extension">.xlsm</span>')
+                self.assertNotContains(prior, '<span class="policy-extension">.pptx</span>')
             self.assertEqual(self.client.post(draft.url + "publish/").status_code, 302)
             found = self.client.get(reverse("policy:search"), {"question": "형식 검증용"}).json()["items"]
             item = next(x for x in found if x["title"] == "형식 검증용")
@@ -1920,7 +1928,9 @@ class TicketTests(unittest.TestCase):
         self.assertEqual([(r["category"], r["version_no"]) for r in response.context["items"]], [("서고 A", 1), ("서고 B", 2)])
         for term in ("old.DOCX", "50%_감면"):
             with self.subTest(term=term):
-                hits = self.client.get(library, {"q": term}).context["items"]
+                listing = self.client.get(library, {"q": term})
+                self.assertContains(listing, '<span class="policy-extension">.docx</span>')
+                hits = listing.context["items"]
                 self.assertEqual([r["version_id"] for r in hits], [old["version_id"]])
         self.assertEqual(self.client.get(library, {"q": "없는 문서"}).context["items"], [])
         history = reverse("policy:history", args=[old["document_id"]])

@@ -99,7 +99,10 @@
                   <a href="{% url 'policy:preview' item.version_id %}?back={{ list_url|urlencode:'' }}">{{ item.title }}</a>
                   {% include "chat/version_badges.html" %}
                 </div>
-                <small>{% if query %}검색 일치{% else %}최신{% endif %} v{{ item.version_no }}</small>
+                <small class="policy-version-meta">
+                  {% if query %}검색 일치{% else %}최신{% endif %} v{{ item.version_no }}
+                  {% if item.source_format %}<span class="policy-extension">.{{ item.source_format|lower }}</span>{% endif %}
+                </small>
               </div>
               <div class="policy-document-actions">
                 <a class="desk-button" href="{% url 'policy:history' item.document_id %}?back={{ list_url|urlencode:'' }}">버전 정보</a>

@@ -77,6 +77,11 @@
 .policy-document-info a { font-size: 16px; font-weight: 600; }
 .policy-document-info a:hover { text-decoration: underline; }
 .policy-document-info small { color: var(--desk-muted); }
+.policy-version-meta { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.policy-extension {
+  display: inline-block; padding: 1px 7px; border-radius: 5px;
+  color: #51449b; background: #f0edff; font-size: 12px; font-weight: 650; line-height: 1.5;
+}
 .policy-pagination { justify-content: center; font-size: 14px; }
 #policy-revision { border-color: #79958d; }
 #policy-revision:target { animation: policy-revision-pulse 1.3s ease-in-out 2; }
