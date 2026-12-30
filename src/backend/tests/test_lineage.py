@@ -472,6 +472,21 @@ class LineageDatabaseTests(TestCase):
         self.assertIn("date=2026-12-04", detail.text)
         self.assertEqual(private_detail.status_code, 404)
 
+        # The management tab uses the same published-version boundary, without question text.
+        decision = {"requested_mode": "auto", "strategy": "shadow", "selected_mode": "standard",
+                    "recommended_mode": "detailed", "reason_codes": ["EXCEPTION"], "outcome": "answered"}
+        with closing(psycopg2.connect(self.dsn)) as conn, conn, conn.cursor() as cursor:
+            cursor.execute("""
+                UPDATE knowledge.answer_trace SET payload=jsonb_set(payload,'{parts}',%s::jsonb)
+                WHERE run_id=ANY(%s::uuid[])
+            """, (json.dumps({"민감한 질문": {"routing": decision}}), [matching, hidden, foreign]))
+        with patch("apps.chat.access.verified_identity", return_value=({**actor, "is_company_admin": True}, None, None)):
+            routing = client.get("/settings/policies/routing/", {"company_id": self.foreign})
+        self.assertEqual(routing.status_code, 200)
+        self.assertIn(matching, routing.text)
+        for excluded in (earlier, foreign, hidden, other, "민감한 질문", "환불 예외", "답변 내용"):
+            self.assertNotIn(excluded, routing.text)
+
     def test_quality_counts_saved_and_unlinked_review_by_company(self):
         result = lineage.quality_report(self.company, 1)
         self.assertEqual(result["quality"], {"captured": 2, "stored": 1, "review": 1, "pending": 0})

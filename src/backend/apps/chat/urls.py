@@ -6,6 +6,7 @@ app_name = "policy"
 urlpatterns = [
     path("settings/policies/", views.entry, name="entry"),
     path("settings/policies/manage/", views.documents, name="documents"),
+    path("settings/policies/routing/", views.routing_history, name="routing"),
     path("settings/policies/customer-preview/", customer_preview.preview, name="customer_preview"),
     path("settings/policies/imports/<uuid:job_id>/", views.pdf_import, name="pdf_import"),
     path("settings/policies/categories/", views.categories, name="categories"),

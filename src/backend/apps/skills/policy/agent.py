@@ -8,7 +8,7 @@ from django.conf import settings
 
 from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.capacity import answer_turn
-from apps.skills.policy.compact import can_group, compact_materials
+from apps.skills.policy.compact import can_group, deadline_question, draft_materials, fee_sources
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
 from apps.skills.policy.keywords import keywords
@@ -317,8 +317,7 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
     detailed = counselor and detailed
     prompt = "detailed.md" if detailed else "compose.md"
     compose = INSTRUCTIONS.parent / "counselor" / prompt if counselor else INSTRUCTIONS
-    compact = (counselor and not detailed and not peer and settings.VOC_POLICY_COMPACT_EVIDENCE
-               and can_group(sources))
+    optimize = counselor and not detailed and not peer and settings.VOC_POLICY_COMPACT_EVIDENCE
     generate = generate or run_skill
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
@@ -328,6 +327,10 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         # the original search ranking and the customer worker's evidence.
         if counselor and not detailed and not _CASE_CONTEXT.search(question):
             sources = [s for s in sources if not _order_example(s)]
+            if optimize and not ITEM_CODE.search(question):
+                sources = fee_sources(question, sources)
+                if not sources:
+                    return empty
         evidence = collect_evidence(question, sources, peer, counselor=counselor)
     codes = set(ITEM_CODE.findall(question))
     if len(codes) == 1:
@@ -390,10 +393,12 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
             request["답변 형식"] = "한 원문으로 답하면 그 번호와 원문 표시만, 결론이 없으면 빈 claims를 반환한다."
     payload = {**request, "자료": display}
     draft_payload = payload
-    if compact:
+    if optimize and can_group(sources, question=question):
         compose = compose.with_name("compact.md")
         sections = (evidence[s]["section_id"] for s in source_ids)
-        draft_payload = {**request, "자료": compact_materials(display, sections)}
+        draft_payload = draft_materials(request, display, sections)
+    if optimize and deadline_question(question, display):
+        draft_payload = {**draft_payload, "확인 사항": "경과 시간에 해당하는 조치의 기준 시점, 기간과 요청 대상을 함께 안내한다."}
     draft = generate(compose, draft_payload, schema)
     if audit is not None:
         audit["generation"] = [{**evidence[source], "number": number}
