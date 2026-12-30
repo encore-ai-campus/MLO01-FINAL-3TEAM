@@ -93,9 +93,12 @@ def _single_checklist(question):
             or re.search(r"요청|궁금|알려|주세요|부탁|싶|바랍니다|비교|각각|또한|그리고|[;,，·/]", context)
             or COMPOUND.search(request) or len(INTERROGATIVE.findall(request)) > 1):
         return False
+    # A short location (e.g. "결제 내역에서") qualifies the same request.
+    # Limit it to a noun phrase, not a second instruction before the checklist.
+    request = re.sub(r"^(?:[가-힣A-Za-z0-9]{1,10}\s+){0,2}[가-힣A-Za-z0-9]{1,12}에서\s+", "", request)
     return bool(re.fullmatch(
         r"(?:(?:고객|담당자|신청자)(?:님)?(?:에게|한테)\s*)?(?:(?:먼저|우선|처음에)\s*)?"
-        r"(?:물어봐야\s*할|물어볼|확인(?:해야\s*할|할)|확인)\s*"
+        r"(?:물어봐야\s*할|물어볼|(?:확인|대조|조회)(?:해야\s*할|할)?)\s*"
         r"(?:(?:두|세|네|[2-9])\s*가지\s*)?(?:사항|항목|내용|정보|것)?(?:은|는|이|가)?\s*"
         r"(?:뭔가요|(?:무엇|뭐|어떤\s*것)(?:인가요|입니까|죠|예요)?)[?？]", request))
 
