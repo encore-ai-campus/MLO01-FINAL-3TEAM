@@ -55,7 +55,7 @@ ROUTE_RULES = {
         "analytics": "dashboard", "inbox": "inbox", "request": "inbox",
         "inbox-read": "inbox", "inbox-reply": "inbox",
     },
-    "assignment": {"index": "operations", "category-routes": "operations", "policy": "operations",
+    "assignment": {"common": "operations", "team": "operations", "index": "operations", "category-routes": "operations", "policy": "operations",
                    "ticket-category": "tickets"},
 }
 

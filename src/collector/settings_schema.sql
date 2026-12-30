@@ -87,3 +87,18 @@ BEGIN
         );
     END IF;
 END $settings$;
+
+-- NULL personal overrides mark legacy policies until the first common rule is saved.
+ALTER TABLE company ADD COLUMN IF NOT EXISTS assignment_defaults jsonb;
+ALTER TABLE team ADD COLUMN IF NOT EXISTS assignment_overrides jsonb;
+DO $rules$
+DECLARE
+    alternative text := CASE current_schema() WHEN 'voc' THEN 'public' ELSE 'voc' END;
+    policy regclass := coalesce(to_regclass('staff_assignment_policy'), to_regclass(alternative || '.staff_assignment_policy'));
+BEGIN
+    EXECUTE format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS assignment_overrides jsonb', policy);
+END $rules$;
+INSERT INTO permission(code,name) VALUES
+    ('assignment.team.read','소속 팀 업무 현황 조회'),
+    ('assignment.team.manage','소속 팀 담당자 지정 및 재배정')
+ON CONFLICT (code) DO NOTHING;

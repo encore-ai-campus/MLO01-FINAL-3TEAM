@@ -34,6 +34,9 @@
       {% if actor.can_view_work_settings and "operations" not in actor.restricted_menu_codes %}
         <a class="desk-nav-item desk-nav-subitem" href="{% url 'preferences:messenger' %}"{% if management_section == 'work' %} aria-current="page"{% endif %}>업무 관리</a>
       {% endif %}
+      {% if not actor.can_view_work_settings and actor.team_id and actor.team_workload and actor.can_read and "tickets" not in actor.restricted_menu_codes and "operations" not in actor.restricted_menu_codes %}
+        <a class="desk-nav-item desk-nav-subitem" href="{% url 'assignment:workload' %}" {% if management_tab == 'workload' %}aria-current="page"{% endif %}>실시간 업무 현황</a>
+      {% endif %}
       {% if actor.can_manage_accounts %}
         <a class="desk-nav-item desk-nav-subitem" href="{% url 'accounts:staff-directory' %}"{% if management_section == 'hr' %} aria-current="page"{% endif %}>인사 관리</a>
       {% endif %}

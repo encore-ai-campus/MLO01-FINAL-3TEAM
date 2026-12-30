@@ -117,6 +117,65 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
+    def test_assignment_defaults_adopt_legacy_values_and_preserve_explicit_overrides(self):
+        common = reverse("assignment:common")
+        team = reverse("assignment:team", args=[self.teams[0]])
+        person = reverse("assignment:policy", args=[self.staff[0]])
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=3 WHERE staff_user_id=%s",
+                            (self.staff[1],))
+
+        def save(path, **data):
+            response = self.client.post(path, data)
+            self.assertEqual(response.status_code, 302, response.content)
+
+        def policy(index):
+            self.cursor.execute("SELECT is_enabled,batch_size,refill_mode FROM staff_assignment_policy "
+                                "WHERE staff_user_id=%s", (self.staff[index],))
+            return self.cursor.fetchone()
+
+        save(common, enabled="on", capacity="fixed", batch_size=1, refill_mode="after_all")
+        save(common, enabled="on", capacity="fixed", batch_size=5, refill_mode="immediate")
+        self.assertEqual(policy(0), (True, 5, "immediate"))
+        self.assertEqual(policy(1), (True, 3, "immediate"))
+        save(team, enabled="off", capacity="fixed", batch_size=7, refill_mode="inherit")
+        save(person, enabled="on", capacity="inherit", refill_mode="inherit")
+        self.assertEqual(policy(0), (True, 7, "immediate"))
+        save(person, reset="1")
+        self.assertEqual(policy(0), (False, 7, "immediate"))
+        save(team, reset="1")
+        self.assertEqual(policy(0), (True, 5, "immediate"))
+
+    def test_team_workload_visibility_does_not_grant_reassignment(self):
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        url = reverse("assignment:workload")
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                            "WHERE code='assignment.team.read'", (self.staff[0],))
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(url, {"team": self.teams[1], "fragment": 1}).status_code, 403)
+        event, ticket = self.ticket()
+        self.result(event, self.categories[0])
+        change = reverse("assignment:workload-assign", args=[ticket])
+        self.assertEqual(self.client.get(change, {"expected": self.staff[0]}).status_code, 403)
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                            "WHERE code='assignment.team.manage'", (self.staff[0],))
+        self.assertEqual(self.client.get(change, {"expected": self.staff[0]}).status_code, 200)
+        self.assertEqual(self.client.post(change, {"expected": self.staff[0],
+                                                   "recipient": self.staff[1]}).status_code, 422)
+
+    def test_workload_reassignment_refills_previous_owner_once(self):
+        event, ticket = self.ticket()
+        pending, waiting = self.ticket()
+        self.assertEqual(self.result(event, self.categories[0])["assignee_uuid"], self.staff[0])
+        self.assertIsNone(self.result(pending, self.categories[0])["assignee_uuid"])
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s",
+                            (self.teams[0], self.staff[1]))
+        change = reverse("assignment:workload-assign", args=[ticket])
+        payload = {"expected": self.staff[0], "recipient": self.staff[1]}
+        self.assertEqual(self.client.post(change, payload).status_code, 200)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting), self.staff[0])
+        self.assertEqual(self.client.post(change, payload).status_code, 409)
+
     def test_category_names_are_company_scoped_and_keep_ticket_reply_and_route_ids(self):
         category = self.categories[0]
         path = reverse("assignment:category-routes")

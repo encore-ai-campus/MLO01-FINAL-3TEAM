@@ -72,6 +72,25 @@ def refill_team(cursor, company_id, team_id):
     return total
 
 
+def _refill_previous_owner(company_id, staff_id):
+    # The ticket may now belong to another team. Route by the former owner.
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT team_id FROM staff_user
+            WHERE company_id=%s AND staff_user_id=%s
+        """, (company_id, staff_id))
+        row = cursor.fetchone()
+        if row:
+            refill_team(cursor, company_id, row[0])
+
+
+def schedule_reassignment_refill(company_id, before):
+    """Only a change of owner on a counted ticket can release capacity."""
+    staff_id = before["assignee_id"]
+    if staff_id is not None and before["processing_status"] in ("신규", "재문의"):
+        transaction.on_commit(lambda: _refill_previous_owner(company_id, staff_id), robust=True)
+
+
 def refill_after_completion(ticket_id):
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("""
@@ -181,6 +200,7 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
             repo.save_manual_sentiment(cursor, ticket_id, sentiment)
         if team_changed:
             repo.reassign_team(cursor, ticket_id, team_id)
+            schedule_reassignment_refill(company_id, locked_ticket)
         if not (category_changed or sentiment_changed or team_changed or is_urgent is not None):
             return assignment_result(ticket, "already_applied")
         result = repo.read_ticket(cursor, company_id, ticket_id)
