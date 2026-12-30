@@ -563,7 +563,7 @@ return {graphic:items};
 
 
 def agent_outcomes(source):
-    panel = sql(8, "Agent 판단 및 처리 결과", (8,4,16,7), f"""
+    panel = sql(8, "Agent 판단 및 처리 결과", (7,4,17,8), f"""
         SELECT coalesce(tools,'—') AS "도구 선택", coalesce(decide_result,'—') AS "결정",
                commit_result AS "최종 결과",
                CASE WHEN commit_result='HANDOFF' THEN coalesce(nullif(commit_reason,''),'사유 미기록')
@@ -578,7 +578,7 @@ def agent_outcomes(source):
         "INFERENCE_FAILED": "모델 추론 실패", "MODEL_RESPONSE_TIMEOUT": "모델 응답 시간 초과",
         "UNSAFE_OUTPUT": "답변 안전성 검사 실패", "DELIVERY_FAILED": "답변 발송 실패",
     }
-    colors = {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red"}
+    colors = {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red", "SEARCH": "blue"}
     fields = panel["fieldConfig"]
     fields["defaults"]["custom"] = {"minWidth": 48, "wrapText": True}
     fields["overrides"] = [
@@ -600,9 +600,57 @@ def agent_outcomes(source):
     return panel
 
 
+def agent_call_detail():
+    panel = sql(18, "판단 상세 · 티켓별 호출 순서", (0,12,24,9), f"""
+        WITH recent AS (
+            SELECT ticket_id, run_id, ordinal, started_at, tool_name, decide_result, commit_result,
+                   result_code, tool_reason_code, tool_reason, context_value, elapsed_ms
+            FROM voc_monitor.agent_decisions_calls
+            WHERE run_started_at {PERIOD}
+              AND (${{ticket:sqlstring}} IN ('ALL','') OR ticket_id::text = ${{ticket:sqlstring}})
+            ORDER BY started_at DESC, run_id DESC, ordinal DESC LIMIT 200
+        )
+        SELECT right(ticket_id::text, 6) AS "티켓",
+               row_number() OVER (PARTITION BY ticket_id ORDER BY started_at,run_id,ordinal) AS "순서",
+               to_char(started_at AT TIME ZONE 'Asia/Seoul','MM-DD HH24:MI:SS') AS "시각",
+               tool_name AS "도구 선택",
+               CASE WHEN result_code='OK' THEN decide_result ELSE result_code END AS "결정",
+               tool_reason_code AS "사유 코드", tool_reason AS "선택 근거",
+               CASE tool_name WHEN 'ASK' THEN 'missing_information'
+                              WHEN 'SEARCH' THEN 'policy_topic'
+                              WHEN 'HANDOFF' THEN 'request_type' END || ' = ' || context_value AS "판단 맥락",
+               commit_result AS "최종 결과", elapsed_ms AS "호출(ms)", ticket_id AS "티켓 UUID"
+        FROM recent
+        ORDER BY max(started_at) OVER (PARTITION BY ticket_id) DESC, ticket_id, started_at,run_id,ordinal""",
+        description="최근 200회 중 같은 티켓을 시간순으로 묶습니다. 티켓 끝 6자리를 누르면 해당 티켓만 봅니다. "
+                    "실패한 호출의 결정 칸에는 오류를 표시합니다. 최종 결과는 실행 단위입니다. "
+                    "사유 코드, 선택 근거, 판단 맥락은 tool_reason_code, tool_reason, decision_context에 해당합니다.")
+    fields = panel["fieldConfig"]
+    fields["defaults"].update(noValue="—", custom={"minWidth": 46, "wrapText": True})
+    colors = {"ASK": "yellow", "SEARCH": "blue", "ANSWER": "green", "HANDOFF": "red",
+              "INVALID_TOOL": "orange", "UNKNOWN": "orange", "STALE": "light-purple"}
+    widths = {"티켓": 78, "순서": 54, "시각": 136, "도구 선택": 100, "결정": 108,
+              "사유 코드": 194, "최종 결과": 98, "호출(ms)": 86}
+    for name, width in widths.items():
+        props = [{"id": "custom.width", "value": width}]
+        if name in ("도구 선택", "결정", "최종 결과"):
+            props.extend([
+                {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+                {"id": "mappings", "value": [{"type": "value", "options": {
+                    key: {"text": key, "color": color} for key, color in colors.items()}}]},
+            ])
+        if name == "티켓":
+            props.append({"id": "links", "value": [{"title": "티켓별 판단 보기",
+                          "url": '/d/voc-agent-decisions?${__url_time_range}&var-ticket=${__data.fields["티켓 UUID"]}',
+                          "targetBlank": False}]})
+        fields["overrides"].append({"matcher": {"id": "byName", "options": name}, "properties": props})
+    fields["overrides"].append({"matcher": {"id": "byName", "options": "티켓 UUID"},
+                                "properties": [{"id": "custom.hidden", "value": True}]})
+    return panel
+
+
 def agent_decisions():
-    calls = f"FROM voc_monitor.agent_decisions_calls WHERE run_started_at {PERIOD}"
-    ticket = {"name": "ticket", "label": "호출 이력 · 티켓 UUID", "type": "textbox",
+    ticket = {"name": "ticket", "label": "판단 상세 · 티켓 UUID", "type": "textbox",
               "query": "ALL", "current": {"text": "ALL", "value": "ALL"}}
     source = f"FROM voc_monitor.agent_decisions WHERE started_at {PERIOD}"
     stats = [
@@ -614,36 +662,14 @@ def agent_decisions():
                   kind="stat", description="시작 시각 기준 실행 수입니다. 답변 확정은 DB 저장 기준이며 발송 성공은 별도입니다.")
               for i, (title, condition) in enumerate(stats)]
     panels += [
-        sql(7, "처리 추이 · 5분 단위", (0,4,8,7), f"""
+        sql(7, "처리 추이 · 5분 단위", (0,4,7,8), f"""
             SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,
                    count(*) FILTER (WHERE commit_result='ASK') AS "질문",
                    count(*) FILTER (WHERE commit_result='ANSWER') AS "답변",
                    count(*) FILTER (WHERE commit_result='HANDOFF') AS "이관"
             {source} GROUP BY 1 ORDER BY 1""", kind="timeseries"),
         agent_outcomes(source),
-        sql(10, "정책 검색 이후", (0,11,8,5), f"""
-            SELECT commit_result AS "결과", count(*) AS "건"
-            {source} AND decide_result='SEARCH' GROUP BY 1 ORDER BY 2 DESC"""),
-        sql(11, "재시도 · 도구 호출 순서", (8,11,8,5), f"""
-            SELECT call_results AS "호출 결과", tools AS "도구", count(*) AS "건"
-            {source} AND attempts>1 GROUP BY 1,2 ORDER BY 3 DESC"""),
-        sql(12, "미확정 실행", (16,11,8,5), f"""
-            SELECT commit_result AS "상태", count(*) AS "건"
-            {source} AND commit_result IN ('RUNNING','FAILED','STALE','ABANDONED') GROUP BY 1 ORDER BY 2 DESC"""),
-        sql(16, "도구별 선택 사유 · 호출 기준", (0,16,8,5), f"""
-            SELECT coalesce(tool_name,'—') AS "도구", coalesce(tool_reason,'미기록') AS "선택 근거",
-                   count(*) AS "건", round(avg(elapsed_ms)) AS "평균(ms)"
-            {calls} GROUP BY 1,2 ORDER BY 3 DESC,1,2""",
-            description="전체 티켓의 판단 호출을 재시도까지 각각 집계합니다. 미완료 호출은 평균에서 제외합니다."),
-        sql(17, "티켓별 판단 이력 · 최근 200회", (8,16,16,5), f"""
-            SELECT started_at AS "시각", tool_name AS "도구", tool_reason AS "선택 근거",
-                   context_value AS "판단 정보", elapsed_ms AS "호출(ms)",
-                   decide_result AS "결정", commit_result AS "최종", result_code AS "호출 상태",
-                   ticket_id AS "티켓 UUID", ordinal AS "순번", tool_reason_code AS "사유 코드",
-                   run_id AS "실행 ID", commit_reason AS "최종 사유"
-            {calls} AND (${{ticket:sqlstring}} IN ('ALL','') OR ticket_id::text = ${{ticket:sqlstring}})
-            ORDER BY run_started_at DESC,run_id,ordinal LIMIT 200""",
-            description="상단 티켓 UUID 필터는 이 표에만 적용됩니다. 모델이 선택한 사유와 해당 실행의 최종 결과를 함께 표시합니다."),
+        agent_call_detail(),
         row(14, "실행별 호출 및 처리 시간", 21, [
             sql(13, "최근 실행 · LLM 선택과 최종 처리 비교", (0,22,24,7), f"""
             SELECT started_at AS "시작", tools AS "선택 도구", argument_keys AS "인자명",

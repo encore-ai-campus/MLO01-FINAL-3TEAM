@@ -77,7 +77,7 @@
     "list": [
       {
         "name": "ticket",
-        "label": "호출 이력 · 티켓 UUID",
+        "label": "판단 상세 · 티켓 UUID",
         "type": "textbox",
         "query": "ALL",
         "current": {
@@ -395,8 +395,8 @@
       "gridPos": {
         "x": 0,
         "y": 4,
-        "w": 8,
-        "h": 7
+        "w": 7,
+        "h": 8
       },
       "description": "",
       "fieldConfig": {
@@ -440,10 +440,10 @@
       "title": "Agent 판단 및 처리 결과",
       "type": "table",
       "gridPos": {
-        "x": 8,
+        "x": 7,
         "y": 4,
-        "w": 16,
-        "h": 7
+        "w": 17,
+        "h": 8
       },
       "description": "도구는 시도 순서대로 표시합니다. 동일한 판단 경로도 이관 사유별로 나눠 집계합니다.",
       "fieldConfig": {
@@ -487,6 +487,10 @@
                       "HANDOFF": {
                         "text": "HANDOFF",
                         "color": "red"
+                      },
+                      "SEARCH": {
+                        "text": "SEARCH",
+                        "color": "blue"
                       }
                     }
                   }
@@ -523,6 +527,10 @@
                       "HANDOFF": {
                         "text": "HANDOFF",
                         "color": "red"
+                      },
+                      "SEARCH": {
+                        "text": "SEARCH",
+                        "color": "blue"
                       }
                     }
                   }
@@ -559,6 +567,10 @@
                       "HANDOFF": {
                         "text": "HANDOFF",
                         "color": "red"
+                      },
+                      "SEARCH": {
+                        "text": "SEARCH",
+                        "color": "blue"
                       }
                     }
                   }
@@ -657,24 +669,279 @@
       }
     },
     {
-      "id": 10,
-      "title": "정책 검색 이후",
+      "id": 18,
+      "title": "판단 상세 · 티켓별 호출 순서",
       "type": "table",
       "gridPos": {
         "x": 0,
-        "y": 11,
-        "w": 8,
-        "h": 5
+        "y": 12,
+        "w": 24,
+        "h": 9
       },
-      "description": "",
+      "description": "최근 200회 중 같은 티켓을 시간순으로 묶습니다. 티켓 끝 6자리를 누르면 해당 티켓만 봅니다. 실패한 호출의 결정 칸에는 오류를 표시합니다. 최종 결과는 실행 단위입니다. 사유 코드, 선택 근거, 판단 맥락은 tool_reason_code, tool_reason, decision_context에 해당합니다.",
       "fieldConfig": {
         "defaults": {
-          "noValue": "미수집",
+          "noValue": "—",
           "color": {
             "mode": "palette-classic"
+          },
+          "custom": {
+            "minWidth": 46,
+            "wrapText": true
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "티켓"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 78
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "티켓별 판단 보기",
+                    "url": "/d/voc-agent-decisions?${__url_time_range}&var-ticket=${__data.fields[\"티켓 UUID\"]}",
+                    "targetBlank": false
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "순서"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 54
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "시각"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 136
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "도구 선택"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ASK": {
+                        "text": "ASK",
+                        "color": "yellow"
+                      },
+                      "SEARCH": {
+                        "text": "SEARCH",
+                        "color": "blue"
+                      },
+                      "ANSWER": {
+                        "text": "ANSWER",
+                        "color": "green"
+                      },
+                      "HANDOFF": {
+                        "text": "HANDOFF",
+                        "color": "red"
+                      },
+                      "INVALID_TOOL": {
+                        "text": "INVALID_TOOL",
+                        "color": "orange"
+                      },
+                      "UNKNOWN": {
+                        "text": "UNKNOWN",
+                        "color": "orange"
+                      },
+                      "STALE": {
+                        "text": "STALE",
+                        "color": "light-purple"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "결정"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 108
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ASK": {
+                        "text": "ASK",
+                        "color": "yellow"
+                      },
+                      "SEARCH": {
+                        "text": "SEARCH",
+                        "color": "blue"
+                      },
+                      "ANSWER": {
+                        "text": "ANSWER",
+                        "color": "green"
+                      },
+                      "HANDOFF": {
+                        "text": "HANDOFF",
+                        "color": "red"
+                      },
+                      "INVALID_TOOL": {
+                        "text": "INVALID_TOOL",
+                        "color": "orange"
+                      },
+                      "UNKNOWN": {
+                        "text": "UNKNOWN",
+                        "color": "orange"
+                      },
+                      "STALE": {
+                        "text": "STALE",
+                        "color": "light-purple"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "사유 코드"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 194
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "최종 결과"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 98
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ASK": {
+                        "text": "ASK",
+                        "color": "yellow"
+                      },
+                      "SEARCH": {
+                        "text": "SEARCH",
+                        "color": "blue"
+                      },
+                      "ANSWER": {
+                        "text": "ANSWER",
+                        "color": "green"
+                      },
+                      "HANDOFF": {
+                        "text": "HANDOFF",
+                        "color": "red"
+                      },
+                      "INVALID_TOOL": {
+                        "text": "INVALID_TOOL",
+                        "color": "orange"
+                      },
+                      "UNKNOWN": {
+                        "text": "UNKNOWN",
+                        "color": "orange"
+                      },
+                      "STALE": {
+                        "text": "STALE",
+                        "color": "light-purple"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "호출(ms)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 86
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "티켓 UUID"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
       },
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -687,175 +954,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "voc-postgres"
           },
-          "rawSql": "\n            SELECT commit_result AS \"결과\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND decide_result='SEARCH' GROUP BY 1 ORDER BY 2 DESC",
-          "rawQuery": true,
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 11,
-      "title": "재시도 · 도구 호출 순서",
-      "type": "table",
-      "gridPos": {
-        "x": 8,
-        "y": 11,
-        "w": 8,
-        "h": 5
-      },
-      "description": "",
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "미수집",
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "voc-postgres"
-          },
-          "rawSql": "\n            SELECT call_results AS \"호출 결과\", tools AS \"도구\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND attempts>1 GROUP BY 1,2 ORDER BY 3 DESC",
-          "rawQuery": true,
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 12,
-      "title": "미확정 실행",
-      "type": "table",
-      "gridPos": {
-        "x": 16,
-        "y": 11,
-        "w": 8,
-        "h": 5
-      },
-      "description": "",
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "미수집",
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "voc-postgres"
-          },
-          "rawSql": "\n            SELECT commit_result AS \"상태\", count(*) AS \"건\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND commit_result IN ('RUNNING','FAILED','STALE','ABANDONED') GROUP BY 1 ORDER BY 2 DESC",
-          "rawQuery": true,
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 16,
-      "title": "도구별 선택 사유 · 호출 기준",
-      "type": "table",
-      "gridPos": {
-        "x": 0,
-        "y": 16,
-        "w": 8,
-        "h": 5
-      },
-      "description": "전체 티켓의 판단 호출을 재시도까지 각각 집계합니다. 미완료 호출은 평균에서 제외합니다.",
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "미수집",
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "voc-postgres"
-          },
-          "rawSql": "\n            SELECT coalesce(tool_name,'—') AS \"도구\", coalesce(tool_reason,'미기록') AS \"선택 근거\",\n                   count(*) AS \"건\", round(avg(elapsed_ms)) AS \"평균(ms)\"\n            FROM voc_monitor.agent_decisions_calls WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1,2 ORDER BY 3 DESC,1,2",
-          "rawQuery": true,
-          "format": "table",
-          "editorMode": "code"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      }
-    },
-    {
-      "id": 17,
-      "title": "티켓별 판단 이력 · 최근 200회",
-      "type": "table",
-      "gridPos": {
-        "x": 8,
-        "y": 16,
-        "w": 16,
-        "h": 5
-      },
-      "description": "상단 티켓 UUID 필터는 이 표에만 적용됩니다. 모델이 선택한 사유와 해당 실행의 최종 결과를 함께 표시합니다.",
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "미수집",
-          "color": {
-            "mode": "palette-classic"
-          }
-        },
-        "overrides": []
-      },
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "voc-postgres"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "voc-postgres"
-          },
-          "rawSql": "\n            SELECT started_at AS \"시각\", tool_name AS \"도구\", tool_reason AS \"선택 근거\",\n                   context_value AS \"판단 정보\", elapsed_ms AS \"호출(ms)\",\n                   decide_result AS \"결정\", commit_result AS \"최종\", result_code AS \"호출 상태\",\n                   ticket_id AS \"티켓 UUID\", ordinal AS \"순번\", tool_reason_code AS \"사유 코드\",\n                   run_id AS \"실행 ID\", commit_reason AS \"최종 사유\"\n            FROM voc_monitor.agent_decisions_calls WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND (${ticket:sqlstring} IN ('ALL','') OR ticket_id::text = ${ticket:sqlstring})\n            ORDER BY run_started_at DESC,run_id,ordinal LIMIT 200",
+          "rawSql": "\n        WITH recent AS (\n            SELECT ticket_id, run_id, ordinal, started_at, tool_name, decide_result, commit_result,\n                   result_code, tool_reason_code, tool_reason, context_value, elapsed_ms\n            FROM voc_monitor.agent_decisions_calls\n            WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n              AND (${ticket:sqlstring} IN ('ALL','') OR ticket_id::text = ${ticket:sqlstring})\n            ORDER BY started_at DESC, run_id DESC, ordinal DESC LIMIT 200\n        )\n        SELECT right(ticket_id::text, 6) AS \"티켓\",\n               row_number() OVER (PARTITION BY ticket_id ORDER BY started_at,run_id,ordinal) AS \"순서\",\n               to_char(started_at AT TIME ZONE 'Asia/Seoul','MM-DD HH24:MI:SS') AS \"시각\",\n               tool_name AS \"도구 선택\",\n               CASE WHEN result_code='OK' THEN decide_result ELSE result_code END AS \"결정\",\n               tool_reason_code AS \"사유 코드\", tool_reason AS \"선택 근거\",\n               CASE tool_name WHEN 'ASK' THEN 'missing_information'\n                              WHEN 'SEARCH' THEN 'policy_topic'\n                              WHEN 'HANDOFF' THEN 'request_type' END || ' = ' || context_value AS \"판단 맥락\",\n               commit_result AS \"최종 결과\", elapsed_ms AS \"호출(ms)\", ticket_id AS \"티켓 UUID\"\n        FROM recent\n        ORDER BY max(started_at) OVER (PARTITION BY ticket_id) DESC, ticket_id, started_at,run_id,ordinal",
           "rawQuery": true,
           "format": "table",
           "editorMode": "code"
