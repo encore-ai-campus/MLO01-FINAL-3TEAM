@@ -173,3 +173,27 @@ V0003 기준 해시일 때만 기존 V0002 뷰의 정확한 해시도 허용한�
 해당 트랜잭션 전체를 롤백하고 앱 배포를 중단한다. 기존 앱은 유지한다. 원인을 해결하고
 같은 리비전을 전체 동기화한다. 이미 커밋된 스키마는 앱 롤백 시 자동 삭제하지 않는다.
 이력 변조나 기존 hook 제거로 통과시키지 않는다.
+
+## 채널 제어와 재문의 서비스 권한
+
+신규 DB는 bootstrap 완료 후, 기존 DB는 V0007과 Notion 재문의 테이블·뷰 적용 후에
+DBA가 서비스 계정과 `voc` 스키마 USAGE를 확인한다. 아래 명령은 저장소 루트에서
+승인된 DB 연결과 해당 객체 소유자 권한으로 필요한 항목만 실행한다.
+웹 배포 hook이나 수집기 시작 시 자동 실행하지 않는다.
+
+```sh
+dir=src/infra/web-delivery
+# voc.mcp_stream 소유자
+psql -X -1 -v ON_ERROR_STOP=1 -v web_role=voc -f "$dir/channel_web_grants.sql"
+psql -X -1 -v ON_ERROR_STOP=1 -v discord_role=mcp_discord -v gmail_role=mcp_gmail -v notion_role=mcp_notion -f "$dir/channel_collector_grants.sql"
+# voc.notion_gmail_thread 및 voc.notion_form_contact 소유자
+psql -X -1 -v ON_ERROR_STOP=1 -v gmail_role=mcp_gmail -v notion_role=mcp_notion -f "$dir/channel_intake_grants.sql"
+```
+
+역할명은 해당 환경의 실제 로그인으로 대체한다. 웹은 채널 조회와 Discord 폼의
+`FOR SHARE`에 SELECT 및 일부 UPDATE가 필요하다. 스위치가 쓰는 세 열만 허용한다.
+수집기는 등록·상태 보고를 위해 capture_owner가 검사하는 테이블 권한을 사용한다.
+Gmail은 재문의 뷰만 읽고 Notion은 폼 연락처를 저장한다.
+재실행해도 스트림 상태는 바뀌지 않는다. 기존의 과도한 권한을 회수하지는 않으므로
+적용 전후 실제 로그인으로 테이블·열 권한을 대조한다. 객체를 삭제 후 재생성하면 다시 확인한다.
+테스트 전용 `verify_channel_access.sql`은 임시 역할을 생성하므로 격리 CI에서만 사용한다.

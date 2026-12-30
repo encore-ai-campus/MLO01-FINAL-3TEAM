@@ -16,6 +16,7 @@ from uuid import uuid4
 import psycopg2
 from argon2 import PasswordHasher
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import ProgrammingError, connection
 from django.test import Client, override_settings, tag
 from django.urls import reverse
 from django.utils import timezone
@@ -151,6 +152,28 @@ class TicketTests(unittest.TestCase):
                         html = self.client.get(page, {"tab": tab}).text
                         self.assertEqual(len(re.findall(r'<section class="channel-card"(?!\s+hidden)', html)), count)
 
+    def restricted_channel_web(self):
+        name, password = "web_" + uuid4().hex, uuid4().hex
+        role = sql.Identifier(name)
+        self.cur.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER PASSWORD %s").format(role), (password,))
+        self.addCleanup(self.cur.execute, sql.SQL("DROP ROLE {}").format(role))
+        self.addCleanup(self.cur.execute, sql.SQL("DROP OWNED BY {}").format(role))
+        self.cur.execute(sql.SQL("""
+            GRANT USAGE ON SCHEMA voc TO {0};
+            GRANT SELECT ON staff_session, staff_user, company, team, permission, staff_permission,
+                category, voc.ticket_source_connection, voc.bronze_message TO {0};
+            GRANT INSERT ON voc.bronze_message, voc.standardize_outbox TO {0};
+        """).format(role))
+        self.enterContext(use_database(make_dsn(self.dsn, user=name, password=password)))
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_user")
+            self.assertEqual(cursor.fetchone(), (name,))
+            with self.assertRaises(ProgrammingError) as denied:
+                cursor.execute("SELECT enabled FROM voc.mcp_stream FOR SHARE")
+            self.assertEqual(denied.exception.__cause__.pgcode, "42501")
+        grants = SRC / "infra/web-delivery/channel_web_grants.sql"
+        return grants.read_text(encoding="utf-8").replace(':"web_role"', role.as_string(self.cn))
+
     def test_channel_switch_is_scoped_versioned_and_csrf_protected(self):
         self.login()
         api = "/api/settings/channels/"
@@ -161,10 +184,15 @@ class TicketTests(unittest.TestCase):
         own, other = [f"{api}{row[0]}/" for row in self.cur]
         self.addCleanup(self.cur.execute, "DELETE FROM voc.mcp_stream")
         data = {"enabled": "true", "revision": "0"}
+        grants = self.restricted_channel_web()
         self.assertEqual(self.client.post(own, data).status_code, 403)
         role = "UPDATE staff_user SET role=%s WHERE staff_user_id=%s"
         self.cur.execute(role, ("engineer_admin", self.employees[0]))
         self.addCleanup(self.cur.execute, role, ("agent", self.employees[0]))
+        self.assertEqual(self.client.get("/settings/channels/").status_code, 503)
+        self.cur.execute(grants)
+        self.assertEqual(self.client.get("/settings/channels/").status_code, 200)
+        self.assertEqual(self.client.get(api).status_code, 200)
         self.assertEqual(self.client.post(other, data).status_code, 404)
         self.assertEqual(self.client.get(own).status_code, 405)
         self.assertEqual(self.client.post(api).status_code, 405)
@@ -188,7 +216,11 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(self.client.post(own, data).status_code, 409)
         data["revision"] = "1"
         self.assertEqual(self.client.post(own, data).status_code, 200)
+        self.cur.execute(grants)
+        self.cur.execute(role, ("super_admin", self.employees[0]))
         self.assertEqual(self.client.get(api).json()["channels"][0]["state"], "stopping")
+        self.cur.execute(role, ("agent", self.employees[0]))
+        self.assertEqual(self.client.get(api).status_code, 403)
 
     def test_super_admin_can_read_customer_work_pages_within_company(self):
         self.login()
@@ -2503,7 +2535,8 @@ class TicketTests(unittest.TestCase):
         self.assertEqual(legacy_memo.json()["detail"]["code"], "CUSTOMER_DELETED_INQUIRY")
         self.assertNotIn(notice, self.client.get(reverse("tickets:detail", args=[gmail])).text)
 
-    def test_discord_bridge_paused_stream_blocks_initial_and_followup(self):
+    def test_discord_bridge_restricted_web_initial_and_followup(self):
+        self.cur.execute(self.restricted_channel_web())
         self.cur.execute("""INSERT INTO voc.ticket_source_connection
             SELECT source_company_id,source_channel_type,%s,%s,company_id,channel_id
             FROM voc.ticket_source_connection WHERE source_company_id='tenant-1' AND source_channel_type='discord'
@@ -2520,6 +2553,19 @@ class TicketTests(unittest.TestCase):
                 with self.assertRaises(DeskError) as error:
                     discord_form_intake.queue_submission({"root": "200", "message": message})
                 self.assertEqual((error.exception.status, error.exception.code), (409, "FORM_PAUSED"))
+        self.cur.execute("UPDATE voc.mcp_stream SET enabled=true WHERE source_connection_id='bridge'")
+        self.cur.execute("""INSERT INTO category(domain_id,name)
+            SELECT domain_id,'bridge-test' FROM company WHERE email_domain='qa1.test' RETURNING category_id""")
+        self.addCleanup(self.cur.execute, "DELETE FROM category WHERE category_id=%s", self.cur.fetchone())
+        for message in ("200", "201"):
+            event = discord_form_intake.queue_submission(dict(
+                root="200", message=message, thread="100", sender="300", category="bridge-test",
+                title="test" if message == "200" else "", name="test", content="text",
+                occurred_at=timezone.now().isoformat()))
+            self.addCleanup(self.cur.execute, "DELETE FROM voc.bronze_message WHERE event_id=%s", (event,))
+            self.addCleanup(self.cur.execute, "DELETE FROM voc.standardize_outbox WHERE event_id=%s", (event,))
+            self.cur.execute("SELECT verified_message_kind FROM voc.standardize_outbox WHERE event_id=%s", (event,))
+            self.assertEqual(self.cur.fetchone(), ("customer_inquiry",))
 
     def test_discord_bridge_records_deletion_once_without_queueing_a_message(self):
         source_company = "deletion-test"
