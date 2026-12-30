@@ -8,6 +8,26 @@ ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_decided_at timestampt
 ALTER TABLE public.ticket ADD COLUMN IF NOT EXISTS inquiry_late boolean NOT NULL DEFAULT false;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS reply_source_event_id uuid REFERENCES voc.bronze_message;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS linked_ticket_id uuid REFERENCES public.ticket;
+CREATE OR REPLACE VIEW voc.notion_gmail_delivery AS
+SELECT t.ticket_id,t.company_id,b.source_company_id,m.delivery_mailbox,m.delivery_recipient,
+       m.provider_thread_id,m.provider_message_id,m.delivery_status,m.sent_at
+FROM public.ticket_message m
+JOIN public.ticket t ON t.ticket_id=m.ticket_id AND t.source_event_id=m.reply_source_event_id
+JOIN voc.bronze_message b ON b.event_id=t.source_event_id
+WHERE m.sender_type='staff' AND m.message_type='reply' AND m.delivery_route='notion_gmail_send'
+  AND m.delivery_status IN ('sent','sending','unknown')
+  AND b.source_channel_type='mcp' AND b.origin='mcp_tool' AND b.context_json->>'provider'='notion'
+  AND b.context_json->>'external_id'=b.context_json#>>'{mapped,conversation_id}';
+
+-- Collectors need only the registered thread IDs, never the staff message body or recipient.
+CREATE OR REPLACE VIEW voc.notion_gmail_thread AS
+SELECT DISTINCT d.source_company_id,d.delivery_mailbox,d.provider_thread_id
+FROM voc.notion_gmail_delivery d JOIN voc.ticket_source_connection r
+  ON (r.company_id,r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id)
+    =(d.company_id,d.source_company_id,'gmail',d.delivery_mailbox,'')
+WHERE d.delivery_status='sent' AND d.sent_at IS NOT NULL AND d.provider_message_id<>''
+  AND d.provider_thread_id<>'' AND d.delivery_recipient<>'';
+
 CREATE INDEX IF NOT EXISTS ticket_link_reference ON public.ticket_message(linked_ticket_id)
     WHERE linked_ticket_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ticket_inquiry_pending ON public.ticket(company_id, created_at, ticket_id)

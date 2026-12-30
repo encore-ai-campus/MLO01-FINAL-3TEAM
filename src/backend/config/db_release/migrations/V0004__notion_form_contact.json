@@ -6,5 +6,5 @@
     "required": ["edited_at"],
     "primary_key": ["event_id"]
   },
-  {"op": "install_notion_gmail_v1", "sha256": "7dc333af039dd01b501e068e2d1023938ec44b1a9600a9f38ca3f14997809914"}
+  {"op": "install_notion_gmail_v1", "sha256": "c1c2a2550d18348544c958653cd5f32bbb54d096cc713e27f0d89a52c19f52c4"}
 ]

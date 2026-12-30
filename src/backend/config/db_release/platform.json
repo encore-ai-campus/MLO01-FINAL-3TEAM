@@ -1233,7 +1233,7 @@
   "voc.notify_ticket_embedding_pending()": "sha256:2f383dea664a9df921c6545c7d7fe2046bdcac329d39ed59563b5910e51b095f",
   "voc.project_silver_trigger()": "sha256:1303330c3a049bf70a24b3df9de537e8103ac71e1fdbd57dc38a5c26d1f053da",
   "voc.project_source_trigger()": "sha256:2f3606ee5bf1c395a55ceec55cd45126ce1dc99db4a9ee29455619081787c357",
-  "voc.project_ticket(uuid)": "sha256:e0c85a53040467dbbbe290f9b5fbe1523e27908a0d55bb65bb0d31eed9a9a0de",
+  "voc.project_ticket(uuid)": "sha256:6a6a32d4c170f1383e4e35185d99476558aa1ca8c0f5ca760be7857dab5f99be",
   "voc.queue_index_chunk()": "sha256:ec109b29d626bd2a95f3de970a186546eea610afa460407b51a1af634a187fe6",
   "voc.queue_ticket_embedding(uuid)": "sha256:1a01c3628450f05b37606eebef47a109897d73b1ab7817931bd09d2c0656a3ec",
   "voc.refresh_ticket_sentiment(uuid)": "sha256:6d72a0fb06c065c42919266213c50b17eb9f86a64b416f4c8c6fe16718b43ed9",

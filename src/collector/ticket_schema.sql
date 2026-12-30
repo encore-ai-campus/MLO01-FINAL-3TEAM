@@ -189,9 +189,6 @@ ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS request_key uuid;
 ALTER TABLE public.ticket_message ADD COLUMN IF NOT EXISTS provider_message_id text;
 -- NULL for historical messages, internal notes and ticket-link notices.
 ALTER TABLE public.ticket_message
-    -- Also declared by the later recontact and training scripts, needed by the views below.
-    ADD COLUMN IF NOT EXISTS reply_source_event_id uuid REFERENCES voc.bronze_message,
-    ADD COLUMN IF NOT EXISTS sent_at timestamptz,
     ADD COLUMN IF NOT EXISTS delivery_route text CHECK (delivery_route IN
         ('gmail_direct','discord_direct','gmail_mcp','discord_mcp','notion_gmail_send')),
     ADD COLUMN IF NOT EXISTS provider_thread_id text,
@@ -206,25 +203,6 @@ CREATE INDEX IF NOT EXISTS ticket_notion_delivery_lookup ON public.ticket_messag
     (delivery_mailbox, provider_thread_id, delivery_recipient)
     WHERE delivery_route='notion_gmail_send' AND delivery_status IN ('sent','sending','unknown');
 
-CREATE OR REPLACE VIEW voc.notion_gmail_delivery AS
-SELECT t.ticket_id,t.company_id,b.source_company_id,m.delivery_mailbox,m.delivery_recipient,
-       m.provider_thread_id,m.provider_message_id,m.delivery_status,m.sent_at
-FROM public.ticket_message m
-JOIN public.ticket t ON t.ticket_id=m.ticket_id AND t.source_event_id=m.reply_source_event_id
-JOIN voc.bronze_message b ON b.event_id=t.source_event_id
-WHERE m.sender_type='staff' AND m.message_type='reply' AND m.delivery_route='notion_gmail_send'
-  AND m.delivery_status IN ('sent','sending','unknown')
-  AND b.source_channel_type='mcp' AND b.origin='mcp_tool' AND b.context_json->>'provider'='notion'
-  AND b.context_json->>'external_id'=b.context_json#>>'{mapped,conversation_id}';
-
--- Collectors need only the registered thread IDs, never the staff message body or recipient.
-CREATE OR REPLACE VIEW voc.notion_gmail_thread AS
-SELECT DISTINCT d.source_company_id,d.delivery_mailbox,d.provider_thread_id
-FROM voc.notion_gmail_delivery d JOIN voc.ticket_source_connection r
-  ON (r.company_id,r.source_company_id,r.source_channel_type,r.source_connection_id,r.source_channel_id)
-    =(d.company_id,d.source_company_id,'gmail',d.delivery_mailbox,'')
-WHERE d.delivery_status='sent' AND d.sent_at IS NOT NULL AND d.provider_message_id<>''
-  AND d.provider_thread_id<>'' AND d.delivery_recipient<>'';
 CREATE UNIQUE INDEX IF NOT EXISTS ticket_message_request ON public.ticket_message(ticket_id,request_key)
     WHERE request_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ticket_one_active_delivery ON public.ticket_message(ticket_id)
@@ -706,7 +684,8 @@ BEGIN
                 issue := 'invalid_discord_form_title';
             END IF;
         END IF;
-        IF issue IS NULL AND s.source_channel_type='gmail' THEN
+        IF issue IS NULL AND s.source_channel_type='gmail'
+           AND to_regclass('voc.notion_gmail_delivery') IS NOT NULL THEN
             -- Replays keep the original decision, including after a route or contact change.
             SELECT m.ticket_id INTO projected_ticket_id FROM public.ticket_message m
             JOIN public.ticket t USING(ticket_id)

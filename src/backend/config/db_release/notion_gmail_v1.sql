@@ -81,7 +81,8 @@ BEGIN
                 issue := 'invalid_discord_form_title';
             END IF;
         END IF;
-        IF issue IS NULL AND s.source_channel_type='gmail' THEN
+        IF issue IS NULL AND s.source_channel_type='gmail'
+           AND to_regclass('voc.notion_gmail_delivery') IS NOT NULL THEN
             -- Replays keep the original decision, including after a route or contact change.
             SELECT m.ticket_id INTO projected_ticket_id FROM public.ticket_message m
             JOIN public.ticket t USING(ticket_id)
