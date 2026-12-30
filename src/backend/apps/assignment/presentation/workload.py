@@ -2,6 +2,7 @@ from uuid import UUID
 
 from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
+from django.db import connection, transaction
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -267,5 +268,61 @@ def manage_ticket(request, ticket_id):
             )
             schedule_reassignment_refill(actor["company_id"], ticket)
             return JsonResponse({"name": target["name"], "number": ticket["ticket_number"]})
+    except DeskError as exc:
+        return JsonResponse({"error": exc.message}, status=exc.status)
+
+@never_cache
+@require_http_methods(["POST"])
+def release_tickets(request):
+    from ..repository import record_event
+    from ..services import refill_team
+
+    try:
+        ids = sorted({UUID(v) for v in request.POST.getlist("ticket")})
+        expected = UUID(request.POST.get("expected", ""))
+        if not 1 <= len(ids) <= 100:
+            raise ValueError
+    except ValueError:
+        return JsonResponse({"error": "담당자와 선택한 티켓(1~100건)을 확인하세요."}, status=422)
+
+    teams = set()
+    try:
+        with transaction.atomic(), connection.cursor() as cur:
+            actor = current_actor(session_token(request), cur)
+            cid = actor["company_id"]
+            if not manager(cur, actor):
+                raise DeskError(403, "SCOPE", "배정을 해제할 권한이 없습니다.")
+            for tid in ids:
+                ticket = repo.lock_ticket(cur, actor, tid)
+                if ticket is None:
+                    raise DeskError(404, "MISSING", "티켓을 찾을 수 없습니다.")
+                team = ticket["assigned_team_id"]
+                if not actor["is_company_admin"] and str(team) != actor["team_id"]:
+                    raise DeskError(403, "SCOPE", "이 팀의 배정을 해제할 권한이 없습니다.")
+                if str(ticket["assignee_id"]) != str(expected):
+                    raise DeskError(409, "CHANGED", "담당자가 변경됐습니다. 새로고침해 주세요.")
+                validate_change(cur, actor, ticket)
+                teams.add(team)
+
+            cur.execute("SELECT team_id FROM staff_user WHERE company_id=%s AND staff_user_id=%s", (cid, expected))
+            teams.add(cur.fetchone()[0])
+            cur.execute("""
+                UPDATE ticket SET assignee_id=NULL, updated_at=clock_timestamp()
+                WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
+            """, (cid, [str(tid) for tid in ids]))
+            cur.execute("INSERT INTO event_type(code) VALUES ('ticket_unassigned') ON CONFLICT (code) DO NOTHING")
+            for tid in ids:
+                record_event(cur, tid, "ticket_unassigned", actor=actor["staff_user_id"],
+                             details={"previous_owner": expected})
+            # Release the full selection before applying FIFO and after_all.
+            for team in sorted(filter(None, teams), key=str):
+                refill_team(cur, cid, team)
+            refill_team(cur, cid, None)
+            cur.execute("""
+                SELECT count(assignee_id),count(*) FILTER (WHERE assignee_id=%s)
+                FROM ticket WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
+            """, (expected, cid, [str(tid) for tid in ids]))
+            assigned, returned = cur.fetchone()
+        return JsonResponse({"count": len(ids), "assigned": assigned, "returned": returned})
     except DeskError as exc:
         return JsonResponse({"error": exc.message}, status=exc.status)

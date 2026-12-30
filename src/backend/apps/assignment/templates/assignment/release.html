@@ -1,0 +1,56 @@
+<style>
+#release-box{margin:auto;width:min(430px,92vw);padding:25px;border:1px solid #dce4df;border-radius:16px;color:#202a25;background:white;box-shadow:0 20px 70px #16271c30}
+#release-box::backdrop{background:#10251c55}
+#release-box h3{font-size:19px;margin:0 0 8px}
+#release-box p{font-size:14px;line-height:1.6;color:#53615b;margin:8px 0 16px}
+#release-box footer{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+#release-box small{color:#b94328}
+</style>
+<dialog id="release-box" aria-labelledby="release-title">
+<form id="release-form" action="{% url 'assignment:release' %}">{% csrf_token %}
+<h3 id="release-title"></h3>
+<p>담당자를 해제하고 최초 접수 순서에 따라 바로 자동 배정을 시도합니다. 같은 상담사에게 다시 배정될 수 있습니다.</p>
+<p>배정 가능한 상담사가 없으면 미할당 목록에 남습니다.</p>
+<small role="alert"></small>
+<footer><button type="button" class="desk-button">취소</button>
+<button type="submit" class="desk-button desk-button-solid">배정 해제</button></footer>
+</form></dialog>
+<script>
+(()=>{
+ const box=document.getElementById('release-box'), form=document.getElementById('release-form');
+ const save=form.querySelector('[type=submit]'), cancel=form.querySelector('[type=button]'), error=form.querySelector('small');
+ const key='assignment-release:'+location.pathname+location.search;
+ let ids,expected;
+ const feedback=document.getElementById('feedback')||document.createElement('p');
+ if(!feedback.id){feedback.setAttribute('role','status');box.after(feedback)}
+ try {
+   const message=sessionStorage.getItem(key);
+   if(message){feedback.textContent=message; sessionStorage.removeItem(key)}
+ } catch {}
+ cancel.onclick=()=>box.close();
+ box.oncancel=e=>{if(save.disabled)e.preventDefault()};
+ document.addEventListener('click',e=>{
+   const b=e.target.closest('[data-release]');if(!b)return;
+   ids=b.dataset.id?[b.dataset.id]:Array.from(document.querySelectorAll('.pick:checked'),x=>x.value);
+   if(!ids.length)return;
+   expected=b.dataset.owner;
+   document.getElementById('release-title').textContent=(b.dataset.num?'#'+b.dataset.num:ids.length+'건')+' 배정 해제';
+   error.textContent='';box.showModal();
+ });
+ form.onsubmit=async e=>{
+   e.preventDefault();if(save.disabled)return;
+   const body=new FormData(form);
+   ids.forEach(id=>body.append('ticket',id));body.set('expected',expected);
+   save.disabled=cancel.disabled=true;
+   try{
+     const res=await fetch(form.action,{method:'POST',body});
+     if(!res.headers.get('content-type')?.includes('application/json'))throw Error('요청을 확인할 수 없습니다. 새로고침 후 다시 확인하세요.');
+     const data=await res.json();
+     if(!res.ok)throw Error(data.error);
+     const message='배정 해제 '+data.count+'건 · 다른 상담사 '+(data.assigned-data.returned)+'건 · 기존 담당자 재배정 '+data.returned+'건 · 미할당 '+(data.count-data.assigned)+'건';
+     try{sessionStorage.setItem(key,message)}catch{}
+     location.reload();
+   }catch(err){error.textContent=err.message;save.disabled=cancel.disabled=false}
+ };
+})();
+</script>

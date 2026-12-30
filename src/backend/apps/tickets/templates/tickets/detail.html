@@ -3,6 +3,7 @@
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
 {% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=45">{% endblock %}
 {% block content %}
+{% if can_release %}{% include 'assignment/release.html' %}{% endif %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title"{% if ticket.analysis_enabled or ticket.title_analysis_state or ticket.agent_state == 'HANDOFF' %} data-inquiry-display-url="{% url 'tickets:inquiry-display' ticket.ticket_id %}"{% endif %}>
   <div class="ticket-detail-body">
     <div class="ticket-conversation detail-column">
@@ -15,6 +16,7 @@
           {% if ticket.analysis_enabled or ticket.title_analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=ticket.title_analysis_state allow_retry=False mark_softened=False %}{% endif %}
         </div>
         <div class="detail-meta">
+          {% if can_release %}<button type="button" class="desk-button" data-release data-id="{{ ticket.ticket_id }}" data-owner="{{ ticket.assignee_id }}" data-num="{{ ticket.ticket_number }}">배정 해제</button>{% endif %}
           <span>{{ ticket|analysis_label:'category' }}</span>
           {% with emotion=ticket|analysis_label:'sentiment' %}<span data-emotion="{{ emotion }}">{{ emotion }}</span>{% endwith %}
         </div>

@@ -1,14 +1,15 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 목록{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=11">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=13">{% endblock %}
 {% block content %}
 {% list_controls request.GET options page page_size total as ui %}
 <section class="ticket-list" aria-labelledby="ticket-list-title">
   <h1 id="ticket-list-title">티켓 목록</h1>
   <nav class="ticket-tabs" aria-label="티켓 범위">
-    <a class="desk-button" href="{% querystring scope='all' page=None %}" {% if scope != 'mine' %}aria-current="page"{% endif %}>전체 티켓</a>
-    <a class="desk-button" href="{% querystring scope='mine' page=None %}" {% if scope == 'mine' %}aria-current="page"{% endif %}>내게 할당된 티켓</a>
+    <a class="desk-button" href="{% querystring scope='all' page=None %}" {% if scope == 'all' %}aria-current="page"{% endif %}>전체 티켓 <span class="tab-count">{{ counts.all }}</span></a>
+    <a class="desk-button" href="{% querystring scope='mine' page=None %}" {% if scope == 'mine' %}aria-current="page"{% endif %}>내게 할당된 티켓 <span class="tab-count">{{ counts.mine }}</span></a>
+    <a class="desk-button" href="{% querystring scope='unassigned' page=None %}" {% if scope == 'unassigned' %}aria-current="page"{% endif %}>미할당 티켓 <span class="tab-count">{{ counts.unassigned }}</span></a>
   </nav>
   <form class="ticket-search" method="get">
     {% retained_fields request.GET 'search_by q page' as fields %}
@@ -46,7 +47,7 @@
   <div class="ticket-table-wrap" role="region" aria-label="티켓 목록 표" tabindex="0">
     <table class="ticket-table" data-column-owner="{{ actor.staff_user_id }}">
       <colgroup>
-        <col style="width:4.5%"><col style="width:7.4%"><col style="width:42%">
+        <col style="width:4.5%"><col style="width:10%"><col style="width:39.4%">
         <col style="width:13.5%"><col style="width:7.2%"><col style="width:5.7%">
         <col style="width:6.3%"><col style="width:6.6%"><col style="width:6.8%">
       </colgroup>

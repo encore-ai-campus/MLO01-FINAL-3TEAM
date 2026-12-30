@@ -1,7 +1,7 @@
 from apps.semantic.ticket_text import CUSTOMER_INQUIRIES, TICKET_SCOPE_COLUMNS
 from config.database import fetch_rows
 
-from .status import CLOSE_AT_SQL, PROCESSING_STATUS_SQL
+from .status import CLOSE_AT_SQL, PROCESSING_STATUS_SQL, UNASSIGNED_SQL
 
 SORTS = {
     "default": "t.created_at ASC",
@@ -385,7 +385,7 @@ def _id_filter(conditions, params, column, entries):
         conditions.append("(" + " OR ".join(clauses) + ")")
 
 
-def list_tickets(cursor, company_id, assignee_id, query):
+def list_tickets(cursor, company_id, staff_id, query, *, with_counts=False):
     conditions = ["t.company_id=%s", """
         (t.inquiry_state IS DISTINCT FROM 'linked' OR EXISTS (
             SELECT FROM ticket_message notice WHERE notice.ticket_id=t.ticket_id
@@ -393,9 +393,6 @@ def list_tickets(cursor, company_id, assignee_id, query):
         ))
     """]
     params = [company_id]
-    if assignee_id:
-        conditions.append("t.assignee_id=%s")
-        params.append(assignee_id)
     if query.q:
         search = {"title": "display.title", "customer": "c.external_customer_id", "id": "('#' || t.ticket_number)"}
         conditions.append(f"strpos(lower({search[query.search_by]}), lower(%s)) > 0")
@@ -418,8 +415,25 @@ def list_tickets(cursor, company_id, assignee_id, query):
                            "t.created_at < ((%s::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul')"))
         params.extend((query.start, query.end))
     filtered = TICKET_FROM + " WHERE " + " AND ".join(conditions)
-    cursor.execute("SELECT count(*) " + filtered, params)
-    total = cursor.fetchone()[0]
+    # Count all tabs in one pass using the same search and filters as the page.
+    scopes = {
+        "all": "TRUE",
+        "mine": "t.assignee_id=%s",
+        "unassigned": UNASSIGNED_SQL,
+    }
+    counts = {}
+    if with_counts:
+        aggregates = ", ".join(f"count(*) FILTER (WHERE {condition})" for condition in scopes.values())
+        cursor.execute("SELECT " + aggregates + filtered, [staff_id, *params])
+        counts = dict(zip(scopes, cursor.fetchone()))
+    filtered += " AND (" + scopes[query.scope] + ")"
+    if query.scope == "mine":
+        params.append(staff_id)
+    if with_counts:
+        total = counts[query.scope]
+    else:
+        cursor.execute("SELECT count(*) " + filtered, params)
+        total = cursor.fetchone()[0]
     page = min(query.page, max(1, (total + query.page_size - 1) // query.page_size))
     title_softening = """display.title_analysis_state='순화됨' AND EXISTS (
         SELECT FROM voc.ticket_message_display source
@@ -428,7 +442,10 @@ def list_tickets(cursor, company_id, assignee_id, query):
     cursor.execute("SELECT " + TICKET_COLUMNS + ", t.agent_closed_at IS NOT NULL AS agent_ended, " + title_softening + filtered + " ORDER BY " + SORTS[query.sort]
                    + ", t.ticket_number ASC LIMIT %s OFFSET %s",
                    [*params, query.page_size, (page - 1) * query.page_size])
-    return {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}
+    result = {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}
+    if with_counts:
+        result["counts"] = counts
+    return result
 
 
 def add_memo(cursor, company, staff, ticket, body):

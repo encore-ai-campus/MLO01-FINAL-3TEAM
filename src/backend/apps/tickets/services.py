@@ -71,13 +71,14 @@ class TicketDesk:
         self._cursor = cursor
         self.actor = actor
 
-    def list_tickets(self, query):
+    def list_tickets(self, query, *, with_counts=False):
         if query.days is not None and query.days not in (1, 3, 7, 30):
             raise DeskError(422, "INVALID_PERIOD", "최근 기간은 1·3·7·30일 중에서 선택해 주세요.")
         if query.start is not None and not 0 <= (query.end - query.start).days < 365:
             raise DeskError(422, "INVALID_PERIOD", "시작일과 종료일을 포함해 최대 365일까지 조회할 수 있습니다.")
-        assignee = self.actor["staff_user_id"] if query.scope == "mine" else None
-        return repository.list_tickets(self._cursor, self.actor["company_id"], assignee, query)
+        return repository.list_tickets(
+            self._cursor, self.actor["company_id"], self.actor["staff_user_id"], query, with_counts=with_counts,
+        )
 
     def message_attachment(self, ticket_id, attachment_id):
         can_conduct = action_repository.can_conduct(self._cursor, self.actor)

@@ -10,6 +10,12 @@ CLOSE_AT_SQL = """
 """
 STATUS_SQL = f"CASE WHEN t.inquiry_state = 'linked' OR ({CLOSE_AT_SQL}) <= now() THEN '문의 종료' ELSE t.status END"
 
+# Shared by the ticket list and workload dashboard (ticket alias t).
+ACTIVE_WORK_SQL = """t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
+                     AND t.manually_closed_at IS NULL"""
+UNASSIGNED_SQL = f"""t.assignee_id IS NULL AND {ACTIVE_WORK_SQL}
+                     AND (t.agent_state IS NULL OR t.agent_state='HANDOFF')"""
+
 TERMINAL_STATUSES = ("해결", "미응답 만료")
 PROCESSING_STATUSES = ("신규", "재문의", "답변완료", *TERMINAL_STATUSES)
 RESOLVED_AT_SQL = f"""

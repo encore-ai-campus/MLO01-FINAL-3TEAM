@@ -39,7 +39,7 @@ def ticket_list(request, as_json=False):
                 del params["view"]
                 params.setlist("status", query.filters["status"] or PROCESSING_STATUSES)
             return redirect(reverse("tickets:list", query=params))
-        result = desk.list_tickets(query)
+        result = desk.list_tickets(query, with_counts=not as_json)
         if as_json:
             return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
         options = desk.filter_options()
@@ -109,6 +109,10 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
             return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
         staff = desk.actor["staff_user_id"]
         ticket = result["ticket"]
+        from apps.assignment.presentation.workload import manager
+        can_release = ticket["assignee_id"] and ticket["status"] in ("신규","재문의") and (
+            desk.actor["is_company_admin"] or str(ticket["assigned_team_id"]) == desk.actor["team_id"]
+        ) and manager(desk._cursor, desk.actor)
         can_act = actions.can_act_on_ticket(desk.actor, ticket)
         is_assignee = actions.can_act_on_ticket(desk.actor, ticket, allow_super_admin=False)
         last_reply = next((row for row in reversed(result["messages"])
@@ -140,6 +144,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
     return render(request, "tickets/detail.html", {
         **result, "conversation": conversation, "actor": desk.actor, "scope": request.GET.get("scope", "all"), "active": "detail",
         "can_act_on_ticket": can_act,
+        "can_release": can_release,
         "gpu_hours": aws_gpu.HOURS if aws_gpu.enabled() else "",
         "can_review_inquiry": result["can_conduct"] and can_act
         and (ticket["analysis_enabled"] or ticket["title_analysis_state"])

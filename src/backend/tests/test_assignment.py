@@ -117,6 +117,58 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
+    def queued(self):
+        event, tid = self.ticket()
+        self.result(event, self.categories[0])
+        return tid
+
+    def release(self, tid, expected=None):
+        return self.client.post(reverse("assignment:release"), {"ticket": tid, "expected": expected or self.staff[0]})
+
+    def owner(self, tid):
+        return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
+
+    def test_release_original_fifo_same_owner(self):
+        first, later = self.queued(), self.queued()
+        result = self.release(first)
+        self.assertEqual(result.json(), {"count": 1, "assigned": 1, "returned": 1})
+        self.assertEqual(self.owner(first), self.staff[0])
+        self.assertIsNone(self.owner(later))
+
+    def test_release_other_and_unassigned(self):
+        first, second = self.queued(), self.queued()
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertEqual(self.release(first).json()["assigned"], 0)
+        self.assertIsNone(self.owner(first))
+        listing = self.client.get("/tickets/", {"scope": "unassigned"})
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn(first, listing.content.decode())
+        self.assertNotIn("긴급 티켓", listing.content.decode())
+        self.assertEqual(self.release(first).status_code, 409)
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0],self.staff[1]))
+        self.assertEqual(self.client.post(reverse("assignment:workload-assign",args=[first]),
+                         {"expected":"","recipient":self.staff[0]}).status_code,200)
+        self.assertEqual(self.release(first).json(), {"count": 1, "assigned": 1, "returned": 0})
+        self.assertEqual(self.owner(first),self.staff[1])
+        self.assertIsNone(self.owner(second))
+
+    def test_release_bulk_after_all_and_stale(self):
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=3,refill_mode='immediate' WHERE staff_user_id=%s",(self.staff[0],))
+        a,b,c,d = [self.queued() for _ in range(4)]
+        self.cursor.execute("UPDATE staff_assignment_policy SET refill_mode='after_all' WHERE staff_user_id=%s",(self.staff[0],))
+        self.assertEqual(self.release([a,b,d]).status_code,409)
+        self.assertEqual(self.owner(a),self.staff[0])
+        self.assertEqual(self.release([a,b]).json()["assigned"],0)
+        self.assertIsNone(self.owner(a))
+        self.assertEqual(self.release(c).status_code,200)
+        self.assertEqual([self.owner(t) for t in (a,b,c,d)], [self.staff[0]]*3+[None])
+
+    def test_release_authorization(self):
+        tid = self.queued()
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s",(self.staff[0],))
+        self.assertEqual(self.release(tid).status_code,403)
+        self.assertEqual(self.owner(tid),self.staff[0])
+
     def test_capacity_race(self):
         # Two distinct tickets compete for the last slot, one via a manual assignment.
         from apps.assignment.services import refill_team
