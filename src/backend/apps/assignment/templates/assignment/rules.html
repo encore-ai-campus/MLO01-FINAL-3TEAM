@@ -1,0 +1,114 @@
+{% extends 'preferences/base.html' %}
+{% block title %}{{ heading }}{% endblock %}
+{% block settings_content %}
+<style>
+.rules{font-size:14px;max-width:1120px;word-break:keep-all}
+.rules .line,.rules .search{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rules .line{justify-content:space-between}
+.rules h2{font-size:21px;letter-spacing:-.5px}
+.rules small,.rules .hint{color:#686868;font-size:13px;font-weight:400;line-height:1.6}
+.rules .box{background:white;border:1px solid #e2e4e6;border-radius:12px;overflow:hidden;margin:14px 0 29px}
+.rules .summary{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:22px 24px}
+.rules .summary div+div{border-left:1px solid #eee;padding-left:24px}
+.rules .summary strong{display:block;font-size:18px;margin-top:9px}
+.rules .row{display:grid;grid-template-columns:minmax(130px,1.5fr) 1fr .75fr .8fr 1.25fr 22px;align-items:center;gap:10px;padding:18px 22px}
+.rules .row+.row{border-top:1px solid #eee}
+.rules .labels{background:#f7f8f9;color:#666;font-size:13px;padding-block:12px}
+.rules a.row:hover{background:#f6faf9}
+.rules .row small{display:block;overflow-wrap:anywhere;word-break:normal}
+.rules .row b{min-width:0;overflow-wrap:anywhere}
+.rules .row i{font-size:21px;font-style:normal;color:#777}
+.rules .status{font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:6px;color:#666;background:#efefef;padding:5px 9px;border-radius:6px;width:fit-content}
+.rules .status:before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+.rules .on{background:#e4f6ee;color:#097650}
+.rules .accent{color:#176858;font-weight:600}
+.rules input,.rules select{font:inherit;color:inherit;background:white;border:1px solid #d7dadd;border-radius:8px;min-height:39px;padding:8px 12px;min-width:0;max-width:100%}
+.rules .search input{width:245px}
+.rules .editor{padding:18px 24px}
+.rules .field{display:grid;grid-template-columns:minmax(145px,25%) 1fr;gap:12px;align-items:center;padding:13px 0}
+.rules select{width:255px}
+.rules .actions{border-top:1px solid #eee;padding-top:17px;margin-top:12px;display:flex;gap:12px;justify-content:end;flex-wrap:wrap}
+.rules .reset{margin-right:auto}
+.rules .errorlist{color:var(--error)}
+.rules .empty{padding:26px;text-align:center}
+.rules .search{margin-bottom:22px}
+.rules .search a{margin-left:auto}
+.rules .heading{margin-bottom:8px}
+@media(max-width:930px){
+.rules .row:not(.labels){grid-template-columns:1fr 1fr;gap:8px;padding:16px}
+.rules .row b{grid-column:1/-1}
+.rules .labels,.rules .row i{display:none}
+.rules .summary,.rules .field{grid-template-columns:1fr}
+.rules .summary div+div{padding:0;border:0}
+.rules .summary div{display:flex;justify-content:space-between;align-items:center}
+.rules .summary strong{margin:0;font-size:15px}
+.rules .search a{margin-left:0}
+.rules .search input{flex:1;min-width:130px}
+}
+</style>
+<div class="rules">
+{% if kind == 'home' %}
+<form class="search" method="get">
+<input type="search" name="q" value="{{ query }}" placeholder="팀원 이름 또는 이메일 검색" aria-label="팀원 이름 또는 이메일" maxlength="100" required>
+<button class="desk-button">검색</button>
+{% if query %}<a class="desk-button" href="./">검색 닫기</a>{% else %}<a class="desk-button" href="{% url 'assignment:category-routes' %}">카테고리별 담당 부서</a>{% endif %}
+</form>
+{% if not query %}
+<div class="line"><h2>공통 규칙</h2><a class="desk-button" href="common/">공통 규칙 수정</a></div>
+<p class="hint">{% if configured %}팀이나 개인이 따로 지정하지 않은 항목에 적용됩니다.{% else %}공통 규칙 미설정 · 기존 개인 설정이 유지됩니다. 팀별 설정 전에 공통 규칙을 저장하세요.{% endif %}</p>
+<div class="box summary">
+<div><small>자동 배정</small><strong>{% include 'assignment/rule_status.html' with rule=common %}</strong></div>
+<div><small>1인당 최대 보유 티켓</small><strong>{{ common.limit }}</strong></div>
+<div><small>충원 방식</small><strong>{{ common.mode }}</strong></div>
+</div>
+<h2 class="heading">팀별 규칙 <small>{{ teams|length }}개 팀</small></h2>
+<p class="hint">팀을 선택하면 팀 규칙을 수정하거나 팀원별 예외를 관리할 수 있습니다.</p>
+<div class="box">
+<div class="row labels"><span>팀 이름</span><span>적용 기준</span><span>자동 배정</span><span>보유 한도</span><span>충원 방식</span></div>
+{% for t in teams %}
+<a class="row" href="team/{{ t.team_id }}/"><b>{{ t.name }}<small>팀원 {{ t.count }}명 · 개인 예외 {{ t.exceptions }}명</small></b>
+<span {% if t.custom %}class="accent"{% endif %}>{% if t.custom %}팀별 규칙{% else %}공통 규칙{% endif %}</span>
+{% include 'assignment/rule_status.html' with rule=t.rule %}<span>{{ t.rule.limit }}</span><span>{{ t.rule.mode }}</span><i>›</i></a>
+{% empty %}<p class="empty">등록된 팀이 없습니다.</p>{% endfor %}
+</div>
+{% endif %}
+{% else %}
+<div class="line heading"><h2>{{ heading }}</h2><a class="desk-button" href="{{ back }}">돌아가기</a></div>
+{% if parent %}<p class="hint">상위 규칙 · {% if kind == 'person' and selected %}{{ selected.name }}{% else %}회사 공통{% endif %} · 자동 배정 {{ parent.enabled|yesno:"ON,OFF" }} · {{ parent.limit }} · {{ parent.mode }}</p>
+{% else %}<p class="hint">별도로 지정한 팀 및 개인 예외는 유지됩니다.</p>{% endif %}
+{% if kind == 'team' and not configured %}<p><a class="desk-button" href="{% url 'assignment:common' %}">공통 규칙을 먼저 설정하세요</a></p>{% else %}
+<form method="post" class="editor box">{% csrf_token %}
+{% for field in form %}
+<div class="field" id="wrap-{{ field.name }}"><b>{{ field.label_tag }}</b><div>{{ field }}{% if field.name == 'batch_size' %} 건{% endif %}{{ field.errors }}</div></div>
+{% endfor %}
+<p class="hint" id="mode-note" hidden></p>
+<div class="actions">
+{% if parent and custom %}<button class="desk-button reset" name="reset" value="1" formnovalidate>상위 규칙으로 복원</button>{% endif %}
+<button class="desk-button desk-button-solid">규칙 저장</button></div>
+</form>
+<script>
+(()=>{const el=id=>document.getElementById(id),cap=el('id_capacity'),n=el('id_batch_size'),note=el('mode-note');
+function show(){
+ const fixed=cap.value==='fixed',size=fixed?Number(n.value):cap.value==='all'?2147483647:{{ parent.batch_size|default:0 }};
+ el('wrap-batch_size').hidden=!fixed;n.disabled=!fixed;n.required=fixed;
+ const forced=size===1||size===2147483647;
+ el('wrap-refill_mode').hidden=forced;note.hidden=!forced;
+ note.textContent=size===1?'한도가 1건이면 처리할 때마다 다음 티켓을 받습니다.':'무제한이면 즉시 보충합니다.';
+}
+cap.onchange=n.oninput=show;show()})();
+</script>{% endif %}
+{% endif %}
+{% if query and kind == 'home' or kind == 'team' %}
+<h2>{% if query %}검색 결과{% else %}팀원별 설정{% endif %} <small>{{ people|length }}명</small></h2>
+<div class="box">
+<div class="row labels"><span>이름 / 소속</span><span>적용 기준</span><span>자동 배정</span><span>보유 한도</span><span>충원 방식</span></div>
+{% for p in people %}
+<a class="row" href="{% url 'assignment:policy' p.staff_user_id %}{% if query %}?q={{ query|urlencode }}{% endif %}">
+<b>{{ p.name }} · {{ p.group.name|default:"팀 없음" }}<small>{{ p.email }}</small></b>
+<span {% if p.custom %}class="accent"{% endif %}>{% if p.custom %}개인 예외{% elif p.group.custom %}팀별 규칙{% else %}공통 규칙{% endif %}</span>
+{% include 'assignment/rule_status.html' with rule=p.rule %}<span>{{ p.rule.limit }}</span><span>{{ p.rule.mode }}</span><i>›</i></a>
+{% empty %}<p class="empty">{% if query %}일치하는 팀원이 없습니다.{% else %}등록된 팀원이 없습니다.{% endif %}</p>{% endfor %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

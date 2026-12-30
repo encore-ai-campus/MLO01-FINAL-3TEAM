@@ -4,6 +4,7 @@ from secrets import token_urlsafe
 
 from django.db import connection, transaction
 
+from apps.assignment.policy import account_changed
 from apps.preferences.repository import company_teams
 from config.database import fetch_rows
 
@@ -244,6 +245,7 @@ def create_company_account(cursor, actor, data, password_hash):
         VALUES (%s,%s,%s,%s,%s,%s) RETURNING staff_user_id
     """, (company_id, data["team_id"] or None, data["email"], data["name"], password_hash, data["role"]))
     staff_id = cursor.fetchone()[0]
+    account_changed(cursor, company_id, staff_id, data["role"])
     codes = DEFAULT_VOC_GRANTS.get(data["role"], ())
     return not codes or set_work_permissions(cursor, company_id, staff_id, codes, codes)
 
@@ -256,6 +258,8 @@ def update_company_account(cursor, company_id, target, data):
         UPDATE staff_user SET email=%s, name=%s, team_id=%s, role=%s
         WHERE company_id=%s AND staff_user_id=%s AND deactivated_at IS NULL
     """, (data["email"], data["name"], data["team_id"] or None, role, company_id, staff_id))
+    if str(target["team_id"] or "") != str(data["team_id"] or "") or role != old_role:
+        account_changed(cursor, company_id, staff_id, role)
     if role != old_role:
         codes = DEFAULT_VOC_GRANTS.get(role, ())
         managed = (*DEFAULT_VOC_GRANTS["admin"], "chat.handle")

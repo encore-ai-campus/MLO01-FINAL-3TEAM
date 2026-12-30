@@ -117,6 +117,34 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
+    def test_assignment_defaults_adopt_legacy_values_and_preserve_explicit_overrides(self):
+        common = reverse("assignment:common")
+        team = reverse("assignment:team", args=[self.teams[0]])
+        person = reverse("assignment:policy", args=[self.staff[0]])
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=3 WHERE staff_user_id=%s",
+                            (self.staff[1],))
+
+        def save(path, **data):
+            response = self.client.post(path, data)
+            self.assertEqual(response.status_code, 302, response.content)
+
+        def policy(index):
+            self.cursor.execute("SELECT is_enabled,batch_size,refill_mode FROM staff_assignment_policy "
+                                "WHERE staff_user_id=%s", (self.staff[index],))
+            return self.cursor.fetchone()
+
+        save(common, enabled="on", capacity="fixed", batch_size=1, refill_mode="after_all")
+        save(common, enabled="on", capacity="fixed", batch_size=5, refill_mode="immediate")
+        self.assertEqual(policy(0), (True, 5, "immediate"))
+        self.assertEqual(policy(1), (True, 3, "immediate"))
+        save(team, enabled="off", capacity="fixed", batch_size=7, refill_mode="inherit")
+        save(person, enabled="on", capacity="inherit", refill_mode="inherit")
+        self.assertEqual(policy(0), (True, 7, "immediate"))
+        save(person, reset="1")
+        self.assertEqual(policy(0), (False, 7, "immediate"))
+        save(team, reset="1")
+        self.assertEqual(policy(0), (True, 5, "immediate"))
+
     def test_category_names_are_company_scoped_and_keep_ticket_reply_and_route_ids(self):
         category = self.categories[0]
         path = reverse("assignment:category-routes")
