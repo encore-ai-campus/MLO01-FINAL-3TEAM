@@ -33,8 +33,11 @@ class Cutover(unittest.IsolatedAsyncioTestCase):
 
         async def pages(client, search, query):
             self.assertIn("after:1699999999", query)
-            self.assertEqual("label:VOC" in query, not store.notion_gmail_threads.return_value)
-            yield [{"id": "thread"}], True
+            if query.startswith("label:VOC "):
+                yield [] if store.notion_gmail_threads.return_value else [{"id": "thread"}], True
+            else:
+                self.assertTrue(store.notion_gmail_threads.return_value)
+                yield [{"id": "unrelated"}, {"id": "thread"}], True
 
         messages = [dict(id=str(i), threadId="thread", labelIds=["L"], internalDate=str(i),
                          sender="a@example.invalid", subject="test", plaintextBody="hello")

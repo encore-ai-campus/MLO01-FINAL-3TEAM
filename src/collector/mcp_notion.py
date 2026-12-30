@@ -182,6 +182,8 @@ async def sync_notion(source, store, client, *, reconcile=False):
             if old and datetime.fromisoformat(revision[0]) < datetime.fromisoformat(old[0]):
                 continue
             contact_changed = not old or len(old) == 2 or old[2] != revision[2]
+            # A checkpoint cannot prove the contact still exists. During repair
+            # the store filters candidates against live rows under the cursor lock.
             if contact_changed or reconcile:
                 contacts.append((event["event_id"], revision[0],
                                  event["context"].get("notion_form", {}).get("submitted_email")))

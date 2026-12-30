@@ -217,19 +217,90 @@ class TestGmailDirect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["raw"]["mcp_message"], self.messages["thread"][2])
         self.assertEqual(event["context"], {"label": "VOC", "transport": "mcp"})
 
+    async def test_mailbox_request_counts_and_failed_second_scan(self):
+        from .events import COMPANY
+        from .mcp_gmail import sync_gmail, thread_pages
+
+        source = replace(self.source, company=COMPANY, gmail_label="VOC",
+                         gmail_legacy_mailbox="lab@example.test")
+        registered = {"0", "1", "50", "500", "999"}
+        self.store.notion_gmail_threads = Mock(return_value=registered)
+        self.store.existing_gmail_events = Mock(return_value=set())
+        self.store.save_page = Mock(return_value=True)
+        fail = True
+
+        async def respond(client, name, args):
+            if name == "get_thread":
+                ident = args["threadId"]
+                labels = ["label1"] if int(ident) < 20 else []
+                return dict(id=ident, messages=[self.mail(ident, *labels, threadId=ident)])
+            self.assertEqual(args["view"], "THREAD_VIEW_IDS_ONLY")
+            size = 20 if args.get("query", "").startswith("label:VOC") else 1000
+            start = int(args.get("pageToken", 0))
+            if fail and start == 50:
+                raise TimeoutError
+            end = min(size, start + args["pageSize"])
+            page = dict(threads=[{"id": str(i)} for i in range(start, end)])
+            if end < size:
+                page["nextPageToken"] = str(end)
+            return page
+
+        async def broad(client, search, query, mailbox, registered):
+            async for rows, _ in thread_pages(client, search, query):
+                yield rows, False, False
+            yield [], True, True
+
+        with patch(__package__ + ".mcp_gmail.resolve_label", return_value="label1"), \
+             patch(__package__ + ".mcp_gmail.read_tool", side_effect=lambda client, name: name), \
+             patch(__package__ + ".mcp_gmail.call_tool", side_effect=respond) as call:
+            with self.assertRaises(TimeoutError):
+                await sync_gmail(source, self.store, self.client)
+            self.assertTrue(self.store.save_page.called)
+            self.assertTrue(all(c.kwargs["advance"] is None for c in self.store.save_page.call_args_list))
+            fail = False
+
+            async def measure(searches, details):
+                call.reset_mock()
+                self.store.save_page.reset_mock()
+                await sync_gmail(source, self.store, self.client)
+                names = [c.args[1] for c in call.await_args_list]
+                self.assertEqual(names.count("search_threads"), searches)
+                self.assertEqual(names.count("get_thread"), details)
+                self.assertIsNotNone(self.store.save_page.call_args.kwargs["advance"])
+                return {e["source_message_id"] for c in self.store.save_page.call_args_list for e in c.args[2]}
+
+            with patch(__package__ + ".mcp_gmail.intake_pages", broad):
+                expected = await measure(20, 1000)
+            self.assertEqual(await measure(21, 23), expected)
+            self.store.notion_gmail_threads.return_value = set()
+            self.assertEqual(expected - await measure(1, 20), {"50", "500", "999"})
+
     async def test_only_registered_notion_thread_can_skip_voc_label(self):
         from .events import COMPANY
         mailbox = "shared@example.test"
         source = replace(self.source, company=COMPANY, gmail_label="VOC", gmail_legacy_mailbox=mailbox)
-        self.pages[None]["threads"].append({"id": "other"})
-        self.messages["other"] = [self.mail("skip", threadId="other")]
+        async def search(name, args):
+            if name == "search_threads":
+                if args.get("query", "").startswith("label:VOC"):
+                    rows = dict(threads=[{"id": "voc"}])
+                elif "pageToken" not in args:
+                    rows = dict(threads=[{"id": "other"}, {"id": "voc"}], nextPageToken="next")
+                else:
+                    rows = dict(threads=[{"id": "thread"}])
+                return Mock(is_error=False, structured_content=rows)
+            return await self.respond(name, args)
+        self.client.call_tool.side_effect = search
+        self.messages["voc"] = [self.mail("direct", "label1", threadId="voc")]
         self.messages["thread"] = [self.mail("reply"), self.mail("staff", "SENT"), self.mail("junk", "SPAM")]
-        self.store.notion_gmail_threads = Mock(return_value={"thread"})
+        self.store.notion_gmail_threads = Mock(return_value={"thread", "voc"})
         self.store.existing_gmail_events = Mock(return_value=set())
         self.store.save_page = Mock(return_value=True)
         with patch(__package__ + ".mcp_gmail.resolve_label", return_value="label1"):
-            self.assertEqual(await sync_source(source, self.store, self.client), 1)
+            self.assertEqual(await sync_source(source, self.store, self.client), 2)
         self.store.notion_gmail_threads.assert_called_once_with(COMPANY, mailbox)
+        self.assertEqual([c.args[1]["threadId"] for c in self.client.call_tool.await_args_list
+                          if c.args[0] == "get_thread"], ["voc", "thread"])
+        self.assertIsNone(self.store.save_page.call_args_list[0].kwargs["advance"])
         event, = self.store.save_page.call_args.args[2]
         self.assertEqual(event["source_message_id"], "reply")
 

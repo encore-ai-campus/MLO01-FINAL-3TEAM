@@ -128,6 +128,17 @@ async def thread_pages(client, search, query):
         args["pageToken"] = token
 
 
+async def intake_pages(client, search, query, mailbox, registered):
+    # Search by label first. The second scan returns IDs only; do not open
+    # unrelated conversations. Only its final page may advance the watermark.
+    primary = f"label:VOC {query or ''}".strip() if mailbox else query
+    async for rows, last in thread_pages(client, search, primary):
+        yield rows, last, False
+    if registered:
+        async for rows, last in thread_pages(client, search, query):
+            yield rows, last, True
+
+
 async def thread_messages(client, detail, thread_id):
     if not isinstance(thread_id, str) or not thread_id:
         raise MCPContractError("invalid Gmail thread ID")
@@ -199,10 +210,13 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
     connector = connector_for(source)
     count = 0
     seen_threads = set()
-    async for threads, last in thread_pages(client, search, query):
+    pages = intake_pages(client, search, query, source.gmail_legacy_mailbox, registered)
+    async for threads, end_of_search, registered_only in pages:
+        last = end_of_search and (registered_only or not registered)
         events = {}
         if stats is not None:
-            if stats.get("split") and not last and until - since > 1 and not stats.get("threads"):
+            # Size history windows by scanned IDs, including discarded results.
+            if stats.get("split") and not end_of_search and until - since > 1 and not stats.get("threads"):
                 raise DenseWindow
             stats["threads"] = stats.get("threads", 0) + len(threads)
         for row in threads:
@@ -210,7 +224,9 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
                 raise MCPContractError("invalid Gmail thread summary")
             # IDs alone cannot prove a conversation stayed unchanged across scans.
             thread_id = row.get("id")
-            if isinstance(thread_id, str) and thread_id in seen_threads:
+            if not isinstance(thread_id, str) or not thread_id:
+                raise MCPContractError("invalid Gmail thread ID")
+            if thread_id in seen_threads or (registered_only and thread_id not in registered):
                 continue
             messages = await thread_messages(client, detail, thread_id)
             seen_threads.add(thread_id)
@@ -222,6 +238,8 @@ async def sync_gmail(source, store, client, *, repair_minutes=None, window=None,
                     event = (legacy_event(source, message) if source.gmail_legacy_mailbox
                              else message_event(connector, message))
                     events.setdefault(event["event_id"], event)
+        if not events and not last:
+            continue
         if source.gmail_legacy_mailbox:
             existing = await asyncio.to_thread(store.existing_gmail_events, source.company,
                                                source.gmail_legacy_mailbox, list(events))
