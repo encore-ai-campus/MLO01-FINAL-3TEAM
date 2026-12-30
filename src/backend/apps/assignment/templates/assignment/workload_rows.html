@@ -3,7 +3,7 @@
 {% if waiting %}{% if selected %}<a href="?team={{ selected.key }}">{{ selected.name }}</a> › {% endif %}<b>담당자 미지정</b>{% elif member %}<a href="{{ root }}?team={{ selected.key }}">{{ selected.name }}</a> › <b>{{ member.name }}</b>
 {% elif selected %}<b>{{ selected.name }}</b>{% else %}<b>전체 팀</b>{% endif %}
 <span style="margin-left:auto">{{ now|date:"H:i:s" }} 기준</span></nav>
-<div class="metrics" data-work-summary>
+<div class="metrics" data-work-summary data-refresh-ms="{{ refresh_ms }}">
 {% if member %}
 <div><small>담당자</small><strong>{{ member.name }}</strong></div>
 <div><small>미처리 티켓</small><strong>{{ member.held }} <small>건</small></strong></div>

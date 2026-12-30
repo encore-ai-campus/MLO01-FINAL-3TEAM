@@ -7,6 +7,7 @@ from django.db import close_old_connections, connection, transaction
 
 from apps.assignment import repository as repo
 from apps.assignment.repository import ASSIGNABLE_INQUIRY
+from apps.assignment.workload_cache import workload_changed
 from apps.assignment.services import apply_category_result, refill_team
 
 
@@ -59,6 +60,8 @@ def assign_form_tickets(company):
             repo.record_event(cursor, ticket_id, "ticket_category_changed", details={
                 "category_after": category, "team_after": team_id, "source": "discord_form",
             })
+        if recovered or routed:
+            workload_changed(company)
         assigned = refill_team(cursor, company, None)
         return bool(recovered or routed or assigned)
 

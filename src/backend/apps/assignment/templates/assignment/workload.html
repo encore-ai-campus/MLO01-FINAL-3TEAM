@@ -75,7 +75,7 @@
 </style>
 <section class="wl">
 <div class="flex"><h2>실시간 업무 현황</h2>
-<div class="sync"><span id="sync-text" role="status">10초마다 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
+<div class="sync"><span id="sync-text" role="status">1분마다 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
 <p id="feedback" role="status"></p>
 <dialog id="move" aria-labelledby="move-title">
 <form id="move-form">{% csrf_token %}
@@ -109,7 +109,7 @@
    if(count>100)bulk.textContent+=' · 한 번에 최대 100건';
  });
  const url=new URL(location.href);url.searchParams.set('fragment','1');
- const interval=10 * 1000;
+ const interval={{ refresh_seconds }} * 1000;
  let timer;
  function schedule(ms=interval){
    clearTimeout(timer);
@@ -144,7 +144,7 @@
    out.dispatchEvent(new Event('change'));
    updated=true;
    if(focus)Array.from(out.querySelectorAll('a')).find(a=>a.href===focus)?.focus({preventScroll:true});
-   note.textContent='10초마다 갱신';note.parentElement.classList.remove('error');
+   note.textContent='1분마다 갱신';note.parentElement.classList.remove('error');
   }catch(e){note.textContent='갱신 실패 · 마지막 조회 결과';note.parentElement.classList.add('error')}
   finally{btn.disabled=false;if(updated)nextPoll();else schedule()}
  }

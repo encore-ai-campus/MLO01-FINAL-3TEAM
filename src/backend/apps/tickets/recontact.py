@@ -3,6 +3,7 @@ from django.utils import timezone
 
 from apps.accounts.services import current_actor
 from apps.assignment.services import refill_team
+from apps.assignment.workload_cache import workload_changed
 from config.database import fetch_rows
 from config.http import DeskError
 
@@ -84,6 +85,7 @@ def decide(token, ticket_id, target):
             cursor.execute("SELECT voc.link_inquiry(%s,%s,%s)", (ticket_id, target, actor["staff_user_id"]))
             if not cursor.fetchone()[0]:
                 raise DeskError(409, "INQUIRY_CANDIDATE_UNAVAILABLE", "현재 연결할 수 있는 후보인지 다시 확인해 주세요.")
+            workload_changed(actor["company_id"])
             if ticket["assignee_id"] and ticket["assigned_team_id"]:
                 refill_team(cursor, actor["company_id"], ticket["assigned_team_id"])
             return {"state": "linked", "target_id": target}
@@ -93,6 +95,7 @@ def decide(token, ticket_id, target):
                 inquiry_decided_at=clock_timestamp(),updated_at=clock_timestamp()
             WHERE ticket_id=%s
         """, (actor["staff_user_id"], ticket_id))
+        workload_changed(actor["company_id"])
         if ticket["assigned_team_id"] and ticket["assignee_id"] is None:
             refill_team(cursor, actor["company_id"], ticket["assigned_team_id"])
         return {"state": "standalone", "target_id": None}
@@ -180,6 +183,7 @@ def merge_into(token, destination_id, source_id):
                 INSERT INTO ticket_message(ticket_id,staff_user_id,body,sender_type,message_type,created_at,linked_ticket_id)
                 VALUES (%s,%s,%s,'staff','memo',clock_timestamp(),%s)
             """, (destination_id, actor["staff_user_id"], f"#{source['ticket_number']}가 연결되었습니다.", source_id))
+            workload_changed(actor["company_id"])
             if source["assignee_id"] and source["assigned_team_id"]:
                 refill_team(cursor, actor["company_id"], source["assigned_team_id"])
 

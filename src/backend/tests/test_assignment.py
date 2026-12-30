@@ -1,6 +1,7 @@
 """Exercise category assignment with the existing PostgreSQL ticket schema."""
 import json
 import os
+import select
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -12,7 +13,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
-from django.db import DataError, connection
+from django.db import DataError, connection, transaction
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
@@ -67,6 +68,8 @@ class AssignmentTests(unittest.TestCase):
         for schema in ("capture_schema.sql","knowledge_schema.sql","embedding_schema.sql","agent_schema.sql","agent_intake.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
+        from apps.assignment.workload_cache import subscription
+        cls.addClassCleanup(subscription.close)
 
     @staticmethod
     def create_database(dsn, name, statement):
@@ -127,6 +130,25 @@ class AssignmentTests(unittest.TestCase):
 
     def owner(self, tid):
         return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
+
+    def test_workload_notification_only_after_commit(self):
+        from apps.assignment.workload_cache import CHANNEL, _tenant, workload_changed
+
+        with closing(psycopg2.connect(self.dsn)) as listener:
+            listener.autocommit = True
+            with listener.cursor() as cur:
+                cur.execute(f"LISTEN {CHANNEL}")
+            with transaction.atomic():
+                workload_changed(self.company)
+                transaction.set_rollback(True)
+            self.assertFalse(select.select([listener], [], [], 0.1)[0])
+            with transaction.atomic():
+                workload_changed(self.company)
+                workload_changed(self.company)
+                self.assertFalse(select.select([listener], [], [], 0)[0])
+            self.assertTrue(select.select([listener], [], [], 3)[0])
+            listener.poll()
+            self.assertEqual([n.payload for n in listener.notifies], [_tenant(self.company)])
 
     def test_release_original_fifo_same_owner(self):
         first, later = self.queued(), self.queued()
@@ -328,6 +350,58 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(policy(0), (False, 7, "immediate"))
         save(team, reset="1")
         self.assertEqual(policy(0), (True, 5, "immediate"))
+
+    def test_workload_cache_checks_access_and_refreshes_on_demand(self):
+        from apps.assignment.presentation import workload
+        url = reverse("assignment:workload")
+        person = dict(team=self.teams[0], staff=self.staff[0], fragment=1)
+        other = Client()
+        login = {"email": f"agent@{self.tenant}.test", "password": "TestPass12!"}
+        self.assertEqual(other.post("/api/auth/login", login, content_type="application/json").status_code, 200)
+        with patch.object(workload, "_load_workload", wraps=workload._load_workload) as load:
+            self.assertIn("1분마다 갱신", self.client.get(url, {**person, "fragment": 0}).content.decode())
+            self.assertEqual(other.get(url, person).status_code, 200)
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(other.get(url, person, HTTP_X_WORKLOAD_REFRESH="1").status_code, 200)
+            self.assertEqual(self.client.get(url, person).status_code, 200)
+            self.assertEqual(load.call_count, 2)
+            self.assertEqual(self.client.get(url, dict(team=self.teams[0], fragment=1)).status_code, 200)
+            self.assertEqual(load.call_count, 3)
+            self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[1],))
+            self.assertEqual(other.get(url, person).status_code, 403)
+            self.assertEqual(load.call_count, 3)
+
+    def test_workload_cached_queues_follow_assignment_reassignment_release(self):
+        first = self.queued()
+        # Disabled admins without any tickets are intentionally hidden in the workload view.
+        # Use two actual agents, one of whom manages assignment for this team.
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE company_id=%s", (self.company,))
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                            "WHERE code IN ('assignment.team.read','assignment.team.manage')", (self.staff[0],))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        self.assertEqual(self.release(first).status_code, 200)
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s",
+                            (self.teams[0], self.staff[1]))
+
+        def listed(**filters):
+            response = self.client.get(reverse("assignment:workload"),
+                                       dict(team=self.teams[0], fragment=1, **filters))
+            self.assertEqual(response.status_code, 200)
+            return str(first) in response.content.decode()
+        change = reverse("assignment:workload-assign", args=[first])
+        self.assertTrue(listed(waiting=1))
+        self.assertFalse(listed(staff=self.staff[0]))
+        self.assertEqual(self.client.post(change, {"expected": "", "recipient": self.staff[0]}).status_code, 200)
+        self.assertFalse(listed(waiting=1))
+        self.assertTrue(listed(staff=self.staff[0]))
+        self.assertFalse(listed(staff=self.staff[1]))
+        self.assertEqual(self.client.post(change, {"expected": self.staff[0], "recipient": self.staff[1]}).status_code, 200)
+        self.assertFalse(listed(staff=self.staff[0]))
+        self.assertTrue(listed(staff=self.staff[1]))
+        self.assertFalse(listed(waiting=1))
+        self.assertEqual(self.release(first, expected=self.staff[1]).status_code, 200)
+        self.assertTrue(listed(waiting=1))
+        self.assertFalse(listed(staff=self.staff[1]))
 
     def test_team_workload_visibility_does_not_grant_reassignment(self):
         self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))

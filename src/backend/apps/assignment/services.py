@@ -9,6 +9,7 @@ from config.http import DeskError
 
 from . import repository as repo
 from .capacity import UNLIMITED
+from .workload_cache import workload_changed
 
 
 def get_policy(cursor, company_id, staff_uuid):
@@ -33,6 +34,13 @@ def save_policy(cursor, company_id, staff_uuid, policy):
 
 def refill_team(cursor, company_id, team_id):
     """Fill team slots, or use company capacity for forms and unmapped classifications."""
+    assigned = _fill_slots(cursor, company_id, team_id)
+    if assigned:
+        workload_changed(company_id)
+    return assigned
+
+
+def _fill_slots(cursor, company_id, team_id):
     policies = repo.team_policies(cursor, company_id, team_id)
     total = 0
     if settings.VOC_POC_RANDOM_ASSIGNMENT:
@@ -86,17 +94,21 @@ def schedule_reassignment_refill(company_id, before):
     staff_id = before["assignee_id"]
     if staff_id is not None and before["processing_status"] in ("신규", "재문의"):
         transaction.on_commit(lambda: _refill_previous_owner(company_id, staff_id), robust=True)
+    # Initial manual assignment also changes the queue without freeing a slot.
+    workload_changed(company_id)
 
 
 def refill_after_completion(ticket_id):
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("""
             SELECT company_id,assigned_team_id FROM visible_ticket
-            WHERE ticket_id=%s AND (status='답변완료' OR manually_closed_at IS NOT NULL) AND assigned_team_id IS NOT NULL
+            WHERE ticket_id=%s AND (status='답변완료' OR manually_closed_at IS NOT NULL)
         """, (ticket_id,))
         team = cursor.fetchone()
         if team:
-            refill_team(cursor, *team)
+            if team[1] is not None:
+                refill_team(cursor, *team)
+            workload_changed(team[0])
 
 
 def assignment_result(ticket, outcome):
@@ -148,6 +160,7 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
                       and ticket["assignee_id"] is None)
         new_team = team_id if can_assign else ticket["assigned_team_id"]
         ticket_id = ticket["ticket_id"]
+        workload_changed(company_id)
         repo.update_category(cursor, ticket_id, category_id, new_team, ticket["assignee_id"],
                              review_reason, version)
         cursor.execute("SELECT voc.resolve_inquiry(%s,%s)", (company_id, ticket_id))
@@ -200,6 +213,8 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
             schedule_reassignment_refill(company_id, locked_ticket)
         if not (category_changed or sentiment_changed or team_changed or is_urgent is not None):
             return assignment_result(ticket, "already_applied")
+        if not team_changed:
+            workload_changed(company_id)
         result = repo.read_ticket(cursor, company_id, ticket_id)
         actor_id = actor["staff_user_id"]
         assignment_changes = {

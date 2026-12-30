@@ -2,9 +2,12 @@ import json
 
 from apps.accounts.roles import VOC_ROLES
 
+from .workload_cache import workload_changed
+
 
 def sync(cur, cid, target=None, override=None):
     """Resolve per-field overrides into the columns used by the existing allocator."""
+    workload_changed(cid)
     cur.execute(
         """
         WITH candidates AS (
@@ -42,6 +45,7 @@ def account_changed(cur, cid, uid, role):
         "SELECT assignment_defaults IS NOT NULL FROM company WHERE company_id=%s FOR NO KEY UPDATE", (cid,)
     )
     if not cur.fetchone()[0]:
+        workload_changed(cid)
         return
     sync(cur, cid, uid, {"enabled": False} if role == "admin" else {})
 
