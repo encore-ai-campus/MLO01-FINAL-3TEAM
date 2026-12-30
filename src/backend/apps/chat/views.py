@@ -127,6 +127,20 @@ def just_registered(request, key):
     return request.get_signed_cookie("policy_registration", default="", max_age=3600) == str(key)
 
 
+@never_cache
+@require_GET
+def routing_history(request):
+    with read_snapshot() as cursor:
+        actor, _, _ = access.verified_identity(request, cursor)
+        if not actor.get("can_lookup_policy") or "lineage" in actor["restricted_menu_codes"]:
+            raise DeskError(403, "LINEAGE_FORBIDDEN", "규정 라우팅 기록에 접근할 권한이 없습니다.")
+        history = trace.routing_history(cursor, actor["company_id"])
+    return render(request, "chat/routing_history.html", {
+        "actor": actor, "active": "settings", "management_section": "policy",
+        "routing_page": True, "strategy": settings.VOC_POLICY_ROUTING, **history,
+    })
+
+
 @require_http_methods(["GET", "POST"])
 @access.management
 def documents(request, actor, document=None):
