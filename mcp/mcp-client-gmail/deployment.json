@@ -25,7 +25,7 @@
         "containers": [
           {
             "name": "mcp-client-gmail",
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:65c0e460884b3044d337371af651cd70d47647cb5c36ae2c0af2091ce37a0246",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:3cdf9e37260e2bf05c23abeb9c08b3a99780572c6147508472c23617bbc4d5ab",
             "imagePullPolicy": "IfNotPresent",
             "args": [
               "mcp",
@@ -33,6 +33,10 @@
               "/config/mcp-sources.json"
             ],
             "env": [
+              {
+                "name": "MCP_GMAIL_SECONDS",
+                "value": "600"
+              },
               {
                 "name": "MCP_CHANNEL",
                 "value": "gmail"
