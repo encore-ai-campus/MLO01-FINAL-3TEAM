@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from threading import BoundedSemaphore
 
+from django.conf import settings
 from django.db import DatabaseError
 from django.utils import timezone
 
@@ -13,12 +14,14 @@ from apps.chat import followup, presentation, repository, trace
 from apps.semantic import client as semantic
 from apps.skills import aws_gpu
 from apps.skills.ollama import SkillRoute, skill_request
-from apps.skills.policy.agent import combine_answers, safe_answer
+from apps.skills.policy.agent import combine_answers, needs_review, safe_answer
 from apps.skills.policy.catalog import catalog_answer
 from apps.skills.policy.planning import MAX_PARTS, TOO_MANY, comparison_peers, plan_question
 from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import policy_stage
+
+from . import routing
 
 
 class CounselorRAG:
@@ -42,9 +45,9 @@ class CounselorRAG:
     def stream(self, question, *, continuation="", mode="auto"):
         # Authenticate before a streaming response can send the HTTP status.
         actor, question, turn, salt = self._scope(question, continuation)
-        if mode == "auto":
-            mode = "detailed" if re.search(r"자세히|상세히|상세하게|상세\s*안내|예외까지", question) else "standard"
-        if mode not in ("standard", "detailed"):
+        if mode == "auto" and settings.VOC_POLICY_ROUTING not in ("shadow", "active"):
+            mode = routing.legacy_mode(question)
+        if mode not in ("auto", "standard", "detailed"):
             raise DeskError(422, "INVALID_MODE", "답변 형식을 확인해 주세요.")
         return traced_answer_events(self._session, actor, question, turn=turn, salt=salt, mode=mode)
 
@@ -80,11 +83,11 @@ def counselor(session, cursor):
     return actor
 
 
-def policy_hits(question, company, versions):
+def policy_hits(question, company, versions, *, include_scores=False):
     if not versions:
         return []
     try:
-        return semantic.search(question, company, "policy", versions=versions)
+        return semantic.search(question, company, "policy", versions=versions, include_scores=include_scores)
     except semantic.Unavailable:
         return []
 
@@ -96,20 +99,20 @@ _search_pool = ThreadPoolExecutor(max_workers=_SEARCH_THREADS, thread_name_prefi
 _search_slots = BoundedSemaphore(_SEARCH_THREADS)
 
 
-def _dense_hits(clauses, company, versions):
-    return {part: policy_hits(part, company, versions) for part in clauses}
+def _dense_hits(clauses, company, versions, include_scores):
+    return {part: policy_hits(part, company, versions, include_scores=include_scores) for part in clauses}
 
 
 def _release_search_slot(_future):
     _search_slots.release()
 
 
-def _start_dense(clauses, company, versions):
+def _start_dense(clauses, company, versions, include_scores):
     # A compound query would hold a snapshot for several full BM25 scans.
     if len(clauses) != 1 or not versions or not _search_slots.acquire(blocking=False):
         return None
     try:
-        future = _search_pool.submit(copy_context().run, _dense_hits, clauses, company, versions)
+        future = _search_pool.submit(copy_context().run, _dense_hits, clauses, company, versions, include_scores)
     except BaseException:
         _search_slots.release()
         raise
@@ -121,18 +124,20 @@ def policy_matches(session, company, clauses, audit):
     # Only HTTP work runs on the worker. Never share a cursor across threads
     # or wait on inference while a read-only transaction is open.
     lexical = {}
+    include_scores = audit is not None
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()
         versions = repository.active_versions(cursor, company, today) if semantic.enabled("policy") else []
-        future = _start_dense(clauses, company, versions)
+        future = _start_dense(clauses, company, versions, include_scores)
         if future is not None:
             with policy_stage("bm25_prefetch"):
                 lexical = {part: repository.lexical_chunks(cursor, company, part, today, semantic.MODEL,
-                                                           semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT)
+                                                           semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+                                                           include_scores=include_scores)
                            for part in clauses}
 
-    hits = future.result() if future is not None else _dense_hits(clauses, company, versions)
+    hits = future.result() if future is not None else _dense_hits(clauses, company, versions, include_scores)
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()
@@ -201,6 +206,8 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
         yield {"result": {"answer": TOO_MANY, "quotes": [], "items": [], "method": "clarify", "candidate_method": "clarify"}}
         return
     clauses = [part for part in parts if plan[part] == "policy"]
+    if audit is None and mode == "auto":
+        audit = {}
     if audit is not None:
         audit.update({part: {} for part in parts})
     yield {"stage": "search"}
@@ -218,11 +225,20 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
     with policy_stage("compose"):
         peers = comparison_peers(question)
         with skill_request(route):
-            answers = {} if route.gpu_notice else {
-                part: safe_answer(part, sources, peer=peers.get(part), detailed=mode == "detailed",
-                                  audit=audit[part] if audit is not None else None)
-                for part, (_, sources, _) in matches.items()
-            }
+            answers = {}
+            for part, (_, sources, _) in matches.items():
+                if route.gpu_notice:
+                    break
+                entry = audit[part] if audit is not None else {}
+                selected = mode
+                if mode == "auto":
+                    with policy_stage("routing"):
+                        entry["routing"] = routing.decide(
+                            question, sources, entry.get("search", []), strategy=settings.VOC_POLICY_ROUTING,
+                            peer=peers.get(part), review=bool(sources and needs_review(sources[0])))
+                    selected = entry["routing"]["selected_mode"]
+                answers[part] = safe_answer(part, sources, peer=peers.get(part), detailed=selected == "detailed",
+                                            audit=entry if audit is not None else None)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
         return
@@ -249,6 +265,8 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
         block["candidate_method"] = methods[part]
         if audit is not None:
             audit[part]["method"] = methods[part]
+            if "routing" in audit[part]:
+                routing.finish(audit[part]["routing"], block)
         if block.get("unavailable") and part in matches:
             block["items"] = [item for item in matches[part][0] if str(item["section_id"]) in valid]
     result = combine_answers({part: answers[part] for part in parts})

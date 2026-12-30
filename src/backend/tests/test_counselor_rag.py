@@ -3,7 +3,7 @@ import json
 from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import resolve
 
 from apps.rag.counselor import service
@@ -25,6 +25,7 @@ class CounselorTests(SimpleTestCase):
         req.COOKIES["voc_desk_session"] = "session"
         return json.loads(resolve(route).func(req).content)
 
+    @override_settings(VOC_POLICY_ROUTING="legacy")
     def test_session_only_scope_and_compatible_routes(self):
         with patch.object(service, "answer_events", side_effect=lambda *a, **kw: iter([
                 {"result": {"answer": "안내", "quotes": [{"id": 1}]}}])) as events:
@@ -42,6 +43,7 @@ class CounselorTests(SimpleTestCase):
             with self.assertRaises(DeskError):
                 self.rag.answer("상담?", mode="any")
 
+    @override_settings(VOC_POLICY_ROUTING="legacy")
     def test_display_uses_staff_identity_and_preserves_answer_and_quotes(self):
         self.staff["name"] = "김상담"
         text = "환불은 구매일부터 7일 이내 신청한다. 배송비 3,000원은 제외된다."

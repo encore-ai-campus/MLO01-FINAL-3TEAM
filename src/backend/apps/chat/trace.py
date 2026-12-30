@@ -114,6 +114,7 @@ ROUTE_REASONS = {
     "SEARCH_DISAGREEMENT": "벡터와 BM25의 1위 조항이 다름",
     "FALLBACK": "두 검색 결과를 비교할 수 없어 기존 방식을 사용함",
     "REVIEW_REQUIRED": "원문 검토 필요",
+    "WORKED_CASES": "사례의 날짜·금액이 섞일 수 있어 일반 방식 유지",
     "EXCEPTION": "최상위 조항에 예외 조건이 있음",
 }
 

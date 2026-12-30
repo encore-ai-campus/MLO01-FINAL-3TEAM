@@ -1,0 +1,86 @@
+"""Per-clause routing after scope checks. Scores are diagnostics, not confidence."""
+import re
+from time import perf_counter
+
+from apps.skills.policy.retrieval import EXCEPTION
+
+
+# A small gap is only a candidate for expansion, never proof of relevance.
+CLOSE_GAP = 0.03
+_DATED_EVENT = re.compile(r"\d{1,2}월\s*\d{1,2}일[^.\n]{0,20}\d{1,2}:\d{2}")
+_PRICE = re.compile(r"[0-9][0-9,]*원")
+
+
+def _worked_cases(sources):
+    # A detailed prompt can introduce a different order's amount or timeline.
+    # Keep the standard path's example filtering for these source sets.
+    for source in sources:
+        body = source.get("body_text", "")
+        if _DATED_EVENT.search(body) or len(set(_PRICE.findall(body))) >= 3:
+            return True
+    return False
+
+
+def legacy_mode(question):
+    return "detailed" if re.search(r"자세히|상세히|상세하게|상세\s*안내|예외까지", question) else "standard"
+
+
+def _ranked(rows, kind):
+    return [r for r in rows if r["kind"] == kind][:3]
+
+
+def decide(question, sources, search, *, strategy, peer=None, review=False):
+    """Use only authorized hits; avoid a second retrieval or generation request."""
+    start = perf_counter()
+    baseline = legacy_mode(question)
+    dense, lexical = (_ranked(search, kind) for kind in ("semantic", "bm25"))
+    left, right = ({r["section_id"] for r in rows} for rows in (dense, lexical))
+    agreement = len(left & right) / len(left | right) if left and right else None
+    top = dense[0].get("score") if dense else None
+    second = dense[1].get("score") if len(dense) > 1 else None
+    gap = top - second if top is not None and second is not None else None
+    sections = {s["section_id"] for s in sources}
+    versions = {s["version_id"] for s in sources if s.get("version_id")}
+    # Only consider the leading final clause, not exceptions in unrelated runners-up.
+    leading = sources[0] if sources else {}
+    multiple = len(left & right & sections) >= 2
+    if not sources:
+        recommended, reasons = "abstain", ["NO_EVIDENCE"]
+    elif review:
+        recommended, reasons = "abstain", ["REVIEW_REQUIRED"]
+    elif baseline == "detailed":
+        recommended, reasons = "detailed", ["EXPLICIT_DETAIL"]
+    elif peer:
+        recommended, reasons = "detailed", ["COMPARISON"]
+    elif agreement is None:
+        recommended, reasons = baseline, ["FALLBACK"]
+    elif any(EXCEPTION.match(line.strip()) for line in leading.get("body_text", "").splitlines()):
+        recommended, reasons = "detailed", ["EXCEPTION"]
+    elif (multiple and gap is not None and 0 <= gap < CLOSE_GAP
+          and dense[0]["section_id"] != lexical[0]["section_id"]
+          and leading["section_id"] in left & right):
+        # Close scores alone can mean ambiguity. Require independent agreement
+        # on several candidate clauses before allowing extra supported claims.
+        recommended, reasons = "detailed", ["MULTIPLE_EVIDENCE", "SEARCH_DISAGREEMENT"]
+    else:
+        recommended, reasons = "standard", ["SINGLE_RULE"]
+    if (recommended == "detailed" and baseline == "standard" and not peer
+            and _worked_cases(sources)):
+        recommended = "standard"
+        reasons.append("WORKED_CASES")
+    selected = recommended if strategy == "active" and recommended in ("standard", "detailed") else baseline
+    return dict(version="v2", strategy=strategy, requested_mode="auto", selected_mode=selected,
+                recommended_mode=recommended, reason_codes=reasons, top1_score=top, score_gap=gap,
+                rank_agreement=agreement, section_count=len(sections), document_count=len(versions),
+                latency_ms=round(1000 * (perf_counter() - start), 4))
+
+
+def finish(decision, result):
+    # The existing evidence checks take priority over every generation mode.
+    if result.get("quotes"):
+        decision["outcome"] = "answered"
+    elif not result.get("unavailable") and result.get("answer", "").endswith(("?", "？")):
+        decision["outcome"] = "clarify"
+        decision["reason_codes"].append("NEEDS_CONDITION")
+    else:
+        decision["outcome"] = "abstain"

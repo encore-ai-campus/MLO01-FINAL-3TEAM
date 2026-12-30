@@ -76,6 +76,8 @@ if not 1 <= EMBEDDING_DOCUMENT_BATCH <= 4 or EMBEDDING_TICKET_QUERY_FORMAT not i
 VOC_TRAINING_MODEL_NAME = os.getenv("VOC_TRAINING_MODEL_NAME", "voc-bert")
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",")
 ROOT_URLCONF = "config.urls"
+# legacy disables routing. Shadow records decisions without changing generation.
+VOC_POLICY_ROUTING = os.getenv("VOC_POLICY_ROUTING", "shadow").strip().lower()
 VOC_POLICY_UPLOAD_BUCKET = os.getenv("VOC_POLICY_UPLOAD_BUCKET", "").strip()
 VOC_POLICY_UPLOAD_REGION = os.getenv("VOC_POLICY_UPLOAD_REGION", "ap-northeast-2")
 VOC_SPLIT_WEB_WORKERS = os.getenv("VOC_SPLIT_WEB_WORKERS") == "1"
