@@ -1,5 +1,7 @@
 import json
 
+from .capacity import ACTIVE, lock_recipients
+
 from apps.tickets.action_repository import CONDUCT
 from config.database import fetch_rows
 
@@ -187,13 +189,13 @@ def team_policies(cursor, company_id, team_id):
                    + " ORDER BY team_id FOR NO KEY UPDATE", params)
     if not cursor.fetchall() and team_id is not None:
         return []
+    lock_recipients(cursor, company_id, team=team_id)
     cursor.execute(f"""
         SELECT s.staff_user_id, p.batch_size, p.refill_mode, work.active_count
         FROM staff_user s JOIN staff_assignment_policy p USING(company_id,staff_user_id)
         CROSS JOIN LATERAL (
             SELECT count(*) AS active_count FROM visible_ticket t
-            WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
-              AND t.manually_closed_at IS NULL
+            WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND {ACTIVE}
         ) work
         WHERE s.company_id=%s {"AND s.team_id=%s" if team_id is not None else ""} AND p.is_enabled AND {CONDUCT}
         ORDER BY work.active_count,
@@ -230,9 +232,13 @@ def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
             RETURNING t.ticket_id,t.assigned_team_id
         )
         INSERT INTO ticket_event(ticket_id,event_type_id,recipient_id,detail_json)
-        SELECT ticket_id,event_type_id,%s,jsonb_build_object('team_id',assigned_team_id)
-        FROM assigned CROSS JOIN (SELECT event_type_id FROM event_type WHERE code='assigned') ev
-    """, (*params, slots, staff_uuid, staff_uuid))
+        SELECT a.ticket_id,ev.event_type_id,p.staff_user_id,
+            jsonb_build_object('team_id',a.assigned_team_id,'route','automatic',
+              'capacity',nullif(p.batch_size,2147483647),'refill_mode',p.refill_mode,
+              'batch_count',count(*) OVER ())
+        FROM assigned a JOIN staff_assignment_policy p ON p.staff_user_id=%s AND p.company_id=%s
+        CROSS JOIN (SELECT event_type_id FROM event_type WHERE code='assigned') ev
+    """, (*params, slots, staff_uuid, staff_uuid, company_id))
     return cursor.rowcount
 
 

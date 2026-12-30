@@ -117,6 +117,138 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
+    def test_capacity_race(self):
+        # Two distinct tickets compete for the last slot, one via a manual assignment.
+        from apps.assignment.services import refill_team
+        from django.db import transaction
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        event, queued = self.ticket()
+        self.result(event, self.categories[0])
+        _, manual = self.ticket()
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true WHERE company_id=%s", (self.company,))
+        start = Barrier(2)
+
+        def run(auto):
+            try:
+                start.wait(timeout=10)
+                if auto:
+                    with transaction.atomic(), connection.cursor() as cur:
+                        return refill_team(cur, self.company, self.teams[0])
+                return self.client.post(reverse("tickets:assign", args=[manual]), {"recipient_id": self.staff[0]}).status_code
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(run, [True, False]))
+        self.assertIn(results, ([1, 302], [0, 302]))
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s", self.staff[0]), 1 + results[0])
+
+    def test_capacity_workload_manual(self):
+        for index in [0, 1]:
+            event, ticket = self.ticket()
+            self.result(event, self.categories[index])
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[1], self.staff[0]))
+        path = reverse("assignment:workload-assign", args=[ticket])
+        data = {"expected": self.staff[1], "recipient": self.staff[0]}
+        self.assertEqual(self.client.post(path, data).status_code, 200)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+
+    def test_capacity_channels(self):
+        def issue(index):
+            event, ticket = self.ticket()
+            self.result(event, self.categories[index])
+            return ticket
+
+        first, second, waiting = issue(0), issue(1), issue(0)
+        self.assertEqual(self.client.post(reverse("tickets:assign", args=[waiting]),
+                                          {"recipient_id": self.staff[0]}).status_code, 302)
+        self.assertEqual(self.client.post(reverse("tickets:transfer", args=[first]),
+                                          {"recipient_id": self.staff[1], "reason": "직접 이관"}).status_code, 302)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", first), self.staff[1])
+        self.assertEqual(self.client.post(reverse("tickets:self-assign", args=[second]),
+                                          {"expected_assignee": self.staff[1], "assignment_reason": "인수"}).status_code, 302)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s", self.staff[0]), 2)
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", issue(0)))
+
+    def test_capacity_mixed_immediate(self):
+        from apps.assignment.services import refill_after_completion
+        uid = self.staff[0]
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='immediate' WHERE staff_user_id=%s", (uid,))
+        def assign_one():
+            event, ticket = self.ticket()
+            self.result(event, self.categories[0])
+            return ticket
+
+        def held():
+            return self.insert("""SELECT count(*) FROM visible_ticket WHERE assignee_id=%s
+                                AND status<>'답변완료' AND manually_closed_at IS NULL""", uid)
+
+        tickets = [assign_one() for _ in range(5)]
+        extra = assign_one()
+        self.assertEqual(self.client.post(reverse("tickets:assign", args=[extra]), {"recipient_id":uid}).status_code, 302)
+        self.assertEqual(held(), 6)
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (tickets[0],))
+        refill_after_completion(tickets[0])
+        self.assertEqual(held(), 5)
+        # Simulate a resolved inquiry returning to the same owner.
+        self.cursor.execute("UPDATE ticket SET status='미처리',recontact_pending_at=now() WHERE ticket_id=%s", (tickets[0],))
+        waiting = assign_one()
+        self.assertEqual(held(), 6)
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (extra,))
+        refill_after_completion(extra)
+        self.assertEqual(held(), 5)
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting))
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (tickets[1],))
+        refill_after_completion(tickets[1])
+        self.assertEqual(held(), 5)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting), uid)
+
+    def test_capacity_after_all_includes_manual(self):
+        from apps.assignment.services import refill_after_completion
+        uid = self.staff[0]
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='after_all' WHERE staff_user_id=%s",(uid,))
+        _, manual = self.ticket()
+        self.assertEqual(self.client.post(reverse("tickets:assign", args=[manual]), {"recipient_id":uid}).status_code, 302)
+        for _ in range(6):
+            event, ticket = self.ticket()
+            self.assertIsNone(self.result(event, self.categories[0])["assignee_uuid"])
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (manual,))
+        refill_after_completion(manual)
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s AND status='미처리'",uid),5)
+
+    def test_capacity_accept(self):
+        for index in [0, 1]:
+            event, ticket = self.ticket()
+            self.result(event, self.categories[index])
+        request = self.insert("""INSERT INTO collab_request(ticket_id,requester_id,recipient_id,request_type,status,memo)
+            VALUES (%s,%s,%s,'transfer','pending','인계') RETURNING collab_request_id""", ticket, self.staff[1], self.staff[0])
+        url = reverse("tickets:accept-transfer", args=[ticket, request])
+        res = self.client.post(url)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[0])
+
+    def test_capacity_lower(self):
+        import re
+        url = reverse("assignment:common")
+        form = dict(enabled="on", capacity="fixed", batch_size=1, refill_mode="after_all")
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        form.update(batch_size=3, refill_mode="immediate")
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        for _ in range(3):
+            event, ticket = self.ticket()
+            self.result(event, self.categories[0])
+        form.update(batch_size=1)
+        res = self.client.post(url, form)
+        self.assertEqual(res.status_code, 409, res.content)
+        self.assertIn("1명이 총 2건", res.text)
+        self.assertEqual(self.insert("SELECT batch_size FROM staff_assignment_policy WHERE staff_user_id=%s", self.staff[0]), 3)
+        form["confirm_lower"] = re.search(r'name="confirm_lower" value="([^"]+)"', res.text)[1]
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        event, new = self.ticket()
+        self.result(event, self.categories[0])
+        self.assertIsNone(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", new))
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE assignee_id=%s", self.staff[0]), 3)
+
     def test_assignment_defaults_adopt_legacy_values_and_preserve_explicit_overrides(self):
         common = reverse("assignment:common")
         team = reverse("assignment:team", args=[self.teams[0]])

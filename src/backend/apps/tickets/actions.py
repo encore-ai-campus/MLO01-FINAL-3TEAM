@@ -5,6 +5,7 @@ from django.utils import timezone
 from django.db import connection, transaction
 
 from apps.accounts.services import TICKET_HANDLE, current_actor, require_work_permission
+from apps.assignment.capacity import manual_snapshot
 from apps.assignment.services import refill_after_completion, schedule_reassignment_refill
 from config.database import fetch_rows, read_snapshot
 from config.http import DeskError
@@ -109,6 +110,7 @@ def assign(token, ticket_id, recipient=None, *, expected_assignee=None, reason=N
             raise DeskError(422, "INVALID_RECIPIENT", "상담 권한이 있는 담당자를 선택해 주세요.")
         if previous_assignee == recipient:
             return
+        audit = manual_snapshot(cursor, actor, ticket, recipient, "self" if self_assignment else "detail")
         cursor.execute("""
             UPDATE ticket SET assignee_id=%s, assigned_team_id=%s, updated_at=now()
             WHERE ticket_id=%s
@@ -116,7 +118,7 @@ def assign(token, ticket_id, recipient=None, *, expected_assignee=None, reason=N
         cursor.execute("""
             INSERT INTO event_type(code) VALUES ('ticket_manually_assigned') ON CONFLICT (code) DO NOTHING
         """)
-        repo.add_event(cursor, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason)
+        repo.add_event(cursor, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason, capacity=audit)
         schedule_reassignment_refill(actor["company_id"], ticket)
         if self_assignment and previous_assignee is not None:
             cursor.execute("""
@@ -147,6 +149,8 @@ def transfer(token, ticket_id, recipient, reason, attached_reply, *, immediate=F
         """, (ticket_id, actor["staff_user_id"]))
         if cursor.fetchone() is not None:
             raise DeskError(409, "TRANSFER_PENDING", "이미 수락을 기다리는 이관 요청이 있습니다.")
+        if immediate:
+            audit = manual_snapshot(cursor, actor, ticket, recipient, "transfer")
         status = "accepted" if immediate else "pending"
         request = repo.add_request(cursor, ticket_id, actor, recipient, "transfer", status, reason)
         if attached_reply:
@@ -159,7 +163,7 @@ def transfer(token, ticket_id, recipient, reason, attached_reply, *, immediate=F
                 WHERE ticket_id=%s
             """, (recipient, candidate[0], ticket_id))
             repo.add_event(cursor, ticket_id, actor, "ticket_transfer", request=request,
-                           recipient=recipient, reason=reason)
+                           recipient=recipient, reason=reason, capacity=audit)
             schedule_reassignment_refill(actor["company_id"], ticket)
     return {"transfer_request_uuid": request, "status": status}
 
@@ -182,6 +186,7 @@ def accept_transfer(token, ticket_id, request_uuid):
             raise DeskError(409, "TRANSFER_NOT_AVAILABLE", "담당자가 변경됐거나 이미 처리된 요청입니다.")
         if repo.has_unsettled_reply(cursor, ticket_id):
             raise DeskError(409, "DELIVERY_UNCERTAIN", "기존 답변의 발송 결과를 확인한 뒤 이관을 수락해 주세요.")
+        audit = manual_snapshot(cursor, actor, ticket, recipient, "accept")
         cursor.execute("""
             UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,updated_at=now() WHERE ticket_id=%s
         """, (recipient, actor["team_id"], ticket_id))
@@ -190,7 +195,7 @@ def accept_transfer(token, ticket_id, request_uuid):
             WHERE collab_request_id=%s
         """, (request_uuid,))
         repo.add_event(cursor, ticket_id, actor, "ticket_transfer", request=request_uuid,
-                       recipient=recipient, reason=reason)
+                       recipient=recipient, reason=reason, capacity=audit)
         schedule_reassignment_refill(actor["company_id"], ticket)
 
 

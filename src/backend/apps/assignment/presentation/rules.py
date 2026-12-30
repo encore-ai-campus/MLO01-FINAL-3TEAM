@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from config.database import fetch_rows
 from config.http import DeskError
 from django import forms
+from django.core import signing
 from django.db import connection, transaction
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
@@ -18,6 +19,7 @@ from apps.accounts.services import (
 from apps.assignment.repository import team_choices
 from apps.assignment.services import UNLIMITED, refill_team
 
+from ..capacity import ACTIVE
 from ..policy import adopt_defaults, sync
 from .forms import AssignmentPolicyForm
 
@@ -43,9 +45,9 @@ def merge(parent, own):
 class RuleForm(forms.Form):
     enabled = forms.ChoiceField(label="자동 배정", choices=[("on", "ON"), ("off", "OFF")])
     capacity = forms.ChoiceField(
-        label="1인당 최대 보유 티켓", choices=[("fixed", "건수 지정"), ("all", "무제한")]
+        label="자동 배정 한도", choices=[("fixed", "건수 지정"), ("all", "무제한")]
     )
-    batch_size = forms.IntegerField(label="보유 한도", required=False, min_value=1, max_value=UNLIMITED - 1)
+    batch_size = forms.IntegerField(label="한도 건수", required=False, min_value=1, max_value=UNLIMITED - 1)
     refill_mode = forms.ChoiceField(
         label="충원 방식", choices=[("immediate", "빈자리마다 즉시 보충"), ("after_all", "전체 소진 후 충원")]
     )
@@ -180,6 +182,8 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
                     else form.values_for_db()
                 )
                 rule = {k: v for k, v in zip(FIELDS, values) if v is not None}
+                cur.execute("SELECT staff_user_id,batch_size FROM staff_assignment_policy WHERE company_id=%s", (cid,))
+                previous = dict(cur.fetchall())
                 if kind == "person":
                     sync(cur, cid, staff_uuid, rule)
                 else:
@@ -199,6 +203,34 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
                         sync(cur, cid)
                     else:
                         raise DeskError(409, "SET_DEFAULTS", "공통 규칙을 먼저 저장해 주세요.")
+                # Evaluate actual inherited values in this transaction, before any refills.
+                lowered = []
+                if any(cap > 1 for cap in previous.values()):
+                    cur.execute("SELECT staff_user_id,batch_size FROM staff_assignment_policy WHERE company_id=%s", (cid,))
+                    lowered = [uid for uid, cap in cur.fetchall() if cap < previous.get(uid, cap)]
+                if lowered:
+                    cur.execute(f"""
+                        SELECT p.staff_user_id, p.batch_size, count(*)
+                        FROM staff_assignment_policy p JOIN visible_ticket t
+                          ON t.company_id=p.company_id AND t.assignee_id=p.staff_user_id
+                        WHERE p.company_id=%s AND p.staff_user_id=ANY(%s::uuid[]) AND {ACTIVE}
+                        GROUP BY p.staff_user_id, p.batch_size HAVING count(*)>p.batch_size
+                        ORDER BY p.staff_user_id
+                    """, (cid, lowered))
+                    affected = [(str(uid), cap, held) for uid, cap, held in cur.fetchall()]
+                    if affected:
+                        signature = signing.Signer(salt="capacity.lower").signature(
+                            str((actor["staff_user_id"], request.path, values, affected))
+                        )
+                        if request.POST.get("confirm_lower") != signature:
+                            transaction.set_rollback(True)
+                            return render(request, "assignment/lower_capacity.html", dict(
+                                actor=actor, heading=heading, cancel_url=request.path, active="settings", management_section="work",
+                                management_tab="assignment", count=len(affected),
+                                excess=sum(n-cap for _, cap, n in affected), signature=signature,
+                                fields=[(k, v) for k, v in request.POST.items()
+                                        if k in ("enabled", "capacity", "batch_size", "refill_mode", "reset", "unlimited")],
+                            ), status=409)
                 if not legacy:
                     for tid in sorted(teams):
                         refill_team(cur, cid, tid)

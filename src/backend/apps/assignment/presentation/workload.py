@@ -17,9 +17,8 @@ from apps.tickets import action_repository as repo
 from apps.tickets.actions import write_ticket
 from apps.tickets.repository import TICKET_COLUMNS, TICKET_FROM
 
-# Same active-work condition as assignment.repository.team_policies.
-ACTIVE = """t.status<>'답변완료' AND t.inquiry_state IS DISTINCT FROM 'linked'
-            AND t.manually_closed_at IS NULL"""
+from ..capacity import ACTIVE, manual_snapshot
+
 ROOT = "/settings/workload/"
 
 
@@ -178,7 +177,7 @@ def manager(cur, actor):
     return repo.can_conduct(cur, actor)
 
 
-def eligible(cur, actor, ticket, recipient=None):
+def validate_change(cur, actor, ticket):
     cid = actor["company_id"]
     team = ticket["assigned_team_id"]
     previous = ticket["assignee_id"]
@@ -198,6 +197,13 @@ def eligible(cur, actor, ticket, recipient=None):
         )
     if repo.has_unsettled_reply(cur, ticket["ticket_id"]):
         raise DeskError(409, "REPLY", "답변 발송 결과를 확인한 뒤 변경해 주세요.")
+
+
+def eligible(cur, actor, ticket, recipient=None):
+    cid = actor["company_id"]
+    team = ticket["assigned_team_id"]
+    previous = ticket["assignee_id"]
+    validate_change(cur, actor, ticket)
     if recipient:
         cur.execute(
             "SELECT 1 FROM staff_user WHERE company_id=%s AND staff_user_id=%s FOR UPDATE", (cid, recipient)
@@ -244,9 +250,7 @@ def manage_ticket(request, ticket_id):
             if not options:
                 raise DeskError(422, "RECIPIENT", "같은 팀에서 상담 권한이 있는 다른 팀원을 선택해 주세요.")
             target = options[0]
-            if target["cap"] != UNLIMITED and target["held"] >= target["cap"]:
-                if data.get("confirm") != f"{target['held']}/{target['cap']}":
-                    return JsonResponse({"warning": True, "choice": target}, status=409)
+            audit = manual_snapshot(cur, actor, ticket, recipient, "workload")
             reason = request.POST.get("reason", "").strip()
             if len(reason) > 500:
                 raise DeskError(422, "REASON", "사유는 500자까지 입력해 주세요.")
@@ -259,7 +263,7 @@ def manage_ticket(request, ticket_id):
                 "INSERT INTO event_type(code) VALUES ('ticket_manually_assigned') ON CONFLICT (code) DO NOTHING"
             )
             repo.add_event(
-                cur, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason or None
+                cur, ticket_id, actor, "ticket_manually_assigned", recipient=recipient, reason=reason or None, capacity=audit
             )
             schedule_reassignment_refill(actor["company_id"], ticket)
             return JsonResponse({"name": target["name"], "number": ticket["ticket_number"]})

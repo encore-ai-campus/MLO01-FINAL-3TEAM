@@ -8,10 +8,7 @@ from config.database import fetch_rows
 from config.http import DeskError
 
 from . import repository as repo
-
-
-# Existing integer policies remain readable by older web replicas.
-UNLIMITED = 2_147_483_647
+from .capacity import UNLIMITED
 
 
 def get_policy(cursor, company_id, staff_uuid):
