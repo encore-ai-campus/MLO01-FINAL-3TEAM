@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from apps.rag.counselor.completeness import bind_passages, complete_answer, guide_draft
+from apps.rag.counselor.completeness import bind_passages, complete_answer, guide_draft, missing_scan_origin
 
 
 class CounselorCompletenessTests(TestCase):
@@ -75,13 +75,17 @@ class CounselorCompletenessTests(TestCase):
         answer["quotes"][0]["text"] = "출장은 팀장에게 전자결재로 신청한다."
         self.assertIs(complete_answer(question, answer), answer)
 
-    def test_preserve_clock_origin_only_in_the_verified_quote(self):
+    def test_ambiguous_repeated_context_cannot_supply_a_range(self):
+        self.evidence[1]["location"] = "1쪽 · 6행"
+        body = self.body + "\n다만, 다른 지원은 제외한다.\n" + self.context
+        self.assertIs(self.bind(body), self.evidence)
+
+    def test_origin_goes_through_verification_before_display(self):
         text = "마지막 이동 스캔부터 36시간 동안 움직임이 없으면 조사한다."
-        result = {"quotes": [{"text": text}], "answer": "이동 후 36시간 동안 멈추면 조사합니다."}
-        question = "이동이 멈추면 언제 확인하나요?"
-        self.assertEqual(complete_answer(question, result)["answer"], text)
-        for changes in ({"unavailable": True}, {"quotes": []}, {"details": [{}]},
-                        {"quotes": result["quotes"] * 2}, {"answer": "마지막 스캔부터 36시간입니다."},
-                        {"answer": "136시간입니다."}):
-            original = {**result, **changes}
-            self.assertIs(complete_answer(question, original), original)
+        q = "이동이 멈추면 언제 확인하나요?"
+        self.assertTrue(missing_scan_origin(q, text, "이동 후 36시간입니다."))
+        self.assertFalse(missing_scan_origin(q, text, "마지막 스캔부터 36시간입니다."))
+        self.assertFalse(missing_scan_origin(q, text, "136시간입니다."))
+        self.assertFalse(missing_scan_origin("다른 질문", text, "36시간입니다."))
+        result = {"quotes": [{"text": text}], "answer": "이동 후 36시간입니다."}
+        self.assertIs(complete_answer(q, result), result)

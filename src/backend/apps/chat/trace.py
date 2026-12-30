@@ -109,6 +109,7 @@ ROUTE_REASONS = {
     "DUPLICATE_APPROVAL": "승인 상태와 주문 연결을 함께 확인하는 조항으로 한정",
     "BEFORE_PICKUP": "첫 집하 전 조항으로 답변 근거 한정",
     "RULE_PRIORITY": "개별 계산 사례보다 일반 규정 우선",
+    "UNSUPPORTED_TARGET": "질문에서 요구한 항목을 근거에서 확인할 수 없음",
     "NO_EVIDENCE": "적용 가능한 근거가 없음",
     "NEEDS_CONDITION": "적용 조건 확인 필요",
     "EXPLICIT_DETAIL": "상세 설명 요청",

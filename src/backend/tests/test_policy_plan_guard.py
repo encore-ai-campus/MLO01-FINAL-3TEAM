@@ -22,6 +22,8 @@ class PlanGuardTests(SimpleTestCase):
 
     def test_multiple_outputs_and_independent_requests_still_use_planner(self):
         for question in (
+            "배송비와 반품비는 주문액이 20,000원이면 얼마인가요?",
+            "합계와 세액은 쿠폰 2,000원을 적용하면 얼마인가요?",
             "상품이 15,000원입니다. 배송비와 수수료는 얼마인가요?",
             "13,000원을 냈어요. 카드와 포인트로 각각 얼마를 돌려받나요?",
             "8,000원을 냈습니다. 언제 환불되고 얼마가 돌아오나요?",

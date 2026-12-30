@@ -95,7 +95,8 @@ def _single_amount_query(question):
     # Ignore thousands separators only for planning. Preserve the original for
     # lexical/vector search, answer generation and evidence verification.
     text = _MONEY.sub(lambda m: m[0].replace(",", ""), question)
-    if _OTHER_REQUEST.search(text):
+    # A coordinated subject can precede a price condition ("운임과 수수료는 …면 얼마").
+    if _OTHER_REQUEST.search(text) or re.search(r"(?:과|와|랑)\s*[가-힣]+(?:은|는)\s", text):
         return False
     asks = list(INTERROGATIVE.finditer(text))
     if len(asks) != 1 or not re.match(r"얼마(?!나)|몇\s*시", text[asks[0].start():]):

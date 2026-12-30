@@ -122,10 +122,24 @@ def question_parts(question):
     return list(plan_question(question))
 
 
+def _unsupported_target(audit):
+    if audit is not None and "routing" in audit:
+        audit["routing"]["reason_codes"].append("UNSUPPORTED_TARGET")
+    return {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
+
+
 def safe_answer(question, sources, *, peer=None, audit=None, detailed=False):
     try:
         with answer_turn():
-            return single_answer(question, sources, peer=peer, audit=audit, detailed=detailed)
+            result = single_answer(question, sources, peer=peer, audit=audit, detailed=detailed)
+            if settings.VOC_POLICY_GROUNDING and result.get("quotes"):
+                from apps.rag.counselor.grounding import unsupported_request
+                if unsupported_request(question, result["quotes"]):
+                    return _unsupported_target(audit)
+            if settings.VOC_POLICY_COMPLETENESS and not detailed and not peer:
+                from apps.rag.counselor.completeness import complete_answer
+                result = complete_answer(question, result)
+            return result
     except (OSError, HTTPException, ValueError):
         return {"answer": "이 부분의 답변을 생성하기 어렵습니다. 관련 조항을 확인해 주세요.",
                 "quotes": [], "unavailable": True}
@@ -332,6 +346,10 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                 if not sources:
                     return empty
         evidence = collect_evidence(question, sources, peer, counselor=counselor)
+    complete = counselor and not detailed and not peer and settings.VOC_POLICY_COMPLETENESS
+    if complete:
+        from apps.rag.counselor.completeness import bind_passages, guide_draft
+        evidence = bind_passages(question, evidence, sources)
     codes = set(ITEM_CODE.findall(question))
     if len(codes) == 1:
         code = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(next(iter(codes))) + r"(?![A-Za-z0-9-])", re.I)
@@ -355,6 +373,11 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
             if settings.VOC_POLICY_CONTEXT_RULES and not detailed:
                 from apps.rag.counselor.context_rules import context_passages
                 evidence = context_passages(question, evidence)
+
+    if counselor and settings.VOC_POLICY_GROUNDING:
+        from apps.rag.counselor.grounding import unsupported_request
+        if unsupported_request(question, evidence.values()):
+            return _unsupported_target(audit)
 
     materials = [{"번호": i, "문서명": row["title"], "조항": row["heading_path"], "원문": row["text"]}
                  for i, row in evidence.items()]
@@ -402,6 +425,8 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         draft_payload = draft_materials(request, display, sections)
     if optimize and deadline_question(question, display):
         draft_payload = {**draft_payload, "확인 사항": "경과 시간에 해당하는 조치의 기준 시점, 기간과 요청 대상을 함께 안내한다."}
+    if complete:
+        draft_payload = guide_draft(question, draft_payload)
     draft = generate(compose, draft_payload, schema)
     if audit is not None:
         audit["generation"] = [{**evidence[source], "number": number}
@@ -500,8 +525,11 @@ def _prepare_claim(question, claim, source_ids, displayed_ids, evidence, materia
         return None
     if counselor and len(ids) == 1:
         original = evidence[ids[0]]["text"]
-        if ("|" not in original and len(original) <= 350
-                and any(anchor not in text for anchor in TIME_ANCHOR.findall(original))):
+        missing_origin = any(anchor not in text for anchor in TIME_ANCHOR.findall(original))
+        if settings.VOC_POLICY_COMPLETENESS:
+            from apps.rag.counselor.completeness import missing_scan_origin
+            missing_origin |= missing_scan_origin(question, original, text)
+        if "|" not in original and len(original) <= 350 and missing_origin:
             # Send the full condition to the independent verifier, not just a shortened claim.
             text = original
             values = quantities(text)

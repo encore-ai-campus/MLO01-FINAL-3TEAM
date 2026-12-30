@@ -55,7 +55,12 @@ def bind_passages(question, evidence, sources):
             text = context + "\n" + tail
             if "|" in text or len(text) > 350 or set(ITEM_CODE.findall(text)) != codes:
                 continue
-            if "\n" + text + "\n" not in "\n" + bodies.get(row["section_id"], "") + "\n":
+            body = bodies.get(row["section_id"], "")
+            # Duplicated fragments make the range ambiguous even if the pair
+            # occurs verbatim elsewhere in the section.
+            if body.count(context) != 1 or body.count(tail) != 1:
+                continue
+            if "\n" + text + "\n" not in "\n" + body + "\n":
                 continue
             start = row["location"].split(" ~ ")[0]
             end = conclusion["location"].split(" ~ ")[-1]
@@ -86,10 +91,11 @@ def complete_answer(question, result):
     if "신청" in question and _RECIPIENT.search(question) and "신청" in source:
         if "전자결재" in source and not _ROLE.search(source + " " + answer):
             return {**result, "answer": answer + "\n인용된 문구에서 신청 수신자를 확인할 수 없습니다."}
-    # Preserve the clock origin when a shorter paraphrase kept only the duration.
-    anchor = _ANCHOR.search(source)
-    if (anchor and len(source) <= 350 and "|" not in source
-            and re.search(r"집하|이동|스캔", question) and "마지막" not in answer
-            and re.search(r"(?<![\d.,])" + re.escape(anchor[1]), answer)):
-        return {**result, "answer": source}
     return result
+
+
+def missing_scan_origin(question, source, answer):
+    """Ask the verifier to check the original condition, not a truncated duration."""
+    anchor = _ANCHOR.search(source)
+    return bool(anchor and re.search(r"집하|이동|스캔", question) and "마지막" not in answer
+                and re.search(r"(?<![\d.,])" + re.escape(anchor[1]), answer))

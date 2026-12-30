@@ -41,3 +41,15 @@ class CounselorGroundingTests(TestCase):
                          "연회비 제외한 금액은?", "휴가는 언제 신청하죠?"]:
             with self.subTest(question=question):
                 self.assertFalse(unsupported_request(question, []))
+
+    def test_conversion_rate_is_not_an_exchange_rate(self):
+        self.assertFalse(unsupported_request("결제 전환율은 얼마인가요?", []))
+        self.assertTrue(unsupported_request("환율은 어떻게 적용하나요?", [{"text": "반품 교환율은 10%다."}]))
+        self.assertFalse(unsupported_request("환율은 얼마인가요?", [{"text": "환전 전 환율 기준이다."}]))
+
+    def test_each_named_subject_needs_support(self):
+        q = "할부 수수료와 환율은 얼마인가요?"
+        rows = [{"text": "결제일 환율을 적용한다."}, {"text": "할부 수수료는 고객 부담이다."}]
+        self.assertTrue(unsupported_request(q, rows[:1]))
+        self.assertTrue(unsupported_request(q, rows[1:]))
+        self.assertFalse(unsupported_request(q, rows))

@@ -19,9 +19,14 @@ _REQUEST = re.compile(
 
 
 def _subjects(text, *, request=False):
-    compact = "".join(unicodedata.normalize("NFKC", text).split()).replace("부가가치세", "부가세")
+    # 전환율, 교환율, etc. are different concepts. Do this before stripping
+    # spaces so a phrase like "환전 전 환율" still contains an exchange rate.
+    text = re.sub(r"[전교반변]환율", "·", unicodedata.normalize("NFKC", text))
+    compact = "".join(text.split()).replace("부가가치세", "부가세")
     for match in _SUBJECT.finditer(compact):
-        if not request or _REQUEST.match(compact, match.end()):
+        joiner = re.match(r"과|와|및|랑|하고", compact[match.end():])
+        if (not request or _REQUEST.match(compact, match.end())
+                or (joiner and _SUBJECT.match(compact, match.end() + joiner.end()))):
             yield match.groups()
 
 
