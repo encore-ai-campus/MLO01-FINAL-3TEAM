@@ -225,7 +225,7 @@ def document_list(cursor, company, query, limit, offset, *, document_kind="inter
         SELECT d.document_id, d.document_kind, d.category, d.title, selected.*
         FROM {DOCUMENTS} d
         CROSS JOIN LATERAL (
-            SELECT v.version_id, v.version_no, v.effective_from, v.published_at
+            SELECT v.version_id, v.version_no, v.source_format, v.effective_from, v.published_at
             FROM knowledge.document_version v WHERE v.document_id=d.document_id AND v.company_id=d.company_id
         """ + match + """
             ORDER BY v.version_no DESC LIMIT 1

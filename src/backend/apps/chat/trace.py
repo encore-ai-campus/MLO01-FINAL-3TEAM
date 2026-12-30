@@ -1,5 +1,6 @@
 """Read and persist the sources used by a completed policy answer."""
 import json
+import math
 import re
 from urllib.parse import urlencode
 
@@ -105,6 +106,9 @@ def original(cursor, company, execution, version):
 ROUTE_MODES = {"auto": "자동", "standard": "일반", "detailed": "상세",
                "clarify": "추가 질문", "abstain": "답변 보류"}
 ROUTE_REASONS = {
+    "DUPLICATE_APPROVAL": "승인 상태와 주문 연결을 함께 확인하는 조항으로 한정",
+    "BEFORE_PICKUP": "첫 집하 전 조항으로 답변 근거 한정",
+    "RULE_PRIORITY": "개별 계산 사례보다 일반 규정 우선",
     "NO_EVIDENCE": "적용 가능한 근거가 없음",
     "NEEDS_CONDITION": "적용 조건 확인 필요",
     "EXPLICIT_DETAIL": "상세 설명 요청",
@@ -126,13 +130,53 @@ def _routing_view(route):
     codes = route.get("reason_codes")
     if not isinstance(codes, list):
         codes = []
+
+    def label(mapping, field, default="기록 없음"):
+        key = route.get(field)
+        return mapping.get(key, default) if isinstance(key, str) else default
+
     return {
-        "strategy": {"shadow": "비교 기록", "active": "운영 적용"}.get(route.get("strategy"), "기록 없음"),
-        "requested": ROUTE_MODES.get(route.get("requested_mode"), "기록 없음"),
-        "selected": ROUTE_MODES.get(route.get("selected_mode"), "기록 없음"),
-        "recommended": ROUTE_MODES.get(route.get("recommended_mode"), "기록 없음"),
-        "outcome": {"answered": "답변 완료", "clarify": "추가 질문", "abstain": "답변 보류"}.get(route.get("outcome")),
+        "strategy": label({"shadow": "비교 기록", "active": "운영 적용"}, "strategy"),
+        "requested": label(ROUTE_MODES, "requested_mode"),
+        "selected": label(ROUTE_MODES, "selected_mode"),
+        "recommended": label(ROUTE_MODES, "recommended_mode"),
+        "outcome": label({"answered": "답변 완료", "clarify": "추가 질문", "abstain": "답변 보류"}, "outcome", None),
         "reasons": [ROUTE_REASONS[c] for c in codes if isinstance(c, str) and c in ROUTE_REASONS],
+    }
+
+
+ROUTING_RUN_LIMIT = 50
+
+
+def routing_history(cursor, company):
+    """Inspect a bounded window of authorized answers without loading question text."""
+    cursor.execute("""
+        SELECT r.run_id, r.created_at, jsonb_path_query_array(r.payload, '$.parts.*.routing')::text
+    """ + AVAILABLE + " ORDER BY r.created_at DESC, r.run_id DESC LIMIT %s", (company, ROUTING_RUN_LIMIT))
+    decisions = []
+    runs = cursor.fetchall()
+    for execution, when, routes in runs:
+        for route in json.loads(routes):
+            labels = _routing_view(route)
+            if (not labels or route.get("requested_mode") != "auto" or route.get("strategy") not in ("active", "shadow")
+                    or route.get("selected_mode") not in ("standard", "detailed")
+                    or route.get("recommended_mode") not in ("standard", "detailed", "clarify", "abstain")):
+                continue
+            metrics = {}
+            for key in ("top1_score", "score_gap", "rank_agreement", "latency_ms", "section_count", "document_count"):
+                value = route.get(key)
+                if type(value) in (float, int) and abs(value) < 1e9 and math.isfinite(value):
+                    metrics[key] = value
+            decisions.append({
+                **labels, **metrics, "when": when, "execution": str(execution),
+                "different": labels["selected"] != labels["recommended"],
+            })
+    return {
+        "run_count": len(runs), "run_limit": ROUTING_RUN_LIMIT, "decisions": decisions,
+        "auto_runs": len({d["execution"] for d in decisions}),
+        "different": sum(d["different"] for d in decisions),
+        "detailed": sum(d["selected"] == ROUTE_MODES["detailed"] for d in decisions),
+        "answered": sum(d["outcome"] == "답변 완료" for d in decisions),
     }
 
 

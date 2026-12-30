@@ -92,15 +92,11 @@ CREATE TABLE IF NOT EXISTS voc.mcp_stream (
     route_channel text NOT NULL,
     enabled boolean NOT NULL DEFAULT false,
     revision bigint NOT NULL DEFAULT 0,
-    state text NOT NULL DEFAULT 'off',
+    state text NOT NULL DEFAULT 'off' CHECK (state IN
+        ('pending','connecting','collecting','reconnecting','auth_error','quota','rate_limit','failed','stopping','off')),
     heartbeat timestamptz,
     last_collected_at timestamptz,
     UNIQUE (source_company_id, source_connection_id, stream)
 );
--- Upgrade existing control tables without resetting operator intent.
-ALTER TABLE voc.mcp_stream
-    DROP CONSTRAINT IF EXISTS mcp_stream_state_check,
-    ADD CONSTRAINT mcp_stream_state_check CHECK (state IN
-        ('pending','connecting','collecting','reconnecting','auth_error','quota','rate_limit','failed','stopping','off'));
 CREATE UNIQUE INDEX IF NOT EXISTS mcp_native_owner ON voc.mcp_stream
     (source_company_id,route_type,route_connection,route_channel) WHERE route_type <> 'mcp';

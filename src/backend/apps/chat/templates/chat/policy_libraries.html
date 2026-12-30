@@ -1,0 +1,16 @@
+  <nav class="policy-libraries" aria-label="지식 문서함">
+    <a href="{% url 'policy:documents' %}?document_kind=customer"{% if document_kind == "customer" %} aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-5 2 1.6-5A9 9 0 1 1 21 11ZM8 10h8m-8 4h5"/></svg>
+      <span>공통 문서<small>고객 및 상담사 조회</small></span>
+    </a>
+    <a href="{% url 'policy:documents' %}"{% if document_kind == "internal" %} aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+      <span>상담사 전용<small>상담사만 조회</small></span>
+    </a>
+    {% if actor.can_lookup_policy and "lineage" not in actor.restricted_menu_codes %}
+    <a href="{% url 'policy:routing' %}"{% if routing_page %} aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20V6m-3 3 3-3 3 3M6 17c0-6 12-1 12-9V4m-3 3 3-3 3 3"/></svg>
+      <span>라우팅 판단<small>추천과 실제 적용</small></span>
+    </a>
+    {% endif %}
+  </nav>

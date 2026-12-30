@@ -13,6 +13,9 @@ from apps.skills.policy.retrieval import search_text, terms
 def query_for_index(question):
     """Expand parcel freight wording in staff BM25 only, never in model input."""
     query = search_text(question)
+    if settings.VOC_POLICY_CONTEXT_RULES:
+        from .context_rules import lexical_hint
+        query += lexical_hint(question)
     if (settings.VOC_POLICY_FREIGHT_SYNONYMS
             and re.search(r"운임|운송비|운송료", question)
             and re.search(r"배송|택배|도서산간|도서\s*지역|섬\s*지역", question)

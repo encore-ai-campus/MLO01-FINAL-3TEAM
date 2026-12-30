@@ -1,0 +1,82 @@
+.policy-routing {
+  display: grid; gap: 16px; min-width: 0; font-size: 14px; line-height: 1.5; color: var(--heading);
+  word-break: keep-all; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.policy-routing :is(h2,h3,p,dl,dd) { margin: 0; }
+.policy-routing :is(header,footer,.routing-caption) { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 8px; }
+.policy-routing h2 { font-size: 19px; }
+.policy-routing h3 { font-size: 16px; }
+.policy-routing p { margin-top: 6px; font-size: 13px; color: var(--desk-muted); }
+.policy-routing p b { color: #5851a8; margin-right: 6px; }
+.policy-routing svg {
+  width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.policy-routing .desk-button { gap: 5px; }
+.policy-routing :is(small,dt) { color: var(--desk-muted); font-size: 12px; font-weight: 400; }
+.policy-routing :is(.routing-counts,.routing-log) { border-radius: 14px; border: 1px solid var(--desk-line); background: var(--paper); }
+.policy-routing .routing-counts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 18px 0; }
+.routing-counts > div { padding: 0 clamp(12px, 2.4cqw, 32px); }
+.routing-counts > div + div { border-left: 1px solid var(--desk-line); }
+.routing-counts dd { font-size: 26px; font-weight: 700; }
+.routing-counts dd small { margin-left: 5px; }
+.routing-counts > div:nth-child(2) dd { color: #5851a8; }
+.routing-caption { margin-top: 10px; }
+.routing-caption label { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
+.routing-caption input { margin: 0; accent-color: #5347a1; }
+.routing-caption small { margin-left: auto; }
+.routing-caption:has(input:checked) + .routing-log details:not(.routing-different) { display: none; }
+.routing-caption:has(input:checked) + .routing-log .routing-different:not(.routing-different ~ .routing-different) { border-top: 0; }
+.routing-log details + details { border-top: 1px solid var(--desk-line); }
+.routing-log summary {
+  cursor: pointer; list-style: none; display: grid; align-items: center; gap: 16px;
+  grid-template-columns: 140px 172px minmax(0,1fr) 84px 18px; padding: 17px 20px;
+}
+.routing-log summary::-webkit-details-marker { display: none; }
+.routing-log summary:hover, .routing-log summary:focus-visible { background: var(--desk-soft); border-radius: 12px; }
+.routing-log details[open] .routing-toggle { transform: rotate(180deg); }
+.routing-when, .routing-choice span { display: grid; gap: 2px; font-weight: 600; }
+.routing-choice { display: grid; grid-template-columns: 1fr 17px 1fr; align-items: center; gap: 9px; }
+.routing-choice svg { color: var(--desk-muted); }
+.routing-choice.differs span:first-child { color: #6151b9; }
+.routing-why { font-size: 13px; }
+.routing-result { justify-self: end; padding: 4px 9px; border-radius: 20px; color: #855008; background: #fff2d9; font-size: 12px; font-weight: 600; }
+.routing-result.complete { background: #e7f6ee; color: #176449; }
+.routing-info { margin: 0 16px 16px; padding: 15px; border-radius: 10px; background: var(--desk-soft); }
+.routing-info dl { display: grid; gap: 14px; grid-template-columns: repeat(6, minmax(0,1fr)); }
+.routing-info dd { font-weight: 600; }
+.routing-info footer { border-top: 1px solid var(--desk-line); margin-top: 12px; padding-top: 10px; }
+.routing-info a { font-size: 13px; font-weight: 600; color: #5347a1; }
+.routing-empty { text-align: center; padding: 42px 12px; }
+@container (max-width: 52rem) {
+  .routing-log summary { grid-template-columns: minmax(0,1fr) 172px auto 18px; gap: 10px; }
+  .routing-why { grid-row: 2; grid-column: 1 / -1; }
+  .routing-info dl { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@container (max-width: 36rem) {
+  .routing-caption small { margin-left: 0; }
+  .policy-routing .routing-counts { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 15px; }
+  .routing-counts > div:nth-child(3) { border: 0; }
+  .routing-log summary { grid-template-columns: minmax(0,1fr) auto 16px; padding: 14px; }
+  .routing-choice { grid-row: 2; grid-column: 1 / -1; justify-self: start; min-width: 154px; }
+  .routing-why { grid-row: 3; }
+  .routing-info { margin: 0 10px 10px; }
+  .routing-info dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container (max-width: 13rem) {
+  .routing-log summary { grid-template-columns: minmax(0,1fr) 16px; }
+  .routing-result { grid-row: 4; justify-self: start; }
+  .routing-choice { min-width: 0; }
+  .routing-info dl { grid-template-columns: minmax(0,1fr); }
+}
+.routing-window { display: flex; gap: 6px 16px; justify-content: space-between; flex-wrap: wrap; align-items: baseline; }
+.routing-window strong { color: #5347a1; }
+.routing-guide { border-radius: 12px; padding: 12px 18px; background: var(--desk-soft); }
+.routing-guide summary { cursor: pointer; color: #5347a1; font-size: 13px; font-weight: 600; }
+.routing-guide[open] summary { margin-bottom: 10px; }
+.routing-guide dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 14px 24px; padding: 16px 0 6px; }
+.policy-routing .routing-guide dt { font-size: 13px; font-weight: 600; color: var(--heading); }
+.routing-guide dd { color: var(--desk-muted); margin-top: 4px; font-size: 13px; }
+.routing-guide h3 { margin-top: 12px; font-size: 14px; }
+.routing-guide ol { padding-left: 20px; margin: 8px 0; font-size: 13px; }
+.routing-guide li + li { margin-top: 5px; }
+.routing-guide li::marker { color: #5347a1; font-weight: 600; }

@@ -1,0 +1,100 @@
+{% extends "chat/management_base.html" %}
+{% load static %}
+{% block title %}라우팅 판단 · 지식 문서 관리{% endblock %}
+{% block settings_page_class %} policy-documents-page{% endblock %}
+{% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'chat/routing.css' %}">{% endblock %}
+{% block policy_content %}
+  {% include "chat/policy_libraries.html" %}
+  <section class="policy-routing" aria-labelledby="routing-title">
+    <header>
+      <div>
+        <h2 id="routing-title">상담사 규정찾기 · 자동 라우팅</h2>
+        {% if strategy == "shadow" %}
+          <p><b>비교 기록 (Shadow)</b> 검색 결과로 모드를 추천하고, 기존 기준으로 답변합니다.</p>
+        {% elif strategy == "active" %}
+          <p><b>운영 적용 (Active)</b> 검색 결과에 따라 일반 또는 상세 모드를 선택합니다.</p>
+        {% endif %}
+      </div>
+      <a class="desk-button" href="{% url 'policy:routing' %}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/></svg>새로고침
+      </a>
+    </header>
+    <div class="routing-window">
+      <span>우리 회사 최근 답변 <strong>{{ run_count }}건</strong> 중 자동 모드 기록 <strong>{{ auto_runs }}건</strong></span>
+      <small>최근 {{ run_limit }}건까지 · 답변 저장 시각순 · {% now 'm.d H:i:s' %} 조회</small>
+    </div>
+    <dl class="routing-counts">
+      <div><dt>자동 판단</dt><dd>{{ decisions|length }}<small>건</small></dd></div>
+      <div><dt>추천과 적용이 다름</dt><dd>{{ different }}<small>건</small></dd></div>
+      <div><dt>상세 모드 적용</dt><dd>{{ detailed }}<small>건</small></dd></div>
+      <div><dt>답변 완료</dt><dd>{{ answered }}<small>건</small></dd></div>
+    </dl>
+    <details class="routing-guide">
+      <summary>집계 기준과 지표 읽는 법</summary>
+      <p>조회 가능한 최신 답변 기록을 먼저 가져온 뒤 자동 모드 판단만 표시합니다. 수동 모드와 검색만 한 요청은 표시하지 않습니다. 복합 질문은 항목마다 한 번씩 집계합니다.</p>
+      <dl>
+        <div><dt>추천과 실제 적용</dt><dd>추천은 검색 근거로 고른 모드이고, 실제 적용은 답변 생성에 쓰인 모드입니다. 상세 모드 적용은 실제로 상세를 사용한 횟수입니다.</dd></div>
+        <div><dt>답변 완료</dt><dd>인용 근거를 포함해 답변한 항목 수입니다. 추가 질문과 보류는 제외합니다. 답변의 정확도는 별도로 평가합니다.</dd></div>
+        <div><dt>최상위 벡터 점수</dt><dd>질문과 벡터 검색 1위 근거의 코사인 유사도입니다. 클수록 의미가 가깝습니다. 순위 결합 점수(RRF)와는 별개입니다.</dd></div>
+        <div><dt>1·2위 점수 차이</dt><dd>벡터 1위 유사도에서 2위 유사도를 뺀 값입니다. 작을수록 두 후보가 비슷합니다.</dd></div>
+        <div><dt>검색 결과 일치도</dt><dd>벡터와 BM25 상위 3개 조항의 교집합을 합집합으로 나눕니다. 서로 두 개가 겹치면 2 ÷ 4 = 0.500입니다.</dd></div>
+        <div><dt>후보 조항과 문서 버전</dt><dd>판단에 쓰인 고유 조항 수와 해당 조항의 문서 버전 수입니다. 한 문서에서 여러 조항이 나올 수 있습니다.</dd></div>
+        <div><dt>판단 시간</dt><dd>검색 후 모드를 고르는 데 걸린 시간입니다. 검색과 답변 생성 시간은 제외합니다.</dd></div>
+        <div><dt>기록이 없는 값</dt><dd>계산할 수 없거나 기록되지 않은 지표는 — 로 표시합니다. 0은 실제 측정값입니다.</dd></div>
+      </dl>
+      <h3>자동 추천 순서</h3>
+      <ol>
+        <li>근거가 없거나 첫 조항의 원문 검토가 필요하면 <b>보류</b>를 추천합니다.</li>
+        <li>상세 설명을 명시적으로 요청하거나 두 대상을 비교하는 질문으로 인식하면 <b>상세</b>를 추천합니다.</li>
+        <li>한쪽 검색 결과가 없으면 기존 방식을 따릅니다. 두 검색 결과가 있고 첫 조항에 예외 문구가 있으면 <b>상세</b>를 추천합니다.</li>
+        <li>벡터 점수 차이가 0 이상 {{ close_gap }} 미만이고 두 검색의 1위가 다르며, 양쪽 상위 3개에 함께 든 최종 후보가 2개 이상이고 최종 첫 조항도 그중 하나면 <b>상세</b>를 추천합니다. 나머지는 <b>일반</b>입니다.</li>
+      </ol>
+      <p>날짜와 시각이 붙은 사례나 서로 다른 원화 금액이 3개 이상인 조항이 있으면 상세 추천을 일반으로 되돌립니다. 명시적 상세 요청과 비교 질문에는 이 제한을 적용하지 않습니다.</p>
+    </details>
+    <div class="routing-caption">
+      <h3>최근 판단 내역</h3>
+      {% if different %}<label><input type="checkbox"> 추천과 적용이 다른 항목만</label>{% endif %}
+      <small>자동 판단 {{ decisions|length }}건 · 복합 질문은 항목별 집계</small>
+    </div>
+    <div class="routing-log">
+      {% for d in decisions %}
+      <details{% if d.different %} class="routing-different"{% endif %}{% if forloop.first %} open{% endif %}>
+        <summary>
+          <span class="routing-when">
+            <time datetime="{{ d.when|date:'c' }}">{{ d.when|date:"m.d H:i:s" }}</time>
+            <small>{{ d.strategy }} · {{ d.execution|slice:":8" }}</small>
+          </span>
+          <span class="routing-choice{% if d.different %} differs{% endif %}">
+            <span><small>추천</small>{{ d.recommended }}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+            <span><small>실제 적용</small>{{ d.selected }}</span>
+          </span>
+          <span class="routing-why">{{ d.reasons|join:" · "|default:"판단 사유 없음" }}</span>
+          <span class="routing-result{% if d.outcome == '답변 완료' %} complete{% endif %}">{{ d.outcome|default:"결과 미기록" }}</span>
+          <svg class="routing-toggle" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="routing-info">
+          <dl>
+            <div><dt>벡터 1위 유사도</dt><dd>{{ d.top1_score|floatformat:4|default:"—" }}</dd></div>
+            <div><dt>1·2위 점수 차이</dt><dd>{{ d.score_gap|floatformat:4|default:"—" }}</dd></div>
+            <div><dt>검색 결과 일치도</dt><dd>{{ d.rank_agreement|floatformat:3|default:"—" }}</dd></div>
+            <div><dt>후보 조항</dt><dd>{{ d.section_count|floatformat:0|default:"—" }}</dd></div>
+            <div><dt>문서 버전</dt><dd>{{ d.document_count|floatformat:0|default:"—" }}</dd></div>
+            <div><dt>판단 시간</dt><dd>{{ d.latency_ms|floatformat:4|default:"—" }} ms</dd></div>
+          </dl>
+          <footer>
+            <small>벡터 점수는 코사인 유사도입니다. 판단 시간에는 검색·생성 시간이 포함되지 않습니다.</small>
+            <a href="{% url 'preferences:lineage' %}?view=flow&amp;target=ai&amp;kind=policy&amp;execution={{ d.execution }}">리니지에서 근거 보기 →</a>
+          </footer>
+        </div>
+      </details>
+      {% empty %}
+      <div class="routing-empty">
+        <strong>아직 표시할 자동 판단 내역이 없습니다.</strong>
+        <p>상담사 규정찾기에서 자동 모드로 질문한 뒤 새로고침하세요.</p>
+      </div>
+      {% endfor %}
+    </div>
+    <small>답변이 끝난 뒤 새로고침하면 저장된 판단 내역을 볼 수 있습니다.</small>
+  </section>
+{% endblock %}
