@@ -10,7 +10,7 @@
       "spec": {
         "containers": [
           {
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-inference@sha256:13e7f70ef65b28a571cb88219296691a965b3919a456e00cc4a4e126f2f321f1",
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-inference@sha256:de5d133dede8f661f03670720c1fb64849b482b70af9c6c47a8ecf971a4394b9",
             "imagePullPolicy": "IfNotPresent",
             "name": "klue"
           }

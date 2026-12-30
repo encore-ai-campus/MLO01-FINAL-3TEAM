@@ -1,8 +1,8 @@
 {
   "agent": {
-    "digest": "sha256:77d577486f114fae93966664ef8178809ee77898a3ac0b2db7a406dcb9b600c8",
-    "revision": "379baf353ff396cd3cac16b8f2e4c94f02b53a06",
-    "source": "v2:6589ee21f1f78379945aa67ae110864d7f6915bba527a14864e95621224aa29e"
+    "digest": "sha256:4e84d66a1123750910f7b8a743408f43205dc40a5dadb78d4ec4539f3e477b6c",
+    "revision": "a997cb40e8cf7a1e4757b53daeb8330ea9a9be02",
+    "source": "v2:b258b233c769a25a2e334a9c5cee32bef82b9dc04b4eb593258f69bfd63b38c6"
   },
   "classification": {
     "digest": "sha256:d66938b0a8a09f08c093207ab7ced4d5958efd3226186d49bd32b9ff3197bd63",
@@ -40,9 +40,9 @@
     "source": "v2:3f97b5f9b513dc9feeba61a5871bf47fbf530e57a6d1565dbf94d6c14bbeaa5e"
   },
   "inference": {
-    "digest": "sha256:13e7f70ef65b28a571cb88219296691a965b3919a456e00cc4a4e126f2f321f1",
-    "revision": "163c985d072ac342e161f1e1ca3456c0406b475c",
-    "source": "v2:4ede9953cb285f8580b4f456b6bffc4065d4e30e82e4dbb1b9dbabec723c4215"
+    "digest": "sha256:de5d133dede8f661f03670720c1fb64849b482b70af9c6c47a8ecf971a4394b9",
+    "revision": "a997cb40e8cf7a1e4757b53daeb8330ea9a9be02",
+    "source": "v2:822510541b29430221d332540c7cb900584eab845706dd551956dd89eaf297b9"
   },
   "metrics": {
     "digest": "sha256:4de6810415ee7bc3268e018b771f1ccb0d9b4a3f1268021e9031a0b5f804ef33",
