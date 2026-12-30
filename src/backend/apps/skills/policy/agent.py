@@ -4,8 +4,11 @@ from http.client import HTTPException
 from pathlib import Path
 from textwrap import wrap
 
+from django.conf import settings
+
 from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.capacity import answer_turn
+from apps.skills.policy.compact import can_group, compact_materials
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
 from apps.skills.policy.keywords import keywords
@@ -314,6 +317,8 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
     detailed = counselor and detailed
     prompt = "detailed.md" if detailed else "compose.md"
     compose = INSTRUCTIONS.parent / "counselor" / prompt if counselor else INSTRUCTIONS
+    compact = (counselor and not detailed and not peer and settings.VOC_POLICY_COMPACT_EVIDENCE
+               and can_group(sources))
     generate = generate or run_skill
     empty = {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
     if sources and needs_review(sources[0]):
@@ -384,7 +389,12 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
             }
             request["답변 형식"] = "한 원문으로 답하면 그 번호와 원문 표시만, 결론이 없으면 빈 claims를 반환한다."
     payload = {**request, "자료": display}
-    draft = generate(compose, payload, schema)
+    draft_payload = payload
+    if compact:
+        compose = compose.with_name("compact.md")
+        sections = (evidence[s]["section_id"] for s in source_ids)
+        draft_payload = {**request, "자료": compact_materials(display, sections)}
+    draft = generate(compose, draft_payload, schema)
     if audit is not None:
         audit["generation"] = [{**evidence[source], "number": number}
                                for number, source in enumerate(source_ids, 1)]

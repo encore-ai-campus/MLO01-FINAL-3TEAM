@@ -2,12 +2,12 @@
 import re
 from time import perf_counter
 
+from apps.skills.policy.compact import has_dated_example
 from apps.skills.policy.retrieval import EXCEPTION
 
 
 # A small gap is only a candidate for expansion, never proof of relevance.
 CLOSE_GAP = 0.03
-_DATED_EVENT = re.compile(r"\d{1,2}월\s*\d{1,2}일[^.\n]{0,20}\d{1,2}:\d{2}")
 _PRICE = re.compile(r"[0-9][0-9,]*원")
 
 
@@ -16,7 +16,7 @@ def _worked_cases(sources):
     # Keep the standard path's example filtering for these source sets.
     for source in sources:
         body = source.get("body_text", "")
-        if _DATED_EVENT.search(body) or len(set(_PRICE.findall(body))) >= 3:
+        if has_dated_example(body) or len(set(_PRICE.findall(body))) >= 3:
             return True
     return False
 
