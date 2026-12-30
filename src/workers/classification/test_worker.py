@@ -18,17 +18,22 @@ from rollout import SentimentRollout, Target
 
 
 class ProtocolTests(unittest.TestCase):
-    def test_handoff_budget_is_bounded_by_lease(self):
-        for handoff, budget in ((False, 10), (True, 75)):
+    def test_handoff_uses_standard_prediction_request(self):
+        for kind, label in (("category", "delivery"), ("sentiment", "중립")):
             job = dict(model_url="http://fixture", request_id=uuid4(), domain_id=str(uuid4()),
-                       analysis_kind="category", model_text="본문", model_version="v1",
-                       handoff_input=handoff)
-            response = dict(request_id=str(job["request_id"]), analysis_kind="category",
-                            label="delivery", model_version="v1")
-            with patch.object(worker, "urlopen", return_value=BytesIO(worker.json.dumps(response).encode())) as post:
-                self.assertEqual(worker.predict(job), "delivery")
-                self.assertEqual(post.call_args.kwargs["timeout"], budget)
-        self.assertGreater(worker.HANDOFF_LEASE, 2 * worker.HANDOFF_TIMEOUT)
+                       analysis_kind=kind, model_text="문의 본문", model_version="v1")
+            response = dict(request_id=str(job["request_id"]), analysis_kind=kind,
+                            label=label, model_version="v1")
+            requests = []
+            for handoff in (False, True):
+                with patch.object(worker, "urlopen", return_value=BytesIO(worker.json.dumps(response).encode())) as post:
+                    self.assertEqual(worker.predict(dict(job, handoff_input=handoff)), label)
+                    req = post.call_args.args[0]
+                    body = worker.json.loads(req.data)
+                    self.assertNotIn("handoff_input", body)
+                    self.assertEqual(post.call_args.kwargs["timeout"], worker.HTTP_TIMEOUT)
+                    requests.append((req.full_url, body, req.header_items()))
+            self.assertEqual(requests[0], requests[1])
 
     def test_poll_interval(self):
         with patch.dict(os.environ, clear=True):
@@ -374,7 +379,8 @@ class WorkerTests(unittest.TestCase):
         remaining = self.cn.execute("SELECT extract(epoch FROM ready_at-clock_timestamp()) AS secs "
                                     "FROM voc.classification_job WHERE request_id=%s",
                                     (job["request_id"],)).fetchone()["secs"]
-        self.assertGreater(remaining, 2 * worker.HANDOFF_TIMEOUT)
+        self.assertGreater(remaining, 2 * worker.HTTP_TIMEOUT)
+        self.assertLessEqual(remaining, worker.LEASE_SECONDS)
         self.assertEqual(worker.claim(self.cn, self.config), (False, None))
         worker.finish(self.cn, job, label="중립", config=self.config)
 
