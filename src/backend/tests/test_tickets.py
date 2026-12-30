@@ -53,7 +53,7 @@ class TicketTests(unittest.TestCase):
         cls.addClassCleanup(cls.cn.close)
         cls.cur = cls.cn.cursor()
         cls.addClassCleanup(cls.cur.close)
-        for filename in ("schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql",
+        for filename in ("schema.sql", "capture_schema.sql", "ticket_schema.sql", "training_schema.sql", "settings_schema.sql",
                          "followup_schema.sql", "knowledge_schema.sql"):
             cls.cur.execute((SRC / "collector" / filename).read_text(encoding="utf-8"))
         password_hash = PasswordHasher().hash("SamplePass1!")
@@ -2953,11 +2953,14 @@ class TicketTests(unittest.TestCase):
     @tag("collector")
     @patch("apps.tickets.delivery.send_reply")
     def test_notion_first_gmail(self, direct):
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
         from mcp.server import MCPServer
         from mcp.types import ToolAnnotations
         from collector import mcp_client
-        from collector.mcp_connector import connector_for
-        from collector.mcp_notion import map_row
+        from collector import events, mcp_gmail, mcp_notion
+        from collector.spool import CaptureStore
         from collector.mcp_source import configured_source
         from apps.tickets import actions, delivery, gmail_oauth, gmail_reply
 
@@ -2971,11 +2974,20 @@ class TicketTests(unittest.TestCase):
         source = configured_source(dict(settings, company="tenant-1"))
         mailbox, recipient = "mcp@example.test", "customer@example.test"
         row = {"url": "https://www.notion.so/" + uuid4().hex, "문의자": "테스트 고객",
-               "문의 내용": "배송 문의", "문의 제목": "배송", "답변 받을 이메일": recipient,
+               "문의 내용": "배송 문의", "문의 제목": "배송", "이메일": "before@example.test",
                "수정 시각": "2026-06-01T10:00:00Z", "생성 시각": "2026-06-01T10:00:00Z"}
-        page, _, event = map_row(connector_for(source), row)
-        # #450 supplies this property on the original Notion event.
-        event["context"]["notion_form"] = {"submitted_email": recipient}
+        store = CaptureStore(SRC, self.dsn)
+
+        async def form_pages(*args):
+            yield [row]
+
+        def collect_form():
+            with patch.object(mcp_notion, "view_pages", form_pages):
+                return asyncio.run(mcp_notion.sync_notion(source, store, None))
+
+        event, = collect_form().events
+        page = event["context"]["external_id"]
+        self.assertEqual(event["context"]["notion_form"]["submitted_email"], row["이메일"])
         root, credentials = self.gmail_connection(company, mailbox)
         credentials["scopes"].append(gmail_reply.EMAIL_SCOPE)
         gmail_oauth.save(root, credentials)
@@ -3027,9 +3039,8 @@ class TicketTests(unittest.TestCase):
                                          )["message"]["delivery_status"]
 
         def submit(value):
-            self.cur.execute("""UPDATE voc.bronze_message SET context_json=jsonb_set(context_json,
-                '{notion_form}',%s::jsonb) WHERE event_id=%s""",
-                (json.dumps({"submitted_email": value}), event["event_id"]))
+            row["이메일"] = value
+            self.assertEqual(collect_form().new, 0)
 
         profile = {"email": mailbox, "email_verified": True}
         with patch.object(mcp_client, "streamable_http_client", return_value=server) as transport, \
@@ -3062,21 +3073,63 @@ class TicketTests(unittest.TestCase):
             self.assertNotIn('name="gmail_recipient"', self.client.get(detail_url).text)
             self.assert_mcp_delivery(ticket, event["event_id"], key, "notion_gmail_send", "배송 확인", "new-1")
 
-            # Simulate #450 attaching an inbound Gmail message to the original ticket.
-            inbound = str(uuid4())
+            # A later form edit must not move the conversation to a different customer.
+            submit("changed@example.test")
+            gmail_settings, = json.loads((SRC / "collector" / "mcp-gmail.example.json").read_text(encoding="utf-8"))
+            gmail_settings.update(company=source.company, gmail_legacy_mailbox=mailbox,
+                                  gmail_label="VOC", oauth_file=str(SRC / "offline.json"))
+            with patch.object(events, "COMPANY", source.company):
+                gmail = configured_source(gmail_settings)
+
+            async def pages(*args):
+                yield [{"id": "thread-1"}], True
+
+            incoming = dict(id="inbound-2", threadId="thread-1", labelIds=[], sender=recipient,
+                            plaintextBody="재문의", internalDate=str(int(timezone.now().timestamp()*1000)))
+            with patch.object(mcp_gmail, "resolve_label", return_value="Label_1"), \
+                 patch.object(mcp_gmail, "read_tool"), patch.object(mcp_gmail, "thread_pages", pages), \
+                 patch.object(mcp_gmail, "thread_messages", return_value=[incoming]):
+                self.assertEqual(asyncio.run(mcp_gmail.sync_gmail(gmail, store, None)), 1)
+                self.assertEqual(asyncio.run(mcp_gmail.sync_gmail(gmail, store, None)), 0)
+            self.cur.execute("""SELECT envelope FROM voc.capture_outbox
+                WHERE company_id=%s AND channel='gmail' AND connection_id=%s AND source_message_id=%s""",
+                (source.company, mailbox, incoming["id"]))
+            captured = json.loads(self.cur.fetchone()[0])
+            inbound = captured["event_id"]
+            received = captured["raw"]["mcp_message"]
+            self.assertEqual(received, incoming)
             headers = [{"name": "Message-ID", "value": "<rfc@example.test>"}, {"name": "From", "value": recipient}]
+            captured["raw"]["payload"]["headers"] = headers
             self.cur.execute("""INSERT INTO voc.bronze_message VALUES
-                (%s,%s,'gmail',%s,'inbound-2','gmail_api',clock_timestamp(),'{}',%s)""",
-                (inbound, source.company, mailbox, json.dumps({"payload": {"headers": headers}})))
+                (%s,%s,'gmail',%s,%s,'gmail_api',clock_timestamp(),%s,%s)""",
+                (inbound, source.company, mailbox, captured["source_message_id"],
+                 json.dumps(captured["context"]), json.dumps(captured["raw"])))
             self.cur.execute("""INSERT INTO voc.silver_message(schema_version,event_id,source_company_id,
                 source_channel_type,source_connection_id,source_message_id,source_conversation_id,message_kind,
                 sender_ref,body_text,body_version,received_at,source_metadata_json)
-                VALUES (4,%s,%s,'gmail',%s,'inbound-2','thread-1','customer_inquiry',%s,'재문의',1,
-                        clock_timestamp(),'{"label_ids":[],"to_addresses":[]}')""", (inbound, source.company, mailbox, recipient))
+                VALUES (4,%s,%s,'gmail',%s,%s,%s,'customer_inquiry',%s,%s,1,clock_timestamp(),%s)""",
+                (inbound, captured["company_id"], captured["connection_id"], received["id"], received["threadId"],
+                 received["sender"], received["plaintextBody"],
+                 json.dumps({"label_ids": received["labelIds"], "to_addresses": []})))
             self.addCleanup(self.cur.execute, "UPDATE voc.silver_message SET message_kind='other' WHERE event_id=%s",
                             (inbound,))
-            self.cur.execute("UPDATE ticket_message SET ticket_id=%s WHERE source_event_id=%s", (ticket, inbound))
-            self.assertEqual(self.cur.rowcount, 1)
+            # Independent workers may replay the same confirmed inbound event simultaneously.
+            ready = Barrier(2, timeout=15)
+
+            def replay():
+                with closing(psycopg2.connect(self.dsn)) as db, db, db.cursor() as cursor:
+                    cursor.execute("SET LOCAL statement_timeout='15s'")
+                    ready.wait()
+                    cursor.execute("SELECT voc.project_ticket(%s)", (inbound,))
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                futures = [workers.submit(replay) for _ in range(2)]
+                for future in futures:
+                    future.result()
+            self.cur.execute("SELECT ticket_id FROM ticket_message WHERE source_event_id=%s", (inbound,))
+            self.assertEqual(self.cur.fetchall(), [(ticket,)])
+            self.cur.execute("SELECT ticket_id FROM ticket WHERE source_event_id=%s", (inbound,))
+            self.assertIsNone(self.cur.fetchone())
             self.assertIn(f'name="gmail_source_event" value="{inbound}"', self.client.get(detail_url).text)
             for changed in ([headers[0], {"name": "From", "value": "other@example.test"}],
                             [*headers, {"name": "Reply-To", "value": "other@example.test"}]):
@@ -3103,6 +3156,11 @@ class TicketTests(unittest.TestCase):
             self.assertEqual(send(follow_key, original=inbound), "sent")
             self.assertEqual(replies, [("inbound-2", "배송 확인", False)])
             self.assertEqual(len(writes), 1)
+            self.cur.execute("""SELECT m.sender_type,m.message_type FROM ticket_message m
+                JOIN ticket t USING(ticket_id) WHERE t.ticket_id=%s AND t.source_event_id=%s
+                  AND (m.source_event_id IS NOT NULL OR m.delivery_status='sent')
+                ORDER BY m.created_at""", (ticket, event["event_id"]))
+            self.assertEqual(self.cur.fetchall(), [("customer", "inquiry"), ("staff", "reply")] * 2)
             self.assert_mcp_delivery(ticket, inbound, follow_key, "gmail_mcp", "배송 확인", "sent-2")
             self.cur.execute("""SELECT provider_thread_id,delivery_mailbox,delivery_recipient
                 FROM ticket_message WHERE ticket_id=%s AND request_key=%s""", (ticket, str(follow_key)))

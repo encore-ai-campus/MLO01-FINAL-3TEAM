@@ -75,6 +75,9 @@ def preflight(db, channel):
         tables["agent_receipt"] = "INSERT"
     if channel == "gmail":
         tables["bronze_message"] = "SELECT"
+        tables["notion_gmail_thread"] = "SELECT"
+    if channel == "notion":
+        tables["notion_form_contact"] = "SELECT INSERT UPDATE"
     for table, privileges in tables.items():
         for privilege in privileges.split():
             if not db.execute("SELECT has_table_privilege(%s,%s)", ("voc." + table, privilege)).fetchone()[0]:
@@ -131,6 +134,8 @@ def bindings(sources, policy):
             raise ValueError("duplicate physical source")
         keys.add(key)
         settings = asdict(s)
+        if settings["notion_email_path"] is None:
+            settings.pop("notion_email_path")
         if not settings["gmail_since_ms"]:
             settings.pop("gmail_since_ms")  # Preserve hashes of pre-existing approvals.
         approved = digest([settings, entry["version"], entry["history"]])

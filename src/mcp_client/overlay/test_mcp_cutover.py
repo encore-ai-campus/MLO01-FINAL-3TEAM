@@ -15,6 +15,7 @@ from .spool import Checkpoint
 class Cutover(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         row, = json.loads(Path(__file__).with_name("mcp-gmail.example.json").read_text())
+        row["oauth_file"] = str(Path(row["oauth_file"]).absolute())
         self.source = configured_source(dict(row, company="encore", gmail_label="VOC",
                                              gmail_legacy_mailbox="test@example.invalid",
                                              gmail_since_ms=1700000000123))
@@ -25,11 +26,13 @@ class Cutover(unittest.IsolatedAsyncioTestCase):
             identity(self.source, "include")
         store = Mock()
         store.initialize.return_value = Checkpoint("")
+        store.notion_gmail_threads.return_value = set()
         store.existing_gmail_events.return_value = set()
         store.save_repair.side_effect = lambda scope, events: len(events)
 
         async def pages(client, search, query):
-            self.assertIn("label:VOC after:1699999999", query)
+            self.assertIn("after:1699999999", query)
+            self.assertEqual("label:VOC" in query, not store.notion_gmail_threads.return_value)
             yield [{"id": "thread"}], True
 
         messages = [dict(id=str(i), threadId="thread", labelIds=["L"], internalDate=str(i),
@@ -46,6 +49,13 @@ class Cutover(unittest.IsolatedAsyncioTestCase):
             store.existing_gmail_events.return_value = {event["event_id"]}
             self.assertEqual(await sync_gmail(self.source, store, None), 0)
             self.assertEqual(headers.call_args.args[1], [])
+            store.existing_gmail_events.return_value = set()
+            store.notion_gmail_threads.return_value = {"thread"}
+            for message in messages:
+                message["labelIds"] = []
+            self.assertEqual(await sync_gmail(self.source, store, None), 1)
+            event, = headers.call_args.args[1]
+            self.assertEqual(event["source_message_id"], "1700000000123")
 
     def test_encrypted_restart(self):
         import os

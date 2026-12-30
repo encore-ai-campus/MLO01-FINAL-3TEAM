@@ -97,6 +97,22 @@ async def view_pages(source, client):
             return
 
 
+def submitted_email(value):
+    """Accept one plain mailbox, never a display name, list or header."""
+    if not isinstance(value, str):
+        return None
+    address = value.strip(" ")
+    local, _, domain = address.partition("@")
+    if len(address) > 254 or len(local) > 64 or "." not in domain:
+        return None
+    if not all(re.fullmatch(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+", atom) for atom in local.split(".")):
+        return None
+    if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+               for label in domain.split(".")):
+        return None
+    return address
+
+
 def map_row(connector, row):
     if not isinstance(row, dict):
         raise MCPContractError("Invalid Notion row")
@@ -118,8 +134,13 @@ def map_row(connector, row):
         normalized[fields["body"]] = (title or "").strip() or "본문 없음"
     event = connector.event(normalized)
     event["raw"] = row
+    email = submitted_email(response_value(row, source.notion_email_path or "이메일"))
+    if email:
+        event["context"]["notion_form"] = {"submitted_email": email}
     digest = sha256(json.dumps([title, body], ensure_ascii=True).encode()).hexdigest()
-    return ident, (edited, digest), event
+    # Page-scoped fingerprint also detects changes within the same edit timestamp.
+    contact = sha256(f"{ident}:{email or ''}".encode()).hexdigest()
+    return ident, (edited, digest, contact), event
 
 
 def decode_snapshot(position):
@@ -133,10 +154,10 @@ def decode_snapshot(position):
         raise MCPContractError("Invalid Notion checkpoint")
     for ident, revision in rows.items():
         if (not re.fullmatch("[0-9a-f]{32}", ident) or not isinstance(revision, list)
-                or len(revision) != 2 or not isinstance(revision[1], str)
-                or not re.fullmatch("[0-9a-f]{64}", revision[1])):
+                or len(revision) not in (2, 3)
+                or not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in revision[1:])):
             raise MCPContractError("Invalid Notion revision")
-        utc_time(revision[0])
+        revision[0] = utc_time(revision[0])
     return rows
 
 
@@ -149,6 +170,7 @@ async def sync_notion(source, store, client, *, reconcile=False):
     connector = connector_for(source)
     current = {}
     result = ViewResult()
+    contacts = []
     async for rows in view_pages(source, client):
         for row in rows:
             ident, revision, event = map_row(connector, row)
@@ -156,15 +178,21 @@ async def sync_notion(source, store, client, *, reconcile=False):
                 if current[ident] != revision:
                     raise MCPContractError("Notion page changed during pagination")
                 continue
-            current[ident] = revision
             old = previous.get(ident)
+            if old and datetime.fromisoformat(revision[0]) < datetime.fromisoformat(old[0]):
+                continue
+            contact_changed = not old or len(old) == 2 or old[2] != revision[2]
+            if contact_changed or reconcile:
+                contacts.append((event["event_id"], revision[0],
+                                 event["context"].get("notion_form", {}).get("submitted_email")))
+            current[ident] = revision
             if reconcile and old is not None:
                 result.events.append(event)
             if old is None:
                 result.events.append(event)
             elif old[1] != revision[1]:
                 result.content_changed += 1
-            elif old[0] != revision[0]:
+            elif old[0] != revision[0] or contact_changed:
                 result.other_edits += 1
             else:
                 result.unchanged += 1
@@ -178,8 +206,9 @@ async def sync_notion(source, store, client, *, reconcile=False):
     # Retain IDs hidden by filters. Only ID, edit time and digest belong in the checkpoint.
     previous.update(current)
     position = json.dumps(previous, sort_keys=True, separators=(",", ":"))
-    if position != state.position or result.events:
+    if position != state.position or result.events or contacts:
         saved = await asyncio.to_thread(store.save_page, source.scope, state, result.events,
+                                        notion_contacts=contacts,
                                         advance=Checkpoint(position))
         if not saved:
             raise MCPContractError("Concurrent Notion checkpoint update")

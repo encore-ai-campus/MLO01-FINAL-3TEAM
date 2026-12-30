@@ -308,6 +308,14 @@ class CaptureStore:
                 db.execute("INSERT INTO voc.capture_issue VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                            (*scope, *issue, now()))
 
+    def notion_gmail_threads(self, company, mailbox):
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT provider_thread_id FROM voc.notion_gmail_thread
+                WHERE source_company_id=%s AND delivery_mailbox=%s
+            """, (company, mailbox))
+            return {row[0] for row in rows}
+
     def existing_mcp_events(self, scope, ids):
         if not ids:
             return set()
@@ -319,7 +327,8 @@ class CaptureStore:
             """, (scope.company, scope.connection, list(ids)))
             return {row[0] for row in rows}
 
-    def save_page(self, scope, expected, events=(), *, advance=None, issues=(), form_parent=None):
+    def save_page(self, scope, expected, events=(), *, advance=None, issues=(), form_parent=None,
+                  notion_contacts=()):
         """Only the reader of this exact cursor may commit its page and move it."""
         with self.connect() as db:
             if form_parent and not db.execute(
@@ -331,6 +340,18 @@ class CaptureStore:
                 return False
             for event in events:
                 self._insert(db, event)
+            if notion_contacts:
+                # Include published rows whose envelope was cleared. Ignore uncaptured baseline pages.
+                db.cursor().executemany("""
+                    INSERT INTO voc.notion_form_contact AS c (event_id, edited_at, submitted_email)
+                    SELECT event_id::uuid, %s, %s FROM voc.capture_outbox
+                    WHERE company_id=%s AND channel='mcp' AND connection_id=%s AND event_id=%s
+                    ON CONFLICT (event_id) DO UPDATE
+                    SET edited_at=excluded.edited_at, submitted_email=excluded.submitted_email
+                    WHERE c.edited_at <= excluded.edited_at
+                      AND (c.edited_at,c.submitted_email) IS DISTINCT FROM (excluded.edited_at,excluded.submitted_email)
+                """, ((edited, email, scope.company, scope.connection, ident)
+                      for ident, edited, email in notion_contacts))
             db.cursor().executemany("INSERT INTO voc.capture_issue VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                            ((*scope, reason, ref, now()) for reason, ref in issues))
             if advance is not None:

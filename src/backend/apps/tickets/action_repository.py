@@ -104,7 +104,7 @@ def reply_source(cursor, ticket_id, source_event=None):
                  AND (b.source_company_id,b.source_channel_type,b.source_connection_id,b.source_message_id)
                      =(s.source_company_id,s.source_channel_type,s.source_connection_id,s.source_message_id)
                  AND b.context_json->>'provider'='notion' AND b.context_json->>'connection_type'='DIRECT'
-                 AND t.source_event_id=s.event_id AND b.context_json ? 'notion_form'
+                 AND t.source_event_id=s.event_id AND (contact.event_id IS NOT NULL OR b.context_json ? 'notion_form')
                  AND b.context_json->>'tool'='notion-query-data-sources'
                  AND b.context_json->>'stream_id'=s.source_channel_id
                  AND b.context_json->>'external_id'=s.source_conversation_id
@@ -112,7 +112,8 @@ def reply_source(cursor, ticket_id, source_event=None):
                  AND b.context_json#>>'{mapped,sender}'=s.sender_ref
                  AND s.sender_ref=s.source_connection_id||':'||(b.context_json->>'external_sender')
                  THEN b.context_json->>'external_sender' END AS notion_requester,
-               b.context_json#>>'{notion_form,submitted_email}' AS submitted_email,
+               CASE WHEN contact.event_id IS NULL THEN b.context_json#>>'{notion_form,submitted_email}'
+                    ELSE contact.submitted_email END AS submitted_email,
                s.source_company_id, route.source_channel_id AS intake_channel_id,
                root.source_channel_type='mcp' AND s.source_channel_type='gmail' AS notion_followup,
                CASE WHEN root.source_channel_type='mcp' AND s.source_channel_type='gmail' THEN EXISTS (
@@ -148,6 +149,7 @@ def reply_source(cursor, ticket_id, source_event=None):
         FROM ticket t JOIN ticket_message m ON m.ticket_id=t.ticket_id AND m.sender_type='customer' AND m.message_type='inquiry'
         JOIN voc.silver_message s ON s.event_id=m.source_event_id AND s.schema_version=4
         JOIN voc.bronze_message b ON b.event_id=s.event_id
+        LEFT JOIN voc.notion_form_contact contact ON contact.event_id=b.event_id
         LEFT JOIN LATERAL (
             SELECT origin.source_channel_type,origin.source_company_id,origin.source_connection_id,origin.source_message_id,origin.context_json,
                    origin.source_channel_type='discord' AND voc.is_team_discord_room(origin.source_connection_id,

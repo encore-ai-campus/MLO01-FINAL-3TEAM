@@ -20,6 +20,18 @@ def fixture(channel="gmail", mode="DIRECT", **extra):
                                   provider=channel, mock=True, connection_type=mode, **extra))
 
 
+def direct_example(provider):
+    path = Path(__file__).with_name(f"mcp-{provider}.example.json")
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    # The deployment examples use Linux paths. Keep credential validation active on Windows.
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "sources.json"
+        rows[0]["oauth_file"] = str(Path(directory) / "token.json")
+        config.write_text(json.dumps(rows), encoding="utf-8")
+        source, = read_sources(config)
+        return source
+
+
 class DirectFailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_discord_redaction_precedes_prefix_filter(self):
         from .discord_mcp_server import DiscordReader
@@ -33,7 +45,7 @@ class DirectFailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_notion_second_page_failure_does_not_save_first_page(self):
         from . import mcp_notion
 
-        source, = read_sources(Path(__file__).with_name("mcp-notion.example.json"))
+        source = direct_example("notion")
         store = GmailStore()
         before = store.state
 
@@ -51,6 +63,31 @@ class DirectFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(store.batches)
 
 
+class NotionFormTests(unittest.IsolatedAsyncioTestCase):
+    async def test_form_and_legacy_rows_saved_once(self):
+        source = direct_example("notion")
+        store = GmailStore()
+        row = {"문의자": "홍길동", "문의 제목": "문의", "문의 내용": "본문",
+               "생성 시각": "2026-01-01T00:00:00Z", "수정 시각": "2026-01-01T00:00:00Z"}
+        address = "customer@example.com"
+
+        async def pages(*args):
+            yield [dict(row, url="https://www.notion.so/" + "1"*32, 이메일=address),
+                   dict(row, url="https://www.notion.so/" + "2"*32)]
+
+        with patch("collector.mcp_notion.view_pages", pages), patch("builtins.print") as log:
+            await sync_source(source, store, None)
+            await sync_source(source, store, None)
+        self.assertEqual(len(store.batches), 1)
+        form, legacy = store.events.values()
+        self.assertEqual(form["context"]["notion_form"]["submitted_email"], address)
+        self.assertNotIn("notion_form", legacy["context"])
+        self.assertNotIn(address, store.state.position)
+        self.assertNotIn(address, str(log.call_args_list))
+        self.assertNotIn(row["문의자"], str(log.call_args_list))
+        self.assertNotIn(row["문의 내용"], str(log.call_args_list))
+
+
 class GmailStore:
     """In-memory checkpoint and outbox for offline Gmail collection tests."""
 
@@ -65,7 +102,10 @@ class GmailStore:
     def existing_mcp_events(self, scope, ids):
         return self.events.keys() & set(ids)
 
-    def save_page(self, scope, expected, events, *, advance):
+    def notion_gmail_threads(self, company, mailbox):
+        return set()
+
+    def save_page(self, scope, expected, events, *, advance, notion_contacts=()):
         if expected != self.state:
             return False
         self.batches.append([e["context"]["external_id"] for e in events])
@@ -78,7 +118,7 @@ class GmailStore:
 
 class TestGmailDirect(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.source, = read_sources(Path(__file__).with_name("mcp-gmail.example.json"))
+        self.source = direct_example("gmail")
         self.store = GmailStore()
         self.client = Mock()
         self.client.list_tools = AsyncMock(return_value=Mock(next_cursor=None, tools=[
@@ -176,6 +216,22 @@ class TestGmailDirect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["raw"]["threadId"], "thread")
         self.assertEqual(event["raw"]["mcp_message"], self.messages["thread"][2])
         self.assertEqual(event["context"], {"label": "VOC", "transport": "mcp"})
+
+    async def test_only_registered_notion_thread_can_skip_voc_label(self):
+        from .events import COMPANY
+        mailbox = "shared@example.test"
+        source = replace(self.source, company=COMPANY, gmail_label="VOC", gmail_legacy_mailbox=mailbox)
+        self.pages[None]["threads"].append({"id": "other"})
+        self.messages["other"] = [self.mail("skip", threadId="other")]
+        self.messages["thread"] = [self.mail("reply"), self.mail("staff", "SENT"), self.mail("junk", "SPAM")]
+        self.store.notion_gmail_threads = Mock(return_value={"thread"})
+        self.store.existing_gmail_events = Mock(return_value=set())
+        self.store.save_page = Mock(return_value=True)
+        with patch(__package__ + ".mcp_gmail.resolve_label", return_value="label1"):
+            self.assertEqual(await sync_source(source, self.store, self.client), 1)
+        self.store.notion_gmail_threads.assert_called_once_with(COMPANY, mailbox)
+        event, = self.store.save_page.call_args.args[2]
+        self.assertEqual(event["source_message_id"], "reply")
 
     async def test_migration_checks_oauth_owner_and_label(self):
         from .events import COMPANY
