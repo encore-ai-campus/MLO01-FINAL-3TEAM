@@ -142,7 +142,7 @@
           {
             "name": "config",
             "configMap": {
-              "name": "mcp-client-notion-v2"
+              "name": "mcp-client-notion-v3"
             }
           },
           {
