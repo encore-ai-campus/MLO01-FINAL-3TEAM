@@ -16,6 +16,8 @@ class ParallelPolicyTests(SimpleTestCase):
         self.auth = self.enterContext(patch.object(service, "counselor", return_value={"company_id": "a"}))
         self.enterContext(patch.object(service.semantic, "enabled", return_value=True))
         self.versions = self.enterContext(patch.object(service.repository, "active_versions", return_value=["v1"]))
+        self.batch = self.enterContext(patch.object(service.repository, "lexical_batch",
+                                                     return_value={"0": ["b0"], "1": ["b1"]}))
         self.bm25 = self.enterContext(patch.object(service.repository, "lexical_chunks", return_value=["b1"]))
         self.dense = self.enterContext(patch.object(service.semantic, "search", return_value=["d1"]))
         self.candidates = self.enterContext(patch.object(service.repository, "answer_candidates", return_value=([], [], "keyword")))
@@ -104,10 +106,20 @@ class ParallelPolicyTests(SimpleTestCase):
         with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
             matches = service.policy_matches(None, "a", ["0", "1"], None)
         self.assertEqual(list(matches), ["0", "1"])
+        self.batch.assert_called_once()
+        self.assertEqual(self.batch.call_args.args[2], ["0", "1"])
+        self.assertEqual([c.kwargs["staff_lexical_hits"] for c in self.candidates.call_args_list], [["b0"], ["b1"]])
         self.assertEqual([c.args[4] for c in self.candidates.call_args_list], [["0"], ["1"]])
         self.assertEqual(state.policy["vector"]["calls"], 2)
         self.assertCountEqual(state.embedding_traces, ["0", "1"])
         self.assertEqual(self.auth.call_count, 2)
+
+    def test_repeated_part_uses_one_embedding_and_one_candidate_lookup(self):
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
+            service.policy_matches(None, "a", ["반품", "반품"], None)
+        self.dense.assert_called_once()
+        self.candidates.assert_called_once()
+        self.batch.assert_not_called()
 
     def test_compound_search_rechecks_authorization_and_version(self):
         for changed in ("company", "version"):
@@ -116,6 +128,7 @@ class ParallelPolicyTests(SimpleTestCase):
             with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), self.assertRaises(DeskError):
                 service.policy_matches(None, "a", ["첫 질문", "다음 질문"], None)
         self.candidates.assert_not_called()
+        self.batch.assert_not_called()
 
     def test_compound_search_falls_back_for_busy_pool_and_single_outage(self):
         def lookup(part, *args, **kwargs):

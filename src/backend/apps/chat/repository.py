@@ -407,6 +407,13 @@ def _active_chunks(tables):
 
 def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
                    customer_versions=_STAFF, tables=WebTables, include_scores=False):
+    return lexical_batch(cursor, company, [question], today, model, revision, limit,
+                         customer_versions=customer_versions, tables=tables, include_scores=include_scores)[question]
+
+
+def lexical_batch(cursor, company, questions, today, model, revision, limit, *,
+                  customer_versions=_STAFF, tables=WebTables, include_scores=False):
+    """Share one corpus revision only within this authorized read snapshot."""
     eligible, params = _eligible(today, customer_versions)
     scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
     args = (company, model, revision, *params)
@@ -424,7 +431,7 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
         return cursor
 
     if customer_versions is not _STAFF or tables is not WebTables:
-        return bm25_chunks(question, rows(), limit, company=company)
+        return {q: bm25_chunks(q, rows(), limit, company=company) for q in questions}
 
     from apps.rag.counselor import coverage
     from apps.rag.counselor.lexical import indexes, query_for_index
@@ -434,13 +441,13 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
     # Recheck the ranked IDs against the live scope again in matched_chunks.
     with policy_stage("bm25_revision"):
         cursor.execute("""
-            SELECT sha256(convert_to(string_agg(
-                json_build_array(c.chunk_id,c.xmin::text,s.section_id,s.xmin::text,d.title,d.document_kind)::text,
-                ',' ORDER BY c.chunk_id), 'UTF8'))
+            SELECT sha256(string_agg(
+                record_send(ROW(c.chunk_id,c.xmin,s.section_id,s.xmin,d.title,d.document_kind)),
+                ''::bytea ORDER BY c.chunk_id))
         """ + scope, args)
         stamp = cursor.fetchone()[0]
     if stamp is None:
-        return {} if include_scores else []
+        return {q: {} if include_scores else [] for q in questions}
     with policy_stage("bm25_index"):
         if split:
             index = indexes.get((str(company), model, revision, "split"), bytes(stamp), rows,
@@ -448,8 +455,8 @@ def lexical_chunks(cursor, company, question, today, model, revision, limit, *,
         else:
             index = indexes.get((str(company), model, revision), bytes(stamp), rows)
     if split:
-        return index.search(query_for_index(question), limit)
-    return index.search(query_for_index(question), limit, include_scores=include_scores)
+        return {q: index.search(query_for_index(q), limit) for q in questions}
+    return {q: index.search(query_for_index(q), limit, include_scores=include_scores) for q in questions}
 
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF, tables=WebTables):

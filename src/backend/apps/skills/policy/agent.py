@@ -355,9 +355,11 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                     return empty
         evidence = collect_evidence(question, sources, peer, counselor=counselor)
     complete = counselor and not detailed and not peer and settings.VOC_POLICY_COMPLETENESS
-    if complete:
+    # Keep the source span intact before item-code filtering. Draft guidance
+    # and post-processing remain exclusive to the completeness setting.
+    if complete or (counselor and not detailed and not peer and settings.VOC_POLICY_GROUNDING):
         from apps.rag.counselor.completeness import bind_passages, guide_draft
-        evidence = bind_passages(question, evidence, sources)
+        evidence = bind_passages(question, evidence, sources, financial=settings.VOC_POLICY_GROUNDING)
     codes = set(ITEM_CODE.findall(question))
     if len(codes) == 1:
         code = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(next(iter(codes))) + r"(?![A-Za-z0-9-])", re.I)
