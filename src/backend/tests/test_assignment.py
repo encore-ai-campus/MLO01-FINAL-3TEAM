@@ -150,6 +150,29 @@ class AssignmentTests(unittest.TestCase):
             listener.poll()
             self.assertEqual([n.payload for n in listener.notifies], [_tenant(self.company)])
 
+    def test_bulk_urlencoded_release_and_refill(self):
+        from urllib.parse import urlencode
+
+        ids = []
+        owner = self.staff[0]
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='immediate' WHERE staff_user_id=%s", (owner,))
+        client = Client(enforce_csrf_checks=True)
+        client.cookies = self.client.cookies
+        for count in (63, 100):
+            with self.subTest(count=count):
+                ids.extend(self.ticket(thread=str(i))[1] for i in range(len(ids), count))
+                self.cursor.execute("""
+                    UPDATE ticket SET category_id=%s,category_status='succeeded',
+                        assigned_team_id=%s,assignee_id=%s WHERE company_id=%s
+                """, (self.categories[0], self.teams[0], owner, self.company))
+                page = client.get(reverse("assignment:workload"), {"team": self.teams[0], "staff": owner})
+                token = html.fromstring(page.content).xpath('//form[@id="release-form"]//input/@value')[0]
+                body = urlencode({"csrfmiddlewaretoken": token, "ticket": ids[:count], "expected": owner}, doseq=True)
+                self.assertLess(len(body.encode()), 8192)
+                result = client.post(reverse("assignment:release"), body, content_type="application/x-www-form-urlencoded")
+                expected = 5
+                self.assertEqual(result.json(), {"count": count, "assigned": expected, "returned": expected})
+
     def test_release_original_fifo_same_owner(self):
         first, later = self.queued(), self.queued()
         result = self.release(first)
