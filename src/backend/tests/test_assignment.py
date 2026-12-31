@@ -127,6 +127,39 @@ class AssignmentTests(unittest.TestCase):
 
     def owner(self, tid):
         return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
+    def test_category_tabs_group_by_route_within_read_scope(self):
+        def groups():
+            page = self.client.get("/tickets/")
+            self.assertEqual(page.status_code, 200)
+            return {g.xpath("./div/text()")[0]: [s.strip() for s in g.xpath("./a/text()")]
+                    for g in html.fromstring(page.text).xpath('//div[@class="category-group"]')}
+
+        self.assertEqual(groups(), {"배송": ["배송 지연"], "환불": ["환불 지연"],
+                                    "담당 팀 미지정": ["기타"], "분류 검토": ["기타 문의"]})
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertEqual(groups(), {"배송": ["배송 지연"]})
+        self.cursor.execute("UPDATE ticket_category_team_route SET team_id=%s WHERE company_id=%s",
+                            (self.teams[0], self.company))
+        self.assertCountEqual(groups()["배송"], ["배송 지연", "환불 지연"])
+
+    def test_unmapped_assignee_can_open_and_work_without_exposing_peers(self):
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE staff_user_id=%s", (self.staff[1],))
+        event, ticket = self.ticket()
+        self.result(event, self.categories[2])
+        self.assertEqual(self.owner(ticket), self.staff[0])
+        another, peer = self.ticket()
+        self.result(another, self.categories[2])
+        self.assertIsNone(self.owner(peer))
+        for scope, total in (("all", 1), ("mine", 1), ("unassigned", 0)):
+            filters = {"category": self.categories[2], "scope": scope}
+            self.assertEqual(self.client.get("/api/tickets", filters).json()["total"], total)
+        self.assertIn("담당 팀 미지정", self.client.get("/tickets/?scope=mine").text)
+        self.assertTrue(self.client.get(f"/api/tickets/{ticket}").json()["can_conduct"])
+        self.assertEqual(self.client.get(f"/tickets/{ticket}/category/").status_code, 200)
+        self.assertEqual(self.client.get(f"/tickets/{peer}/category/").status_code, 404)
+        self.assertIn("읽기 전용", self.client.get(f"/tickets/{peer}/").text)
+
 
     def test_bulk_urlencoded_release_and_refill(self):
         from urllib.parse import urlencode

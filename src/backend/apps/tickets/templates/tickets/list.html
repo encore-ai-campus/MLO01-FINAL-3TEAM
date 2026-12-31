@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 목록{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=13">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/list.css' %}?v=15">{% endblock %}
 {% block content %}
 {% list_controls request.GET options page page_size total as ui %}
 <section class="ticket-list" aria-labelledby="ticket-list-title">
@@ -11,6 +11,19 @@
     <a class="desk-button" href="{% querystring scope='mine' page=None %}" {% if scope == 'mine' %}aria-current="page"{% endif %}>내게 할당된 티켓 <span class="tab-count">{{ counts.mine }}</span></a>
     <a class="desk-button" href="{% querystring scope='unassigned' page=None %}" {% if scope == 'unassigned' %}aria-current="page"{% endif %}>미할당 티켓 <span class="tab-count">{{ counts.unassigned }}</span></a>
   </nav>
+  <h2 class="category-team" id="category-heading" style="margin:0 0 6px">카테고리</h2>
+  <nav class="category-tabs" aria-labelledby="category-heading">
+    <a href="{% querystring category=None page=None %}" {% if not chosen %}aria-current="page"{% endif %}>전체 카테고리 <span>{{ category_counts.all }}</span></a>
+    {% for group in options.category_groups %}
+      <div class="category-group" role="group" aria-labelledby="category-team-{{ forloop.counter }}">
+        <div class="category-team" id="category-team-{{ forloop.counter }}">{{ group.label }}</div>
+        {% for cat in group.items %}
+          <a href="{% querystring category=cat.id page=None %}" {% if cat.selected %}aria-current="page"{% endif %}>{{ cat.name }} <span>{{ cat.count }}</span></a>
+        {% endfor %}
+      </div>
+    {% endfor %}
+  </nav>
+  {% if route_notice == 'team' %}<p role="status">담당 팀 대기열로 이관했습니다. 자동 배정 규칙에 따라 처리됩니다.</p>{% elif route_notice == 'other' %}<p role="status">기타 문의로 보냈습니다. 관리자가 사유를 확인할 수 있습니다.</p>{% endif %}
   <form class="ticket-search" method="get">
     {% retained_fields request.GET 'search_by q page' as fields %}
     {% include 'tickets/includes/hidden_fields.html' %}

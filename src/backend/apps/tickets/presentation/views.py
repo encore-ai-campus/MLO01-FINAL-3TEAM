@@ -42,9 +42,17 @@ def ticket_list(request, as_json=False):
         result = desk.list_tickets(query, with_counts=not as_json)
         if as_json:
             return JsonResponse(record_output(result), encoder=DeskJSONEncoder)
-        options = desk.filter_options()
+        options = desk.filter_options(grouped=True)
+        for item in options["categories"]:
+            item["count"] = result["category_counts"].get(str(item["id"]), 0)
+            item["selected"] = str(item["id"]) in query.filters["category"]
+    notice = request.GET.get("routed")
+    if notice:
+        request.GET = request.GET.copy()
+        del request.GET["routed"]
     return render(request, "tickets/list.html", {
-        **result, "actor": desk.actor, "options": options, "scope": query.scope,
+        "route_notice": notice,
+        **result, "actor": desk.actor, "options": options, "chosen": query.filters["category"], "scope": query.scope,
         "reset_url": reverse("tickets:list", query={"scope": query.scope}),
         "active": "mine" if query.scope == "mine" else "tickets",
     })
