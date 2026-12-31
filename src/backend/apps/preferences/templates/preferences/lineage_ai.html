@@ -37,8 +37,17 @@
         {% elif ai_stage == "answer" %}
           <p class="ai-trace-text">{{ ai_run.answer }}</p>
           {% for question, part in ai_run.parts.items %}
-            {% if part.routing_view %}
+            {% if part.routing_view or part.check_decision %}
               {% if ai_run.parts|length > 1 %}<h4>{{ question }}</h4>{% endif %}
+            {% endif %}
+            {% if part.check_decision %}
+              <article class="ai-trace-row">
+                <strong>고객 추가 확인{% if part.check_decision.prompt %} · {{ part.check_decision.fields|join:" 또는 " }}{% endif %}</strong>
+                <p class="desk-sub">{{ part.check_decision.reason }}</p>
+                {% if part.check_decision.prompt %}<p class="ai-trace-text">{{ part.check_decision.prompt }}</p>{% endif %}
+              </article>
+            {% endif %}
+            {% if part.routing_view %}
               {% include "preferences/lineage_policy_routing.html" with view=part.routing_view route=part.routing only %}
             {% endif %}
           {% endfor %}

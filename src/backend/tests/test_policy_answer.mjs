@@ -53,3 +53,16 @@ test("a compound result keeps one greeting, numbered items and clarification con
   assert.deepEqual(output.filter(n => n.tag === "h3").map(n => n.textContent), ["항목 1", "항목 2"]);
   assert.ok(output.some(n => n.textContent === "이 항목에 조건 추가"));
 });
+
+test("customer check is offered after a supported answer without starting a continuation", async () => {
+  const data = {answer: "마지막 스캔을 확인합니다.", quotes: [quote],
+    customer_check: {prompt: "주문번호를 알려주시겠어요?"}};
+  const output = await render(data);
+  const text = output.map(n => n.textContent);
+  assert.ok(text.indexOf(data.answer) < text.indexOf(data.customer_check.prompt));
+  assert.ok(text.indexOf(data.customer_check.prompt) < text.indexOf("관련 조항"));
+  assert.ok(text.some(t => t?.includes("실제 번호를 입력하지")));
+  assert.ok(!output.some(n => n.tag === "button"));
+  const noQuote = await render({...data, quotes: []});
+  assert.ok(!noQuote.some(n => n.tag === "aside"));
+});

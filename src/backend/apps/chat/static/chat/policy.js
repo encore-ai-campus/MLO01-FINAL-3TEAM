@@ -125,6 +125,14 @@ if (widget) {
 
   function showAnswer(data, parent) {
     showText(data, parent);
+    if (data.quotes.length && data.customer_check?.prompt) {
+      const check = element('aside', '');
+      check.className = 'policy-customer-check';
+      check.append(element('strong', '고객에게 확인할 사항'),
+        element('p', data.customer_check.prompt),
+        element('small', '고객에게 전달할 질문입니다. 규정 찾기에 실제 번호를 입력하지 마세요.'));
+      parent.append(check);
+    }
     if (data.followup?.prompt) parent.append(element('p', data.followup.prompt));
     if (data.followup && parent !== response) {
       const add = element('button', '이 항목에 조건 추가');

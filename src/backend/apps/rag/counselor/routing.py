@@ -78,7 +78,9 @@ def decide(question, sources, search, *, strategy, peer=None, review=False):
 def finish(decision, result):
     # The existing evidence checks take priority over every generation mode.
     if result.get("quotes"):
-        decision["outcome"] = "answered"
+        decision["outcome"] = "answered_with_followup" if result.get("customer_check") else "answered"
+        if result.get("customer_check"):
+            decision["reason_codes"].append("CUSTOMER_CHECK")
     elif not result.get("unavailable") and result.get("answer", "").endswith(("?", "？")):
         decision["outcome"] = "clarify"
         decision["reason_codes"].append("NEEDS_CONDITION")

@@ -442,7 +442,11 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         draft_payload = {**draft_payload, "확인 사항": "경과 시간에 해당하는 조치의 기준 시점, 기간과 요청 대상을 함께 안내한다."}
     if complete:
         draft_payload = guide_draft(question, draft_payload)
-    draft = generate(compose, draft_payload, schema)
+    if counselor and settings.VOC_COUNSELOR_NEXT_QUESTION and audit is not None and not peer:
+        from apps.rag.counselor import next_question
+        draft = next_question.compose(generate, compose, draft_payload, schema, question, audit)
+    else:
+        draft = generate(compose, draft_payload, schema)
     if audit is not None:
         audit["generation"] = [{**evidence[source], "number": number}
                                for number, source in enumerate(source_ids, 1)]
