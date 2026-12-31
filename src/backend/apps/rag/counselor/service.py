@@ -83,13 +83,26 @@ def counselor(session, cursor):
     return actor
 
 
+# Worker slots below cover only the extra threads. Count inline requests as
+# well, including supplemental searches, when parallel lookup is enabled.
+_dense_capacity = BoundedSemaphore(4)
+
+
 def policy_hits(question, company, versions, *, include_scores=False):
     if not versions:
         return []
+    limited = settings.VOC_POLICY_PARALLEL_SEARCH
+    if limited:
+        with policy_stage("dense_capacity_wait"):
+            if not _dense_capacity.acquire(timeout=4):
+                return []
     try:
         return semantic.search(question, company, "policy", versions=versions, include_scores=include_scores)
     except semantic.Unavailable:
         return []
+    finally:
+        if limited:
+            _dense_capacity.release()
 
 
 # Bound background HTTP work per process. Saturated requests retain the
@@ -159,7 +172,7 @@ def supplement_hits(part, company, candidate, kind, allowed):
     if not allowed or not _scope_slots.acquire(blocking=False):
         return None
     try:
-        vectors = semantic.search(part, company, "policy", versions=allowed)
+        vectors = policy_hits(part, company, allowed)
         if vectors:
             return kind, vectors, candidate.branch(kind)
     except semantic.Unavailable:

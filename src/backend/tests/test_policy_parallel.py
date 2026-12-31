@@ -157,3 +157,41 @@ class ParallelPolicyTests(SimpleTestCase):
             service.policy_matches(None, "a", ["첫 번째", "두 번째"], None)
         self.assertTrue(finished.is_set())
         self.candidates.assert_not_called()
+
+    def test_inline_and_worker_share_capacity_even_on_error(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        gate = Barrier(5)
+        release = Event()
+
+        def hold(*args, **kwargs):
+            gate.wait(timeout=5)
+            if not release.wait(5):
+                raise AssertionError("blocked search")
+            raise service.semantic.Unavailable()
+
+        self.dense.side_effect = hold
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), ThreadPoolExecutor(4) as pool:
+            workers = [pool.submit(service.policy_hits, str(i), "a", ["v1"]) for i in range(4)]
+            try:
+                gate.wait(timeout=5)
+                self.assertFalse(service._dense_capacity.acquire(blocking=False))
+            finally:
+                release.set()
+            self.assertEqual([job.result() for job in workers], [[]] * 4)
+            self.dense.side_effect = None
+            self.assertEqual(service.policy_hits("retry", "a", ["v1"]), ["d1"])
+
+    def test_saturated_capacity_skips_dense_search_only_when_enabled(self):
+        with patch.object(service, "_dense_capacity") as cap:
+            cap.acquire.return_value = False
+            with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
+                self.assertEqual(service.policy_hits("x", "a", ["v1"]), [])
+                self.assertIsNone(service.supplement_hits("x", "a", None, "staff", ["v1"]))
+            self.dense.assert_not_called()
+            cap.acquire.assert_called_with(timeout=4)
+            with self.settings(VOC_POLICY_PARALLEL_SEARCH=False):
+                self.assertEqual(service.policy_hits("x", "a", ["v1"]), ["d1"])
+            self.assertEqual(cap.acquire.call_count, 2)
+            cap.release.assert_not_called()
