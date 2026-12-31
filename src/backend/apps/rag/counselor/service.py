@@ -21,7 +21,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import Queries, current, policy_stage
 
-from . import context_rules, priority, routing
+from . import context_rules, financial, priority, routing
 
 
 class CounselorRAG:
@@ -226,6 +226,10 @@ def policy_matches(session, company, clauses, audit):
                 matches[part] = ranked
                 if audit is not None:
                     audit[part]["rule_priority"] = True
+    if settings.VOC_POLICY_GROUNDING:
+        for part, match in matches.items():
+            if len(match[1]) > 1 and not any(map(needs_review, match[1])):
+                matches[part] = financial.prioritize_subject(part, match)
     return matches
 
 
@@ -322,6 +326,9 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                         reason = "BEFORE_PICKUP" if context_rules.before_pickup(part) else "DUPLICATE_APPROVAL"
                         entry["routing"]["reason_codes"].append(reason)
                     sources = focused
+                if (settings.VOC_POLICY_GROUNDING and selected == "standard" and not peers.get(part)
+                        and len(sources) > 1 and not any(map(needs_review, sources))):
+                    sources = financial.select_case(part, sources)
                 answers[part] = safe_answer(part, sources, peer=peers.get(part), detailed=selected == "detailed",
                                             audit=entry if audit is not None else None)
     if route.gpu_notice:
