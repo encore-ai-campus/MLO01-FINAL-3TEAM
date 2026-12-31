@@ -7,7 +7,7 @@ from typing import TypedDict
 import psycopg
 from langgraph.graph import END, START, StateGraph
 
-from .domain import Conversation, Decision, Evidence, parse_tool, policy_decision
+from .domain import Clarification, Conversation, Decision, Evidence, parse_tool, policy_decision
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,7 @@ class Job:
 class Ports:
     load: Callable[[Job], Conversation | None]
     intent: Callable[[Conversation], object]
-    search: Callable[[str, str], Evidence | None]
+    search: Callable[[str, str], Evidence | Clarification | None]
     # Implementations must reject stale jobs atomically before any side effect.
     reserve: Callable[[Job, Decision], bool]
     handoff: Callable[[Job, Decision], bool]
@@ -78,7 +78,7 @@ def build_worker(ports: Ports):
                 "policy search failed ticket=%s error=%s; attempting handoff",
                 job.ticket, type(exc).__name__)
             result = None
-        return {"decision": policy_decision(job.company, result)}
+        return {"decision": policy_decision(state["conversation"], result)}
 
     def commit(state: State):
         d = state["decision"]

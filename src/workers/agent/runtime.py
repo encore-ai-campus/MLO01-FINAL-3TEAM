@@ -23,13 +23,22 @@ from apps.skills.policy.planning import MAX_PARTS, plan_question, comparison_pee
 from apps.chat import customer_policy
 from apps.semantic import Unavailable
 from .db import connection_options, pulse
-from .domain import Conversation, Decision, Evidence, parse_tool, tool_evidence
+from .domain import Clarification, Conversation, Decision, Evidence, parse_tool, tool_evidence
 from .probe_local import ENDPOINT, BASE, CLIENT, TOOLS, instructions
 from .worker import Job, Ports, build_worker
 
 REVISION = None if ENDPOINT.aws else "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c"
 TOOL_HASH = hashlib.sha256(json.dumps(TOOLS, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 UNSAFE = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|(?:[\w-]+\.)+[a-z]{2,}\b|@everyone|@here|<[@#]|file:|/home/)")
+
+
+def sensitive_question(text):
+    # Apply before review and again at the shared ASK delivery boundary.
+    compact = re.sub(r"[\W_]+", "", text.casefold())
+    return bool(re.search(
+        r"비밀|인증|번호|성명|이름|성함|실명|계좌|연락처|전화|주소|메일|주민|생년|생일|거주지|"
+        r"사는곳|사시는곳|살고계신곳|아이디|여권|휴대폰|핸드폰|password|email|phone|birth|address",
+        compact))
 
 
 # Model rewrites can omit a second request. Match charge categories against the
@@ -222,7 +231,7 @@ class Runner:
         action, text = decision.kind, decision.value
         if action == "HANDOFF" and text == "INFERENCE_FAILED" and self.last_error == "TIMEOUT":
             text = "MODEL_RESPONSE_TIMEOUT"
-        if action == "ASK" and not text.endswith(("?", "？")):
+        if action == "ASK" and (not text.endswith(("?", "？")) or sensitive_question(text)):
             action, text = "HANDOFF", "UNSAFE_OUTPUT"
         if action != "HANDOFF" and (UNSAFE.search(text) or len(text)>1900 or "\x00" in text):
             action, text = "HANDOFF", "UNSAFE_OUTPUT"
@@ -358,6 +367,27 @@ class Runner:
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             yield cursor
 
+    def clarification(self, company, question, sources, audit):
+        # A question must not convey a policy answer or solicit identifiers.
+        if not isinstance(question, str) or not re.fullmatch(r"[가-힣][가-힣 ,·/()]{1,158}[?？]", question):
+            return None
+        compact = "".join(question.split()).rstrip("?？")
+        if sensitive_question(question):
+            return None
+        if any(compact == "".join(text.split()).rstrip("?？") for _, text in self.input.turns):
+            return None
+        lines = [row["text"] for row in audit.get("generation", [])]
+        if not lines:
+            return None
+        verdict = self.generate(Path(__file__).with_name("review_question.md"),
+                                {"대화": self.input.turns, "질문": question, "근거": lines},
+                                {"type": "object", "properties": {"needed": {"type": "boolean"}},
+                                 "required": ["needed"], "additionalProperties": False})
+        if verdict["needed"] is True and customer_policy.still_allowed(
+                company, sources, worker_snapshot=self.policy_snapshot):
+            return Clarification(company, question)
+        return None
+
     def search(self, company, query):
         if not settings.configured:
             from config import embedding_settings
@@ -385,8 +415,14 @@ class Runner:
             simple = (elapsed is not None and len(plan)==1 and len(sources)==1
                       and apply_refund_window(elapsed,[{"text":sources[0]["body_text"]}]) is not None)
             question = "미사용 상품은 구매 후 며칠 이내에 환불할 수 있나요?" if simple else part
-            result = single_answer(question,sources,peer=peers.get(part),generate=self.generate)
-            if not result.get("quotes") or result.get("unavailable"):
+            audit = {}
+            result = single_answer(question, sources, peer=peers.get(part), generate=self.generate, audit=audit)
+            if result.get("unavailable"):
+                return None
+            if not result.get("quotes"):
+                # Only single_answer's explicit clarification shape is eligible.
+                if len(plan) == 1 and not simple and result.get("quotes") == []:
+                    return self.clarification(company, result.get("answer"), sources, audit)
                 return None
             # Recheck every version supplied to generation, including non-quoted context.
             self.versions.update(s["version_id"] for s in sources)

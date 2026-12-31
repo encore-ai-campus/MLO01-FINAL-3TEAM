@@ -56,6 +56,7 @@ def ddl(step):
     upgrades = {
         "install_ticket_read_all_v1": "ticket_read_all_v1.sql",
         "install_agent_evidence_v1": "agent_evidence_v1.sql",
+        "install_agent_question_limit_v1": "agent_question_limit_v1.sql",
         "install_agent_decision_v1": "agent_decision_v1.sql",
         "install_mcp_stream_v1": "mcp_stream_v1.sql",
         "install_assignment_rules_v1": "assignment_rules_v1.sql",

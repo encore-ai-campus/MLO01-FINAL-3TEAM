@@ -1,8 +1,8 @@
 from dataclasses import replace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from .domain import Conversation, Decision, Evidence
+from .domain import Clarification, Conversation, Decision, Evidence
 from .worker import Job, Ports, build_worker
 
 
@@ -62,7 +62,7 @@ class WorkerTests(TestCase):
             self.assertEqual(tool_evidence({"name": "SEARCH", "arguments": args}), (None, None, None))
         args["tool_reason_code"] = "POLICY_LOOKUP"
         self.assertIsNone(tool_evidence({"name": "SEARCH", "arguments": args})[2])
-        self.load.return_value = replace(self.c, questions=5)
+        self.load.return_value = replace(self.c, questions=10)
         args = dict(question="구매일?", tool_reason_code="MISSING_INFORMATION",
                     decision_context={"missing_information": "PURCHASE_DATE"})
         self.assertEqual(self.invoke("ASK", **args), "HANDOFF")
@@ -83,8 +83,80 @@ class WorkerTests(TestCase):
         self.reserve.assert_called_once_with(self.job, Decision("ASK", "사용 여부는?"))
         self.search.assert_not_called()
 
+    def test_policy_question_shares_limit_and_tenant_check(self):
+        self.search.return_value = Clarification("b", "반품 사유는 무엇인가요?")
+        self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+        self.search.return_value = Clarification("a", "반품 사유는 무엇인가요?")
+        self.load.return_value = replace(self.c, questions=10)
+        self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+        self.handoff.assert_called_with(self.job, Decision("HANDOFF", "MAX_QUESTIONS"))
+        self.reserve.assert_not_called()
+
+    def test_sensitive_ask_is_blocked_before_reservation(self):
+        from .runtime import Runner
+        runner = Runner(Mock(), "fixture")
+        runner.job = self.job
+        runner.step = Mock(return_value="HANDOFF")
+        for text in ("실명은 무엇인가요?", "생일은 언제인가요?", "거주지는 어디인가요?",
+                     "전화 번호는?", "카드 비밀번호는?", "e-mail?"):
+            self.assertTrue(runner.complete(self.job, Decision("ASK", text)))
+            runner.step.assert_called_with("HANDOFF", "UNSAFE_OUTPUT")
+
+    def test_policy_clarification_guards(self):
+        from . import runtime
+        runner = runtime.Runner(Mock(), "fixture")
+        runner.input = self.c
+        runner.generate = Mock(return_value={"needed": True})
+        self.search.side_effect = runner.search
+        q = "단순 변심인가요, 제품 불량인가요?"
+        result = {"answer": q, "quotes": []}
+        def answer(*args, audit, **kwargs):
+            audit["generation"] = [{"text": "단순 변심은 고객 부담, 제품 불량은 무료"}]
+            return result
+
+        with (patch.object(runtime, "plan_question", return_value={"반품비":"policy"}) as plan,
+              patch.object(runtime.customer_policy, "search", return_value=[{}]),
+              patch.object(runtime, "single_answer", side_effect=answer),
+              patch.object(runtime.customer_policy, "still_allowed", return_value=True) as allowed):
+            for text in ("", "예", "환불이 가능합니다.", "계좌 번호는?", "전화번호는?",
+                         "실명은 무엇인가요?", "생일은 언제인가요?", "거주지는 어디인가요?",
+                         "구매일은? 사용 여부는?", "https://invalid.test?", "배송비는 5000원인가요?"):
+                result["answer"] = text
+                self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF", text)
+            result["answer"] = q
+            result["unavailable"] = True
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+            del result["unavailable"]
+            runner.input = replace(self.c, turns=(("agent", q), ("customer", "몰라요")))
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+            runner.input = self.c
+            plan.return_value = {"반품비":"policy", "교환":"policy"}
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+            runner.generate.assert_not_called()
+            plan.return_value = {"반품비":"policy"}
+            runner.input = replace(self.c, turns=(("customer", "불량입니다"),))
+            runner.generate.return_value = {"needed": False}
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+            self.assertEqual(runner.generate.call_args.args[1]["대화"], runner.input.turns)
+            runner.input = self.c
+            runner.generate.return_value = {"needed": True}
+            allowed.return_value = False
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "HANDOFF")
+            self.reserve.assert_not_called()
+            allowed.return_value = True
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "ASK")
+            self.reserve.assert_called_once_with(self.job, Decision("ASK", q))
+
+    def test_sixth_through_tenth_questions_allowed(self):
+        for prior in range(5, 10):
+            self.load.return_value = replace(self.c, questions=prior)
+            self.assertEqual(self.invoke("ASK", question="사용 여부는?"), "ASK")
+            self.search.return_value = Clarification("a", "반품 사유는 무엇인가요?")
+            self.assertEqual(self.invoke("SEARCH", query="반품비"), "ASK")
+        self.handoff.assert_not_called()
+
     def test_question_limit_preserves_search(self):
-        self.load.return_value = replace(self.c, questions=5)
+        self.load.return_value = replace(self.c, questions=10)
         self.assertEqual(self.invoke("ASK", question="사용 여부는?"), "HANDOFF")
         self.handoff.assert_called_once_with(self.job, Decision("HANDOFF", "MAX_QUESTIONS"))
         self.assertEqual(self.invoke("SEARCH", query="환불"), "ANSWER")

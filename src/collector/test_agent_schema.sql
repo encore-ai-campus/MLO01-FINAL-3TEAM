@@ -21,8 +21,8 @@ BEGIN
   INSERT INTO voc.agent_run(ticket_id,revision,worker_id,build_revision)
     VALUES(t,1,gen_random_uuid(),'fixture') RETURNING run_id INTO r;
   BEGIN
-    UPDATE public.ticket SET agent_question_count=6 WHERE ticket_id=t;
-    RAISE EXCEPTION 'accepted six questions';
+    UPDATE public.ticket SET agent_question_count=11 WHERE ticket_id=t;
+    RAISE EXCEPTION 'accepted eleven questions';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
   BEGIN
