@@ -6,8 +6,9 @@ from config.http import DeskError
 from django import forms
 from django.core import signing
 from django.db import connection, transaction
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.accounts.presentation.views import session_token
 from apps.accounts.roles import VOC_ROLES
@@ -16,7 +17,7 @@ from apps.accounts.services import (
     require_settings_admin,
     settings_employee,
 )
-from apps.assignment.repository import team_choices
+from apps.assignment.repository import routing_options, save_route, team_choices
 from apps.assignment.services import UNLIMITED, refill_team
 
 from ..capacity import ACTIVE
@@ -143,6 +144,7 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
         form = None
         parent = None
         own = {}
+        categories, revision = [], None
         heading = "자동 배정 설정"
         if kind == "person":
             settings_employee(cur, actor, staff_uuid, lock=saving)
@@ -156,6 +158,7 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
         elif kind == "team":
             people = [p for p in people if p["group"] is selected]
             heading = selected["name"]
+            categories, revision = category_state(cur, cid, team, heading)
             parent = common
             own = rules.get((str(team), ""), {})
         elif kind == "common":
@@ -248,6 +251,8 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
             configured=configured,
             kind=kind,
             heading=heading,
+            categories=categories,
+            revision=revision,
             common=common,
             teams=teams.values(),
             people=people,
@@ -262,3 +267,48 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
         ),
         status=400 if saving else 200,
     )
+
+
+def category_state(cur, cid, team, name):
+    categories, _ = routing_options(cur, cid)
+    mapping = [(str(c["category_id"]), c["name"], str(c["team_id"]), c["team_name"]) for c in categories]
+    revision = signing.Signer(salt="assignment.routes").signature(str((cid, team, name, mapping)))
+    return categories, revision
+
+
+@require_POST
+def team_categories(request, team):
+    with transaction.atomic(), connection.cursor() as cur:
+        actor = current_actor(session_token(request), cur)
+        require_settings_admin(actor)
+        cid = actor["company_id"]
+        cur.execute("SELECT company_id FROM company WHERE company_id=%s FOR NO KEY UPDATE", (cid,))
+        cur.execute("SELECT name FROM team WHERE company_id=%s AND team_id=%s FOR SHARE", (cid, team))
+        target = cur.fetchone()
+        if not target:
+            raise DeskError(404, "TEAM", "팀을 찾을 수 없습니다.")
+        categories, revision = category_state(cur, cid, team, target[0])
+        if request.POST.get("revision") != revision:
+            return JsonResponse({"error": "카테고리 또는 담당 팀이 변경됐습니다. 새로고침 후 다시 선택하세요."}, status=409)
+        selected = set(request.POST.getlist("category"))
+        if selected.difference(str(c["category_id"]) for c in categories):
+            return JsonResponse({"error": "회사에 등록된 카테고리만 선택할 수 있습니다."}, status=422)
+        changes = []
+        transfers = []
+        for c in categories:
+            checked = str(c["category_id"]) in selected
+            if checked == (c["team_id"] == team):
+                continue
+            changes.append((c["category_id"], team if checked else None))
+            if checked and c["team_id"] is not None:
+                transfers.append({"category": c["name"], "previous": c["team_name"]})
+        if transfers:
+            signature = signing.Signer(salt="assignment.transfer").signature(
+                str((actor["staff_user_id"], revision, sorted(selected)))
+            )
+            if request.POST.get("confirm") != signature:
+                return JsonResponse({"transfers": transfers, "target": target[0], "confirm": signature})
+        for category_id, owner in changes:
+            save_route(cur, cid, category_id, owner)
+        _, revision = category_state(cur, cid, team, target[0])
+        return JsonResponse({"revision": revision, "changed": len(changes)})

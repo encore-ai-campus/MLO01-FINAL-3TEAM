@@ -1,0 +1,116 @@
+<style>
+.rules .routes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:10px;max-height:350px;overflow:auto;padding:3px}
+.rules .routes label{display:flex;align-items:center;gap:10px;cursor:pointer;border:1px solid #e2e4e6;border-radius:9px;padding:14px;overflow-wrap:anywhere}
+.rules .routes label:has(:checked){background:#f1faf7;border-color:#6aa995}
+.rules .routes input[type=checkbox]{flex:none;min-height:0;width:17px;height:17px;margin:0;padding:0;accent-color:#176858}
+.rules .routes small{margin-left:auto;text-align:right}
+.rules .routes label:has(:checked) small{color:#176858}
+.rules .route-status{align-self:center;margin-right:auto}
+.rules #confirm-routes{margin:auto;border:1px solid #dce4df;border-radius:15px;width:min(440px,92vw);padding:24px;color:inherit}
+.rules #confirm-routes::backdrop{background:#10251c55}
+.rules #confirm-routes ul{padding-left:20px;max-height:40vh;overflow:auto;line-height:1.9}
+</style>
+<h2>담당 카테고리 <small id="route-count"></small></h2>
+<p class="hint">선택한 카테고리의 새 문의를 이 팀에서 맡습니다. 기존 티켓은 유지됩니다.<br>
+선택을 해제하면 담당 부서가 미배정으로 바뀌어 회사 전체 상담사가 배정 후보가 될 수 있습니다.</p>
+{% if categories %}
+<form id="team-routes" class="box editor" method="post" action="{% url 'assignment:team-categories' selected.team_id %}">
+  {% csrf_token %}
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <div class="line" style="margin-bottom:14px">
+    <label><input type="checkbox" id="all-routes" style="vertical-align:middle;min-height:0;accent-color:#176858"> 전체 선택</label>
+    <button type="reset" class="desk-button">선택 되돌리기</button>
+  </div>
+  <div class="routes">
+    {% for category in categories %}
+    <label><input type="checkbox" name="category" value="{{ category.category_id }}" {% if category.team_id == selected.team_id %}checked{% endif %}>
+      <b>{{ category.name }}</b><small>{{ category.team_name|default:"미배정" }}</small>
+    </label>
+    {% endfor %}
+  </div>
+  <div class="actions">
+    <span class="route-status" role="status"></span>
+    <button type="submit" class="desk-button desk-button-solid" disabled>담당 카테고리 저장</button>
+  </div>
+</form>
+<dialog id="confirm-routes" aria-labelledby="route-title">
+  <form method="dialog">
+    <h2 id="route-title">담당 팀을 변경할까요?</h2>
+    <p>다른 팀에서 가져오는 카테고리와 나머지 변경 사항을 함께 저장합니다.</p>
+    <ul></ul>
+    <div class="actions">
+      <button value="cancel" class="desk-button" autofocus>취소</button>
+      <button value="confirm" class="desk-button desk-button-solid">변경하고 저장</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(()=>{
+  const form=document.getElementById('team-routes'), dialog=document.getElementById('confirm-routes');
+  const items=Array.from(form.querySelectorAll('[name=category]')), all=form.querySelector('#all-routes');
+  const save=form.querySelector('[type=submit]'), status=form.querySelector('[role=status]');
+  let busy=false;
+  function update(){
+    const count=items.filter(x=>x.checked).length;
+    all.checked=count===items.length;
+    all.indeterminate=count>0&&!all.checked;
+    document.getElementById('route-count').textContent='전체 '+items.length+'개 중 '+count+'개 선택';
+    save.disabled=busy||!items.some(x=>x.checked!==x.defaultChecked);
+  }
+  form.onchange=e=>{
+    if(e.target===all)for(const x of items)x.checked=all.checked;
+    status.textContent='';update();
+  };
+  form.onreset=()=>{status.textContent='';queueMicrotask(update)};
+  async function post(body){
+    const res=await fetch(form.action,{method:'POST',body});
+    if(res.redirected||!res.headers.get('content-type')?.includes('application/json'))
+      throw Error('저장 결과를 확인할 수 없습니다. 새로고침 후 다시 확인하세요.');
+    const data=await res.json();
+    if(!res.ok)throw Error(data.error||'저장하지 못했습니다.');
+    return data;
+  }
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(busy||save.disabled)return;
+    const body=new URLSearchParams(new FormData(form));
+    busy=true;
+    for(const x of form.querySelectorAll('button,input[type=checkbox]'))x.disabled=true;
+    status.textContent='확인 중…';
+    try{
+      let result=await post(body);
+      if(result.transfers){
+        dialog.querySelector('ul').replaceChildren(...result.transfers.map(t=>{
+          const li=document.createElement('li');
+          li.textContent=t.category+' · '+t.previous+' → '+result.target;
+          return li;
+        }));
+        dialog.returnValue='';
+        const confirmed=await new Promise(resolve=>{
+          dialog.onclose=()=>resolve(dialog.returnValue==='confirm');
+          dialog.showModal();
+        });
+        if(!confirmed){status.textContent='저장을 취소했습니다.';return}
+        body.set('confirm',result.confirm);
+        result=await post(body);
+      }
+      if(!result.revision)throw Error('담당 팀을 다시 확인하세요.');
+      form.elements.revision.value=result.revision;
+      for(const x of items){
+        if(x.checked!==x.defaultChecked){
+          x.parentElement.querySelector('small').textContent=x.checked?'{{ selected.name|escapejs }}':'미배정';
+          x.defaultChecked=x.checked;
+        }
+      }
+      status.textContent=result.changed+'개 카테고리를 변경했습니다.';
+    }catch(err){status.textContent=err.message}
+    finally{
+      busy=false;
+      for(const x of form.querySelectorAll('button,input[type=checkbox]'))x.disabled=false;
+      update();
+    }
+  };
+  update();
+})();
+</script>
+{% else %}<p class="empty">등록된 카테고리가 없습니다.</p>{% endif %}

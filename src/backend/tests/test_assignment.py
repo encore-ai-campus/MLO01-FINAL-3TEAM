@@ -1206,6 +1206,66 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[1])
         self.assertIsNone(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ticket))
 
+    def team_routes(self):
+        page = self.client.get(reverse("assignment:team", args=[self.teams[0]]))
+        self.assertEqual(page.status_code, 200)
+        tree = html.fromstring(page.content.decode())
+        form = tree.get_element_by_id("team-routes")
+        return form.get("action"), form.xpath('.//input[@name="revision"]/@value')[0], form.xpath('.//input[@name="category" and @checked]/@value')
+
+    def test_team_categories_include_all_configured_categories_without_three_item_limit(self):
+        extra = [self.insert("INSERT INTO category(domain_id,name) VALUES (%s,%s) RETURNING category_id",
+                             self.domain, name) for name in ("일반 문의", "배송", "상품 불량", "오배송")]
+        page = self.client.get(reverse("assignment:team", args=[self.teams[0]]))
+        form = html.fromstring(page.content.decode()).get_element_by_id("team-routes")
+        values = form.xpath('.//input[@name="category"]/@value')
+        self.assertCountEqual(values, self.categories + extra)
+        url, revision, _ = self.team_routes()
+        body = {"category": values, "revision": revision}
+        preview = self.client.post(url, body).json()
+        saved = self.client.post(url, dict(body, confirm=preview["confirm"])).json()
+        self.assertEqual(saved["changed"], 6)
+        self.assertCountEqual(self.team_routes()[2], values)
+
+    def test_team_categories_confirm_and_route_new_only(self):
+        url, revision, selected = self.team_routes()
+        self.assertEqual(selected, self.categories[:1])
+        event, existing = self.ticket()
+        self.result(event, self.categories[1])
+        body = {"category": self.categories[1:], "revision": revision}
+        preview = self.client.post(url, body).json()
+        self.assertEqual(preview["transfers"], [{"category": "환불 지연", "previous": "환불"}])
+        self.assertEqual(self.team_routes()[1:], (revision, selected))
+        altered = dict(body, category=self.categories, confirm=preview["confirm"])
+        self.assertIn("transfers", self.client.post(url, altered).json())
+        saved = self.client.post(url, dict(body, confirm=preview["confirm"])).json()
+        self.assertEqual(saved["changed"], 3)
+        self.assertCountEqual(self.team_routes()[2], self.categories[1:])
+        self.assertEqual(self.owner(existing), self.staff[1])
+        event, new = self.ticket()
+        self.result(event, self.categories[1])
+        self.assertEqual(self.owner(new), self.staff[0])
+        self.assertEqual(self.client.post(url, body).status_code, 409)
+
+    def test_team_categories_conflict_with_single_route_edit(self):
+        url, revision, _ = self.team_routes()
+        body = {"category": self.categories, "revision": revision}
+        body["confirm"] = self.client.post(url, body).json()["confirm"]
+        res = self.client.post(reverse("assignment:category-routes"), {"category_id": self.categories[1], "team_id": ""})
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(self.client.post(url, body).status_code, 409)
+        self.assertEqual(self.team_routes()[2], self.categories[:1])
+
+    def test_team_categories_clear_and_restrict(self):
+        url, revision, _ = self.team_routes()
+        self.assertEqual(self.client.post(url, {"revision": revision, "category": str(uuid4())}).status_code, 422)
+        self.assertEqual(self.client.post(url, {"revision": revision}).json()["changed"], 1)
+        self.assertFalse(self.team_routes()[2])
+        self.assertEqual(self.client.post(url, {"revision": self.team_routes()[1], "category": self.categories[2]}).json()["changed"], 1)
+        self.assertEqual(self.client.post(reverse("assignment:team-categories", args=[uuid4()]), {}).status_code, 404)
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertEqual(self.client.post(url, {}).status_code, 403)
+
     def test_waiting_category_honors_new_team_mapping(self):
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
         event, ticket = self.ticket()
