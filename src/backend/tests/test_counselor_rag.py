@@ -133,6 +133,20 @@ class LexicalTests(SimpleTestCase):
             for limit in (1, 3, 12):
                 self.assertEqual(index.search(q, limit), retrieval.bm25_chunks(q, rows, limit))
 
+    def test_split_scores_and_ties_match_whole_index_across_local_positions(self):
+        shared = [("z", "one", "환불"), ("d", "two", "환불"), ("x", "three", "")]
+        staff = [("a", "one", "환불"), ("c", "four", "환불"), ("e", "five", "환불 금액 확인 절차")]
+        whole = Index(shared + staff)
+        left, right = Index(shared), Index(staff)
+        for query in ("환불", "환불 금액", "절차", "?"):
+            for limit in (1, 2, 12):
+                expected = whole.search(query, limit, include_scores=True)
+                for first, second in ((left, right), (right, left), (Index([]), whole)):
+                    scored = first.search(query, limit, other=second, include_scores=True)
+                    self.assertEqual(list(scored.items()), list(expected.items()))
+                    self.assertEqual(first.search(query, limit, other=second), list(expected))
+        self.assertEqual(left.search("환불", 2, other=right), ["a", "c"])
+
     def test_cache_isolation_revision_and_eviction(self):
         cache = StaffIndexes()
         load = Mock(return_value=[("id", "sec", "반품 조건")])
