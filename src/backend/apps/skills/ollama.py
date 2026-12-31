@@ -72,6 +72,25 @@ def run_skill(path, data, schema):
         return _invoke(path, data, schema)
 
 
+_SHORT_DRAFT = (
+    "출력 한도 안에서 핵심 결론만 간결하게 작성한다. 조건·예외·수치와 근거 번호는 "
+    "유지하고 같은 내용을 반복하지 않는다. 지정된 JSON 구조를 완성한다."
+)
+_DRAFT_LIMIT_NOTICE = "답변이 길어 완성하지 못했습니다. 질문을 나누어 다시 시도해 주세요."
+
+
+def _counselor_draft(messages, schema):
+    try:
+        return aws_gpu.generate(messages, schema)
+    except aws_gpu.Unavailable as error:
+        if error.reason != "output_limit":
+            raise
+    # Discard the incomplete JSON. Keep the same evidence, schema and GPU lease.
+    system, user = messages
+    shorter = {**system, "content": system["content"] + "\n" + _SHORT_DRAFT}
+    return aws_gpu.generate([shorter, user], schema, max_tokens=512)
+
+
 def _invoke(path, data, schema):
     messages = [
         {"role": "system", "content": instructions(path)},
@@ -82,12 +101,15 @@ def _invoke(path, data, schema):
     if aws_gpu.enabled():
         if route.gpu_notice:
             raise aws_gpu.Unavailable("gpu_unavailable")
+        counselor = path.parent.parts[-2:] == ("policy", "counselor")
+        policy = path.parent.name == "policy" or counselor
+        draft = counselor and _POLICY_SKILLS.get(path.name) == "llm_compose"
         try:
-            policy = path.parent.name == "policy" or path.parent.parts[-2:] == ("policy", "counselor")
             with policy_slot() if policy else nullcontext():
-                result = aws_gpu.generate(messages, schema)
+                generate = _counselor_draft if draft else aws_gpu.generate
+                result = generate(messages, schema)
         except aws_gpu.Unavailable as error:
-            route.gpu_notice = error.notice
+            route.gpu_notice = _DRAFT_LIMIT_NOTICE if draft and error.reason == "output_limit" else error.notice
             raise
         route.model_used = ("AWS GPU", settings.VOC_AWS_GPU_MODEL)
         return result

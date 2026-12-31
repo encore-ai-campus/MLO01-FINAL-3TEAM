@@ -79,6 +79,10 @@ def generate(messages, schema, *, max_tokens=320):
                     result = json.load(response)
         if not isinstance(result, dict) or result.get("model") != payload["model"]:
             raise Unavailable("gpu_model_mismatch")
+        choices = result.get("choices")
+        if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                and choices[0].get("finish_reason") == "length"):
+            raise Unavailable("output_limit")
         return runpod.decode_completion(result, schema)
     except Unavailable:
         raise
