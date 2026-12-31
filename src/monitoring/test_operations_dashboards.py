@@ -60,7 +60,7 @@ class OperationsDashboardsTests(unittest.TestCase):
             with self.subTest(uid=d["uid"]):
                 self.assertIn("voc-liquid-glass", d["tags"])
                 primary = [p for p in d["panels"] if p["type"] != "row"]
-                self.assertEqual(len(primary), 13)
+                self.assertEqual(len(primary), 9 if d["uid"] == "voc-agent-decisions" else 13)
                 self.assertEqual(sum(p["type"] == "stat" for p in primary), 6)
                 self.assertLessEqual(max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in primary), 21)
                 self.assertTrue(d["panels"][-1]["collapsed"])
@@ -122,17 +122,23 @@ class OperationsDashboardsTests(unittest.TestCase):
         self.assertEqual(mappings["이관 사유"]["UNSUPPORTED_REQUEST"]["text"], "지원하지 않는 요청")
         for column in ("도구 선택", "결정", "최종 결과"):
             self.assertEqual({k: v["color"] for k, v in mappings[column].items()},
-                             {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red"})
+                             {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red", "SEARCH": "blue"})
 
     def test_agent_call_history(self):
         doc = ops.agent_decisions()
         self.assertEqual(doc["templating"]["list"][0]["name"], "ticket")
         queries = {p["id"]: p["targets"][0]["rawSql"] for p in doc["panels"] if "targets" in p}
-        self.assertIn("avg(elapsed_ms)", queries[16])
-        self.assertIn("ticket_id::text = ${ticket:sqlstring}", queries[17])
-        self.assertIn("run_id,ordinal", queries[17])
-        self.assertNotIn("decision_context", queries[17])
-        self.assertEqual({i for i,q in queries.items() if "agent_decisions_calls" in q}, {16,17})
+        self.assertTrue({10, 11, 12, 16, 17}.isdisjoint(queries))
+        self.assertEqual({i for i,q in queries.items() if "agent_decisions_calls" in q}, {18})
+        detail = queries[18]
+        for field in ("순서", "시각", "도구 선택", "결정", "사유 코드", "선택 근거", "판단 맥락"):
+            self.assertIn(f'AS "{field}"', detail)
+        self.assertIn("ticket_id::text = ${ticket:sqlstring}", detail)
+        self.assertIn("PARTITION BY ticket_id ORDER BY started_at,run_id,ordinal", detail)
+        self.assertIn("tool_reason_code", detail)
+        self.assertIn("context_value", detail)
+        self.assertNotIn("decision_context", detail)
+        self.assertIn("ELSE result_code", detail)
 
     def test_agent_reader_boundary(self):
         from liquid_dashboards import panels_recursive
