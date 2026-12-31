@@ -68,7 +68,7 @@ class TicketTests(unittest.TestCase):
                             (company, f"qa{i}.test", domain))
             cls.cur.execute("INSERT INTO staff_user(staff_user_id,company_id,email,name,password_hash) "
                             "VALUES (%s,%s,%s,'시험 상담사',%s)", (employee, company, f"agent1@qa{i}.test", password_hash))
-            cls.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+            cls.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN ('ticket.read','ticket.read.all')",
                             (employee,))
             cls.employees.append(employee)
             if i == 1:
@@ -290,7 +290,7 @@ class TicketTests(unittest.TestCase):
         self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (assignee,))
         self.cur.execute("""
             INSERT INTO staff_permission SELECT %s,permission_id FROM permission
-            WHERE code IN ('ticket.read','ticket.handle')
+            WHERE code IN ('ticket.read','ticket.read.all','ticket.handle')
         """, (assignee,))
         self.addCleanup(self.cur.execute, "DELETE FROM followup_track WHERE ticket_id=%s", (ticket,))
         self.addCleanup(self.cur.execute, "DELETE FROM followup_contact WHERE ticket_id=%s", (ticket,))
@@ -345,7 +345,7 @@ class TicketTests(unittest.TestCase):
                         (staff, self.employees[0]))
         self.cur.execute("""
             INSERT INTO staff_permission SELECT %s,permission_id FROM permission
-            WHERE code IN ('ticket.read','ticket.handle')
+            WHERE code IN ('ticket.read','ticket.read.all','ticket.handle')
         """, (staff,))
         logged_in = writer.post("/api/auth/login", {"email": "followup@qa1.test", "password": "SamplePass1!"},
                                 content_type="application/json")
@@ -555,7 +555,8 @@ class TicketTests(unittest.TestCase):
         self.assertContainsHTML(response, "조회 결과 0건")
 
     def test_inbox_links_received_transfers_and_reviews_to_their_own_ticket(self):
-        transfer_ticket, review_ticket = self.tickets[:2]
+        # The second fixture belongs to the recipient, the first is outside their scope.
+        review_ticket, transfer_ticket = self.tickets[:2]
         recipient, outsider = self.employees
         self.cur.execute("""
             INSERT INTO staff_user(company_id,email,name,password_hash)
@@ -563,8 +564,13 @@ class TicketTests(unittest.TestCase):
             RETURNING staff_user_id
         """, (recipient,))
         sender = self.cur.fetchone()[0]
+        # Exercise a real inbox link with basic read permission only.
+        self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s AND permission_id IN "
+                         "(SELECT permission_id FROM permission WHERE code='ticket.read.all')", (recipient,))
+        self.addCleanup(self.cur.execute, "INSERT INTO staff_permission SELECT %s,permission_id FROM permission "
+                        "WHERE code='ticket.read.all' ON CONFLICT DO NOTHING", (recipient,))
         self.addCleanup(self.delete_inbox_fixture, sender)
-        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'", (sender,))
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN ('ticket.read','ticket.read.all')", (sender,))
         requests = {}
         for kind, ticket, receiver, memo in (
             ("transfer", transfer_ticket, recipient, "배송 담당 변경"),
@@ -604,7 +610,10 @@ class TicketTests(unittest.TestCase):
                 self.assertContainsHTML(page, memo)
                 detail = reverse("tickets:detail", args=[ticket])
                 self.assertContainsHTML(page, f'href="{detail}">티켓 열기')
-                self.assertEqual(self.client.get(detail).status_code, 200)
+                linked = self.client.get(detail)
+                self.assertEqual(linked.status_code, 200)
+                if kind == "review":
+                    self.assertIn("읽기 전용", linked.text)
         self.assertContainsHTML(page, "검토.txt")
         self.assertEqual({tab: (count, attention) for tab, _, count, attention in page.context["tabs"]},
                          {"transfer": (1, 1), "review": (1, 1), "sent_transfer": (0, 0), "sent_review": (0, 0)})
@@ -863,7 +872,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("UPDATE ticket SET embedding_model='kure-v1:old' WHERE ticket_id=ANY(%s::uuid[])", (peers[2:],))
         self.assertEqual([r["ticket_id"] for r in self.client.get(endpoint).json()["tickets"]], peers[:2])
         self.cur.execute("DELETE FROM staff_permission WHERE staff_user_id=%s", (self.employees[1],))
-        self.addCleanup(self.cur.execute, "INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+        self.addCleanup(self.cur.execute, "INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN ('ticket.read','ticket.read.all')",
                         (self.employees[1],))
         self.assertEqual(self.client.get(endpoint).status_code, 403)
 
@@ -928,7 +937,7 @@ class TicketTests(unittest.TestCase):
             for path in ("/api/tickets", "/api/tickets/options", f"/api/tickets/{self.tickets[0]}"):
                 self.assertEqual(self.client.get(path).status_code, 403)
         finally:
-            self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'",
+            self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN ('ticket.read','ticket.read.all')",
                              (self.employees[0],))
         issued_cookie = self.client.cookies["voc_session"].value
         self.assertEqual(self.client.post("/api/auth/logout").status_code, 204)
@@ -3755,7 +3764,7 @@ class TicketTests(unittest.TestCase):
         self.cur.execute("""INSERT INTO staff_user(staff_user_id,company_id,email,password_hash,team_id)
                          VALUES (%s,%s,'receiver@qa1.test',%s,%s)""", (recipient, company, password_hash, self.team))
         self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN "
-                         "('ticket.read','ticket.handle')", (recipient,))
+                         "('ticket.read','ticket.read.all','ticket.handle')", (recipient,))
         self.cur.execute("INSERT INTO ticket_review_channel (company_id,name) VALUES (%s,'배송 검토') "
                          "RETURNING review_channel_id", (company,))
         channel = str(self.cur.fetchone()[0])
@@ -3973,7 +3982,7 @@ class TicketTests(unittest.TestCase):
         """, (self.employees[0],))
         other = self.cur.fetchone()[0]
         self.addCleanup(self.cur.execute, "DELETE FROM staff_user WHERE staff_user_id=%s", (other,))
-        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read'", (other,))
+        self.cur.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code IN ('ticket.read','ticket.read.all')", (other,))
         self.cur.execute("SELECT assignee_id,assigned_team_id,updated_at FROM ticket WHERE ticket_id=%s", (assigned,))
         assigned_before = self.cur.fetchone()
         self.addCleanup(self.cur.execute, "UPDATE ticket SET assignee_id=%s,assigned_team_id=%s,updated_at=%s WHERE ticket_id=%s",

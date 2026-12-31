@@ -90,6 +90,8 @@ def category(request, ticket_id, as_json=False):
     with read_snapshot() as cursor:
         actor = current_actor(token, cursor)
         require_conduct(actor, cursor)
+        from apps.tickets.category_access import require_ticket
+        require_ticket(cursor, actor, ticket_id)
         ticket = repo.read_ticket(cursor, actor["company_id"], ticket_id)
         if ticket is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")

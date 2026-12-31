@@ -68,6 +68,9 @@ def decide(token, ticket_id, target):
         if not can_decide(actor, ticket):
             raise DeskError(403, "INQUIRY_DECISION_FORBIDDEN", "담당 상담사 또는 해당 팀장이 결정할 수 있습니다.")
 
+        if target:
+            from .category_access import require_ticket
+            require_ticket(cursor, actor, target)
         state = ticket["inquiry_state"]
         if state == "linked" and target is not None and str(ticket["inquiry_target_id"]) == str(target):
             return {"state": state, "target_id": target}

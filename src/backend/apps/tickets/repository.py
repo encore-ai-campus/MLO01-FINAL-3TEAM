@@ -13,7 +13,8 @@ SORTS = {
 TICKET_COLUMNS = f"""
     t.ticket_id, t.ticket_number, c.external_customer_id AS customer_id, display.title,
     tm.name AS team_name, COALESCE(st.name, st.email) AS assignee_name, {PROCESSING_STATUS_SQL} AS status,
-    coalesce(cn.name,cat.name) AS category, t.category_status, t.category_review_reason, display.sentiment, display.sentiment_status,
+    CASE WHEN t.category_id IS NULL AND t.is_category_manual AND t.category_status='succeeded'
+         THEN '기타 문의' ELSE coalesce(cn.name,cat.name) END AS category, t.category_status, t.category_review_reason, display.sentiment, display.sentiment_status,
     t.created_at, t.updated_at, ch.type AS channel,t.inquiry_state
 """
 TICKET_FROM = """
@@ -35,9 +36,10 @@ def filter_options(cursor, company_id):
     cursor.execute("""SELECT staff_user_id AS id,coalesce(name,email) AS name
                       FROM staff_user WHERE company_id=%s ORDER BY name,id""", company)
     assignees = fetch_rows(cursor)
-    cursor.execute("""SELECT cat.category_id AS id,coalesce(cn.name,cat.name) AS name FROM category cat
+    cursor.execute("""SELECT cat.category_id AS id,coalesce(cn.name,cat.name) AS name,r.team_id FROM category cat
                       JOIN company c ON c.domain_id=cat.domain_id
                       LEFT JOIN company_category_name cn ON cn.category_id=cat.category_id AND cn.company_id=c.company_id
+                      LEFT JOIN ticket_category_team_route r ON r.company_id=c.company_id AND r.category_id=cat.category_id
                       WHERE c.company_id=%s ORDER BY name,id""", company)
     return {"teams": teams, "assignees": assignees, "categories": fetch_rows(cursor)}
 
@@ -385,7 +387,7 @@ def _id_filter(conditions, params, column, entries):
         conditions.append("(" + " OR ".join(clauses) + ")")
 
 
-def list_tickets(cursor, company_id, staff_id, query, *, with_counts=False):
+def list_tickets(cursor, company_id, staff_id, query, *, with_counts=False, allowed=None):
     conditions = ["t.company_id=%s", """
         (t.inquiry_state IS DISTINCT FROM 'linked' OR EXISTS (
             SELECT FROM ticket_message notice WHERE notice.ticket_id=t.ticket_id
@@ -393,12 +395,14 @@ def list_tickets(cursor, company_id, staff_id, query, *, with_counts=False):
         ))
     """]
     params = [company_id]
+    if allowed is not None:
+        conditions.append("(t.category_id=ANY(%s::uuid[]) OR t.assignee_id=%s)")
+        params.extend((allowed, staff_id))
     if query.q:
         search = {"title": "display.title", "customer": "c.external_customer_id", "id": "('#' || t.ticket_number)"}
         conditions.append(f"strpos(lower({search[query.search_by]}), lower(%s)) > 0")
         params.append(query.q)
-    for key, column in (("team", "t.assigned_team_id"), ("assignee", "t.assignee_id"),
-                        ("category", "t.category_id")):
+    for key, column in (("team", "t.assigned_team_id"), ("assignee", "t.assignee_id")):
         _id_filter(conditions, params, column, query.filters[key])
     for key in ("status", "sentiment"):
         if query.filters[key]:
@@ -421,11 +425,26 @@ def list_tickets(cursor, company_id, staff_id, query, *, with_counts=False):
         "mine": "t.assignee_id=%s",
         "unassigned": UNASSIGNED_SQL,
     }
-    counts = {}
+    # One grouped read serves both dimensions. Pending AI classifications have no bucket.
+    bucket = """CASE WHEN t.category_id IS NULL AND t.is_category_manual
+                     AND t.category_status='succeeded' THEN 'other' ELSE t.category_id::text END"""
+    selected = query.filters["category"]
+    counts = dict.fromkeys(scopes, 0)
+    by_category = {"all": 0}
     if with_counts:
         aggregates = ", ".join(f"count(*) FILTER (WHERE {condition})" for condition in scopes.values())
-        cursor.execute("SELECT " + aggregates + filtered, [staff_id, *params])
-        counts = dict(zip(scopes, cursor.fetchone()))
+        cursor.execute("SELECT " + bucket + ", " + aggregates + filtered + " GROUP BY 1", [staff_id, *params])
+        for key, *values in cursor.fetchall():
+            group = dict(zip(scopes, values))
+            by_category["all"] += group[query.scope]
+            if key:
+                by_category[key] = group[query.scope]
+            if not selected or key in selected:
+                for name in scopes:
+                    counts[name] += group[name]
+    if selected:
+        filtered += " AND (" + bucket + ") = ANY(%s::text[])"
+        params.append(selected)
     filtered += " AND (" + scopes[query.scope] + ")"
     if query.scope == "mine":
         params.append(staff_id)
@@ -445,6 +464,7 @@ def list_tickets(cursor, company_id, staff_id, query, *, with_counts=False):
     result = {"items": fetch_rows(cursor), "total": total, "page": page, "page_size": query.page_size}
     if with_counts:
         result["counts"] = counts
+        result["category_counts"] = by_category
     return result
 
 

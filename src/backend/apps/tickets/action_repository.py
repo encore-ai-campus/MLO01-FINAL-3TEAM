@@ -39,7 +39,11 @@ def lock_ticket(cursor, actor, ticket_id):
           AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
         FOR UPDATE OF t
     """, (ticket_id, actor["company_id"]))
-    return next(iter(fetch_rows(cursor)), None)
+    ticket = next(iter(fetch_rows(cursor)), None)
+    if ticket:
+        from .category_access import require_ticket
+        require_ticket(cursor, actor, ticket_id)
+    return ticket
 
 
 def has_unsettled_reply(cursor, ticket_id):

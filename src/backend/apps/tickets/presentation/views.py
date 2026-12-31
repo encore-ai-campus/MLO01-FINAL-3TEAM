@@ -110,10 +110,10 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         staff = desk.actor["staff_user_id"]
         ticket = result["ticket"]
         from apps.assignment.presentation.workload import manager
-        can_release = ticket["assignee_id"] and ticket["status"] in ("신규","재문의") and (
+        can_release = not result["link_only"] and ticket["assignee_id"] and ticket["status"] in ("신규","재문의") and (
             desk.actor["is_company_admin"] or str(ticket["assigned_team_id"]) == desk.actor["team_id"]
         ) and manager(desk._cursor, desk.actor)
-        can_act = actions.can_act_on_ticket(desk.actor, ticket)
+        can_act = not result["link_only"] and actions.can_act_on_ticket(desk.actor, ticket)
         is_assignee = actions.can_act_on_ticket(desk.actor, ticket, allow_super_admin=False)
         last_reply = next((row for row in reversed(result["messages"])
                            if row["message_type"] == "reply" and row["staff_user_id"] == staff), None)

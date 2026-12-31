@@ -16,6 +16,7 @@ from config.http import DeskError
 
 from . import action_repository, actions, gmail_reply, original_attachments, recontact, repository, softening, summary, summary_trace
 from .status import TERMINAL_STATUSES
+from .category_access import allowed_categories, in_scope, require_ticket, visible_rows
 
 
 def review_inquiry_sentiment(token, ticket_id, message_id, *, sentiment, analysis_version):
@@ -39,6 +40,7 @@ def retry_inquiry(token, ticket_id, message_id):
         if not actor["can_read"]:
             raise DeskError(403, "TICKET_READ_FORBIDDEN", "티켓 조회 권한이 없습니다.")
         require_work_permission(cursor, actor, TICKET_HANDLE)
+        require_ticket(cursor, actor, ticket_id)
         queued = softening.retry(cursor, actor["company_id"], ticket_id, message_id)
         if queued is None:
             raise DeskError(404, "INQUIRY_NOT_FOUND", "문의 메시지를 찾을 수 없습니다.")
@@ -78,10 +80,12 @@ class TicketDesk:
             raise DeskError(422, "INVALID_PERIOD", "시작일과 종료일을 포함해 최대 365일까지 조회할 수 있습니다.")
         return repository.list_tickets(
             self._cursor, self.actor["company_id"], self.actor["staff_user_id"], query, with_counts=with_counts,
+            allowed=allowed_categories(self._cursor, self.actor),
         )
 
     def message_attachment(self, ticket_id, attachment_id):
-        can_conduct = action_repository.can_conduct(self._cursor, self.actor)
+        can_conduct = (in_scope(self._cursor, self.actor, ticket_id)
+                       and action_repository.can_conduct(self._cursor, self.actor))
         return action_repository.visible_message_attachment(
             self._cursor, self.actor, ticket_id, attachment_id, can_conduct,
         )
@@ -95,8 +99,36 @@ class TicketDesk:
                 return source, files[index]
         raise DeskError(404, "ORIGINAL_ATTACHMENT_NOT_FOUND", "원본 첨부파일을 찾을 수 없습니다.")
 
-    def filter_options(self):
-        return repository.filter_options(self._cursor, self.actor["company_id"])
+    def filter_options(self, *, grouped=False):
+        options = repository.filter_options(self._cursor, self.actor["company_id"])
+        allowed = allowed_categories(self._cursor, self.actor)
+        own_other = False
+        if allowed is not None:
+            self._cursor.execute("""
+                SELECT DISTINCT category_id, category_id IS NULL AND is_category_manual
+                    AND category_status='succeeded' FROM visible_ticket
+                WHERE company_id=%s AND assignee_id=%s
+            """, (self.actor["company_id"], self.actor["staff_user_id"]))
+            visible = set(allowed)
+            for category_id, other in self._cursor.fetchall():
+                own_other |= other
+                if category_id:
+                    visible.add(str(category_id))
+            options["categories"] = [c for c in options["categories"] if str(c["id"]) in visible]
+        buckets = {}
+        for category in options["categories"]:
+            buckets.setdefault(category.pop("team_id"), []).append(category)
+        if grouped:
+            groups = [{"label": team["name"], "items": buckets[team["id"]]}
+                      for team in options["teams"] if team["id"] in buckets]
+            if None in buckets:
+                groups.append({"label": "담당 팀 미지정", "items": buckets[None]})
+            if self.actor["all_categories"] or own_other:
+                other = {"id": "other", "name": "기타 문의"}
+                options["categories"].append(other)
+                groups.append({"label": "분류 검토", "items": [other]})
+            options["category_groups"] = groups
+        return options
 
     def inquiry_original(self, ticket_id, message_id, field):
         if field not in ("body", "title"):
@@ -110,10 +142,12 @@ class TicketDesk:
         result = repository.inquiry_display(self._cursor, self.actor["company_id"], ticket_id)
         if result is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        result["can_retry"] = action_repository.can_conduct(self._cursor, self.actor)
+        result["can_retry"] = (in_scope(self._cursor, self.actor, ticket_id)
+                               and action_repository.can_conduct(self._cursor, self.actor))
         return result
 
     def gmail_reply_preview(self, ticket_id, pinned_event, *, notion=False):
+        require_ticket(self._cursor, self.actor, ticket_id)
         source = action_repository.reply_source(self._cursor, ticket_id, pinned_event)
         if not notion:
             return gmail_reply.preview(source)
@@ -133,32 +167,41 @@ class TicketDesk:
         return {"recipient": source["reply_address"], "event": str(source["source_event_id"]), "initial": True}
 
     def similar_source(self, ticket_id):
+        require_ticket(self._cursor, self.actor, ticket_id)
         source = repository.similar_source(self._cursor, self.actor["company_id"], ticket_id)
         if source is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
         return source
 
     def similar_results(self, ticket_id, source, vector=None):
+        require_ticket(self._cursor, self.actor, ticket_id)
         rows = repository.similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source, vector)
-        return {"status": "ready", "tickets": rows}
+        return {"status": "ready", "tickets": visible_rows(self._cursor, self.actor, rows)}
 
     def chunk_source(self, ticket_id):
+        require_ticket(self._cursor, self.actor, ticket_id)
         source = repository.chunk_search_source(self._cursor, self.actor["company_id"], ticket_id)
         if source is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
         return source
 
     def chunk_matches(self, ticket_id, source, hits, vector):
-        return repository.similar_chunk_tickets(
+        require_ticket(self._cursor, self.actor, ticket_id)
+        rows = repository.similar_chunk_tickets(
             self._cursor, self.actor["company_id"], ticket_id, source["embedding_revision"], hits, json.dumps(vector),
             semantic.MODEL, semantic.query_revision(), more_groups=len(hits) == semantic.SEARCH_GROUP_LIMIT,
         )
 
+        return visible_rows(self._cursor, self.actor, rows)
+
     def keyword_preview(self, ticket_id):
+        require_ticket(self._cursor, self.actor, ticket_id)
         source = self.chunk_source(ticket_id)
-        return repository.keyword_similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source["body"])
+        rows = repository.keyword_similar_tickets(self._cursor, self.actor["company_id"], ticket_id, source["body"])
+        return visible_rows(self._cursor, self.actor, rows)
 
     def summary_source(self, ticket_id, handover=False):
+        require_ticket(self._cursor, self.actor, ticket_id)
         require_work_permission(self._cursor, self.actor, TICKET_HANDLE)
         source = repository.summary_source(self._cursor, self.actor["company_id"], ticket_id)
         if source is None:
@@ -178,12 +221,15 @@ class TicketDesk:
         return source
 
     def detail(self, ticket_id, with_controls=False, *, all_quick_replies=False):
-        can_conduct = action_repository.can_conduct(self._cursor, self.actor)
+        # open_desk checks ticket.read. repository.detail enforces tenant and visibility.
+        link_only = not in_scope(self._cursor, self.actor, ticket_id)
+        can_conduct = not link_only and action_repository.can_conduct(self._cursor, self.actor)
         result = repository.detail(
             self._cursor, self.actor["company_id"], ticket_id, can_conduct, for_page=with_controls,
         )
         if result is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
+        result["link_only"] = link_only
         ticket = result["ticket"]
         can_conduct = can_conduct and ticket.get("agent_state") in (None, "HANDOFF")
         result["can_conduct"] = can_conduct
@@ -197,6 +243,10 @@ class TicketDesk:
         result["inquiry_link"] = recontact.visible_reference(
             self._cursor, self.actor["company_id"], ticket["inquiry_target_id"] or ticket["previous_ticket_id"],
         )
+        for key in ("customer_tickets", "duplicate_candidates", "inquiry_candidates"):
+            result[key] = visible_rows(self._cursor, self.actor, result[key])
+        if result["inquiry_link"] and not visible_rows(self._cursor, self.actor, [result["inquiry_link"]]):
+            result["inquiry_link"] = None
         if with_controls:
             sources = repository.original_attachment_sources(self._cursor, self.actor["company_id"], ticket_id)
             result["original_files"] = [file for source in sources for file in original_attachments.files(source)]

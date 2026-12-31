@@ -12,6 +12,7 @@
         <div class="detail-heading" data-inquiry-part="title" data-message-id="{{ ticket.title_message_id|default_if_none:'' }}" data-analysis-state="{{ ticket.title_analysis_state|default_if_none:'' }}" data-analysis-version="{{ ticket.title_analysis_version|default_if_none:'' }}">
           <p class="detail-caption detail-ticket-number">#{{ ticket.ticket_number }}</p>
           <h1 id="ticket-detail-title">{{ ticket.title }}</h1>
+          {% if link_only %}<p class="detail-caption">읽기 전용 · 담당 범위 밖의 티켓입니다.</p>{% endif %}
           <p class="detail-caption detail-receipt">접수 <time datetime="{{ ticket.created_at|timestamp }}">{{ ticket.created_at|detail_time }}</time></p>
           {% if ticket.analysis_enabled or ticket.title_analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=ticket.title_analysis_state allow_retry=False mark_softened=False %}{% endif %}
         </div>
@@ -174,12 +175,14 @@
           </section>
           {% include "tickets/includes/original_attachments.html" %}
           {% include "tickets/includes/customer_history.html" %}
+          {% if not link_only %}
           <details class="detail-history detail-similar" data-similar-url="{% url 'tickets:similar' ticket.ticket_id %}{% querystring memos=None %}">
             <summary><span>유사 티켓</span><small data-similar-count hidden></small><svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
             <p class="detail-caption" data-similar-status role="status"></p>
             <button class="desk-button detail-similar-retry" type="button" data-similar-retry hidden>다시 시도</button>
             <div data-similar-results></div>
           </details>
+          {% endif %}
           {% if duplicate_candidates and show_duplicate_candidates %}
             <details class="detail-history"><summary>다른 채널의 중복 문의 후보 ({{ duplicate_candidates|length }})</summary>
               <ul>{% for item in duplicate_candidates %}<li><a href="{% url 'tickets:detail' item.ticket_id %}{% querystring memos=None %}">#{{ item.ticket_number }} · {{ item.channel|channel_label }} · {{ item.title }}</a></li>{% endfor %}</ul>
