@@ -1,7 +1,6 @@
 """Exercise category assignment with the existing PostgreSQL ticket schema."""
 import json
 import os
-import select
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -13,7 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
-from django.db import DataError, connection, transaction
+from django.db import DataError, connection
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
@@ -68,8 +67,6 @@ class AssignmentTests(unittest.TestCase):
         for schema in ("capture_schema.sql","knowledge_schema.sql","embedding_schema.sql","agent_schema.sql","agent_intake.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
-        from apps.assignment.workload_cache import subscription
-        cls.addClassCleanup(subscription.close)
 
     @staticmethod
     def create_database(dsn, name, statement):
@@ -131,24 +128,28 @@ class AssignmentTests(unittest.TestCase):
     def owner(self, tid):
         return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
 
-    def test_workload_notification_only_after_commit(self):
-        from apps.assignment.workload_cache import CHANNEL, _tenant, workload_changed
+    def test_bulk_urlencoded_release_and_refill(self):
+        from urllib.parse import urlencode
 
-        with closing(psycopg2.connect(self.dsn)) as listener:
-            listener.autocommit = True
-            with listener.cursor() as cur:
-                cur.execute(f"LISTEN {CHANNEL}")
-            with transaction.atomic():
-                workload_changed(self.company)
-                transaction.set_rollback(True)
-            self.assertFalse(select.select([listener], [], [], 0.1)[0])
-            with transaction.atomic():
-                workload_changed(self.company)
-                workload_changed(self.company)
-                self.assertFalse(select.select([listener], [], [], 0)[0])
-            self.assertTrue(select.select([listener], [], [], 3)[0])
-            listener.poll()
-            self.assertEqual([n.payload for n in listener.notifies], [_tenant(self.company)])
+        ids = []
+        owner = self.staff[0]
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='immediate' WHERE staff_user_id=%s", (owner,))
+        client = Client(enforce_csrf_checks=True)
+        client.cookies = self.client.cookies
+        for count in (63, 100):
+            with self.subTest(count=count):
+                ids.extend(self.ticket(thread=str(i))[1] for i in range(len(ids), count))
+                self.cursor.execute("""
+                    UPDATE ticket SET category_id=%s,category_status='succeeded',
+                        assigned_team_id=%s,assignee_id=%s WHERE company_id=%s
+                """, (self.categories[0], self.teams[0], owner, self.company))
+                page = client.get(reverse("assignment:workload"), {"team": self.teams[0], "staff": owner})
+                token = html.fromstring(page.content).xpath('//form[@id="release-form"]//input/@value')[0]
+                body = urlencode({"csrfmiddlewaretoken": token, "ticket": ids[:count], "expected": owner}, doseq=True)
+                self.assertLess(len(body.encode()), 8192)
+                result = client.post(reverse("assignment:release"), body, content_type="application/x-www-form-urlencoded")
+                expected = 5
+                self.assertEqual(result.json(), {"count": count, "assigned": expected, "returned": expected})
 
     def test_release_original_fifo_same_owner(self):
         first, later = self.queued(), self.queued()
@@ -351,7 +352,7 @@ class AssignmentTests(unittest.TestCase):
         save(team, reset="1")
         self.assertEqual(policy(0), (True, 5, "immediate"))
 
-    def test_workload_cache_checks_access_and_refreshes_on_demand(self):
+    def test_workload_queries_each_visit_and_rechecks_access(self):
         from apps.assignment.presentation import workload
         url = reverse("assignment:workload")
         person = dict(team=self.teams[0], staff=self.staff[0], fragment=1)
@@ -359,19 +360,21 @@ class AssignmentTests(unittest.TestCase):
         login = {"email": f"agent@{self.tenant}.test", "password": "TestPass12!"}
         self.assertEqual(other.post("/api/auth/login", login, content_type="application/json").status_code, 200)
         with patch.object(workload, "_load_workload", wraps=workload._load_workload) as load:
-            self.assertIn("1분마다 갱신", self.client.get(url, {**person, "fragment": 0}).content.decode())
+            page = self.client.get(url, {**person, "fragment": 0})
+            self.assertIn("화면 진입 시 갱신", page.content.decode())
+            self.assertIn("no-store", page["Cache-Control"])
             self.assertEqual(other.get(url, person).status_code, 200)
-            self.assertEqual(load.call_count, 1)
-            self.assertEqual(other.get(url, person, HTTP_X_WORKLOAD_REFRESH="1").status_code, 200)
-            self.assertEqual(self.client.get(url, person).status_code, 200)
             self.assertEqual(load.call_count, 2)
-            self.assertEqual(self.client.get(url, dict(team=self.teams[0], fragment=1)).status_code, 200)
+            self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=37 WHERE staff_user_id=%s", (self.staff[0],))
+            details = html.fromstring(self.client.get(url, person).content.decode())
+            limit = details.xpath('//small[text()="자동 배정 한도"]/following-sibling::strong')[0]
+            self.assertEqual("".join(limit.text_content().split()), "37건")
             self.assertEqual(load.call_count, 3)
             self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[1],))
             self.assertEqual(other.get(url, person).status_code, 403)
             self.assertEqual(load.call_count, 3)
 
-    def test_workload_cached_queues_follow_assignment_reassignment_release(self):
+    def test_workload_queues_follow_assignment_reassignment_release(self):
         first = self.queued()
         # Disabled admins without any tickets are intentionally hidden in the workload view.
         # Use two actual agents, one of whom manages assignment for this team.
@@ -1202,6 +1205,66 @@ class AssignmentTests(unittest.TestCase):
         self.assertTrue(assign_form_tickets(self.company))
         self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", ticket), self.staff[1])
         self.assertIsNone(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ticket))
+
+    def team_routes(self):
+        page = self.client.get(reverse("assignment:team", args=[self.teams[0]]))
+        self.assertEqual(page.status_code, 200)
+        tree = html.fromstring(page.content.decode())
+        form = tree.get_element_by_id("team-routes")
+        return form.get("action"), form.xpath('.//input[@name="revision"]/@value')[0], form.xpath('.//input[@name="category" and @checked]/@value')
+
+    def test_team_categories_include_all_configured_categories_without_three_item_limit(self):
+        extra = [self.insert("INSERT INTO category(domain_id,name) VALUES (%s,%s) RETURNING category_id",
+                             self.domain, name) for name in ("일반 문의", "배송", "상품 불량", "오배송")]
+        page = self.client.get(reverse("assignment:team", args=[self.teams[0]]))
+        form = html.fromstring(page.content.decode()).get_element_by_id("team-routes")
+        values = form.xpath('.//input[@name="category"]/@value')
+        self.assertCountEqual(values, self.categories + extra)
+        url, revision, _ = self.team_routes()
+        body = {"category": values, "revision": revision}
+        preview = self.client.post(url, body).json()
+        saved = self.client.post(url, dict(body, confirm=preview["confirm"])).json()
+        self.assertEqual(saved["changed"], 6)
+        self.assertCountEqual(self.team_routes()[2], values)
+
+    def test_team_categories_confirm_and_route_new_only(self):
+        url, revision, selected = self.team_routes()
+        self.assertEqual(selected, self.categories[:1])
+        event, existing = self.ticket()
+        self.result(event, self.categories[1])
+        body = {"category": self.categories[1:], "revision": revision}
+        preview = self.client.post(url, body).json()
+        self.assertEqual(preview["transfers"], [{"category": "환불 지연", "previous": "환불"}])
+        self.assertEqual(self.team_routes()[1:], (revision, selected))
+        altered = dict(body, category=self.categories, confirm=preview["confirm"])
+        self.assertIn("transfers", self.client.post(url, altered).json())
+        saved = self.client.post(url, dict(body, confirm=preview["confirm"])).json()
+        self.assertEqual(saved["changed"], 3)
+        self.assertCountEqual(self.team_routes()[2], self.categories[1:])
+        self.assertEqual(self.owner(existing), self.staff[1])
+        event, new = self.ticket()
+        self.result(event, self.categories[1])
+        self.assertEqual(self.owner(new), self.staff[0])
+        self.assertEqual(self.client.post(url, body).status_code, 409)
+
+    def test_team_categories_conflict_with_single_route_edit(self):
+        url, revision, _ = self.team_routes()
+        body = {"category": self.categories, "revision": revision}
+        body["confirm"] = self.client.post(url, body).json()["confirm"]
+        res = self.client.post(reverse("assignment:category-routes"), {"category_id": self.categories[1], "team_id": ""})
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(self.client.post(url, body).status_code, 409)
+        self.assertEqual(self.team_routes()[2], self.categories[:1])
+
+    def test_team_categories_clear_and_restrict(self):
+        url, revision, _ = self.team_routes()
+        self.assertEqual(self.client.post(url, {"revision": revision, "category": str(uuid4())}).status_code, 422)
+        self.assertEqual(self.client.post(url, {"revision": revision}).json()["changed"], 1)
+        self.assertFalse(self.team_routes()[2])
+        self.assertEqual(self.client.post(url, {"revision": self.team_routes()[1], "category": self.categories[2]}).json()["changed"], 1)
+        self.assertEqual(self.client.post(reverse("assignment:team-categories", args=[uuid4()]), {}).status_code, 404)
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertEqual(self.client.post(url, {}).status_code, 403)
 
     def test_waiting_category_honors_new_team_mapping(self):
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))

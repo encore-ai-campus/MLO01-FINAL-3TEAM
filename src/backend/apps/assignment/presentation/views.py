@@ -28,8 +28,8 @@ def category_routes(request):
         actor = current_actor(session_token(request), cursor, lock=saving_name)
         require_settings_admin(actor)
         company_id = actor["company_id"]
-        if saving_name:
-            # Check uniqueness across both default and customized names under one company lock.
+        if request.method == "POST":
+            # Serialize single-category edits with team route changes.
             cursor.execute("SELECT company_id FROM company WHERE company_id=%s FOR NO KEY UPDATE", (company_id,))
         categories, teams = repo.routing_options(cursor, company_id)
         if rename is not None:

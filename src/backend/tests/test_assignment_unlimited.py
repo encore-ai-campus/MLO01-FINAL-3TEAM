@@ -15,14 +15,11 @@ class UnlimitedTests(SimpleTestCase):
         self.assertTrue(AssignmentPolicyForm(initial={"batch_size": services.UNLIMITED}).initial["unlimited"])
         self.assertFalse(AssignmentPolicyForm({"refill_mode": "immediate"}).is_valid())
 
-    @patch.object(services, "workload_changed")
-    def test_capacity(self, changed):
+    def test_capacity(self):
         for random in [True, False]:
             for size, count, expected in [(services.UNLIMITED, 301, 1), (100, 100, 0), (100, 99, 1)]:
                 rows = [dict(active_count=count, batch_size=size, staff_user_id=1, refill_mode="immediate")]
                 with override_settings(VOC_POC_RANDOM_ASSIGNMENT=random), patch.object(
                     services.repo, "team_policies", return_value=rows
                 ), patch.object(services.repo, "fill_staff_batch", side_effect=[1, 0]):
-                    changed.reset_mock()
                     self.assertEqual(services.refill_team(None, 1, None), expected)
-                    self.assertEqual(changed.call_count, int(bool(expected)))

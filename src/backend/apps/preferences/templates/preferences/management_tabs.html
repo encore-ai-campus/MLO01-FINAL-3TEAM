@@ -6,7 +6,7 @@
     <a href="{% url 'assignment:index' %}"{% if management_tab == "assignment" %} aria-current="page"{% endif %}>자동 배정</a>
     {% endif %}
     {% if actor.can_read and "tickets" not in actor.restricted_menu_codes and "operations" not in actor.restricted_menu_codes %}
-      <a href="{% url 'assignment:workload' %}"{% if management_tab == "workload" %} aria-current="page"{% endif %}>실시간 업무 현황</a>
+      <a href="{% url 'assignment:workload' %}"{% if management_tab == "workload" %} aria-current="page"{% endif %}>업무 현황</a>
     {% endif %}
   </nav>
 {% else %}
