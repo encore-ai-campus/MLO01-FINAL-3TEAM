@@ -22,6 +22,7 @@ from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 from apps.accounts.presentation.forms import CurrentPasswordForm
 from apps.accounts.presentation.views import session_token
+from apps.chat.identifiers import mask_identifiers
 from apps.rag.counselor import service
 from apps.skills import aws_gpu
 from apps.skills.ollama import skill_request
@@ -72,6 +73,9 @@ class DocumentCategoryForm(forms.Form):
 
 class QuestionForm(forms.Form):
     question = forms.CharField(max_length=followup.MAX_LENGTH)
+
+    def clean_question(self):
+        return mask_identifiers(self.cleaned_data["question"])
 
 
 class CounselorQuestionForm(QuestionForm):
@@ -490,6 +494,7 @@ def trace_original(request, execution, version):
 
 
 @require_POST
+@sensitive_post_parameters("question")
 def ask(request, section):
     with read_snapshot() as cursor:
         actor = counselor(request, cursor)

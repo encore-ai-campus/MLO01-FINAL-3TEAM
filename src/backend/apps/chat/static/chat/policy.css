@@ -18,6 +18,12 @@ ul.policy-answer { padding-inline-start: 1.25em; }
 .policy-answer li + li { margin-top: 6px; }
 .policy-answer li::marker { color: var(--primary, #2455ab); }
 .policy-notice { padding: 10px 12px; border-radius: 8px; background: var(--desk-soft, #f3f5f8); }
+.policy-customer-check {
+  margin: 12px 0 16px; padding: 12px 14px; border-inline-start: 3px solid var(--primary, #2455ab);
+  background: var(--desk-soft, #f3f5f8); border-radius: 6px; overflow-wrap: anywhere;
+}
+.policy-customer-check p { margin: 4px 0 6px; line-height: 1.65; word-break: keep-all; }
+.policy-customer-check small { color: var(--desk-muted, #555); }
 .policy-part h3 { display: inline-block; font-size: 1em; margin: 8px 10px 0 0; }
 .policy-part { border-top: 1px solid var(--desk-line, #ccc); padding-block: 3px 10px; }
 .policy-part > small { color: var(--desk-muted, #555); }

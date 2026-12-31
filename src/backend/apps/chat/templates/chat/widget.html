@@ -2,7 +2,7 @@
        data-search="{% url 'policy:answer_question' %}" data-answer="{% url 'policy:ask' '00000000-0000-0000-0000-000000000000' %}">
   <section id="policy-panel" class="policy-panel" aria-label="사내 규정 검색" hidden>
     <header><h2>사내 규정 찾기</h2><button type="button" data-close aria-label="규정 찾기 닫기">닫기</button></header>
-    <form class="policy-search" role="search">
+    <form class="policy-search" role="search" method="post" autocomplete="off">
       {% csrf_token %}<label for="policy-question">질문 또는 키워드</label>
       <div><input id="policy-question" name="question" maxlength="400" placeholder="예: 사용한 이용권 환불" required>
       <button type="submit">검색</button></div>

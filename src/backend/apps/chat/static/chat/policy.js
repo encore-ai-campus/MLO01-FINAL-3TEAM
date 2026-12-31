@@ -125,6 +125,14 @@ if (widget) {
 
   function showAnswer(data, parent) {
     showText(data, parent);
+    if (data.quotes.length && data.customer_check?.prompt) {
+      const check = element('aside', '');
+      check.className = 'policy-customer-check';
+      check.append(element('strong', '고객에게 확인할 사항'),
+        element('p', data.customer_check.prompt),
+        element('small', '고객에게 전달할 질문입니다. 규정 찾기에 실제 번호를 입력하지 마세요.'));
+      parent.append(check);
+    }
     if (data.followup?.prompt) parent.append(element('p', data.followup.prompt));
     if (data.followup && parent !== response) {
       const add = element('button', '이 항목에 조건 추가');
@@ -251,10 +259,26 @@ if (widget) {
     }
   }
 
+  // Server repeats this check for the API, older clients and signed continuations.
+  function maskIdentifiers(text) {
+    const label = /(?:(?:주문|운송장|송장|배송|택배|등기)\s*(?:번호|넘버|no\.?|id|#)|(?:order|tracking|waybill)\s*(?:number|no\.?|id|#)|운송장|송장)(?:은|는|이|가|로)?[\s:=：#\]()（「-]*/;
+    const value = /[0-9]+(?:-[0-9]+| +[0-9]{2,}(?![0-9:]|원|시간|분|초|개월|년|월|일|시|건|개|%))*(?![a-z0-9_-])|[a-z0-9]+(?:[-_][a-z0-9]+)*/;
+    const candidate = new RegExp('(' + label.source + ')?(' + value.source + ')', 'gi');
+    const folded = text.replace(/[０-９]/g, ch => String(ch.charCodeAt(0) - 0xff10)).replace(/[‐‑–—－]/g, '-').replace(/[\u3000\u00a0\t]/g, ' ');
+    return folded.replace(candidate, (match, prefix, code, offset) => {
+      const digits = code.replace(/\D/g, '').length;
+      const original = text.slice(offset, offset + match.length);
+      if (!digits || (!prefix && digits < 10 && !/^(?:ORD|TRK)-/i.test(code))) return original;
+      if (digits <= 3 && /^(?:,\d|원|만원|개월|시간|분|초|년|월|일|시|건|개|%|번지)/.test(text.slice(offset + match.length))) return original;
+      return original.slice(0, -code.length) + '[번호]';
+    });
+  }
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const question = input.value.trim();
+    const question = maskIdentifiers(input.value.trim());
     if (!question) return;
+    input.value = question;
     const params = new URLSearchParams({question, mode: form.elements.mode.value});
     if (context) params.set('continuation', context.token);
     const combined = context ? '(' + question + ') ' + context.question : question;

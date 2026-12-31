@@ -11,6 +11,8 @@ from django.utils import timezone
 
 from apps.accounts.services import current_actor
 from apps.chat import followup, presentation, repository, trace
+from apps.chat.identifiers import mask_identifiers
+from apps.rag.counselor import next_question
 from apps.semantic import client as semantic
 from apps.skills import aws_gpu
 from apps.skills.ollama import SkillRoute, skill_request
@@ -40,7 +42,8 @@ class CounselorRAG:
             raise DeskError(422, "INVALID_FOLLOWUP", "이전 질문을 확인해 주세요.")
         salt = followup.scope(actor, self._session)
         question, turn = followup.resolve(question.strip(), continuation, salt)
-        return actor, question, turn, salt
+        # Direct SDK calls and pre-existing signed continuations bypass form cleaning.
+        return actor, mask_identifiers(question), turn, salt
 
     def stream(self, question, *, continuation="", mode="auto"):
         # Authenticate before a streaming response can send the HTTP status.
@@ -302,6 +305,8 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
         # A signed follow-up adds facts to one unresolved clause. Splitting
         # those facts into a new question loses the original conditions.
         keep_context = turn > 0 and not re.search(r"[?？]\s*\S|(?:^|\n)\s*\d+[.)]\s+", question)
+        if settings.VOC_COUNSELOR_NEXT_QUESTION:
+            keep_context = keep_context or next_question.shipment_context(question)
         plan = {question: "policy"} if keep_context else plan_question(question)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
@@ -376,11 +381,14 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                 for part in catalog_parts:
                     answers[part] = {"answer": inventory, "quotes": []}
                     methods[part] = "catalog"
+    requested_fields = set()
     for part in parts:
         block = answers[part]
         block["candidate_method"] = methods[part]
         if audit is not None:
             audit[part]["method"] = methods[part]
+            if settings.VOC_COUNSELOR_NEXT_QUESTION:
+                next_question.attach(block, audit[part], question, requested_fields)
             if "routing" in audit[part]:
                 routing.finish(audit[part]["routing"], block)
         if block.get("unavailable") and part in matches:
