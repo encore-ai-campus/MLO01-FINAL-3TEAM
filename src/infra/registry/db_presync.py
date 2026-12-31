@@ -57,6 +57,15 @@ def attach(doc, key, digest):
             "volumes": [{"name": "db", "secret": {"secretName": secret, "defaultMode": 0o440}}],
         }}},
     }
+    if operation == "apply":
+        # Keep both phases on the pinned image. Kubernetes starts migrate only
+        # after a successful read-only check. Apply rechecks under its DB lock.
+        pod = job["spec"]["template"]["spec"]
+        check = deepcopy(pod["containers"][0])
+        check["name"] = "preflight"
+        check["command"][-2] = "preflight"
+        check["env"] = [{"name": "PGOPTIONS", "value": "-c default_transaction_read_only=on"}]
+        pod["initContainers"] = [check]
     return {"apiVersion": "v1", "kind": "List", "items": [*doc.get("items", [doc]), job]}
 
 

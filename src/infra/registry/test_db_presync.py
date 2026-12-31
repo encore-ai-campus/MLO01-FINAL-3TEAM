@@ -18,6 +18,15 @@ class HookTests(unittest.TestCase):
         self.assertEqual(pod["containers"][0]["image"], hooks.IMAGE + "@" + DIGEST)
         self.assertEqual(pod["containers"][0]["command"][-2:], ["apply", "platform"])
         self.assertNotIn("env", pod["containers"][0])
+        check, = pod["initContainers"]
+        self.assertEqual(check["name"], "preflight")
+        self.assertEqual(check["image"], pod["containers"][0]["image"])
+        self.assertEqual(check["command"], ["python", "-m", "config.db_release.runner", "preflight", "platform"])
+        self.assertEqual(check["env"], [{"name": "PGOPTIONS", "value": "-c default_transaction_read_only=on"}])
+        self.assertEqual(check["securityContext"], pod["containers"][0]["securityContext"])
+        self.assertTrue(check["volumeMounts"][0]["readOnly"])
+        self.assertEqual(job["spec"]["backoffLimit"], 1)
+        self.assertEqual(pod["restartPolicy"], "Never")
         with self.assertRaises(ValueError):
             hooks.attach({}, "web", "latest")
 
@@ -31,6 +40,7 @@ class HookTests(unittest.TestCase):
                 chosen.add(key)
                 deployment, job = doc["items"]
                 self.assertEqual(deployment["kind"], "Deployment")
+                self.assertNotIn("initContainers", job["spec"]["template"]["spec"])
                 mode = job["spec"]["template"]["spec"]["containers"][0]["command"][-2:]
                 self.assertEqual(mode, ["check", "feature_store"] if key == "feature-store"
                                  else ["wait", "platform"])
