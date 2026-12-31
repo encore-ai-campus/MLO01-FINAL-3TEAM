@@ -2,6 +2,10 @@
 ALTER TABLE voc.agent_call
     ADD COLUMN IF NOT EXISTS tool_name text,
     ADD COLUMN IF NOT EXISTS tool_arguments jsonb;
+ALTER TABLE voc.agent_call
+    ADD COLUMN IF NOT EXISTS tool_reason_code text,
+    ADD COLUMN IF NOT EXISTS tool_reason text,
+    ADD COLUMN IF NOT EXISTS decision_context jsonb;
 ALTER TABLE voc.agent_run
     ADD COLUMN IF NOT EXISTS decide_result text,
     ADD COLUMN IF NOT EXISTS decide_reason text;

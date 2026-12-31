@@ -5,7 +5,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from .domain import Conversation, Evidence
+from .domain import Conversation, Evidence, REASONS
 from .endpoint import Endpoint
 from .worker import Job, Ports, build_worker
 
@@ -20,10 +20,20 @@ def instructions():
 
 
 def tool(name, description, field, **constraints):
+    context, reasons = REASONS[name]
+    values = list(dict.fromkeys(value for _, choices in reasons.values() for value in choices))
+    properties = {
+        field: {"type": "string", **constraints},
+        "tool_reason_code": {"type": "string", "enum": list(reasons),
+                             "description": ", ".join(f"{k}={v[0]}" for k, v in reasons.items())},
+        "decision_context": {"type": "object", "additionalProperties": False,
+                             "required": [context],
+                             "properties": {context: {"type": "string", "enum": values}}},
+    }
     return {"type": "function", "function": {
         "name": name, "description": description, "parameters": {
-            "type": "object", "required": [field], "additionalProperties": False,
-            "properties": {field: {"type": "string", **constraints}}}}}
+            "type": "object", "required": list(properties), "additionalProperties": False,
+            "properties": properties}}}
 
 
 TOOLS = [

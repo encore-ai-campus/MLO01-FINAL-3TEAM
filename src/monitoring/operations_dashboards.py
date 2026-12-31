@@ -601,6 +601,9 @@ def agent_outcomes(source):
 
 
 def agent_decisions():
+    calls = f"FROM voc_monitor.agent_decisions_calls WHERE run_started_at {PERIOD}"
+    ticket = {"name": "ticket", "label": "호출 이력 · 티켓 UUID", "type": "textbox",
+              "query": "ALL", "current": {"text": "ALL", "value": "ALL"}}
     source = f"FROM voc_monitor.agent_decisions WHERE started_at {PERIOD}"
     stats = [
         ("전체 실행", "true"), ("추가 질문 확정", "commit_result='ASK'"),
@@ -627,20 +630,34 @@ def agent_decisions():
         sql(12, "미확정 실행", (16,11,8,5), f"""
             SELECT commit_result AS "상태", count(*) AS "건"
             {source} AND commit_result IN ('RUNNING','FAILED','STALE','ABANDONED') GROUP BY 1 ORDER BY 2 DESC"""),
-        sql(13, "최근 실행 · LLM 선택과 최종 처리 비교", (0,16,24,5), f"""
+        sql(16, "도구별 선택 사유 · 호출 기준", (0,16,8,5), f"""
+            SELECT coalesce(tool_name,'—') AS "도구", coalesce(tool_reason,'미기록') AS "선택 근거",
+                   count(*) AS "건", round(avg(elapsed_ms)) AS "평균(ms)"
+            {calls} GROUP BY 1,2 ORDER BY 3 DESC,1,2""",
+            description="전체 티켓의 판단 호출을 재시도까지 각각 집계합니다. 미완료 호출은 평균에서 제외합니다."),
+        sql(17, "티켓별 판단 이력 · 최근 200회", (8,16,16,5), f"""
+            SELECT started_at AS "시각", tool_name AS "도구", tool_reason AS "선택 근거",
+                   context_value AS "판단 정보", elapsed_ms AS "호출(ms)",
+                   decide_result AS "결정", commit_result AS "최종", result_code AS "호출 상태",
+                   ticket_id AS "티켓 UUID", ordinal AS "순번", tool_reason_code AS "사유 코드",
+                   run_id AS "실행 ID", commit_reason AS "최종 사유"
+            {calls} AND (${{ticket:sqlstring}} IN ('ALL','') OR ticket_id::text = ${{ticket:sqlstring}})
+            ORDER BY run_started_at DESC,run_id,ordinal LIMIT 200""",
+            description="상단 티켓 UUID 필터는 이 표에만 적용됩니다. 모델이 선택한 사유와 해당 실행의 최종 결과를 함께 표시합니다."),
+        row(14, "실행별 호출 및 처리 시간", 21, [
+            sql(13, "최근 실행 · LLM 선택과 최종 처리 비교", (0,22,24,7), f"""
             SELECT started_at AS "시작", tools AS "선택 도구", argument_keys AS "인자명",
                    decide_result AS "결정", decide_reason AS "결정 사유",
                    commit_result AS "최종 상태", commit_reason AS "최종 사유", run_id AS "실행 ID"
             {source} ORDER BY started_at DESC LIMIT 100""",
             description="도구는 재시도 순서입니다. 이전 기록이나 결정 이전에 중단된 실행은 일부 값이 비어 있습니다."),
-        row(14, "실행별 호출 및 처리 시간", 21, [
-            sql(15, "실행 상세 · 최근 500건", (0,22,24,10), f"""
+            sql(15, "실행 상세 · 최근 500건", (0,29,24,10), f"""
                 SELECT run_id, revision, started_at, attempts, tools, argument_keys, call_results,
                        decide_result, decide_reason, commit_result, commit_reason,
                        round(extract(epoch FROM finished_at-started_at)*1000) AS "소요 시간(ms)"
                 {source} ORDER BY started_at DESC LIMIT 500""")]),
     ]
-    return dashboard("agent-decisions", panels, refresh="1m")
+    return dashboard("agent-decisions", panels, variables=[ticket], refresh="1m")
 
 
 def documents(old):

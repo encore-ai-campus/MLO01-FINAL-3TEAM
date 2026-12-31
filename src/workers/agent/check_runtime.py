@@ -64,7 +64,8 @@ def main(host, name):
             import json
             assert timeout<=300 and "내부전용" not in str(payload) and "secret.docx" not in str(payload)
             if payload.get("tools"):
-                return {"name":"SEARCH","arguments":{"query":question}}, {}
+                return {"name":"SEARCH","arguments":{"query":question, "tool_reason_code":"POLICY_LOOKUP",
+                        "decision_context":{"policy_topic":"REFUND"}}}, {}
             data = json.loads(payload["messages"][-1]["content"])
             key, = payload["structured_outputs"]["json"]["required"]
             output = {"complete": True, "parts":[{"question":question}], "evidence":[1], "lines":[1],
@@ -206,6 +207,14 @@ def main(host, name):
                                       FROM voc_monitor.agent_decisions WHERE run_id=%s""", (a.run_id,)).fetchone()
                 assert trace == ("SEARCH", "query", "SEARCH", "ANSWER"), trace
             assert not scalar("SELECT has_column_privilege('voc_monitor_reader','voc.agent_call','tool_arguments','SELECT')")
+            with db.transaction():
+                db.execute("SET LOCAL ROLE voc_monitor_reader")
+                calls = db.execute("""SELECT ticket_id, tool_reason_code, tool_reason, context_value,
+                                      elapsed_ms >= 0, decide_result, commit_result
+                                      FROM voc_monitor.agent_decisions_calls WHERE run_id=%s""",
+                                   (a.run_id,)).fetchall()
+                assert calls == [(target, "POLICY_LOOKUP", "정책 확인에 필요한 정보가 충분함",
+                                  "REFUND", True, "SEARCH", "ANSWER")], calls
             assert list(map(str,index.call_args.kwargs["versions"])) == [str(public)]
             dense, lexical = fusion.call_args.args
             for rows in (dense, lexical):

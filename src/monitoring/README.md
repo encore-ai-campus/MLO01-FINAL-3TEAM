@@ -57,8 +57,15 @@ Grafana 초기 로그인 이름은 `admin`이다. 초기 비밀번호는 `.local
 
 ### Agent 판단 추적
 
-V0008 적용 후 Worker와 Grafana를 갱신한다. 기존 PostgreSQL 데이터 소스 `voc-postgres`가
+V0009 적용 후 Worker와 Grafana를 갱신한다. 기존 PostgreSQL 데이터 소스 `voc-postgres`가
 `voc_monitor.agent_decisions` 뷰를 1분마다 조회한다. 전체 회사의 실행을 시작 시각 기준으로 집계한다.
+호출별 뷰 `voc_monitor.agent_decisions_calls`는 intent 호출만 제공한다. 사유 분포는 재시도를 각각 세고
+상단 통계는 한 실행을 한 번 센다. 티켓 UUID 필터는 최근 200회 이력 표에만 적용한다. ALL로 전체를 조회한다.
+시간은 호출 시작부터 응답 처리까지의 경과 시간이며 미완료 호출은 평균에서 제외한다.
+모델이 고른 사유 코드를 정해진 한국어 문구로 표시한다. ASK는 부족한 정보, SEARCH는 정책 분야,
+HANDOFF는 요청 유형을 함께 표시한다. 모델 내부 사고 과정이나 고객 원문은 근거 필드에 저장하지 않는다.
+기존 Worker의 근거 없는 호출도 지원한다. 잘못된 근거는 해당 항목만 비우고 실행 인자는 별도로 검증한다.
+
 한 실행에 여러 번 시도한 도구는 호출 순서대로 표시한다. 상세 표에서 실행 ID로 대조할 수 있다.
 `SEARCH → SEARCH → HANDOFF`는 모델이 검색을 선택하고 Agent도 검색을 진행한 뒤 이관한 경우다.
 이관 사유로 정책 근거 부족과 입력 한도 초과 등을 구분한다.

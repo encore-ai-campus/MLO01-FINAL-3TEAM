@@ -304,6 +304,23 @@ BEGIN
         ) a;
     END IF;
 END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM information_schema.columns WHERE table_schema='voc'
+               AND table_name='agent_call' AND column_name='decision_context') THEN
+        CREATE OR REPLACE VIEW voc_monitor.agent_decisions_calls AS
+        SELECT r.ticket_id, r.run_id, r.revision, r.started_at AS run_started_at,
+               c.ordinal, c.started_at, c.result_code, c.tool_name,
+               c.tool_reason_code, c.tool_reason,
+               CASE c.tool_name WHEN 'ASK' THEN c.decision_context->>'missing_information'
+                                WHEN 'SEARCH' THEN c.decision_context->>'policy_topic'
+                                WHEN 'HANDOFF' THEN c.decision_context->>'request_type' END AS context_value,
+               round(extract(epoch FROM c.finished_at-c.started_at)*1000) AS elapsed_ms,
+               r.decide_result, r.outcome AS commit_result, r.reason_code AS commit_reason
+        FROM voc.agent_run r JOIN voc.agent_call c ON c.run_id=r.run_id
+        WHERE c.stage='intent';
+    END IF;
+END $$;
 GRANT USAGE ON SCHEMA voc_monitor TO voc_monitor_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA voc_monitor TO voc_monitor_reader;
 COMMIT;

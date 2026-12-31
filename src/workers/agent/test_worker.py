@@ -25,6 +25,49 @@ class WorkerTests(TestCase):
         self.intent.return_value = {"name": name, "arguments": args}
         return self.worker.invoke({"job": self.job})["outcome"]
 
+    def test_model_evidence(self):
+        import json
+        from jsonschema import Draft202012Validator
+        from .domain import tool_evidence
+        from .runtime import TOOLS, audit_tool
+
+        schemas = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
+        for schema in schemas.values():
+            Draft202012Validator.check_schema(schema)
+            fields = schema["properties"]["decision_context"]["properties"]
+            for spec in fields.values():
+                self.assertEqual(len(spec["enum"]), len(set(spec["enum"])))
+        for name, action, code, context, outcome in [
+            ("ASK", {"question": "언제 구매하셨나요?"}, "MISSING_INFORMATION",
+             {"missing_information": "PURCHASE_DATE"}, "ASK"),
+            ("SEARCH", {"query": "환불 정책"}, "POLICY_LOOKUP", {"policy_topic": "REFUND"}, "ANSWER"),
+            ("HANDOFF", {"reason": "CUSTOMER_REQUEST"}, "CUSTOMER_REQUEST",
+             {"request_type": "HUMAN"}, "HANDOFF"),
+        ]:
+            args = dict(action, tool_reason_code=code, decision_context=context)
+            Draft202012Validator(schemas[name]).validate(args)
+            raw = {"name": name, "arguments": args}
+            self.assertEqual(self.invoke(name, **args), outcome)
+            self.assertEqual(json.loads(audit_tool(raw)[1]), action)
+            result = tool_evidence(raw)
+            self.assertEqual((result[0], result[2]), (code, context))
+            self.assertTrue(result[1])
+        self.search.assert_called_once_with("a", "환불 정책")
+
+    def test_bad_evidence_never_changes_action_or_leaks(self):
+        from .domain import tool_evidence
+        for code in (None, [], "CUSTOMER_REQUEST", "private@example.org"):
+            args = dict(query="배송", tool_reason_code=code, decision_context={"policy_topic": "private@example.org"})
+            self.assertEqual(self.invoke("SEARCH", **args), "ANSWER")
+            self.assertEqual(tool_evidence({"name": "SEARCH", "arguments": args}), (None, None, None))
+        args["tool_reason_code"] = "POLICY_LOOKUP"
+        self.assertIsNone(tool_evidence({"name": "SEARCH", "arguments": args})[2])
+        self.load.return_value = replace(self.c, questions=5)
+        args = dict(question="구매일?", tool_reason_code="MISSING_INFORMATION",
+                    decision_context={"missing_information": "PURCHASE_DATE"})
+        self.assertEqual(self.invoke("ASK", **args), "HANDOFF")
+        self.assertEqual(tool_evidence({"name": "ASK", "arguments": args})[0], "MISSING_INFORMATION")
+
     def test_audit_redaction(self):
         import json
         from .runtime import audit_tool

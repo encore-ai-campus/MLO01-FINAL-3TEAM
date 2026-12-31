@@ -6,6 +6,7 @@ import subprocess
 
 ROOT = Path(__file__).with_name("grafana") / "dashboards"
 REPLACEMENTS = {
+    "${ticket:sqlstring}": "'ALL'",
     "$__timeFrom()": "'2000-01-01T00:00:00Z'",
     "$__timeTo()": "'2100-01-01T00:00:00Z'",
     "${company:sqlstring}": "'00000000-0000-0000-0000-000000000000'",

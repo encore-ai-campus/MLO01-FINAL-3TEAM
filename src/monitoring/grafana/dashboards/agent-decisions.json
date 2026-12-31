@@ -74,7 +74,18 @@
     }
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "ticket",
+        "label": "호출 이력 · 티켓 UUID",
+        "type": "textbox",
+        "query": "ALL",
+        "current": {
+          "text": "ALL",
+          "value": "ALL"
+        }
+      }
+    ]
   },
   "panels": [
     {
@@ -772,16 +783,16 @@
       }
     },
     {
-      "id": 13,
-      "title": "최근 실행 · LLM 선택과 최종 처리 비교",
+      "id": 16,
+      "title": "도구별 선택 사유 · 호출 기준",
       "type": "table",
       "gridPos": {
         "x": 0,
         "y": 16,
-        "w": 24,
+        "w": 8,
         "h": 5
       },
-      "description": "도구는 재시도 순서입니다. 이전 기록이나 결정 이전에 중단된 실행은 일부 값이 비어 있습니다.",
+      "description": "전체 티켓의 판단 호출을 재시도까지 각각 집계합니다. 미완료 호출은 평균에서 제외합니다.",
       "fieldConfig": {
         "defaults": {
           "noValue": "미수집",
@@ -802,7 +813,49 @@
             "type": "grafana-postgresql-datasource",
             "uid": "voc-postgres"
           },
-          "rawSql": "\n            SELECT started_at AS \"시작\", tools AS \"선택 도구\", argument_keys AS \"인자명\",\n                   decide_result AS \"결정\", decide_reason AS \"결정 사유\",\n                   commit_result AS \"최종 상태\", commit_reason AS \"최종 사유\", run_id AS \"실행 ID\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz ORDER BY started_at DESC LIMIT 100",
+          "rawSql": "\n            SELECT coalesce(tool_name,'—') AS \"도구\", coalesce(tool_reason,'미기록') AS \"선택 근거\",\n                   count(*) AS \"건\", round(avg(elapsed_ms)) AS \"평균(ms)\"\n            FROM voc_monitor.agent_decisions_calls WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1,2 ORDER BY 3 DESC,1,2",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 17,
+      "title": "티켓별 판단 이력 · 최근 200회",
+      "type": "table",
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 16,
+        "h": 5
+      },
+      "description": "상단 티켓 UUID 필터는 이 표에만 적용됩니다. 모델이 선택한 사유와 해당 실행의 최종 결과를 함께 표시합니다.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "voc-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "rawSql": "\n            SELECT started_at AS \"시각\", tool_name AS \"도구\", tool_reason AS \"선택 근거\",\n                   context_value AS \"판단 정보\", elapsed_ms AS \"호출(ms)\",\n                   decide_result AS \"결정\", commit_result AS \"최종\", result_code AS \"호출 상태\",\n                   ticket_id AS \"티켓 UUID\", ordinal AS \"순번\", tool_reason_code AS \"사유 코드\",\n                   run_id AS \"실행 ID\", commit_reason AS \"최종 사유\"\n            FROM voc_monitor.agent_decisions_calls WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz AND (${ticket:sqlstring} IN ('ALL','') OR ticket_id::text = ${ticket:sqlstring})\n            ORDER BY run_started_at DESC,run_id,ordinal LIMIT 200",
           "rawQuery": true,
           "format": "table",
           "editorMode": "code"
@@ -826,12 +879,54 @@
       },
       "panels": [
         {
+          "id": 13,
+          "title": "최근 실행 · LLM 선택과 최종 처리 비교",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 24,
+            "h": 7
+          },
+          "description": "도구는 재시도 순서입니다. 이전 기록이나 결정 이전에 중단된 실행은 일부 값이 비어 있습니다.",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "voc-postgres"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "voc-postgres"
+              },
+              "rawSql": "\n            SELECT started_at AS \"시작\", tools AS \"선택 도구\", argument_keys AS \"인자명\",\n                   decide_result AS \"결정\", decide_reason AS \"결정 사유\",\n                   commit_result AS \"최종 상태\", commit_reason AS \"최종 사유\", run_id AS \"실행 ID\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz ORDER BY started_at DESC LIMIT 100",
+              "rawQuery": true,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm"
+          }
+        },
+        {
           "id": 15,
           "title": "실행 상세 · 최근 500건",
           "type": "table",
           "gridPos": {
             "x": 0,
-            "y": 22,
+            "y": 29,
             "w": 24,
             "h": 10
           },

@@ -23,7 +23,7 @@ from apps.skills.policy.planning import MAX_PARTS, plan_question, comparison_pee
 from apps.chat import customer_policy
 from apps.semantic import Unavailable
 from .db import connection_options, pulse
-from .domain import Conversation, Decision, Evidence, parse_tool
+from .domain import Conversation, Decision, Evidence, parse_tool, tool_evidence
 from .probe_local import ENDPOINT, BASE, CLIENT, TOOLS, instructions
 from .worker import Job, Ports, build_worker
 
@@ -317,14 +317,17 @@ class Runner:
         finally:
             self.last_error = code
             tool, arguments = audit_tool(answer) if stage == "intent" else (None, None)
+            reason_code, reason, context = tool_evidence(answer) if arguments else (None, None, None)
             cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
             with self.connect() as db:
                 db.execute("""UPDATE voc.agent_call SET finished_at=clock_timestamp(),
                               input_tokens=%s,output_tokens=%s,cached_tokens=%s,result_code=%s,
-                              tool_name=%s,tool_arguments=%s::jsonb
+                              tool_name=%s,tool_arguments=%s::jsonb,
+                              tool_reason_code=%s,tool_reason=%s,decision_context=%s::jsonb
                               WHERE run_id=%s AND ordinal=%s""",
                            (usage.get("prompt_tokens"),
-                            usage.get("completion_tokens"),cached,code,tool,arguments,self.run_id,self.ordinal))
+                            usage.get("completion_tokens"),cached,code,tool,arguments,
+                            reason_code,reason,json.dumps(context) if context else None,self.run_id,self.ordinal))
 
     def intent(self, conversation):
         messages = [{"role":"user" if role=="customer" else "assistant","content":text}
