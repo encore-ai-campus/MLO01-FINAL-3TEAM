@@ -16,6 +16,8 @@ class ParallelPolicyTests(SimpleTestCase):
         self.auth = self.enterContext(patch.object(service, "counselor", return_value={"company_id": "a"}))
         self.enterContext(patch.object(service.semantic, "enabled", return_value=True))
         self.versions = self.enterContext(patch.object(service.repository, "active_versions", return_value=["v1"]))
+        self.batch = self.enterContext(patch.object(service.repository, "lexical_batch",
+                                                     return_value={"0": ["b0"], "1": ["b1"]}))
         self.bm25 = self.enterContext(patch.object(service.repository, "lexical_chunks", return_value=["b1"]))
         self.dense = self.enterContext(patch.object(service.semantic, "search", return_value=["d1"]))
         self.candidates = self.enterContext(patch.object(service.repository, "answer_candidates", return_value=([], [], "keyword")))
@@ -104,10 +106,20 @@ class ParallelPolicyTests(SimpleTestCase):
         with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
             matches = service.policy_matches(None, "a", ["0", "1"], None)
         self.assertEqual(list(matches), ["0", "1"])
+        self.batch.assert_called_once()
+        self.assertEqual(self.batch.call_args.args[2], ["0", "1"])
+        self.assertEqual([c.kwargs["staff_lexical_hits"] for c in self.candidates.call_args_list], [["b0"], ["b1"]])
         self.assertEqual([c.args[4] for c in self.candidates.call_args_list], [["0"], ["1"]])
         self.assertEqual(state.policy["vector"]["calls"], 2)
         self.assertCountEqual(state.embedding_traces, ["0", "1"])
         self.assertEqual(self.auth.call_count, 2)
+
+    def test_repeated_part_uses_one_embedding_and_one_candidate_lookup(self):
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
+            service.policy_matches(None, "a", ["반품", "반품"], None)
+        self.dense.assert_called_once()
+        self.candidates.assert_called_once()
+        self.batch.assert_not_called()
 
     def test_compound_search_rechecks_authorization_and_version(self):
         for changed in ("company", "version"):
@@ -116,6 +128,7 @@ class ParallelPolicyTests(SimpleTestCase):
             with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), self.assertRaises(DeskError):
                 service.policy_matches(None, "a", ["첫 질문", "다음 질문"], None)
         self.candidates.assert_not_called()
+        self.batch.assert_not_called()
 
     def test_compound_search_falls_back_for_busy_pool_and_single_outage(self):
         def lookup(part, *args, **kwargs):
@@ -144,3 +157,41 @@ class ParallelPolicyTests(SimpleTestCase):
             service.policy_matches(None, "a", ["첫 번째", "두 번째"], None)
         self.assertTrue(finished.is_set())
         self.candidates.assert_not_called()
+
+    def test_inline_and_worker_share_capacity_even_on_error(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        gate = Barrier(5)
+        release = Event()
+
+        def hold(*args, **kwargs):
+            gate.wait(timeout=5)
+            if not release.wait(5):
+                raise AssertionError("blocked search")
+            raise service.semantic.Unavailable()
+
+        self.dense.side_effect = hold
+        with self.settings(VOC_POLICY_PARALLEL_SEARCH=True), ThreadPoolExecutor(4) as pool:
+            workers = [pool.submit(service.policy_hits, str(i), "a", ["v1"]) for i in range(4)]
+            try:
+                gate.wait(timeout=5)
+                self.assertFalse(service._dense_capacity.acquire(blocking=False))
+            finally:
+                release.set()
+            self.assertEqual([job.result() for job in workers], [[]] * 4)
+            self.dense.side_effect = None
+            self.assertEqual(service.policy_hits("retry", "a", ["v1"]), ["d1"])
+
+    def test_saturated_capacity_skips_dense_search_only_when_enabled(self):
+        with patch.object(service, "_dense_capacity") as cap:
+            cap.acquire.return_value = False
+            with self.settings(VOC_POLICY_PARALLEL_SEARCH=True):
+                self.assertEqual(service.policy_hits("x", "a", ["v1"]), [])
+                self.assertIsNone(service.supplement_hits("x", "a", None, "staff", ["v1"]))
+            self.dense.assert_not_called()
+            cap.acquire.assert_called_with(timeout=4)
+            with self.settings(VOC_POLICY_PARALLEL_SEARCH=False):
+                self.assertEqual(service.policy_hits("x", "a", ["v1"]), ["d1"])
+            self.assertEqual(cap.acquire.call_count, 2)
+            cap.release.assert_not_called()

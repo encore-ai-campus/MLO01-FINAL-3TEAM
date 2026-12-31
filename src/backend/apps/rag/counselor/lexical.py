@@ -2,7 +2,7 @@
 import math
 import re
 from collections import Counter, OrderedDict, defaultdict
-from itertools import chain
+from heapq import nsmallest
 from sys import getsizeof
 from threading import Lock
 
@@ -29,21 +29,32 @@ class Index:
     def __init__(self, chunks):
         postings = defaultdict(list)
         self.total = 0
-        self.count = 0
+        self.documents = []
         size = 512
         for chunk, section, text in chunks:
             words = Counter(terms(text))
             length = words.total()
             self.total += length
-            self.count += 1
+            position = len(self.documents)
+            document = (chunk, section, length)
+            self.documents.append(document)
+            size += getsizeof(document) + getsizeof(position)
             size += getsizeof(chunk) + getsizeof(section) + getsizeof(length)
             for word, freq in words.items():
-                posting = (chunk, section, length, freq)
+                posting = (position, freq)
                 postings[word].append(posting)
                 size += getsizeof(posting) + getsizeof(freq)
+        self.count = len(self.documents)
+        avg = self.total / self.count if self.total else 1
+        self.norms = tuple(self._norm(length, avg) for _, _, length in self.documents)
+        size += getsizeof(self.documents) + getsizeof(self.norms) + sum(map(getsizeof, self.norms))
         self.postings = dict(postings)
         self.size = size + getsizeof(self.postings) + sum(
             getsizeof(word) + getsizeof(rows) for word, rows in self.postings.items())
+
+    @staticmethod
+    def _norm(length, avg):
+        return 1.2 * (0.25 + 0.75 * length / avg)
 
     def search(self, question, limit, *, include_scores=False, other=None):
         # Recover full-corpus IDF without storing the same postings twice.
@@ -52,23 +63,35 @@ class Index:
         if not total:
             return {} if include_scores else []
         avg = total / count
-        scores = defaultdict(list)
+        indexes = (self, other) if other else (self,)
+        weights = {}
         for term in set(terms(question)):
-            rows = self.postings.get(term, ())
-            more = other.postings.get(term, ()) if other else ()
-            df = len(rows) + len(more)
-            if not df:
-                continue
-            idf = math.log1p((count - df + 0.5) / (df + 0.5))
-            for chunk, section, length, freq in chain(rows, more):
-                norm = 1.2 * (0.25 + 0.75 * length / avg)
-                scores[chunk, section].append(idf * freq * 2.2 / (freq + norm))
+            df = sum(len(index.postings.get(term, ())) for index in indexes)
+            if df:
+                weights[term] = math.log1p((count - df + 0.5) / (df + 0.5))
+
+        # Posting positions are local to each index. A split search must
+        # normalize both halves against the same joint average.
         best = {}
-        for negative, chunk, section in sorted((-math.fsum(v), *key) for key, v in scores.items()):
-            best.setdefault(section, (chunk, -negative))
-            if len(best) >= limit:
-                break
-        return dict(best.values()) if include_scores else [chunk for chunk, _ in best.values()]
+        for index in indexes:
+            scores = defaultdict(list)
+            norms = {} if other else index.norms
+            for term, idf in weights.items():
+                for pos, freq in index.postings.get(term, ()):
+                    if other and pos not in norms:
+                        norms[pos] = self._norm(index.documents[pos][2], avg)
+                    scores[pos].append(idf * freq * 2.2 / (freq + norms[pos]))
+            for pos, parts in scores.items():
+                chunk, section, _ = index.documents[pos]
+                rank = (-math.fsum(parts), chunk, section)
+                if section not in best or rank < best[section]:
+                    best[section] = rank
+
+        # Preserve the original tie break by chunk ID before truncating.
+        top = nsmallest(limit, best.values())
+        if include_scores:
+            return {chunk: -score for score, chunk, _ in top}
+        return [chunk for _, chunk, _ in top]
 
 
 class StaffIndexes:

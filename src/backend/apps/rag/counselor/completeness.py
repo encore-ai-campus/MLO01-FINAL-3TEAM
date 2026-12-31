@@ -4,6 +4,7 @@ import re
 from apps.skills.policy.evidence import ITEM_CODE, quantities
 
 _TOTAL = re.compile(r"(?:합계|총액|총합|합산액|총\s*금액)")
+_BALANCE = re.compile(r"차액|부담액")
 _FREIGHT = re.compile(r"(?:배송비|운임|배송료|택배비)")
 _RESEND = re.compile(r"재발송|재배송")
 _ASK_AMOUNT = re.compile(r"[은는이가]?\s*(?:얼마|몇\s*원)")
@@ -21,13 +22,21 @@ def _target(question):
     return None
 
 
-def bind_passages(question, evidence, sources):
+def bind_passages(question, evidence, sources, *, financial=False):
     """Reunite a worked case and its conclusion before product code filtering.
 
     Only join two already selected rows when the resulting string is an exact
     span in that source. Never synthesize a total or join across table rows.
     """
     field = _target(question)
+    if financial:
+        if re.search(r"비교|각각|예외|제외|다만|[?？]\s*\S", question):
+            return evidence
+        targets = {m[0] for m in _BALANCE.finditer(question) if _ASK_AMOUNT.match(question, m.end())}
+        if targets:
+            if field or len(targets) != 1:
+                return evidence
+            field = re.compile(targets.pop())
     if not field:
         return evidence
     amounts = {value for value, unit in quantities(question) if unit == "원"}

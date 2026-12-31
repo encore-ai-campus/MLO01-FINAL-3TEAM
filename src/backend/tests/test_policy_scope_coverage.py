@@ -66,7 +66,7 @@ class CoverageTests(SimpleTestCase):
                 self.assertIsNone(service.supplement_hits("문의", "a", self.candidates, "internal", ["v"]))
             self.assertIsNone(service.supplement_hits("문의", "a", self.candidates, "internal", []))
             self.assertIsNone(service.supplement_hits("문의", "a", self.candidates, "internal", ["v"]))
-        search.assert_called_once_with("문의", "a", "policy", versions=["v"])
+        search.assert_called_once_with("문의", "a", "policy", versions=["v"], include_scores=False)
 
     @override_settings(VOC_POLICY_SCOPE_COVERAGE=True)
     def test_rechecks_visibility_after_extra_http_call(self):
