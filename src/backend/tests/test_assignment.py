@@ -1,7 +1,6 @@
 """Exercise category assignment with the existing PostgreSQL ticket schema."""
 import json
 import os
-import select
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -13,7 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from argon2 import PasswordHasher
-from django.db import DataError, connection, transaction
+from django.db import DataError, connection
 from django.urls import reverse
 from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
@@ -68,8 +67,6 @@ class AssignmentTests(unittest.TestCase):
         for schema in ("capture_schema.sql","knowledge_schema.sql","embedding_schema.sql","agent_schema.sql","agent_intake.sql"):
             cls.cursor.execute((collector / schema).read_text(encoding="utf-8"))
         cls.enterClassContext(use_database(cls.dsn))
-        from apps.assignment.workload_cache import subscription
-        cls.addClassCleanup(subscription.close)
 
     @staticmethod
     def create_database(dsn, name, statement):
@@ -130,25 +127,6 @@ class AssignmentTests(unittest.TestCase):
 
     def owner(self, tid):
         return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
-
-    def test_workload_notification_only_after_commit(self):
-        from apps.assignment.workload_cache import CHANNEL, _tenant, workload_changed
-
-        with closing(psycopg2.connect(self.dsn)) as listener:
-            listener.autocommit = True
-            with listener.cursor() as cur:
-                cur.execute(f"LISTEN {CHANNEL}")
-            with transaction.atomic():
-                workload_changed(self.company)
-                transaction.set_rollback(True)
-            self.assertFalse(select.select([listener], [], [], 0.1)[0])
-            with transaction.atomic():
-                workload_changed(self.company)
-                workload_changed(self.company)
-                self.assertFalse(select.select([listener], [], [], 0)[0])
-            self.assertTrue(select.select([listener], [], [], 3)[0])
-            listener.poll()
-            self.assertEqual([n.payload for n in listener.notifies], [_tenant(self.company)])
 
     def test_bulk_urlencoded_release_and_refill(self):
         from urllib.parse import urlencode
@@ -374,7 +352,7 @@ class AssignmentTests(unittest.TestCase):
         save(team, reset="1")
         self.assertEqual(policy(0), (True, 5, "immediate"))
 
-    def test_workload_cache_checks_access_and_refreshes_on_demand(self):
+    def test_workload_queries_each_visit_and_rechecks_access(self):
         from apps.assignment.presentation import workload
         url = reverse("assignment:workload")
         person = dict(team=self.teams[0], staff=self.staff[0], fragment=1)
@@ -382,19 +360,21 @@ class AssignmentTests(unittest.TestCase):
         login = {"email": f"agent@{self.tenant}.test", "password": "TestPass12!"}
         self.assertEqual(other.post("/api/auth/login", login, content_type="application/json").status_code, 200)
         with patch.object(workload, "_load_workload", wraps=workload._load_workload) as load:
-            self.assertIn("1분마다 갱신", self.client.get(url, {**person, "fragment": 0}).content.decode())
+            page = self.client.get(url, {**person, "fragment": 0})
+            self.assertIn("화면 진입 시 갱신", page.content.decode())
+            self.assertIn("no-store", page["Cache-Control"])
             self.assertEqual(other.get(url, person).status_code, 200)
-            self.assertEqual(load.call_count, 1)
-            self.assertEqual(other.get(url, person, HTTP_X_WORKLOAD_REFRESH="1").status_code, 200)
-            self.assertEqual(self.client.get(url, person).status_code, 200)
             self.assertEqual(load.call_count, 2)
-            self.assertEqual(self.client.get(url, dict(team=self.teams[0], fragment=1)).status_code, 200)
+            self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=37 WHERE staff_user_id=%s", (self.staff[0],))
+            details = html.fromstring(self.client.get(url, person).content.decode())
+            limit = details.xpath('//small[text()="자동 배정 한도"]/following-sibling::strong')[0]
+            self.assertEqual("".join(limit.text_content().split()), "37건")
             self.assertEqual(load.call_count, 3)
             self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[1],))
             self.assertEqual(other.get(url, person).status_code, 403)
             self.assertEqual(load.call_count, 3)
 
-    def test_workload_cached_queues_follow_assignment_reassignment_release(self):
+    def test_workload_queues_follow_assignment_reassignment_release(self):
         first = self.queued()
         # Disabled admins without any tickets are intentionally hidden in the workload view.
         # Use two actual agents, one of whom manages assignment for this team.

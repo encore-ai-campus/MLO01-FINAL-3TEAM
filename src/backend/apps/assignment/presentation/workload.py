@@ -5,6 +5,7 @@ from config.http import DeskError
 from django.db import connection, transaction
 from django.http import JsonResponse
 from django.shortcuts import render
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
@@ -18,7 +19,6 @@ from apps.tickets.actions import write_ticket
 from apps.tickets.repository import TICKET_COLUMNS, TICKET_FROM
 
 from ..capacity import ACTIVE, manual_snapshot
-from ..workload_cache import REFRESH_SECONDS, snapshot, workload_changed
 
 ROOT = "/settings/workload/"
 
@@ -40,7 +40,6 @@ def metrics(members):
 @never_cache
 @require_GET
 def workload(request):
-    # Always authorize the current session, even on a snapshot hit.
     with connection.cursor() as cur:
         actor = current_actor(session_token(request), cur)
         admin = actor["is_company_admin"]
@@ -60,16 +59,12 @@ def workload(request):
     scope = None if admin else own
     waiting = request.GET.get("waiting") == "1"
     person = "" if waiting else request.GET.get("staff", "")
-    filters = (scope, key, person, waiting)
-    data = snapshot(
-        cid, filters, lambda: _load_workload(cid, *filters),
-        refresh=request.headers.get("X-Workload-Refresh") == "1",
-    )
+    data = _load_workload(cid, scope, key, person, waiting)
     template = "assignment/workload_rows.html" if request.GET.get("fragment") == "1" else "assignment/workload.html"
     return render(request, template, dict(
         data, actor=actor, admin=admin, active="settings", management_section="work",
         management_tab="workload", can_manage=can_manage, waiting=waiting,
-        root=ROOT, refresh_seconds=REFRESH_SECONDS,
+        root=ROOT, now=timezone.localtime(),
     ))
 
 
@@ -316,7 +311,6 @@ def release_tickets(request):
             for team in sorted(filter(None, teams), key=str):
                 refill_team(cur, cid, team)
             refill_team(cur, cid, None)
-            workload_changed(cid)
             cur.execute("""
                 SELECT count(assignee_id),count(*) FILTER (WHERE assignee_id=%s)
                 FROM ticket WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])

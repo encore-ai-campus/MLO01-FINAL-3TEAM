@@ -9,6 +9,48 @@ function script(name) {
   return readFileSync(url, 'utf8').split('<script>')[1].split('</script>')[0];
 }
 
+test('workload refreshes on return and manual request without scheduling polling', async () => {
+  const listeners = {};
+  const addEventListener = (name, cb) => { listeners[name] = cb; };
+  const button = {}, dialog = {}, form = {};
+  const note = {parentElement: {classList: {remove() {}}}};
+  const selected = {value: 'ticket', checked: true};
+  const out = {
+    addEventListener() {}, contains: () => false, dispatchEvent() {},
+    querySelectorAll: () => [selected],
+    set innerHTML(value) { selected.checked = false; },
+  };
+  const document = {
+    hidden: false, addEventListener,
+    querySelector: key => ({'#work-data': out, '#sync-text': note, '#reload-work': button}[key] || null),
+    getElementById: id => ({move: dialog, 'move-form': form}[id] || {}),
+  };
+  let calls = 0;
+  runInNewContext(script('workload'), {
+    document, window: {addEventListener}, location: {href: 'https://example.test/settings/workload/'},
+    Event, URL, AbortSignal,
+    fetch: async () => {
+      calls++;
+      return {ok: true, text: async () => '<div data-work-summary></div>'};
+    },
+    setTimeout: () => assert.fail('scheduled refresh'), setInterval: () => assert.fail('scheduled poll'),
+  });
+  listeners.pageshow({persisted: false});
+  document.hidden = true;
+  listeners.visibilitychange();
+  assert.equal(calls, 0);
+  document.hidden = false;
+  listeners.visibilitychange();
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  assert.equal(selected.checked, true);
+  listeners.pageshow({persisted: true});
+  await new Promise(setImmediate);
+  await button.onclick();
+  assert.equal(calls, 3);
+  assert.equal(note.textContent, '화면 진입 시 갱신');
+});
+
 for (const count of [1, 63, 100]) {
   test('release keeps all ' + count + ' tickets in one request under 8 KiB', async () => {
     const ids = Array.from({length: count}, () => randomUUID());

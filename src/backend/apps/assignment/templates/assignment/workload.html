@@ -1,5 +1,5 @@
 {% extends 'preferences/base.html' %}
-{% block title %}실시간 업무 현황{% endblock %}
+{% block title %}업무 현황{% endblock %}
 {% block settings_content %}
 <style>
 .wl{font-size:14px;color:#232825;word-break:keep-all}
@@ -74,8 +74,8 @@
 @media(min-width:951px){.wl .tickets .row{grid-template-columns:122px minmax(90px,2fr) 1fr 1fr 1fr 186px;gap:10px}}
 </style>
 <section class="wl">
-<div class="flex"><h2>실시간 업무 현황</h2>
-<div class="sync"><span id="sync-text" role="status">1분마다 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
+<div class="flex"><h2>업무 현황</h2>
+<div class="sync"><span id="sync-text" role="status">화면 진입 시 갱신</span><button type="button" class="desk-button" id="reload-work">새로고침</button></div></div>
 <p id="feedback" role="status"></p>
 <dialog id="move" aria-labelledby="move-title">
 <form id="move-form">{% csrf_token %}
@@ -109,44 +109,27 @@
    if(count>100)bulk.textContent+=' · 한 번에 최대 100건';
  });
  const url=new URL(location.href);url.searchParams.set('fragment','1');
- const interval={{ refresh_seconds }} * 1000;
- let timer;
- function schedule(ms=interval){
-   clearTimeout(timer);
-   if(!document.hidden)timer=setTimeout(()=>reload(),ms);
- }
- function nextPoll(){
-   const remaining=Number(out.querySelector('[data-work-summary]')?.dataset.refreshMs);
-   schedule(remaining || interval);
- }
- function editing(){
-   return dialog.open||document.querySelector('#release-box[open],.pick:checked');
- }
+ function editing(){return dialog.open||document.querySelector('#release-box[open]')}
  async function reload(force=false){
-  if(btn.disabled)return;
-  if(!force&&(document.hidden||editing())){schedule();return}
-  clearTimeout(timer);
+  if(btn.disabled||editing()||(!force&&document.hidden))return;
   btn.disabled=true;
-  let updated=false;
   try{
-   const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8500),
-      headers:force?{'X-Workload-Refresh':'1'}:{}});
+   const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8500)});
    if([401,403,404].includes(res.status)||res.redirected){
     out.replaceChildren();location.replace('/settings/workload/');return;
    }
    const html=await res.text();
    if(!res.ok||!html.includes('data-work-summary'))throw Error();
    const focus=out.contains(document.activeElement)?document.activeElement.href:null;
-   if(dialog.open||document.querySelector('#release-box[open]')||(!force&&editing()))return;
+   if(editing())return;
    const selected=new Set(Array.from(out.querySelectorAll('.pick:checked'),x=>x.value));
    out.innerHTML=html;
    for(const box of out.querySelectorAll('.pick'))box.checked=selected.has(box.value);
    out.dispatchEvent(new Event('change'));
-   updated=true;
    if(focus)Array.from(out.querySelectorAll('a')).find(a=>a.href===focus)?.focus({preventScroll:true});
-   note.textContent='1분마다 갱신';note.parentElement.classList.remove('error');
+   note.textContent='화면 진입 시 갱신';note.parentElement.classList.remove('error');
   }catch(e){note.textContent='갱신 실패 · 마지막 조회 결과';note.parentElement.classList.add('error')}
-  finally{btn.disabled=false;if(updated)nextPoll();else schedule()}
+  finally{btn.disabled=false}
  }
  const el=id=>document.getElementById(id),dialog=el('move'),form=el('move-form'),select=el('recipient'),err=el('move-error'),save=el('commit');
  let action,choices=[],busy=false;
@@ -195,9 +178,8 @@
   finally{busy=select.disabled=el('dismiss').disabled=false;preview()}
  };
  btn.onclick=()=>reload(true);
- document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(timer);else reload()});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)reload()});
  window.addEventListener('pageshow',e=>{if(e.persisted)reload()});
- nextPoll();
 })();
 </script>
 {% endblock %}
