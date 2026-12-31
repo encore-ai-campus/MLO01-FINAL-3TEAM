@@ -3,6 +3,7 @@ ALTER TABLE staff_user ADD COLUMN IF NOT EXISTS deactivated_at timestamptz;
 ALTER TABLE staff_user ADD COLUMN IF NOT EXISTS display_preferences_json jsonb NOT NULL DEFAULT '{}';
 
 INSERT INTO permission(code, name) VALUES
+    ('ticket.read.all', '전체 티켓 보기'),
     ('ticket.handle', '티켓 상담'),
     ('chat.handle', '채팅 상담'),
     ('quick_reply.team.edit', '팀별 신속답변 편집')

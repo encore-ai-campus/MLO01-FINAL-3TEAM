@@ -54,6 +54,7 @@ def choice_check(name, values):
 def ddl(step):
     # Only reviewed, fixed upgrades. No caller-supplied SQL or file paths.
     upgrades = {
+        "install_ticket_read_all_v1": "ticket_read_all_v1.sql",
         "install_agent_evidence_v1": "agent_evidence_v1.sql",
         "install_agent_decision_v1": "agent_decision_v1.sql",
         "install_mcp_stream_v1": "mcp_stream_v1.sql",

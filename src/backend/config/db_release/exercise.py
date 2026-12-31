@@ -84,8 +84,36 @@ def check_writer(conn, execute):
         run(conn, "platform", preflight=True)
         run(conn, "platform", True)
         execute("RESET ROLE")
-        execute("""DELETE FROM vip_release.history WHERE version >= 'V0006';
+        execute("""DELETE FROM vip_release.history WHERE version >= 'V0010';
                    GRANT INSERT(version,checksum) ON vip_release.history TO vip_ci_history_writer""")
+        count = "SELECT count(*) FROM public.permission WHERE code='ticket.read.all'"
+        assert execute(count) == 1
+        execute("DELETE FROM public.permission WHERE code='ticket.read.all'")
+        with TemporaryDirectory() as path:
+            bundle = Path(path)
+            for filename in sorted((ROOT / "migrations").glob("*.json"))[:10]:
+                copyfile(filename, bundle / filename.name)
+            execute("SET ROLE vip_ci_history_writer")
+            for check in (True, False):
+                try:
+                    run(conn, "platform", apply=not check, preflight=check, directory=bundle)
+                except Blocked as exc:
+                    for reason in ("V0010__", "permission requires INSERT (code,name)",
+                                   "permission requires SELECT (code)"):
+                        assert reason in str(exc), exc
+                else:
+                    raise AssertionError("missing permission registration privileges")
+            execute("RESET ROLE")
+            assert execute("SELECT count(*) FROM vip_release.history") == 9
+            execute("GRANT INSERT(code,name), SELECT(code) ON public.permission TO vip_ci_history_writer")
+            execute("SET ROLE vip_ci_history_writer")
+            run(conn, "platform", preflight=True, directory=bundle)
+            assert execute(count) == 0
+            run(conn, "platform", True, directory=bundle)
+            assert execute(count) == 1
+            execute("RESET ROLE")
+            execute("REVOKE INSERT(code,name), SELECT(code) ON public.permission FROM vip_ci_history_writer")
+        execute("DELETE FROM vip_release.history WHERE version >= 'V0006'")
         # Restrict the fixture to the deployed six versions, even when new ones ship.
         with TemporaryDirectory() as path:
             bundle = Path(path)
@@ -126,7 +154,7 @@ def check_writer(conn, execute):
         run(conn, "platform", True, exact=True)
     finally:
         execute("""RESET ROLE;
-                   REVOKE INSERT(code,name) ON public.permission FROM vip_ci_history_writer;
+                   REVOKE INSERT(code,name), SELECT(code) ON public.permission FROM vip_ci_history_writer;
                    REVOKE SELECT(version,checksum), INSERT(version,checksum)
                        ON vip_release.history FROM vip_ci_history_writer;
                    REVOKE USAGE ON SCHEMA vip_release, public, voc FROM vip_ci_history_writer;

@@ -175,6 +175,9 @@ class Preflight:
                     self.owner("voc.mcp_stream")
                 else:
                     self.creating.add("voc.mcp_stream")
+            elif op == "install_ticket_read_all_v1":
+                self.columns("public.permission", "INSERT", ("code", "name"))
+                self.columns("public.permission", "SELECT", ("code",))  # ON CONFLICT (code)
             elif op == "install_assignment_rules_v1":
                 self.language("plpgsql")
                 self.owner("public.company")

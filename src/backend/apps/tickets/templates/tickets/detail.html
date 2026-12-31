@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static ticket_ui %}
 {% block title %}티켓 #{{ ticket.ticket_number }}{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=45">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'tickets/detail.css' %}?v=46">{% endblock %}
 {% block content %}
 {% if can_release %}{% include 'assignment/release.html' %}{% endif %}
 <section class="ticket-detail" aria-labelledby="ticket-detail-title"{% if ticket.analysis_enabled or ticket.title_analysis_state or ticket.agent_state == 'HANDOFF' %} data-inquiry-display-url="{% url 'tickets:inquiry-display' ticket.ticket_id %}"{% endif %}>
@@ -12,6 +12,7 @@
         <div class="detail-heading" data-inquiry-part="title" data-message-id="{{ ticket.title_message_id|default_if_none:'' }}" data-analysis-state="{{ ticket.title_analysis_state|default_if_none:'' }}" data-analysis-version="{{ ticket.title_analysis_version|default_if_none:'' }}">
           <p class="detail-caption detail-ticket-number">#{{ ticket.ticket_number }}</p>
           <h1 id="ticket-detail-title">{{ ticket.title }}</h1>
+          {% if link_only %}<p class="detail-caption">읽기 전용 · 담당 범위 밖의 티켓입니다.</p>{% endif %}
           <p class="detail-caption detail-receipt">접수 <time datetime="{{ ticket.created_at|timestamp }}">{{ ticket.created_at|detail_time }}</time></p>
           {% if ticket.analysis_enabled or ticket.title_analysis_state %}{% include 'tickets/includes/inquiry_controls.html' with state=ticket.title_analysis_state allow_retry=False mark_softened=False %}{% endif %}
         </div>
@@ -159,6 +160,16 @@
             </dd>
             <dt>담당 팀</dt><dd>{{ ticket.team_name|default:'—' }}</dd>
           </dl>
+          {% if routing.other %}
+          <section class="other-review">
+            <strong>기타 문의 · 분류 검토</strong>
+            {% if routing.suggested %}<p>담당 팀 미등록 · {{ routing.suggested }}</p>{% endif %}
+            <p>{{ routing.reason }}</p>
+            {% if routing.can_resolve and not delivery_uncertain %}
+              {% include "tickets/includes/mismatch.html" with resolve=True %}
+            {% endif %}
+          </section>
+          {% endif %}
           {% if can_conduct and can_act_on_ticket and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
             <a class="desk-button detail-analysis-button" href="{% url 'assignment:ticket-category' ticket.ticket_id %}{% querystring %}">분석·배정 수정</a>
           {% endif %}
@@ -174,12 +185,14 @@
           </section>
           {% include "tickets/includes/original_attachments.html" %}
           {% include "tickets/includes/customer_history.html" %}
+          {% if not link_only %}
           <details class="detail-history detail-similar" data-similar-url="{% url 'tickets:similar' ticket.ticket_id %}{% querystring memos=None %}">
             <summary><span>유사 티켓</span><small data-similar-count hidden></small><svg aria-hidden="true"><use href="#desk-right"></use></svg></summary>
             <p class="detail-caption" data-similar-status role="status"></p>
             <button class="desk-button detail-similar-retry" type="button" data-similar-retry hidden>다시 시도</button>
             <div data-similar-results></div>
           </details>
+          {% endif %}
           {% if duplicate_candidates and show_duplicate_candidates %}
             <details class="detail-history"><summary>다른 채널의 중복 문의 후보 ({{ duplicate_candidates|length }})</summary>
               <ul>{% for item in duplicate_candidates %}<li><a href="{% url 'tickets:detail' item.ticket_id %}{% querystring memos=None %}">#{{ item.ticket_number }} · {{ item.channel|channel_label }} · {{ item.title }}</a></li>{% endfor %}</ul>
@@ -192,7 +205,7 @@
   </div>
   <div class="detail-received-tooltip" data-received-tooltip hidden aria-hidden="true"></div>
 </section>
-<script src="{% static 'tickets/detail-actions.js' %}?v=18" defer></script>
+<script src="{% static 'tickets/detail-actions.js' %}?v=19" defer></script>
 <script src="{% static 'tickets/detail-composer.js' %}?v=3" defer></script>
 <script src="{% static 'tickets/inquiry-softening.js' %}?v=11" defer></script>
 {% endblock %}

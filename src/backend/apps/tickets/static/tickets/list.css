@@ -144,3 +144,16 @@
 
 .ticket-tabs .tab-count { margin-left: 5px; padding: 2px 7px; border-radius: 12px; background: var(--desk-soft); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ticket-tabs [aria-current] .tab-count { background: #ffffff30; }
+
+.ticket-list .ticket-tabs {margin:8px 0 14px;gap:4px;border:0;padding:0}
+.ticket-tabs a.desk-button {font-size:13px;min-height:30px;height:auto;padding:4px 9px;border:0;background:transparent;color:var(--muted)}
+.ticket-tabs a.desk-button[aria-current] {background:var(--desk-soft);color:var(--heading);box-shadow:inset 0 0 0 1px var(--desk-line)}
+.ticket-tabs a.desk-button .tab-count {background:transparent;color:inherit;padding:0 2px;font-size:12px}
+.category-group {display:flex;flex-wrap:wrap;gap:6px;max-width:100%}
+.category-team {flex-basis:100%;font-size:13px;line-height:1.35;color:var(--muted,#606770);font-weight:600;overflow-wrap:anywhere}
+.category-tabs {display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin-bottom:14px;border-bottom:1px solid var(--desk-line);padding-bottom:12px}
+.category-tabs a {display:flex;max-width:100%;align-items:center;gap:8px;padding:7px 12px;font-size:14px;font-weight:650;color:var(--heading);text-decoration:none;border:1px solid var(--desk-line);border-radius:8px;overflow-wrap:anywhere}
+.category-tabs a:hover {background:var(--desk-soft)}
+.category-tabs a[aria-current] {background:var(--primary);color:var(--paper);border-color:var(--primary)}
+.category-tabs span {background:#8882;font-size:13px;padding:2px 8px;border-radius:20px;font-variant-numeric:tabular-nums}
+.category-tabs a[aria-current] span {background:#ffffff29}

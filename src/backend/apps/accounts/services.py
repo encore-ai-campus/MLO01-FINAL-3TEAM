@@ -21,6 +21,7 @@ TICKET_HANDLE = "ticket.handle"
 CHAT_HANDLE = "chat.handle"
 TEAM_REPLY_EDIT = "quick_reply.team.edit"
 WORK_PERMISSIONS = (
+    ("ticket.read.all", "전체 티켓 보기"),
     (TICKET_HANDLE, "티켓 상담"),
     ("assignment.team.read", "소속 팀 업무 현황 조회"),
     ("assignment.team.manage", "소속 팀 담당자 지정 및 재배정 (현황 조회 및 티켓 상담 필요)"),
@@ -74,6 +75,7 @@ def current_actor(token, cursor=None, *, include_password=False, lock=False):
             role = actor.get("role")
             actor["is_super_admin"] = role == SUPER_ADMIN
             actor["is_company_admin"] = role in (SUPER_ADMIN, VOC_ADMIN)
+            actor["all_categories"] = actor["is_company_admin"] or actor.get("all_categories", False)
             actor["can_view_work_settings"] = actor["is_company_admin"]
             actor["can_manage_accounts"] = role in ACCOUNT_ROLES
             actor["can_manage_permissions"] = actor["can_view_work_settings"]

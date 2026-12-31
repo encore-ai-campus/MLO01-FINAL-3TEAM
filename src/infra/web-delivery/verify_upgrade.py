@@ -45,7 +45,11 @@ def verify_upgrade(conn, prior):
             version text PRIMARY KEY, checksum text NOT NULL,
             applied_at timestamptz NOT NULL DEFAULT clock_timestamp())""")
         cur.executemany("INSERT INTO vip_release.history(version,checksum) VALUES (%s,%s)", old)
+    run(conn, "platform", preflight=True)
     run(conn, "platform", apply=True, exact=True)
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM public.permission WHERE code = 'ticket.read.all'")
+        assert cur.fetchone() == (1,), "missing ticket.read.all after upgrade"
     wait_for_release(conn, attempts=1)
     run(conn, "platform", apply=True, exact=True)
     print(f"Upgrade from {old[-1][0]} and replay passed")

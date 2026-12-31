@@ -128,6 +128,18 @@ public, voc를 확인한다.
 - 격리 CI는 제한된 이력 계정으로 V0006 차단을 재현한다. 이력만 조회할 수 있는 계정의 재실행,
   컬럼 단위 권한, 두 정책 테이블 위치, 소유자 적용과 기존 동시성·롤백 시나리오도 검사한다.
 
+## V0010 전체 티켓 보기 권한 등록
+
+V0009까지 적용한 환경에서는 PreSync가 public.permission에 ticket.read.all을 추가한다.
+기존 등록값과 사용자별 권한은 유지하며 누구에게도 자동으로 부여하지 않는다.
+배포 이력 기록 권한 외에 public.permission의 INSERT(code, name)과 SELECT(code)가 필요하다.
+테이블 소유권은 필요 없다. 배포 전 같은 계정으로 preflight를 실행한다.
+적용 후에는 조회 권한이 있는 계정으로 다음 결과가 한 행인지 확인한다.
+
+~~~sql
+SELECT code FROM public.permission WHERE code = 'ticket.read.all';
+~~~
+
 ## 기존 V0004 환경의 병합 전 준비
 
 **기존 소유자의 권한 준비가 끝나기 전에 이 검사를 배포하면 웹 PreSync가 차단될 수 있다.**

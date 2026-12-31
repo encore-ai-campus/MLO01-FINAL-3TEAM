@@ -76,7 +76,7 @@ def parse_query(data, *, default_statuses=(), default_sort="default"):
     filters = {key: data.getlist(key) for key in ("team", "assignee", "category", "status", "sentiment")}
     try:
         for key in ("team", "assignee", "category"):
-            filters[key] = [value if value == "unassigned" and key != "category" else str(UUID(value))
+            filters[key] = [value if value == ("other" if key == "category" else "unassigned") else str(UUID(value))
                             for value in filters[key]]
         view_statuses = LEGACY_LIST_VIEWS[view]
         filters["status"] = list(view_statuses) if view_statuses else normalize_status_filters(filters["status"])
