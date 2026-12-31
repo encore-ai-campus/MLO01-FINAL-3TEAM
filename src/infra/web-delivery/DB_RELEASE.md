@@ -280,3 +280,37 @@ PostgreSQL 16에서 웹 PreSync는 전용 로그인 역할인 `vip_release_write
 상속을 철회할 때는 배포를 멈추고 DBA가 종속 객체와 후속 마이그레이션을 먼저 검토한다.
 복구 시 두 테이블을 기존 소유자에게 돌린 뒤 멤버십과 추가된 스키마 권한만 회수한다.
 새 뷰의 원본 조회 권한 및 워커의 컬럼 권한을 다시 검증한다. 기존 역할을 일괄 삭제하지 않는다.
+
+### GitOps 승격 전 읽기 전용 검사
+
+운영 웹 이미지를 승격하기 전에 지정한 Mac이 Kubernetes에서 권한 검사를 실행한다.
+실제 마이그레이션은 승격 후 기존 Argo CD PreSync가 실행한다. 이 검사는 현재 이력과
+대기 중인 마이그레이션에 필요한 권한을 확인한다. SQL 실행이나 잠금 성공까지 보장하지 않는다.
+
+1. 담당 Mac의 로그인 세션에서 `gh`의 저장소 조회와 커밋 상태 쓰기 권한, 내부망 연결,
+   `~/.local/bin/vip-admin k`의 `vip-db-release` Job 생성·조회 권한을 확인한다.
+   로그인한 GitHub 사용자가 결과를 기록하므로 이 계정의 자격 증명을 보호한다.
+2. 검토된 버전에서 `python3 -B src/infra/registry/install_db_preflight.py`를 실행한다.
+   설치 시점의 파일 5개를 사용자 전용 디렉터리에 복사한다. 이후 체크아웃은 사용하지 않는다.
+   기존 설치는 덮어쓰지 않는다. 여러 Mac에 동시에 등록하지 않는다.
+3. `VIP_DB_PRESYNC=true`를 유지하고 저장소 변수 `VIP_DB_PREFLIGHT_ACTOR_ID`에
+   `gh api user --jq .id`의 숫자를 넣는다. 설정된 상태로 승격된 후에는 변수를 지우면 다음 승격이 차단된다.
+4. 로그인 중 30초마다 진행 중인 웹 워크플로를 조회한다. 현재 develop 병합 커밋, 성공한 CI,
+   해당 시도의 gate와 amd64 게시 완료, 활성 승격 단계와 담당자 ID를 확인한다.
+   검사 이미지는 해당 단계에 전달된 게시 결과의 다이제스트로 고정한다.
+   GitHub가 제공하는 병합 워크플로와 지정한 계정을 신뢰하므로 워크플로 변경을 반드시 검토한다.
+5. 별도의 `vip-db-preflight-*` Job이 클러스터에 보관된 배포 계정으로
+   `preflight platform`을 실행한다. 트랜잭션은 읽기 전용이며 배포 계정 자체에는 DDL 권한이 있다.
+   Job은 종료 10분 후 자동 정리된다. 검사가 끝나면 대상이 여전히 유효한지 재확인한다.
+   GitHub에는 커밋 상태로 성공·실패, 이미지 다이제스트와 실행 링크만 기록한다.
+   승격은 계정과 커밋, 워크플로 실행 ID와 시도 번호, 이미지, 링크가 모두 일치해야 진행된다.
+
+검사 실패 시 GitOps는 갱신되지 않는다. Mac 잠자기·로그아웃, 네트워크 장애, 검사자 인증 만료 등으로
+결과가 없어도 최대 8분 대기 후 차단한다. `launchctl print gui/$(id -u)/xyz.ticats.vip-db-preflight`의
+종료 코드, `~/.local/share/vip-db-preflight/`의 로그와 클러스터 내부 Job 상태를 확인한다.
+원인 해결 후 웹 워크플로 **전체 작업을 다시 실행**한다. 부분 재시도는 같은 시도의 게시 근거가 부족할 수 있다.
+PR 테스트와 Mac의 대기 상태 확인만으로 병합 후 자동 승격 검증을 대체할 수 없다.
+
+일시 중지는 `launchctl bootout gui/$(id -u)/xyz.ticats.vip-db-preflight`,
+재개는 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/xyz.ticats.vip-db-preflight.plist`로 한다.
+교체할 때는 중지 후 기존 plist를 LaunchAgents 밖에 보관하고 새 버전을 설치한다.
