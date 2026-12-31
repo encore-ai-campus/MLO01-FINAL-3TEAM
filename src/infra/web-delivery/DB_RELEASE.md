@@ -244,3 +244,73 @@ Gmail은 재문의 뷰만 읽고 Notion은 폼 연락처를 저장한다.
 재실행해도 스트림 상태는 바뀌지 않는다. 기존의 과도한 권한을 회수하지는 않으므로
 적용 전후 실제 로그인으로 테이블·열 권한을 대조한다. 객체를 삭제 후 재생성하면 다시 확인한다.
 테스트 전용 `verify_channel_access.sql`은 임시 역할을 생성하므로 격리 CI에서만 사용한다.
+
+## Agent 테이블의 배포 권한
+
+PostgreSQL 16에서 웹 PreSync는 전용 로그인 역할인 `vip_release_writer`로
+마이그레이션을 실행한다. 워커 PreSync는 `vip_release_reader`로 이력과 구조를 확인한다.
+업무 테이블에 대한 일반 DML 권한만으로는 컬럼을 추가할 수 없다.
+
+| 객체 | 소유자 | 배포 시 필요한 권한 |
+|---|---|---|
+| `voc.agent_call` | `vip_ddl_voc_agent_call` | 컬럼 추가 및 뷰 원본 조회 |
+| `voc.agent_run` | `vip_ddl_voc_agent_run` | 컬럼·인덱스 변경 및 뷰 원본 조회 |
+| `voc_monitor` 스키마 | `voc` | USAGE, CREATE |
+| `voc_monitor.agent_decisions_calls` | V0009를 실행한 계정 | 뷰 생성 및 모니터링 계정에 SELECT 부여 |
+
+각 테이블의 소유자는 로그인할 수 없다. 기존 소유자 `voc`와 배포 계정만 두 역할의 권한을
+상속한다. PostgreSQL 16의 멤버십별 `INHERIT TRUE`를 사용하므로 NOINHERIT 로그인에도
+적용된다. `SET FALSE`로 소유자 역할로의 전환은 허용하지 않는다. 소유권에는 두 테이블의
+모든 데이터 조회·수정·삭제와 테이블 삭제, 접근 권한 재부여가 포함된다.
+`voc_monitor`의 CREATE는 이 스키마에 다른 객체를 만들 수도 있는 권한이다.
+배포용 Secret과 이미지 변경 권한을 제한한다.
+
+### 새 환경에서 준비하는 순서
+
+1. 격리된 Docker에서 `bash src/infra/web-delivery/test-agent-release-owners.sh`를 실행한다.
+2. DBA가 V0008 적용 이력, 기존 소유자, 워커의 테이블·컬럼 권한, RLS 및 배포 계정의
+   역할 멤버십을 대조한다. `agent_release_owners.sql`은 이 조건과 일치하는 환경에서만
+   실행하는 1회성 준비 작업이다. 일반 배포에 포함하지 않는다. 짧은 배타 잠금이 필요하다.
+   같은 이름의 역할이 이미 있으면 중단하고 해당 역할과 멤버를 확인한다.
+3. 동일 이미지와 배포 계정으로 `preflight platform`을 실행한다. 웹의 `apply platform`이
+   원본 SQL과 이력 기록을 함께 처리한다. 이미 적용된 버전의 이력을 수정하지 않는다.
+4. 웹 성공 후 워커의 `wait`와 목표 복제본, 신규 컬럼의 UPDATE 및 뷰의 SELECT를 확인한다.
+   다른 테이블이나 기존 뷰를 변경하는 버전은 해당 객체의 소유권을 별도로 검사한다.
+
+상속을 철회할 때는 배포를 멈추고 DBA가 종속 객체와 후속 마이그레이션을 먼저 검토한다.
+복구 시 두 테이블을 기존 소유자에게 돌린 뒤 멤버십과 추가된 스키마 권한만 회수한다.
+새 뷰의 원본 조회 권한 및 워커의 컬럼 권한을 다시 검증한다. 기존 역할을 일괄 삭제하지 않는다.
+
+### GitOps 승격 전 읽기 전용 검사
+
+운영 웹 이미지를 승격하기 전에 지정한 Mac이 Kubernetes에서 권한 검사를 실행한다.
+실제 마이그레이션은 승격 후 기존 Argo CD PreSync가 실행한다. 이 검사는 현재 이력과
+대기 중인 마이그레이션에 필요한 권한을 확인한다. SQL 실행이나 잠금 성공까지 보장하지 않는다.
+
+1. 담당 Mac의 로그인 세션에서 `gh`의 저장소 조회와 커밋 상태 쓰기 권한, 내부망 연결,
+   `~/.local/bin/vip-admin k`의 `vip-db-release` Job 생성·조회 권한을 확인한다.
+   로그인한 GitHub 사용자가 결과를 기록하므로 이 계정의 자격 증명을 보호한다.
+2. 검토된 버전에서 `python3 -B src/infra/registry/install_db_preflight.py`를 실행한다.
+   설치 시점의 파일 5개를 사용자 전용 디렉터리에 복사한다. 이후 체크아웃은 사용하지 않는다.
+   기존 설치는 덮어쓰지 않는다. 여러 Mac에 동시에 등록하지 않는다.
+3. `VIP_DB_PRESYNC=true`를 유지하고 저장소 변수 `VIP_DB_PREFLIGHT_ACTOR_ID`에
+   `gh api user --jq .id`의 숫자를 넣는다. 설정된 상태로 승격된 후에는 변수를 지우면 다음 승격이 차단된다.
+4. 로그인 중 30초마다 진행 중인 웹 워크플로를 조회한다. 현재 develop 병합 커밋, 성공한 CI,
+   해당 시도의 gate와 amd64 게시 완료, 활성 승격 단계와 담당자 ID를 확인한다.
+   검사 이미지는 해당 단계에 전달된 게시 결과의 다이제스트로 고정한다.
+   GitHub가 제공하는 병합 워크플로와 지정한 계정을 신뢰하므로 워크플로 변경을 반드시 검토한다.
+5. 별도의 `vip-db-preflight-*` Job이 클러스터에 보관된 배포 계정으로
+   `preflight platform`을 실행한다. 트랜잭션은 읽기 전용이며 배포 계정 자체에는 DDL 권한이 있다.
+   Job은 종료 10분 후 자동 정리된다. 검사가 끝나면 대상이 여전히 유효한지 재확인한다.
+   GitHub에는 커밋 상태로 성공·실패, 이미지 다이제스트와 실행 링크만 기록한다.
+   승격은 계정과 커밋, 워크플로 실행 ID와 시도 번호, 이미지, 링크가 모두 일치해야 진행된다.
+
+검사 실패 시 GitOps는 갱신되지 않는다. Mac 잠자기·로그아웃, 네트워크 장애, 검사자 인증 만료 등으로
+결과가 없어도 최대 8분 대기 후 차단한다. `launchctl print gui/$(id -u)/xyz.ticats.vip-db-preflight`의
+종료 코드, `~/.local/share/vip-db-preflight/`의 로그와 클러스터 내부 Job 상태를 확인한다.
+원인 해결 후 웹 워크플로 **전체 작업을 다시 실행**한다. 부분 재시도는 같은 시도의 게시 근거가 부족할 수 있다.
+PR 테스트와 Mac의 대기 상태 확인만으로 병합 후 자동 승격 검증을 대체할 수 없다.
+
+일시 중지는 `launchctl bootout gui/$(id -u)/xyz.ticats.vip-db-preflight`,
+재개는 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/xyz.ticats.vip-db-preflight.plist`로 한다.
+교체할 때는 중지 후 기존 plist를 LaunchAgents 밖에 보관하고 새 버전을 설치한다.

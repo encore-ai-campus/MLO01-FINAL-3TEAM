@@ -141,17 +141,19 @@ jobs:
       group: production-web-promotion
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     permissions:
       contents: write
+      statuses: read
       actions: read
       pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
-      - name: Promote verified web digest to GitOps
+      - name: DB preflight ${{ vars.VIP_DB_PREFLIGHT_ACTOR_ID }} ${{ needs.publish-amd64.outputs.digest }}
         env:
           GH_TOKEN: ${{ github.token }}
+          VIP_DB_PREFLIGHT_ACTOR_ID: ${{ vars.VIP_DB_PREFLIGHT_ACTOR_ID }}
           VIP_DB_PRESYNC: ${{ vars.VIP_DB_PRESYNC }}
           VIP_SPLIT_WORKERS_AUTO_PROMOTE: ${{ vars.VIP_SPLIT_WORKERS_AUTO_PROMOTE }}
           VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
