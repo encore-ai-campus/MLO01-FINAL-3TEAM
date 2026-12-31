@@ -12,6 +12,7 @@ from apps.followup.presentation.forms import TicketFollowUpForm
 from apps.followup.presentation.page import page_url
 from apps.followup.services import open_desk as open_followup
 from config.http import DeskError, DeskJSONEncoder, record_input, record_output, validate_form
+from .. import category_transfer
 from .. import actions, original_attachments, recontact, services
 from ..status import PROCESSING_STATUSES
 from ..templatetags.ticket_ui import analysis_label
@@ -122,6 +123,11 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
             desk.actor["is_company_admin"] or str(ticket["assigned_team_id"]) == desk.actor["team_id"]
         ) and manager(desk._cursor, desk.actor)
         can_act = not result["link_only"] and actions.can_act_on_ticket(desk.actor, ticket)
+        routing = {}
+        if result["can_conduct"] and (can_act or desk.actor["all_categories"]):
+            category_transfer.options(desk._cursor, desk.actor, ticket_id, routing)
+        routing["can_resolve"] = desk.actor["is_company_admin"] and ticket["status"] in ("신규", "재문의")
+        result["routing"] = routing
         is_assignee = actions.can_act_on_ticket(desk.actor, ticket, allow_super_admin=False)
         last_reply = next((row for row in reversed(result["messages"])
                            if row["message_type"] == "reply" and row["staff_user_id"] == staff), None)
@@ -215,6 +221,15 @@ def ticket_action(request, ticket_id, action, as_json=False):
                                        expected_source=expected, expected_recipient=data.get("gmail_recipient"),
                                        require_preview=not as_json,
                                        reuse_retry_files=data.get("reuse_retry_files", "1") == "1")
+    elif action == "transfer" and data.get("mode") == "mismatch":
+        choice = data.get("destination_category")
+        category = None if choice == "other" else action_forms.identifier(choice)
+        reason = action_forms.text(data["reason"], "이관 사유").strip() if data.get("reason") else ""
+        target = category_transfer.move(token, ticket_id, category, reason, data.get("expected_team", ""),
+                                        data.get("version"))
+        if as_json:
+            return JsonResponse({"destination": target})
+        return redirect(reverse("tickets:list", query={"routed": target}))
     elif action == "transfer":
         result = actions.transfer(token, ticket_id, action_forms.identifier(data.get("recipient_id")),
                                   action_forms.text(data.get("reason"), "이관 사유"),

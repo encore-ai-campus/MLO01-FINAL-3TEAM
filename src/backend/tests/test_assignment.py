@@ -127,6 +127,18 @@ class AssignmentTests(unittest.TestCase):
 
     def owner(self, tid):
         return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
+
+    def mismatch(self, ticket, category, team="", reason="", status=302):
+        path = f"/tickets/{ticket}/"
+        page = self.client.get(path)
+        self.assertEqual(page.status_code, 200)
+        version = html.fromstring(page.content).xpath('//input[@name="version"]/@value')[0]
+        response = self.client.post(path + "transfer/", {
+            "mode": "mismatch", "version": version, "destination_category": category,
+            "expected_team": team, "reason": reason,
+        })
+        self.assertEqual(response.status_code, status, response.content[:250])
+
     def test_category_tabs_group_by_route_within_read_scope(self):
         def groups():
             page = self.client.get("/tickets/")
@@ -141,6 +153,32 @@ class AssignmentTests(unittest.TestCase):
         self.cursor.execute("UPDATE ticket_category_team_route SET team_id=%s WHERE company_id=%s",
                             (self.teams[0], self.company))
         self.assertCountEqual(groups()["배송"], ["배송 지연", "환불 지연"])
+
+    def test_team_scope_and_category_transfer(self):
+        event, ticket = self.ticket()
+        self.result(event, self.categories[0])
+        event2, waiting = self.ticket()
+        self.result(event2, self.categories[0])
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        self.mismatch(ticket, self.categories[1], self.teams[0], status=409)
+        self.assertEqual(self.owner(ticket), self.staff[0])
+        self.mismatch(ticket, self.categories[1], self.teams[1])
+        self.assertEqual(self.owner(ticket), self.staff[1])
+        self.assertEqual(self.owner(waiting), self.staff[0])
+        linked = self.client.get(f"/tickets/{ticket}/")
+        self.assertEqual(linked.status_code, 200)
+        self.assertIn("읽기 전용", linked.text)
+        self.assertNotIn('id="detail-transfer-dialog"', linked.text)
+        api = self.client.get(f"/api/tickets/{ticket}").json()
+        self.assertFalse(api["can_conduct"])
+        self.assertEqual(api["memos"], [])
+        self.assertEqual(self.client.post(f"/api/tickets/{ticket}/memos", {"body": "금지"}).status_code, 404)
+        self.assertEqual(self.client.get(f"/tickets/{ticket}/category/").status_code, 404)
+        self.assertEqual(self.client.get("/api/tickets", {"category": self.categories[1]}).json()["total"], 0)
+        self.assertEqual(self.client.get("/api/tickets").json()["total"], 1)
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM permission WHERE code='ticket.read.all'", (self.staff[0],))
+        self.assertEqual(self.client.get("/api/tickets").json()["total"], 2)
+        self.assertEqual(self.client.get(f"/tickets/{ticket}/").status_code, 200)
 
     def test_unmapped_assignee_can_open_and_work_without_exposing_peers(self):
         self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
@@ -160,6 +198,27 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/tickets/{peer}/category/").status_code, 404)
         self.assertIn("읽기 전용", self.client.get(f"/tickets/{peer}/").text)
 
+    def test_other_is_manual_and_can_be_resolved(self):
+        event, ticket = self.ticket()
+        self.result(event, self.categories[0])
+        self.ticket()  # Pending AI classification is outside the manual inbox.
+        self.mismatch(ticket, "other", reason="   ", status=422)
+        self.mismatch(ticket, self.categories[2], status=422)
+        self.mismatch(ticket, "other", reason="담당 업무 확인 필요")
+        self.assertIsNone(self.owner(ticket))
+        self.assertEqual(self.result(event, self.categories[1])["outcome"], "manual_preserved")
+        self.assertEqual(self.client.get("/api/tickets", {"category":"other", "scope":"unassigned"}).json()["total"], 1)
+        self.assertIn("담당 업무 확인 필요", self.client.get(f"/tickets/{ticket}/").text)
+        self.mismatch(ticket, self.categories[1], self.teams[1])
+        self.assertEqual(self.owner(ticket), self.staff[1])
+        self.assertEqual(self.client.get("/api/tickets", {"category":"other"}).json()["total"], 0)
+
+    def test_unmapped_category_routes_to_other(self):
+        event, ticket = self.ticket()
+        self.result(event, self.categories[0])
+        self.mismatch(ticket, self.categories[2], reason="팀 없음")
+        self.assertIsNone(self.owner(ticket))
+        self.assertEqual(self.client.get("/api/tickets", {"category":"other"}).json()["total"], 1)
 
     def test_bulk_urlencoded_release_and_refill(self):
         from urllib.parse import urlencode
