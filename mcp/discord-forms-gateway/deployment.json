@@ -5,8 +5,8 @@
     "name": "discord-forms-gateway",
     "namespace": "voc-live",
     "annotations": {
-      "delivery.vip/commit": "57bb56c5dc3020cda8d81fc65c2310628bb2027d",
-      "delivery.vip/inputs": "eab99d9e4042f9ba1791e4a8f925afee7854d2c9bc466972da4d750b698bb1be"
+      "delivery.vip/commit": "9c58dfdf92aa27dd283c5e6c32ac4dc34db2d3f8",
+      "delivery.vip/inputs": "efbfbf8da689883cbc88be7babfeea48669301f2e4afc85d5f1824b9f2279a8d"
     }
   },
   "spec": {
@@ -15,7 +15,7 @@
         "containers": [
           {
             "name": "discord",
-            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:ca8d673bb514b537c4fac7ea157f6938aa0a6da56dc66ff412729c9c4ed1e975"
+            "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-mcp-client@sha256:a3c2b19da98f6b0ed215c61fdd573c740ae51f0de9bfb21b91d6d83e20b87a2a"
           }
         ]
       }
