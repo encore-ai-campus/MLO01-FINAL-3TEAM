@@ -61,6 +61,56 @@ class GpuOnlyTests(SimpleTestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer fixture")
         self.assertEqual(json.loads(request.data)["max_tokens"], 320)
 
+    def test_counselor_restarts_only_truncated_draft_with_same_evidence(self):
+        schema = {"type": "object", "required": ["claims"]}
+        complete = {"claims": [{"text": "제주 추가 운임은 3,000원입니다.", "lines": [1]}]}
+        for name in ("compose.md", "compact.md", "detailed.md"):
+            with self.subTest(name=name), ollama.skill_request():
+                self.http.reset_mock()
+                self.slot.reset_mock()
+                self.http.side_effect = [self.response({"claims": ["discard me"]}, "length"),
+                                         self.response(complete)]
+                result = ollama.run_skill(PLAN.parent / "counselor" / name, {"자료": ["제주 3,000원"]}, schema)
+                self.assertEqual(result, complete)
+                self.assertIsNone(ollama.current_route.get().gpu_notice)
+                self.slot.assert_called_once_with()
+                first, second = [json.loads(call.args[0].data) for call in self.http.call_args_list]
+                self.assertEqual((first["max_tokens"], second["max_tokens"]), (320, 512))
+                self.assertEqual(first["response_format"], second["response_format"])
+                self.assertEqual(first["messages"][1:], second["messages"][1:])
+                self.assertTrue(second["messages"][0]["content"].startswith(first["messages"][0]["content"]))
+                self.assertNotIn("discard me", json.dumps(second))
+
+    def test_counselor_stops_after_second_limit_and_validates_retry(self):
+        for finish, reason in [("length", "output_limit"), ("stop", "gpu_unavailable")]:
+            with self.subTest(reason=reason), ollama.skill_request():
+                self.http.reset_mock()
+                self.http.side_effect = [self.response({}, "length"), self.response({}, finish)]
+                with self.assertRaisesRegex(aws_gpu.Unavailable, reason):
+                    ollama.run_skill(PLAN.parent / "counselor/compose.md", {}, {"required": ["claims"]})
+                self.assertEqual(self.http.call_count, 2)
+                notice = ollama.current_route.get().gpu_notice
+                if finish == "length":
+                    self.assertIn("질문을 나누어", notice)
+                else:
+                    self.assertEqual(notice, aws_gpu.UNAVAILABLE)
+
+    def test_no_retry_for_non_drafts_or_unrelated_errors(self):
+        for path, response in [
+            (PLAN, self.response({}, "length")),
+            (PLAN.parent / "compose.md", self.response({}, "length")),
+            (PLAN.parent / "counselor/verify_claims.md", self.response({}, "length")),
+            (PLAN.parent / "counselor/compose.md", TimeoutError()),
+            (PLAN.parent / "counselor/compose.md", self.response({}, "content_filter")),
+            (PLAN.parent / "counselor/compose.md", self.response([])),
+        ]:
+            with self.subTest(path=path), ollama.skill_request():
+                self.http.reset_mock()
+                self.http.side_effect = [response]
+                with self.assertRaises(aws_gpu.Unavailable):
+                    ollama.run_skill(path, {}, {"type": "object"})
+                self.assertEqual(self.http.call_count, 1)
+
     def test_policy_coordination_failure_does_not_submit_or_fall_back(self):
         self.slot.side_effect = aws_gpu.Unavailable("policy_gpu_coordination")
         with ollama.skill_request():
