@@ -13,7 +13,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-agent@sha256:102f7181a1706accd5dda84561418e163429246c6d063ed97cf638f2364c7b0b",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-agent@sha256:9e7859ebe06fda5a9dc318c498ba2e24d643e523c322046e83cfb08108e57bab",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "agent-delivery"
               }
@@ -59,7 +59,7 @@
                   "wait",
                   "platform"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:5998060551aa6a4e1dd77b2b1e96764cfc995c02f57be5a1a0a279b02850d4e6",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:24571dc5dd14b1f5f0fe8b6ec6a228ca5fea04e84935a88b77ed5a49960d4aad",
                 "name": "migrate",
                 "resources": {
                   "limits": {
