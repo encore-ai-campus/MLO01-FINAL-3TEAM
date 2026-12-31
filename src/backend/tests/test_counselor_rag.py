@@ -162,6 +162,20 @@ class LexicalTests(SimpleTestCase):
         cache.get("other", b"2", load)
         self.assertNotIn("other", cache.entries)
 
+    def test_compound_revision_is_shared_only_inside_one_snapshot(self):
+        cursor = Mock()
+        cursor.fetchone.side_effect = [(b"v1",), (None,)]
+        cursor.__iter__ = Mock(return_value=iter([("a", "1", "환불"), ("b", "2", "발송")]))
+        with patch("apps.rag.counselor.lexical.indexes", StaffIndexes()):
+            def batch():
+                return service.repository.lexical_batch(cursor, "tenant", ["환불", "발송"],
+                                                        "2026-12-29", "model", "rev", 6, include_scores=True)
+            results = batch()
+            self.assertEqual([list(v) for v in results.values()], [["a"], ["b"]])
+            self.assertEqual(cursor.fetchone.call_count, 1)
+            self.assertEqual(batch(), {"환불": {}, "발송": {}})
+            self.assertEqual(cursor.fetchone.call_count, 2)
+
     def test_staff_index_skips_body_read_until_catalog_changes(self):
         cursor = Mock()
         cursor.fetchone.side_effect = [(b"r1",), (b"r1",), (b"r2",), (None,)]

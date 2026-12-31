@@ -186,18 +186,29 @@ def policy_matches(session, company, clauses, audit):
                                                            include_scores=include_scores)
                            for part in clauses}
 
-    hits = future.result() if future is not None else _compound_hits(clauses, company, versions, include_scores)
+    # Preserve the answer order. Identical subquestions need only one HTTP lookup.
+    parts = list(dict.fromkeys(clauses))
+    hits = future.result() if future is not None else _compound_hits(parts, company, versions, include_scores)
     with read_snapshot() as cursor:
         check_scope(session, cursor, company)
         today = timezone.localdate()
         if versions and set(versions) != set(repository.active_versions(cursor, company, today)):
             raise DeskError(409, "POLICY_SCOPE_CHANGED", "규정이 변경되었습니다. 다시 질문해 주세요.")
+        # Never hold a snapshot while waiting for compound query embeddings.
+        # BM25 is useful only for parts with vector candidates.
+        if len(parts) > 1 and settings.VOC_POLICY_PARALLEL_SEARCH:
+            ranked = [part for part in parts if hits[part]]
+            if len(ranked) > 1:
+                with policy_stage("bm25_prefetch"):
+                    lexical = repository.lexical_batch(cursor, company, ranked, today, semantic.MODEL,
+                                                       semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
+                                                       include_scores=include_scores)
         matches = {
             part: repository.answer_candidates(cursor, company, part, today, hits[part], semantic.MODEL,
                                                semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT,
                                                staff_lexical_hits=lexical.get(part), pending=pending,
                                                audit=audit[part] if audit is not None else None)
-            for part in clauses
+            for part in parts
         }
         # Resolve only deficient scopes using this snapshot's authorized versions.
         missing = {kind for _, kind in (pending or {}).values()}
