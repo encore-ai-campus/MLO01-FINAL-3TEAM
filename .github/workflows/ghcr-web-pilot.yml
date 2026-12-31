@@ -141,19 +141,17 @@ jobs:
       group: production-web-promotion
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 5
     permissions:
       contents: write
-      statuses: read
       actions: read
       pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
-      - name: DB preflight ${{ vars.VIP_DB_PREFLIGHT_ACTOR_ID }} ${{ needs.publish-amd64.outputs.digest }}
+      - name: Promote verified web image with Argo CD PreSync
         env:
           GH_TOKEN: ${{ github.token }}
-          VIP_DB_PREFLIGHT_ACTOR_ID: ${{ vars.VIP_DB_PREFLIGHT_ACTOR_ID }}
           VIP_DB_PRESYNC: ${{ vars.VIP_DB_PRESYNC }}
           VIP_SPLIT_WORKERS_AUTO_PROMOTE: ${{ vars.VIP_SPLIT_WORKERS_AUTO_PROMOTE }}
           VIP_SOFTENING_AUTO_PROMOTE: ${{ vars.VIP_SOFTENING_AUTO_PROMOTE }}
@@ -162,4 +160,6 @@ jobs:
           GATEWAY_REVISION: ${{ needs.publish-gateway.outputs.revision }}
           INDEX_DIGEST: ${{ needs.publish-amd64.outputs.index_digest }}
           AMD64_DIGEST: ${{ needs.publish-amd64.outputs.digest }}
-        run: python3 src/infra/registry/promote_web.py
+        run: |
+          test "$VIP_DB_PRESYNC" = true || { echo "::error::Web promotion requires DB PreSync"; exit 1; }
+          python3 src/infra/registry/promote_web.py

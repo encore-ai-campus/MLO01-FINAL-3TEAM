@@ -53,6 +53,24 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.promote()
 
+    def test_replace_legacy_approval_with_presync_without_a_status_lookup(self):
+        self.env.update(VIP_DB_PRESYNC="true", VIP_DB_PREFLIGHT_ACTOR_ID="123")
+        legacy = p.db_presync.attach({"metadata": {"name": "web", "annotations": {
+            "delivery.vip/preflight-actor": "123"}}}, "web", self.env["AMD64_DIGEST"])
+        del legacy["items"][-1]["spec"]["template"]["spec"]["initContainers"]
+        self.old["content"] = base64.b64encode(json.dumps(legacy).encode()).decode()
+        self.promote()
+        payload = json.loads(self.write.call_args.kwargs["input"])
+        doc = json.loads(base64.b64decode(payload["content"]))
+        self.assertNotIn("delivery.vip/preflight-actor", doc["items"][0]["metadata"]["annotations"])
+        self.assertTrue(p.db_presync.active(doc))
+        self.assertEqual(doc["items"][-1]["spec"]["template"]["spec"]["initContainers"][0]["name"],
+                         "preflight")
+        self.old["content"] = payload["content"]
+        del self.env["VIP_DB_PREFLIGHT_ACTOR_ID"]
+        self.promote()
+        self.write.assert_called_once()
+
     def test_scoped_and_idempotent(self):
         self.promote()
         data = json.loads(self.write.call_args.kwargs["input"])

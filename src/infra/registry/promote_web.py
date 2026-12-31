@@ -6,7 +6,6 @@ import os
 import subprocess
 
 import db_presync
-import db_promotion
 import embedding_gateway
 from ghcr_pilot import DIGEST, IMAGE, REPO, SHA, api, matching_ci, merged
 
@@ -86,13 +85,9 @@ def promote(env, read=api, write=subprocess.run):
                      pr=match.get("number"), worker=env.get("VIP_SOFTENING_AUTO_PROMOTE") == "true")
     if db_presync.mode(env):
         document = db_presync.attach(json.loads(content), "web", env["AMD64_DIGEST"])
-        if env.get("VIP_DB_PREFLIGHT_ACTOR_ID"):
-            web = next(item for item in document["items"] if item["metadata"]["name"] == "web")
-            web["metadata"]["annotations"][db_promotion.MARKER] = env["VIP_DB_PREFLIGHT_ACTOR_ID"]
         content = json.dumps(document, indent=2, sort_keys=True) + "\n"
     elif db_presync.active(old):
         raise ValueError("refusing to remove existing DB PreSync hook")
-    db_promotion.require(env, old, read)
     if read(ROOT + "/git/ref/heads/develop")["object"]["sha"] != sha:
         raise ValueError("Develop advanced")
     if base64.b64decode(current["content"]) == content.encode():
