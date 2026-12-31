@@ -392,6 +392,15 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         if unsupported_request(question, evidence.values()):
             return _unsupported_target(audit)
 
+    if (counselor and not detailed and not peer and not codes and procedure is None
+            and settings.VOC_POLICY_CONTEXT_RULES and not any(map(needs_review, sources))):
+        from apps.rag.counselor.case_excerpt import case_excerpt
+        procedure = case_excerpt(question, evidence, sources)
+        if procedure is not None:
+            evidence = {1: procedure}
+            if audit is not None:
+                audit["case_excerpt"] = True
+
     materials = [{"번호": i, "문서명": row["title"], "조항": row["heading_path"], "원문": row["text"]}
                  for i, row in evidence.items()]
     request = {"질문": question}

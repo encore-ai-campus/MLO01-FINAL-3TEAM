@@ -7,7 +7,7 @@ const script = readFileSync(new URL("../apps/chat/static/chat/policy.js", import
 const greeting = "안녕하세요, 이수진님.";
 const quote = {section_id: "a", title: "배송 규정", heading_path: "제1조 (집하)", text: "규정 원문", version_no: 1};
 
-async function render(data) {
+async function render(data, question = "반복하지 않을 질문", expected = question) {
   const nodes = new Map();
   function select(key) {
     if (!nodes.has(key)) nodes.set(key, create(key));
@@ -23,12 +23,18 @@ async function render(data) {
     };
   }
   const form = select("form");
-  form.elements = {question: {value: "반복하지 않을 질문"}, mode: {value: "auto"}, csrfmiddlewaretoken: {value: ""}};
+  form.elements = {question: {value: question}, mode: {value: "auto"}, csrfmiddlewaretoken: {value: ""}};
+  let sent;
   runInNewContext(script, {
     document: {querySelector: select, createElement: create}, window: {}, AbortController, URLSearchParams,
-    fetch: async () => Response.json({...data, trace_url: "/admin/trace/123"}),
+    fetch: async (_url, opts) => {
+      sent = opts.body.get("question");
+      return Response.json({...data, trace_url: "/admin/trace/123"});
+    },
   });
   await form.submit({preventDefault() {}});
+  assert.equal(sent, expected);
+  assert.equal(form.elements.question.value, expected);
   assert.equal(select("[data-status]").textContent, "");
   const flatten = node => [node, ...node.children.flatMap(flatten)];
   const output = flatten(select("[data-response]"));
@@ -65,4 +71,11 @@ test("customer check is offered after a supported answer without starting a cont
   assert.ok(!output.some(n => n.tag === "button"));
   const noQuote = await render({...data, quotes: []});
   assert.ok(!noQuote.some(n => n.tag === "aside"));
+});
+
+test("mask policy identifiers before sending the request and retaining the question", async () => {
+  const cases = JSON.parse(readFileSync(new URL("policy_identifiers.json", import.meta.url), "utf8"));
+  for (const [question, expected] of cases) {
+    await render({answer: "규정 안내입니다.", quotes: [quote]}, question, expected);
+  }
 });

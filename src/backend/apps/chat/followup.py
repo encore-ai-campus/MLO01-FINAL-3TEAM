@@ -1,4 +1,5 @@
 """Short-lived counselor clarification context. Never carry evidence across requests."""
+from django.conf import settings
 from django.core import signing
 from django.utils.crypto import salted_hmac
 
@@ -44,6 +45,9 @@ def offer(result, question, turn, salt):
         return {**result, "answer": UNSUPPORTED + " 관련 조항을 확인하거나 새 질문을 입력해 주세요.",
                 "unavailable": True, **({"status": "unconfirmed"} if "status" in result else {})}
     prompt = "대상 상품이나 서비스, 적용 상황 중 아는 내용을 알려 주세요."
+    if missing and not turn and settings.VOC_COUNSELOR_NEXT_QUESTION:
+        from apps.rag.counselor.next_question import missing_context
+        prompt = missing_context(question) or prompt
     if turn:
         prompt = "검색 범위를 좁힐 수 있는 규정명이나 다른 조건을 하나 더 알려 주세요."
     # A suggestion is a question only. Never feed generated details back as facts.

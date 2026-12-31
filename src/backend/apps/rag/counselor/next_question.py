@@ -2,6 +2,8 @@
 import re
 from typing import NamedTuple
 
+from apps.chat.identifiers import MASK
+
 
 class Check(NamedTuple):
     reason: str
@@ -32,11 +34,11 @@ CHECKS = {
 
 _GENERAL = re.compile(r"일반적|보통|통상|가상|가령|연습|개인정보|요청\s*금지|주문\s*건이\s*아닌|예시|가정|규정|기준|정책|비교|각각|매뉴얼|교육용|조사\s*결과|알림[이가]?\s*안|미수신|다른\s*주문|답변\s*기한|절차|질문하지|묻지|요청하지")
 _ID = re.compile(r"(?:운송장|송장|배송|주문)\s*(?:번호|no\b)|(?<!\d)\d[\d -]{6,}\d", re.I)
-_NO_TRACKING = re.compile(r"(?:운송장|송장|배송)\s*번호(?:를|가|는|도)?\s*(?:몰라|모르|없|못\s*찾|확인\s*불가)")
+_NO_TRACKING = re.compile(r"(?:운송장|송장|배송)\s*번호(?:를|가|는|도)?\s*(?:몰라|모르|없|못\s*찾|찾을\s*수\s*없|확인\s*불가)")
 _SHIPPING = re.compile(r"배송|택배|소포|배달|물건|상품|주문한")
 _DELAY = re.compile(r"안\s*(?:왔|와|오|도착)|오지\s*않|집\s*앞에(?:는)?\s*없|못\s*받|받지\s*못|미도착|미수령|멈춰|멈췄|도착하지|도착을?\s*안")
 _KNOWN = re.compile(r"마지막.{0,14}(?:스캔|이동|집하).{0,16}(?:\d|어제|이틀|사흘)|(?:송장|주문)\s*조회\s*(?:결과|완료)")
-_DUPLICATE = re.compile(r"(?:결제|승인).{0,10}(?:두\s*(?:번|건)|2\s*(?:번|건)|중복)|중복\s*(?:결제|승인)")
+_DUPLICATE = re.compile(r"(?:결제|승인).{0,10}(?:두\s*(?:번|건)|2\s*(?:번|건)|중복)|(?:중복|두\s*번|2\s*번)\s*(?:결제|승인)")
 _REFUND = re.compile(r"(?:환불|환급|입금).{0,12}(?:안\s*(?:됐|돼|되|들어|왔)|되지\s*않|못\s*받|안\s*보)")
 _PAYMENT = re.compile(r"카드|현금|이체|계좌|적립금|포인트|페이|상품권|휴대폰|무통장|간편결제")
 
@@ -61,11 +63,11 @@ def eligible(question):
     if _GENERAL.search(question) or _KNOWN.search(question) or question.count("?") > 1:
         return None
     missing_tracking = bool(_NO_TRACKING.search(question))
-    if _ID.search(_NO_TRACKING.sub("", question)):
+    if MASK in question or _ID.search(_NO_TRACKING.sub("", question)):
         return None
     if _SHIPPING.search(question) and _DELAY.search(question):
         return "order" if missing_tracking else "shipment"
-    if _DUPLICATE.search(question) and not re.search("취소|환불|승인번호", question):
+    if _DUPLICATE.search(question) and not re.search("취소|환불|승인번호|실패|거절", question):
         return "payment"
     if _REFUND.search(question) and not _PAYMENT.search(question):
         return "refund"
@@ -112,3 +114,15 @@ def attach(result, audit, original, seen):
     seen.update(check.fields)
     decision.update(reason=check.reason, fields=list(check.fields), prompt=check.prompts[selection - 1])
     result["customer_check"] = {"prompt": decision["prompt"], "fields": decision["fields"]}
+
+
+def missing_context(question):
+    """Ask the counselor for a policy condition, never an identifier or a lookup."""
+    kind = eligible(question)
+    if kind in ("shipment", "order") and not re.search(r"배송\s*완료|집하|이동\s*중|스캔", question):
+        return "배송 상태가 집하 전, 이동 중, 배송 완료 중 어디에 해당하나요? 번호는 입력하지 마세요."
+    if kind == "refund":
+        return "카드나 계좌이체 등 결제 수단의 종류만 알려 주세요. 번호는 입력하지 마세요."
+    if kind == "payment" and not re.search(r"승인\s*(?:완료|대기)|매입|알림만", question):
+        return "승인 내역이 두 건인가요, 알림만 두 번 왔나요? 번호는 입력하지 마세요."
+    return None

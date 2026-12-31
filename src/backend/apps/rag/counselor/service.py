@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.accounts.services import current_actor
 from apps.chat import followup, presentation, repository, trace
+from apps.chat.identifiers import mask_identifiers
 from apps.rag.counselor import next_question
 from apps.semantic import client as semantic
 from apps.skills import aws_gpu
@@ -41,7 +42,8 @@ class CounselorRAG:
             raise DeskError(422, "INVALID_FOLLOWUP", "이전 질문을 확인해 주세요.")
         salt = followup.scope(actor, self._session)
         question, turn = followup.resolve(question.strip(), continuation, salt)
-        return actor, question, turn, salt
+        # Direct SDK calls and pre-existing signed continuations bypass form cleaning.
+        return actor, mask_identifiers(question), turn, salt
 
     def stream(self, question, *, continuation="", mode="auto"):
         # Authenticate before a streaming response can send the HTTP status.
