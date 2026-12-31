@@ -1,12 +1,12 @@
 """Route a question to permitted read operations without inventing policy decisions."""
 import re
-from difflib import SequenceMatcher
 from http.client import HTTPException
 from pathlib import Path
 
 from django.conf import settings
 
 from apps.skills.ollama import instructions, run_skill
+from apps.skills.policy.query_guard import single_condition_request, split_failure
 from apps.skills.policy.retrieval import bm25_chunks, terms
 
 PLAN = Path(__file__).with_name("question_plan.md")
@@ -129,7 +129,7 @@ def _single_amount_query(question):
     return not COMPOUND.search(target) and asks[0].start() >= len(text) - len(target)
 
 
-def plan_question(question, *, generate=None):
+def plan_question(question, *, generate=None, fallback_on_unanchored=True):
     compared = comparison_parts(question)
     if compared:
         return dict.fromkeys(compared, "policy")
@@ -158,6 +158,8 @@ def plan_question(question, *, generate=None):
                 sentence = f"{sentence} (앞서 문의한 내용: {previous})"
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
+    if single_condition_request(question):
+        return {question: read_operation(question)}
     if generate is None and len(question) <= 160:
         if (len(INTERROGATIVE.findall(question)) <= 1
                 and (not COMPOUND.search(question) or _single_followup(question))):
@@ -165,31 +167,30 @@ def plan_question(question, *, generate=None):
         if settings.VOC_POLICY_PLAN_GUARD and (_single_amount_query(question) or _single_checklist(question)):
             return {question: read_operation(question)}
     try:
-        parts = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA).get("parts")
+        result = (generate or run_skill)(PLAN, {"질문": question}, SCHEMA)
+        parts = result.get("parts") if isinstance(result, dict) else None
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS + 1:
             raise ValueError("invalid question count")
-        plan = {}
-        original = "".join(question.split())
-        consumed = 0
+        queries = []
         for item in parts:
             if not isinstance(item, dict):
                 raise ValueError("invalid read operation")
             query = item.get("question")
             if not isinstance(query, str) or not 1 <= len(query.strip()) <= 400:
                 raise ValueError("invalid question")
-            if not set(re.findall(r"\d+", query)) <= set(re.findall(r"\d+", question)):
-                raise ValueError("invented qualifier")
-            if len(parts) > 1:
-                rewritten = "".join(query.split())
-                match = SequenceMatcher(None, original[consumed:], rewritten, autojunk=False).find_longest_match()
-                if match.size < max(2, min(5, len(rewritten) // 3)):
-                    raise ValueError("unanchored subquestion")
-                consumed += match.a + match.size
-            text = question if len(parts) == 1 else query.strip()
-            plan[text] = "policy"
-        if len(plan) <= MAX_PARTS:
-            return {part: read_operation(part) for part in plan}
-        return plan
+            queries.append(query.strip())
+        if len(queries) == 1:
+            return {question: read_operation(question)}
+        reason = split_failure(question, queries)
+        if reason:
+            # Discard every rewrite. This is not a retry on malformed output,
+            # a provider error, a permissions failure or an over-limit plan.
+            if not fallback_on_unanchored or len(queries) > MAX_PARTS:
+                raise ValueError(reason)
+            return {question: read_operation(question)}
+        if len(queries) > MAX_PARTS:
+            return dict.fromkeys(queries, "policy")
+        return {part: read_operation(part) for part in queries}
     except (OSError, HTTPException, ValueError):
         if generate is not None:
             raise
