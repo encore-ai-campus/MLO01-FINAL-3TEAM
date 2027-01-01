@@ -130,10 +130,10 @@ def _unsupported_target(audit):
     return {"answer": UNSUPPORTED, "quotes": [], "unavailable": True}
 
 
-def safe_answer(question, sources, *, peer=None, audit=None, detailed=False):
+def safe_answer(question, sources, *, peer=None, audit=None, detailed=False, prior=None):
     try:
         with answer_turn():
-            result = single_answer(question, sources, peer=peer, audit=audit, detailed=detailed)
+            result = single_answer(question, sources, peer=peer, audit=audit, detailed=detailed, prior=prior)
             if settings.VOC_POLICY_GROUNDING and result.get("quotes"):
                 from apps.rag.counselor.grounding import unsupported_request
                 if unsupported_request(question, result["quotes"]):
@@ -334,7 +334,7 @@ _MULTI_GUIDANCE = re.compile(
 )
 
 
-def single_answer(question, sources, *, peer=None, audit=None, generate=None, detailed=False):
+def single_answer(question, sources, *, peer=None, audit=None, generate=None, detailed=False, prior=None):
     # The customer worker injects its generator, including its own model,
     # retry policy and prompts. Only the web counselor uses the short path.
     counselor = generate is None
@@ -463,6 +463,22 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         draft_payload = {**draft_payload, "확인 사항": "경과 시간에 해당하는 조치의 기준 시점, 기간과 요청 대상을 함께 안내한다."}
     if complete:
         draft_payload = guide_draft(question, draft_payload)
+    if counselor and prior is not None:
+        # Only replace the draft. The new question keeps its own filtered evidence and verdict.
+        matches = [n for n, i in enumerate(source_ids, 1) if evidence[i] == prior]
+        if len(matches) == 1:
+            claim = {"text": prior["text"], "lines": matches}
+            check = _prepare_claim(question, claim, source_ids, displayed_ids, evidence, materials, ref_schema, True)
+            if check:
+                review, verdict_schema, ids = check
+                verdict = generate(VERIFY, review, verdict_schema)
+                checked = _checked_answer(question, review, ids, verdict, evidence, True)
+                if checked.get("quotes"):
+                    if audit is not None:
+                        audit["generation"] = [{**prior, "number": 1}]
+                        audit["model"] = skill_metadata(VERIFY)
+                        audit["reused_draft"] = True
+                    return checked
     if counselor and settings.VOC_COUNSELOR_NEXT_QUESTION and audit is not None and not peer:
         from apps.rag.counselor import next_question
         draft = next_question.compose(generate, compose, draft_payload, schema, question, audit)

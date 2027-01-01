@@ -5,7 +5,7 @@ import re
 
 SETTINGS_TABLES = {"messenger_destination", "quick_reply", "quick_reply_favorite", "staff_assignment_policy"}
 
-SCOPES = {"platform": ("public", "voc", "knowledge", "voc_monitor"),
+SCOPES = {"platform": ("public", "voc", "knowledge", "voc_monitor", "evaluation"),
           "feature_store": ("feature_store",), "operators": ("public",)}
 
 # Stable identities, not OIDs, physical column order, statistics, owners or sequences' values.

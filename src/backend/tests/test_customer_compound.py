@@ -72,6 +72,28 @@ class CompoundLookupTests(SimpleTestCase):
                         version="v2" if change == "document" else "v1")
                     self.assertEqual((value, event), (["fresh"], {}))
 
+    def test_evaluation_keeps_its_own_index_tables_and_audit(self):
+        tables = object()
+        snapshot = Mock(side_effect=lambda: nullcontext(None))
+        index = Mock(return_value=["scoped"])
+        audit = {}
+        repo = customer_policy.repository
+        with (patch.object(repo, "customer_versions", return_value=["v"]) as versions,
+              patch.object(repo, "answer_candidates", return_value=([], [], "hybrid")) as candidates,
+              patch.object(repo, "active_sections", return_value=[dict(section_id="s", version_id="v")]) as sections,
+              patch.object(parallel, "search", side_effect=AssertionError("live lookup")),
+              patch.object(parallel.semantic, "search", side_effect=AssertionError("live index"))):
+            self.assertEqual(customer_policy.search(
+                "a", "q", worker_snapshot=snapshot, worker_tables=tables, index=index, audit=audit), [])
+            index.assert_called_once_with("q", "a", "policy", versions=["v"])
+            self.assertIs(candidates.call_args.kwargs["tables"], tables)
+            self.assertIs(candidates.call_args.kwargs["audit"], audit)
+            self.assertEqual(audit["method"], "hybrid")
+            self.assertTrue(customer_policy.still_allowed(
+                "a", [{"section_id": "s", "version_id": "v"}], worker_snapshot=snapshot, worker_tables=tables))
+            self.assertIs(sections.call_args.kwargs["tables"], tables)
+            self.assertTrue(all(call.kwargs["tables"] is tables for call in versions.call_args_list))
+
     def test_empty_permissions_skip_cached_candidates(self):
         plan = self.start()
         first, second = plan

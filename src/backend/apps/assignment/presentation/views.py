@@ -11,6 +11,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.accounts.presentation.views import session_token
 from apps.accounts.services import current_actor, require_settings_admin
+from apps.tickets.category_transfer import is_other
 from apps.tickets.actions import require_assignee, require_conduct
 from config.database import read_snapshot
 from config.http import DeskError, record_input, record_output, validate_form
@@ -85,6 +86,8 @@ def category(request, ticket_id, as_json=False):
         result = change_analysis(token, ticket_id, **validate_form(form, request))
         if as_json:
             return JsonResponse(record_output(result))
+        if result.get("destination"):
+            return redirect(reverse("tickets:list", query={"routed": result["destination"]}))
         url = reverse("tickets:detail", args=(ticket_id,))
         return redirect(f"{url}?{request.GET.urlencode()}" if request.GET else url)
     with read_snapshot() as cursor:
@@ -95,20 +98,29 @@ def category(request, ticket_id, as_json=False):
         ticket = repo.read_ticket(cursor, actor["company_id"], ticket_id)
         if ticket is None:
             raise DeskError(404, "TICKET_NOT_FOUND", "티켓을 찾을 수 없습니다.")
-        require_assignee(actor, ticket)
+        resolving = is_other(ticket) and not as_json
+        if not (resolving and actor["is_company_admin"]):
+            require_assignee(actor, ticket)
         categories = repo.category_choices(cursor, ticket["domain_id"], actor["company_id"])
         cursor.execute("SELECT voc.ticket_feature_uuid(%s)", (ticket_id,))
         ticket["feature_snapshot_id"] = cursor.fetchone()[0]
         if as_json:
             return JsonResponse({"current_category_uuid": ticket["category_id"], "categories": record_output(categories),
                                  "feature_uuid": str(ticket["feature_snapshot_id"]) if ticket["feature_snapshot_id"] else None})
-        teams = repo.team_choices(cursor, actor["company_id"])
+        cursor.execute("SELECT updated_at FROM ticket WHERE ticket_id=%s", (ticket_id,))
+        version = cursor.fetchone()[0].isoformat()
+        routes, teams = repo.routing_options(cursor, actor["company_id"])
+        mapping = {c["category_id"]: c for c in routes}
+        for category in categories:
+            category.update(mapping.get(category["category_id"], {}))
     ticket["category"] = next((category["name"] for category in categories
                                if category["category_id"] == ticket["category_id"]), None)
     ticket.update(sentiment=ticket["displayed_sentiment"], sentiment_status=ticket["displayed_sentiment_status"])
     current_team = next((team["name"] for team in teams if team["team_id"] == ticket["assigned_team_id"]), "미배정")
     return render(request, "assignment/category_form.html", {
         "actor": actor, "active": "tickets", "ticket": ticket, "categories": categories,
+        "route_version": version, "resolving": resolving,
+        "can_route": ticket["status"] == "미처리" and ticket["manually_closed_at"] is None,
         "sentiments": AnalysisChangeForm.base_fields["sentiment"].choices, "teams": teams, "current_team": current_team,
     })
 

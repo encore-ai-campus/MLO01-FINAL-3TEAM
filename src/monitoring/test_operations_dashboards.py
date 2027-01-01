@@ -15,7 +15,7 @@ class OperationsDashboardsTests(unittest.TestCase):
             (path / "data-quality.json").write_text("{}")
             (path / "unmanaged.json").write_text("{}")
             ops.generate(legacy, path)
-            expected = {f"{name}.json" for name in ops.PAGES}
+            expected = {f"{name}.json" for name in ops.PAGES} | {"agent-evaluation.json"}
             self.assertEqual({p.name for p in path.glob("*.json")}, expected | {"unmanaged.json"})
             before = {p.name: p.read_bytes() for p in path.glob("*.json")}
             ops.generate(legacy, path)

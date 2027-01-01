@@ -105,3 +105,29 @@ class RetrievalRoutingTests(SimpleTestCase):
         self.assertTrue(result["unavailable"])
         self.assertFalse(result["quotes"])
         self.assertEqual(recorded["outcome"], "abstain")
+
+    def test_comparison_strategy_only_overrides_for_valid_peers(self):
+        def choice(question="기한", **options):
+            return routing.decide(question, [evidence("a"), evidence("b")], hits(),
+                                  strategy="comparison", **options)
+
+        self.assertEqual(choice()["recommended_mode"], "detailed")
+        self.assertEqual(choice()["selected_mode"], "standard")
+        self.assertEqual(choice("비교 가능한가요?")["selected_mode"], "standard")
+        self.assertEqual(choice("상세히")["selected_mode"], "detailed")
+        self.assertEqual(choice(peer="교환 기한")["selected_mode"], "detailed")
+        self.assertEqual(choice(peer="교환 기한", review=True)["recommended_mode"], "abstain")
+        self.assertEqual(choice(peer="교환 기한", review=True)["selected_mode"], "standard")
+        self.assertEqual(routing.decide("기한", [], [], strategy="comparison", peer="교환")["selected_mode"],
+                         "standard")
+        exception = routing.decide("환불", [evidence("a", "다만, 환불이 제한됩니다.")], hits(),
+                                   strategy="comparison")
+        self.assertEqual(exception["recommended_mode"], "detailed")
+        self.assertEqual(exception["selected_mode"], "standard")
+        used, recorded, _ = self.run_question("comparison")
+        self.assertFalse(used)
+        self.assertEqual(recorded["strategy"], "comparison")
+        for mode in ("standard", "detailed"):
+            used, recorded, _ = self.run_question("comparison", mode)
+            self.assertEqual(used, mode == "detailed")
+            self.assertIsNone(recorded)
