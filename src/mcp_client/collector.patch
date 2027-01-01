@@ -60,6 +60,15 @@ index c2d3f8c..656867b 100644
          finally:
              monitor_task.cancel()
              if replies:
+@@ -291,5 +295,8 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
+     validate_source(source)
+     progress = FormProgress(active)
++    if os.getenv("MCP_CHANNEL") == "discord":
++        from .mcp_health import track_forms
++        track_forms(source, progress)
+     intake = await readonly(client, ROOT_TOOL)
+     history = await readonly(client, source.tool)
+     busy = set()
 diff --git a/src/collector/mcp_notion.py b/src/collector/mcp_notion.py
 index 80a4da0..8fae270 100644
 --- a/src/collector/mcp_notion.py
@@ -105,15 +114,23 @@ index 57c2b94..a937393 100644
  def log(s, event, **fields):
 +    if os.getenv("MCP_CHANNEL"):
 +        from .mcp_health import record
-+        if event in ("sync_complete", "discord_mcp_intake", "sync_failed", "disconnected"):
-+            record(s, event in ("sync_complete", "discord_mcp_intake"))
++        if event in ("sync_complete", "sync_failed", "disconnected"):
++            record(s, event == "sync_complete")
 +        fields.pop("bounds", None)
 +        print(json.dumps(dict(time=time.time(), channel=s.provider, event=event, **fields)), flush=True)
 +        return
      print(json.dumps(dict(time=time.time(), company=s.company, connection=s.connection,
                            stream=s.stream, event=event, **fields)), flush=True)
  
-@@ -287,7 +294,8 @@ async def session(group, store, client, token, signals, hooks, slots, alerts=Non
+@@ -283,4 +290,7 @@ async def heartbeat(group, client, token, active):
+                 await client.list_tools()
++            if s.discord_forms and os.getenv("MCP_CHANNEL") == "discord":
++                from .mcp_health import form_heartbeat
++                form_heartbeat(s)
+             if tick % 6 == 0:
+                 log(s, "heartbeat_ok", elapsed_ms=round((time.monotonic()-started)*1000))
+         tick += 1
+@@ -287,7 +297,8 @@ async def session(group, store, client, token, signals, hooks, slots, alerts=Non
          await ready.wait()
          for s in group:
              log(s, "connected", mode="event" if s.scope in active else "poll")

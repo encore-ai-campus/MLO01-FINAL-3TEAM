@@ -217,6 +217,92 @@ class FormMCP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await sync_source(self.source, self.store, client), 1)
             self.assertEqual(set(self.events()), {"10000", "11000", "10001"})
 
+    async def test_reconciliation_recovers_unsignalled_new_room_and_reply_once(self):
+        from .mcp_discord_forms import run_forms
+
+        # No subscription bus is connected to this worker. Use a short first
+        # deadline, then leave the worker idle until duplicate signals arrive.
+        wake = asyncio.Event()
+        scanned = asyncio.Event()
+        complete = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        threads = self.store.discord_form_threads
+
+        def tracked_threads(*args, **kwargs):
+            rows = threads(*args, **kwargs)
+            if not kwargs.get("changed"):
+                loop.call_soon_threadsafe(scanned.set)
+            return rows
+
+        def deadline(scope, period, *, completed=False):
+            if completed:
+                complete.set()
+                return loop.time() + period
+            return loop.time() + 3
+
+        async with Client(self.server()) as client:
+            reader = LimitedTools(client, asyncio.Semaphore(8))
+            reader.audit_due = deadline
+            with (patch.object(self.store, "_insert", wraps=self.store._insert) as inserts,
+                  patch.object(self.store, "discord_form_threads", side_effect=tracked_threads)):
+                task = asyncio.create_task(run_forms(
+                    self.source, self.store, reader, wake, {self.source.scope}, 60, 1800, None))
+                try:
+                    async with asyncio.timeout(15):
+                        await scanned.wait()
+                        await self.submit(10)
+                        self.rows[10].append(self.message(10, 1))
+                        self.assertEqual(self.events(), {})
+                        await complete.wait()
+                        self.assertEqual(set(self.events()), {"10000", "10001"})
+                        before = reader.calls
+                        wake.set()
+                        wake.set()
+                        while reader.calls == before:
+                            await asyncio.sleep(.05)
+                        self.assertEqual(inserts.call_count, 2)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+    async def test_failed_second_page_retries_without_a_reply_signal(self):
+        from .mcp_discord_forms import run_forms
+        from .spool import Scope
+
+        await self.submit(10)
+        self.rows[10] = [self.message(10, i) for i in range(1, 102)]
+        scope = Scope(TEAM[0], "discord", GUILD, "10")
+        insert = self.store._insert
+        failed = False
+
+        def fail_once(db, event):
+            nonlocal failed
+            if not failed and event["source_message_id"] == "10101":
+                failed = True
+                raise RuntimeError("rollback second page")
+            return insert(db, event)
+
+        async with Client(self.server()) as client:
+            with patch.object(self.store, "_insert", side_effect=fail_once):
+                task = asyncio.create_task(run_forms(
+                    self.source, self.store, LimitedTools(client, asyncio.Semaphore(8)),
+                    asyncio.Event(), {self.source.scope}, 60, 1800, None))
+                try:
+                    async with asyncio.timeout(20):
+                        while self.store.discord_retry_delay(*TEAM) is None:
+                            await asyncio.sleep(.1)
+                        self.assertEqual(self.store.checkpoint(scope).position, "10100")
+                        self.assertNotIn("10101", self.events())
+                        while self.store.discord_retry_delay(*TEAM) is not None:
+                            await asyncio.sleep(.2)
+                    self.assertEqual(self.store.checkpoint(scope).position, "10101")
+                    self.assertEqual(len(self.events()), 102)
+                    self.assertEqual([c.kwargs["after"] for c in self.http.logs_from.await_args_list],
+                                     [10000, 10100, 10100])
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
     async def test_subscription_cost(self):
         for room in range(10, 30):
             await self.submit(room)

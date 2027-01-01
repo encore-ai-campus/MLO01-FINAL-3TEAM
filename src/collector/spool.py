@@ -156,12 +156,29 @@ class CaptureStore:
 
     def finish_thread(self, key, position, delay):
         with self.connect() as db:
-            db.execute("""UPDATE voc.discord_form_intake SET
+            row = db.execute("""UPDATE voc.discord_form_intake SET
                           reply_target=CASE WHEN reply_target > %s::numeric THEN reply_target END,
                           retry_after=CASE WHEN %s::int > 0 THEN now()+%s*interval '1 second'
                                            WHEN reply_target > %s::numeric THEN now()+interval '5 seconds' END
                           WHERE (reply_target IS NOT NULL OR retry_after IS NOT NULL OR %s::int > 0)
-                            AND """ + _FORM, (position, delay, delay, position, delay, *key))
+                            AND """ + _FORM + " RETURNING retry_after",
+                             (position, delay, delay, position, delay, *key)).fetchone()
+            return bool(row and row[0])
+
+    def discord_retry_delay(self, company, guild_id, parent_id):
+        with self.connect() as db:
+            row = db.execute("""SELECT EXTRACT(EPOCH FROM min(retry_after)-now())
+                                FROM voc.discord_form_intake AS intake
+                                WHERE company_id=%s AND guild_id=%s AND parent_id=%s
+                                  AND NOT deleted AND retry_after IS NOT NULL
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM voc.capture_outbox AS deletion
+                                      WHERE deletion.company_id=intake.company_id
+                                        AND deletion.channel='discord'
+                                        AND deletion.connection_id=intake.guild_id
+                                        AND deletion.source_message_id='thread-delete-'||intake.thread_id
+                                  )""", (company, guild_id, parent_id)).fetchone()
+            return float(row[0]) if row[0] is not None else None
 
     def stage_discord_form(self, event, parent_id, thread_id, requester_id, category_id):
         with self.connect() as db:
@@ -183,7 +200,7 @@ class CaptureStore:
                                  WHERE company_id=%s AND guild_id=%s AND parent_id=%s
                                    AND NOT deleted AND thread_id > %s
                                    AND (%s::int IS NULL OR retry_after IS NULL OR retry_after <= now())
-                                   AND (NOT %s OR reply_target IS NOT NULL)
+                                   AND (NOT %s OR reply_target IS NOT NULL OR retry_after IS NOT NULL)
                                    AND NOT EXISTS (
                                        SELECT 1 FROM voc.capture_outbox AS deletion
                                        WHERE deletion.company_id=intake.company_id

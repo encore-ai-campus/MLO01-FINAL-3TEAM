@@ -272,14 +272,33 @@ async def audit_thread(source, store, client, tool, room, binding):
     return count
 
 
+class FormProgress:
+    """Per-session progress. A transport ping never acknowledges a page."""
+    def __init__(self, active):
+        self.worker = asyncio.current_task()
+        self.active = active
+        self.heartbeat = None
+        self.synced = None
+        self.intake = None
+        self.failed = set()
+        self.retry_pending = True
+
+
 async def run_forms(source, store, client, wake, active, poll, period, alerts):
     """One root reader and up to four histories, including at most two background scans."""
-    from .mcp_runtime import log, failure
+    from .mcp_runtime import DiscordFormSignal, log, failure
 
     validate_source(source)
+    progress = FormProgress(active)
     intake = await readonly(client, ROOT_TOOL)
     history = await readonly(client, source.tool)
     busy = set()
+    finished = asyncio.Event()
+    changed = asyncio.Event()
+    sweep = asyncio.Event()
+    audit_requested = asyncio.Event()
+    audit_pending = False
+    audit_done = asyncio.Event()
     clock = asyncio.get_running_loop().time
 
     async def read(row, mode):
@@ -299,12 +318,19 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
             except Exception as error:
                 reason, delay = failure(error, 0)
                 delay = max(5, delay)
+            key = (room, mode == "repair")
+            if reason:
+                progress.failed.add(key)
             if mode != "repair" or reason == "rate_limit":
-                await asyncio.to_thread(store.finish_thread, (*TEAM, room), position, delay)
+                if await asyncio.to_thread(store.finish_thread, (*TEAM, room), position, delay):
+                    changed.set()
+            if not reason:
+                progress.failed.discard(key)
             log(source, "discord_mcp_history", mode=mode, count=count, reason=reason, tool_requests=reader.calls,
                 retry=delay, elapsed_ms=round((clock()-started)*1000))
         finally:
             busy.remove(room)
+            finished.set()
 
     def schedule(row, mode):
         if row[0] not in busy and len(busy) < 4:
@@ -313,52 +339,104 @@ async def run_forms(source, store, client, wake, active, poll, period, alerts):
             return True
         return False
 
-    async def scan():
-        # Keyset pagination keeps the working set bounded even across long outages.
-        audit = client.audit_due(source.scope, period)
+    async def changed_threads():
+        # A reply can arrive during a read. Recheck the durable target after
+        # finish_thread, including retries with no target after a failed scan.
         while True:
-            repair = clock() >= audit
-            after = ""
-            while True:
-                rows = await asyncio.to_thread(store.discord_form_threads, *TEAM, after=after, limit=16)
-                for row in rows:
-                    while len(busy) >= 2:
-                        await asyncio.sleep(.1)
-                    schedule(row, "repair" if repair else "recovery")
-                    after = row[0]
-                    await asyncio.sleep(.15)
-                if len(rows) < 16:
-                    break
+            changed.clear()
+            rows = await asyncio.to_thread(store.discord_form_threads, *TEAM, changed=True, limit=16)
+            for row in rows:
+                schedule(row, "subscription" if source.scope in active else "poll")
+            # Bound the wait only while work is outstanding. A blocked room
+            # must not prevent another room's retry deadline from firing.
+            delay = .5 if rows else await asyncio.to_thread(store.discord_retry_delay, *TEAM)
+            if not rows:
+                progress.retry_pending = delay is not None
+            try:
+                await asyncio.wait_for(changed.wait(), delay)
+            except TimeoutError:
+                pass
+
+    async def scan():
+        nonlocal audit_pending
+        # Only one sweep at a time. A resubscription during a sweep queues
+        # another pass, including rooms already visited before the outage.
+        while True:
+            await sweep.wait()
+            sweep.clear()
+            repair = audit_pending
+            audit_pending = False
+            for mode in (("recovery", "repair") if repair else ("recovery",)):
+                after = ""
+                while True:
+                    rows = await asyncio.to_thread(store.discord_form_threads, *TEAM, after=after, limit=16)
+                    for row in rows:
+                        while row[0] in busy or len(busy) >= 2:
+                            finished.clear()
+                            await finished.wait()
+                        schedule(row, mode)
+                        after = row[0]
+                        await asyncio.sleep(.15)
+                    if len(rows) < 16:
+                        break
+            while busy:
+                finished.clear()
+                await finished.wait()
+            progress.synced = clock()
             if repair:
-                audit = client.audit_due(source.scope, period, completed=True)
-            else:
-                await asyncio.sleep(max(0, min(audit-clock(), poll)))
+                audit_done.set()
+
+    async def reconcile():
+        due = client.audit_due(source.scope, period)
+        while True:
+            await asyncio.sleep(max(0, due - clock()))
+            audit_done.clear()
+            audit_requested.set()
+            wake.set()
+            await audit_done.wait()
+            due = client.audit_due(source.scope, period, completed=True)
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(scan())
-        initial = True
+        tasks.create_task(reconcile())
+        changes = None
+        subscribed = None
+        due = clock()
         while True:
-            mode = "recovery" if initial else (
-                "subscription" if wake.is_set() and source.scope in active else "poll")
+            current = source.scope in active
+            recover = subscribed is None or current != subscribed
+            if isinstance(wake, DiscordFormSignal):
+                recover |= wake.recover
+                wake.recover = False
+            subscribed = current
             wake.clear()
-            initial = False
-            started = clock()
-            count, more = await roots(store, client, intake)
-            rows = await asyncio.to_thread(store.discord_form_threads, *TEAM, changed=True, limit=16)
-            scheduled = 0
-            for row in rows:
-                scheduled += schedule(row, mode)
-            log(source, "discord_mcp_intake", mode=mode, count=count, histories=scheduled,
-                tool_requests=1, elapsed_ms=round((clock()-started)*1000))
-            if isinstance(store, StreamStore):
-                store.state = "collecting"
-            if alerts:
-                alerts.transition(source, "connection", False)
-            if more or rows:
-                await asyncio.sleep(.1 if more else .5)
-            else:
-                try:
-                    await asyncio.wait_for(wake.wait(), poll)
+            # Failed subscribe attempts also signal wake. Keep the fallback
+            # cadence independent of the listener's shorter reconnect backoff.
+            if recover or current or clock() >= due or audit_requested.is_set():
+                mode = "recovery" if recover else ("subscription" if current else "poll")
+                while True:
+                    started = clock()
+                    count, more = await roots(store, client, intake)
+                    if changes is None:
+                        changes = tasks.create_task(changed_threads())
+                    changed.set()
+                    log(source, "discord_mcp_intake", mode=mode, count=count,
+                        tool_requests=1, elapsed_ms=round((clock()-started)*1000))
+                    if isinstance(store, StreamStore):
+                        store.state = "collecting"
+                    if alerts:
+                        alerts.transition(source, "connection", False)
+                    if not more:
+                        progress.intake = clock()
+                        break
                     await asyncio.sleep(.1)
-                except TimeoutError:
-                    pass
+                if audit_requested.is_set():
+                    audit_requested.clear()
+                    audit_pending = True
+                if recover or not current or audit_pending:
+                    sweep.set()
+                due = clock() + poll
+            try:
+                await asyncio.wait_for(wake.wait(), None if current else max(0, due - clock()))
+            except TimeoutError:
+                pass
