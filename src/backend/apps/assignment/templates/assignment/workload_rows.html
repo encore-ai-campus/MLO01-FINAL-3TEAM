@@ -23,7 +23,7 @@
 {% if member and can_manage and tickets %}
 <label class="pick-label pick-mobile"><input type="checkbox" class="pick-all">전체 선택</label>
 <button type="button" class="desk-button" data-release data-owner="{{ member.staff_user_id }}" disabled id="bulk-release">선택 배정 해제</button>
-<small>해제한 티켓은 접수 순서에 따라 즉시 자동 배정 대상이 됩니다.</small>
+<small>해제하면 현재 카테고리별 담당 팀을 확인해 즉시 자동 배정을 시도합니다.</small>
 {% endif %}</div>
 <div class="board tickets">
 <div class="row label"><span>{% if member and can_manage and tickets %}<label class="pick-label"><input type="checkbox" class="pick-all" aria-label="미처리 티켓 전체 선택">티켓번호</label>{% else %}티켓번호{% endif %}</span><span>제목</span><span>{% if waiting %}담당 부서{% else %}카테고리{% endif %}</span><span>처리 상태</span><span>접수 시각</span><span>담당자</span></div>

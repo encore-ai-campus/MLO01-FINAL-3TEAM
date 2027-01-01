@@ -272,7 +272,7 @@ def manage_ticket(request, ticket_id):
 @never_cache
 @require_http_methods(["POST"])
 def release_tickets(request):
-    from ..repository import record_event
+    from ..repository import record_event, route_released
     from ..services import refill_team
 
     try:
@@ -284,6 +284,7 @@ def release_tickets(request):
         return JsonResponse({"error": "담당자와 선택한 티켓(1~100건)을 확인하세요."}, status=422)
 
     teams = set()
+    previous_teams = {}
     try:
         with transaction.atomic(), connection.cursor() as cur:
             actor = current_actor(session_token(request), cur)
@@ -300,7 +301,7 @@ def release_tickets(request):
                 if str(ticket["assignee_id"]) != str(expected):
                     raise DeskError(409, "CHANGED", "담당자가 변경됐습니다. 새로고침해 주세요.")
                 validate_change(cur, actor, ticket)
-                teams.add(team)
+                previous_teams[tid] = team
 
             cur.execute("SELECT team_id FROM staff_user WHERE company_id=%s AND staff_user_id=%s", (cid, expected))
             teams.add(cur.fetchone()[0])
@@ -308,10 +309,13 @@ def release_tickets(request):
                 UPDATE ticket SET assignee_id=NULL, updated_at=clock_timestamp()
                 WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
             """, (cid, [str(tid) for tid in ids]))
+            routes = route_released(cur, cid, [str(tid) for tid in ids])
+            teams.update(routes.values())
             cur.execute("INSERT INTO event_type(code) VALUES ('ticket_unassigned') ON CONFLICT (code) DO NOTHING")
             for tid in ids:
                 record_event(cur, tid, "ticket_unassigned", actor=actor["staff_user_id"],
-                             details={"previous_owner": expected})
+                             details={"previous_owner": expected, "team_before": previous_teams[tid],
+                                      "team_after": routes.get(tid, previous_teams[tid])})
             # Release the full selection before applying FIFO and after_all.
             for team in sorted(filter(None, teams), key=str):
                 refill_team(cur, cid, team)

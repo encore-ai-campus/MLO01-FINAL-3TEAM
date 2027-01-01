@@ -37,6 +37,25 @@ HAS_ROUTE = """
 """
 
 
+def route_released(cursor, company_id, ids):
+    """Resolve current routes for just-released, classified tickets before refilling any team."""
+    cursor.execute("""
+        WITH released AS (
+            SELECT t.ticket_id, r.team_id
+            FROM ticket t LEFT JOIN ticket_category_team_route r
+              ON (r.company_id,r.domain_id,r.category_id)=(t.company_id,t.domain_id,t.category_id)
+            WHERE t.company_id=%s AND t.ticket_id=ANY(%s::uuid[]) AND t.assignee_id IS NULL
+              AND t.category_id IS NOT NULL AND t.category_status='succeeded'
+              AND (t.category_review_reason IS NULL OR t.category_review_reason='no_team_mapping')
+        )
+        UPDATE ticket t SET assigned_team_id=r.team_id,
+            category_review_reason=CASE WHEN r.team_id IS NULL THEN 'no_team_mapping' END
+        FROM released r WHERE t.ticket_id=r.ticket_id
+        RETURNING t.ticket_id,t.assigned_team_id
+    """, (company_id, ids))
+    return dict(cursor.fetchall())
+
+
 def route_recovered(cursor, company_id):
     cursor.execute(f"""
         WITH waiting AS (
