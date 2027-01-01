@@ -4,10 +4,15 @@ Bind company_id to an authenticated ticket or staff session before calling.
 An empty scope yields no evidence. Retrieval errors
 propagate for handoff, never retry via the counselor endpoints.
 """
+from contextlib import nullcontext
+
 from django.utils import timezone
 
 from apps.semantic import client as semantic
+from apps.skills.policy.customer_trace import phase
 from config.database import read_snapshot
+from config.timing import policy_stage
+
 from . import repository
 
 
@@ -20,19 +25,30 @@ _EVIDENCE_FIELDS = (
 
 def search(company_id, question, *, worker_snapshot=None):
     """Return active shared evidence to the policy skill, never a customer response."""
+    with phase("search") if worker_snapshot else nullcontext({}) as event:
+        return _search(company_id, question, worker_snapshot, event)
+
+
+def _search(company_id, question, worker_snapshot, event):
     snapshot = worker_snapshot or read_snapshot
     tables = repository.WorkerTables if worker_snapshot else repository.WebTables
-    with snapshot() as cursor:
+    with policy_stage("versions"), snapshot() as cursor:
         versions = repository.customer_versions(cursor, company_id, timezone.localdate(), tables=tables)
     if not versions:
+        event["result"] = "NO_ACTIVE_DOCUMENT"
         return []
     # Do not hold a database transaction during model or index calls.
+    event["step"] = "dense"
     hits = semantic.search(question, company_id, "policy", versions=versions)
-    with snapshot() as cursor:
-        _, sources, _ = repository.answer_candidates(
+    event["step"] = "candidates"
+    with policy_stage("candidates"), snapshot() as cursor:
+        _, sources, method = repository.answer_candidates(
             cursor, company_id, question, timezone.localdate(), hits, semantic.MODEL,
             semantic.query_revision(), semantic.SEARCH_GROUP_LIMIT, customer_versions=versions, tables=tables,
         )
+    event.update(method=method, candidates=len(sources))
+    if not sources:
+        event["result"] = "NO_CANDIDATES"
     return [{field: source[field] for field in _EVIDENCE_FIELDS} for source in sources]
 
 
@@ -47,6 +63,14 @@ def titles(company_id):
 
 def still_allowed(company_id, sources, *, worker_snapshot=None):
     """Recheck server-retained evidence after generation. #320 owns the send lock."""
+    with phase("recheck") if worker_snapshot else nullcontext({}) as event:
+        allowed = _still_allowed(company_id, sources, worker_snapshot)
+        if not allowed:
+            event["result"] = "SCOPE_CHANGED"
+        return allowed
+
+
+def _still_allowed(company_id, sources, worker_snapshot):
     expected = {(str(s["section_id"]), str(s["version_id"])) for s in sources}
     if not expected:
         return False

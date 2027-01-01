@@ -60,6 +60,30 @@ def _conditions(text, intent):
             return ("shipping", region, amounts, discounts)
 
 
+def single_basket_question(text):
+    """Two item counts may describe the inputs to one price or contents lookup."""
+    if (len(text) > 100 or _AMBIGUOUS.search(text)
+            or re.search(r"[?？]\s*\S|[\n;/]|그리고|또한|주소|언제|기한|기간|재고|별개|개별|단가|쿠폰|할인|이후|일정|추천|규정|정책", text)):
+        return False
+    intent = _intent(text)
+    if intent not in ("price", "quantity"):
+        return False
+    conditions = _conditions(text, intent)
+    if not conditions or conditions[0] != "items" or len(conditions[1]) != 2:
+        return False
+    # Both quantities must precede the one requested result. Two separate
+    # prices ("A 1개 가격과 B 2개 가격") must retain the ordinary planner.
+    first, second = _COUNT.finditer(text)
+    if re.search(r"얼마|가격|금액|수량|몇|개수|비용|알려|궁금|주세요|[.!。]", text[:second.end()]):
+        return False
+    tail = text[second.end():]
+    if intent == "quantity":
+        return (first[3] == second[3] == "세트" and bool(re.search(r"주문|골랐|사면|구입", tail))
+                and not re.search(r"배송|요금|방법|절차|추가로", tail))
+    return bool(re.search(r"총액|합계|결제|같이|구입|사면|사려면|사는\s*비용", tail)
+                and not re.search(r"각각|각자|얼마.*얼마|수량|며칠|방법|절차|기준", tail))
+
+
 def _leaf(row):
     title = (row.get("heading_path") or "").rsplit(" › ", 1)[-1]
     return re.sub(r"^Q\d+[.\s]+", "", title, flags=re.I)

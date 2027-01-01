@@ -6,6 +6,8 @@ from pathlib import Path
 from django.conf import settings
 
 from apps.skills.ollama import instructions, run_skill
+from apps.skills.policy.customer_trace import phase
+from apps.skills.policy.faq_ranking import single_basket_question
 from apps.skills.policy.query_guard import single_condition_request, split_failure
 from apps.skills.policy.retrieval import bm25_chunks, terms
 
@@ -129,7 +131,43 @@ def _single_amount_query(question):
     return not COMPOUND.search(target) and asks[0].start() >= len(text) - len(target)
 
 
+_SINGLE_CUSTOMER = re.compile(
+    r"(?:나요|까요|가요|해요|돼요|되죠|하죠|이죠|인가|얼마|언제|며칠|몇\s*일|습니까|주세요)[?？.]?$"
+)
+_MULTIPLE_TARGETS = re.compile(
+    r"이랑|랑\s|거나|인지[랑도]|및|또는|하고|주고|싶고|있고|했고|이고|되며|알려.*알려|도\s+궁금|비교|각각|둘\s*다|"
+    r"동시|[+&:：]|(?:과|와)\s*(?:교환|취소|환불|반품|배송|비용|가격|수량|기한|기간|절차|방법|무료)"
+)
+
+
+def _simple_customer_query(text):
+    """Keep one request with its factual background, never a second request."""
+    if len(text) > 100 or not _SINGLE_CUSTOMER.search(text) or _MULTIPLE_TARGETS.search(text):
+        return False
+    context = re.fullmatch(r"([^.!?？。\n]+(?:습니다|어요|아요|예요|떠요|돼요))\.\s+([^.!?？。\n]+[?？])", text)
+    if context:
+        fact, text = context.groups()
+        if (COMPOUND.search(fact) or INTERROGATIVE.search(fact)
+                or re.search(r"요청|궁금|알려|주세요|부탁|싶|바랍니다|문의|하나요|인가요", fact)):
+            return False
+    return (not re.search(r"[.!?？。]\s*\S", text)
+            and not COMPOUND.search(text) and len(INTERROGATIVE.findall(text)) <= 1)
+
+
 def plan_question(question, *, generate=None, fallback_on_unanchored=True):
+    if generate is None:
+        return _plan(question, None, fallback_on_unanchored)
+    with phase("plan") as event:
+        plan = _plan(question, generate, fallback_on_unanchored, event)
+        event["parts"] = len(plan)
+        if len(plan) > MAX_PARTS:
+            event["result"] = "TOO_MANY_PARTS"
+        elif set(plan.values()) != {"policy"}:
+            event["result"] = "NON_POLICY_PLAN"
+        return plan
+
+
+def _plan(question, generate, fallback_on_unanchored, event=None):
     compared = comparison_parts(question)
     if compared:
         return dict.fromkeys(compared, "policy")
@@ -159,7 +197,14 @@ def plan_question(question, *, generate=None, fallback_on_unanchored=True):
             contextual.append(sentence)
         return {part: read_operation(part) for part in contextual}
     if single_condition_request(question):
+        if event is not None:
+            event["result"] = "SINGLE_CONDITION"
         return {question: read_operation(question)}
+    if generate is not None and (_simple_customer_query(question.strip()) or single_basket_question(question)):
+        operation = read_operation(question)
+        if operation == "policy":
+            event["result"] = "SINGLE_QUERY"
+            return {question: operation}
     if generate is None and len(question) <= 160:
         if (len(INTERROGATIVE.findall(question)) <= 1
                 and (not COMPOUND.search(question) or _single_followup(question))):
@@ -183,10 +228,19 @@ def plan_question(question, *, generate=None, fallback_on_unanchored=True):
             return {question: read_operation(question)}
         reason = split_failure(question, queries)
         if reason:
+            if event is not None:
+                event["proposed_parts"] = len(queries)
+                event["rejection"] = {
+                    "duplicate subquestion": "DUPLICATE",
+                    "changed qualifier": "QUALIFIER",
+                    "unanchored subquestion": "UNANCHORED",
+                }.get(reason, "OTHER")
             # Discard every rewrite. This is not a retry on malformed output,
             # a provider error, a permissions failure or an over-limit plan.
             if not fallback_on_unanchored or len(queries) > MAX_PARTS:
                 raise ValueError(reason)
+            if event is not None:
+                event["result"] = "PLAN_FALLBACK"
             return {question: read_operation(question)}
         if len(queries) > MAX_PARTS:
             return dict.fromkeys(queries, "policy")

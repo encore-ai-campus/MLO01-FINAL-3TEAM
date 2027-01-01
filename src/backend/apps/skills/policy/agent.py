@@ -8,6 +8,7 @@ from django.conf import settings
 
 from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.capacity import answer_turn
+from apps.skills.policy.customer_trace import observe_answer
 from apps.skills.policy.compact import can_group, deadline_question, draft_materials, fee_sources
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
@@ -332,6 +333,7 @@ _MULTI_GUIDANCE = re.compile(
 )
 
 
+@observe_answer
 def single_answer(question, sources, *, peer=None, audit=None, generate=None, detailed=False):
     # The customer worker injects its generator, including its own model,
     # retry policy and prompts. Only the web counselor uses the short path.
