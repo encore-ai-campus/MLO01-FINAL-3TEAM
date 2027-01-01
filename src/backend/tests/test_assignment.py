@@ -367,13 +367,79 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.owner(held), self.staff[1])
         self.assertEqual(self.owner(waiting), self.staff[0])
 
+    def set_sentiment_routing(self, enabled):
+        response = self.client.post("/settings/assignment/common/", {
+            "enabled": "on", "capacity": "fixed", "batch_size": 10,
+            "refill_mode": "immediate", "sentiment_enabled": "on" if enabled else "off",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.insert("SELECT assignment_defaults->>'sentiment_enabled' FROM company "
+                                     "WHERE company_id=%s", self.company), str(enabled).lower())
+
+    def classified_ticket(self, label=None, state="succeeded"):
+        event, ticket = self.ticket()
+        self.cursor.execute("UPDATE ticket SET sentiment=%s,sentiment_status=%s WHERE ticket_id=%s",
+                            (label, state, ticket))
+        self.result(event, self.categories[0])
+        return ticket
+
+    def test_negative_priority_uses_off_history_and_overrides_lower_active_count(self):
+        self.set_sentiment_routing(False)
+        first = self.classified_ticket("부정")
+        self.assertEqual(self.owner(first), self.staff[0])
+        self.cursor.execute("UPDATE ticket SET status='답변완료' WHERE ticket_id=%s", (first,))
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0], self.staff[1]))
+        self.set_sentiment_routing(True)
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=10,refill_mode='immediate' "
+                            "WHERE company_id=%s", (self.company,))
+        with patch("apps.assignment.services.random.choice",
+                   side_effect=lambda tied: next(p for p in tied if str(p["staff_user_id"]) == self.staff[1])):
+            self.assertEqual(self.owner(self.classified_ticket("중립")), self.staff[1])
+        self.assertEqual(self.owner(self.classified_ticket("매우 부정")), self.staff[1])
+        self.assertEqual(self.owner(self.classified_ticket("긍정")), self.staff[0])
+
+    def test_late_result_preserves_recipient_and_first_label(self):
+        from apps.assignment.repository import save_manual_sentiment
+        from apps.assignment.sentiment import negative_history
+
+        self.set_sentiment_routing(True)
+        ticket = self.classified_ticket(state="pending")
+        self.assertEqual(self.owner(ticket), self.staff[0])
+        self.cursor.execute("UPDATE ticket SET status='답변완료',assignee_id=%s WHERE ticket_id=%s",
+                            (self.staff[1], ticket))
+        self.cursor.execute("UPDATE ticket SET sentiment='부정',sentiment_status='succeeded' WHERE ticket_id=%s",
+                            (ticket,))
+        save_manual_sentiment(self.cursor, ticket, "중립")
+        counts, seen = negative_history(self.cursor, self.company, self.staff)
+        self.assertEqual({str(k): v for k, v in counts.items()}, {self.staff[0]: 1})
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.owner(ticket), self.staff[1])
+        self.cursor.execute("UPDATE ticket_event SET created_at=now()-interval '25 hours' WHERE ticket_id=%s",
+                            (ticket,))
+        self.assertFalse(negative_history(self.cursor, self.company, self.staff)[0])
+
+    def test_unavailable_sentiment_assigns_immediately_without_negative_lookup(self):
+        self.set_sentiment_routing(True)
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=10,refill_mode='immediate' "
+                            "WHERE company_id=%s", (self.company,))
+        with patch("apps.assignment.services.negative_history", side_effect=AssertionError):
+            for state in ("pending", "running", "failed"):
+                self.assertEqual(self.owner(self.classified_ticket(state=state)), self.staff[0])
+
     def test_parallel_refills_preserve_fifo_and_capacity(self):
+        self.check_parallel_refills(False)
+
+    def test_parallel_negative_refills_preserve_fifo_and_capacity(self):
+        self.set_sentiment_routing(True)
+        self.check_parallel_refills(True)
+
+    def check_parallel_refills(self, negative):
         from apps.assignment.services import refill_team
         from django.db import transaction
 
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
         self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0], self.staff[1]))
-        tickets = [self.queued() for _ in range(7)]
+        tickets = [self.classified_ticket("부정") if negative else self.queued() for _ in range(7)]
         self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true,batch_size=3,refill_mode='immediate' "
                             "WHERE company_id=%s", (self.company,))
         barrier = Barrier(2)
