@@ -86,7 +86,8 @@ def decide(question, sources, search, *, strategy, peer=None, review=False):
             and _worked_cases(sources)):
         recommended = "standard"
         reasons.append("WORKED_CASES")
-    selected = recommended if strategy == "active" and recommended in ("standard", "detailed") else baseline
+    apply = strategy == "active" or (strategy == "comparison" and peer and "COMPARISON" in reasons)
+    selected = recommended if apply and recommended in ("standard", "detailed") else baseline
     return dict(version="v3", strategy=strategy, requested_mode="auto", selected_mode=selected,
                 recommended_mode=recommended, reason_codes=reasons, top1_score=top, score_gap=gap,
                 rank_agreement=agreement, section_count=len(sections), document_count=len(versions),

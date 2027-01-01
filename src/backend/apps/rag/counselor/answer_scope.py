@@ -57,9 +57,42 @@ def _after_handoff(sources):
     return None
 
 
+_SPLIT_SHIPMENT = re.compile(
+    r"(?:한\s*주문|같은\s*주문|분할\s*배송|나눠\s*배송|상자\s*(?:하나|일부)만|일부만\s*도착)"
+)
+_SEPARATE_LABEL = re.compile(r"(?:별도(?:의)?|다른)\s*(?:운)?송장(?:번호)?(?:이|은|도)?\s*있")
+_SPLIT_RULE = re.compile(
+    r"미수령 품목에 별도 송장이 있으면 그 상자의 이동 상태를 설명하고, 아직 발송 예정이면 [^.]*다\.\s+"
+    r"먼저 도착한 상자 때문에 주문 전체를 배송 완료로 종결하지 않는다\."
+)
+
+
+def _split_shipment(sources):
+    # Verify both actions against the same paragraph, including the negative conclusion.
+    matches = []
+    for source in sources:
+        body = source.get("body_text", "")
+        lines = body.splitlines()
+        for index, line in enumerate(lines):
+            for match in _SPLIT_RULE.finditer(line):
+                if (len(lines) != len(source.get("source_positions", [])) or "|" in body
+                        or re.search(r"다만|단[,，]|예외|제외|에 한해|한하여", body)
+                        or (match.start() and not line[:match.start()].rstrip().endswith("다."))
+                        or len(match.group()) > 350):
+                    return None
+                matches.append(_span(source, index, match.group()))
+    if len(matches) == 1:
+        return Focus(matches[0], "미수령 품목에 별도 송장이 있으면 어떤 상태를 안내하고 주문 전체는 어떻게 처리하나요?")
+    return None
+
+
 def select(question, sources):
     if not sources or len(question) > 90 or _OTHER.search(question):
         return None
+    if (_SPLIT_SHIPMENT.search(question) and _SEPARATE_LABEL.search(question)
+            and re.search(r"(?:전체|주문|배송)\s*(?:배송\s*)?(?:완료|종결)", question)
+            and not re.search(r"아니|않|없|모르|미발급|분실|취소|반품|교환|환불|파손|누락|지연|비용|요금|[·/]|또는|및\s", question)):
+        return _split_shipment(sources)
     if _AFTER_HANDOFF.fullmatch(question.strip()):
         return _after_handoff(sources)
     leave = ("휴가" in question and _RECIPIENT.search(question)
@@ -126,3 +159,29 @@ def explain_recipient(result, focus):
         return result
     limitation = "인용한 신청 절차에는 일반 휴가 신청서를 누구에게 제출하는지 명시되어 있지 않습니다."
     return {**result, "answer": limitation + "\n" + result["answer"]}
+
+
+def group_repeats(result):
+    """Group confirmed answers only after combine_answers assigns global citation IDs."""
+    parts = result.get("parts")
+    if not parts:
+        return result
+    groups = {}
+    visible = {}
+    marked = []
+    for number, part in enumerate(parts, 1):
+        text = part["answer"].strip()
+        if (part["status"] == "confirmed" and text and part["quotes"]
+                and not any(part.get(k) for k in ("customer_check", "followup", "unavailable", "guidance"))):
+            key = (text, tuple(q["id"] for q in part["quotes"]))
+            first = groups.setdefault(key, number)
+            if first != number:
+                visible[first].append(number)
+                marked.append({**part, "shared_with": first})
+                continue
+        visible[number] = [number]
+        marked.append(part)
+    if len(visible) == len(parts):
+        return result
+    blocks = [f"{'·'.join(map(str, numbers))}. {parts[i - 1]['answer']}" for i, numbers in visible.items()]
+    return {**result, "parts": marked, "answer": "\n\n".join(blocks)}

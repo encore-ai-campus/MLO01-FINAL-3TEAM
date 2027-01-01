@@ -48,7 +48,7 @@ class CounselorRAG:
     def stream(self, question, *, continuation="", mode="auto"):
         # Authenticate before a streaming response can send the HTTP status.
         actor, question, turn, salt = self._scope(question, continuation)
-        if mode == "auto" and settings.VOC_POLICY_ROUTING not in ("shadow", "active"):
+        if mode == "auto" and settings.VOC_POLICY_ROUTING not in ("shadow", "active", "comparison"):
             mode = routing.legacy_mode(question)
         if mode not in ("auto", "standard", "detailed"):
             raise DeskError(422, "INVALID_MODE", "답변 형식을 확인해 주세요.")
@@ -399,7 +399,7 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                 routing.finish(audit[part]["routing"], block)
         if block.get("unavailable") and part in matches:
             block["items"] = [item for item in matches[part][0] if str(item["section_id"]) in valid]
-    result = combine_answers({part: answers[part] for part in parts})
+    result = answer_scope.group_repeats(combine_answers({part: answers[part] for part in parts}))
     candidate_method = methods[parts[0]] if len(set(methods.values())) == 1 else "mixed"
     method = "semantic" if candidate_method in {"semantic", "hybrid"} else candidate_method
     yield {"result": {**result, "items": [item for key, item in items.items() if str(key) in valid],

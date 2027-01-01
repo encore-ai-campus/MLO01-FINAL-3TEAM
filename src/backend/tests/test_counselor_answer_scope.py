@@ -112,3 +112,46 @@ class AnswerScopeTests(TestCase):
                      [source("ship", text.replace("문의한다", "문의하지 않는다"))],
                      [source("ship", text.replace(" ", " | ", 1))], [source("ship", self.after)]):
             self.assertIsNone(answer_scope.select(self.address, rows))
+
+    split_query = "한 주문에서 상자 하나만 도착했는데 다른 품목에 별도 송장이 있으면 전체 배송 완료로 처리해도 되나요?"
+    split_rule = ("미수령 품목에 별도 송장이 있으면 그 상자의 이동 상태를 설명하고, 아직 발송 예정이면 일정을 알려 준다. "
+                  "먼저 도착한 상자 때문에 주문 전체를 배송 완료로 종결하지 않는다.")
+
+    def test_split_shipment_keeps_both_instructions_together(self):
+        row = source("ship", "분할 배송\n품목별로 대조한다. " + self.split_rule + " 누락이면 이관한다.")
+        focus = answer_scope.select(self.split_query, [row])
+        self.assertEqual(focus.source["source_positions"], ["2행"])
+        self.assertEqual(focus.source["body_text"], self.split_rule)
+        self.assertEqual(focus.source["hit_spans"], [])
+        self.assertIn("상태", focus.question)
+        self.assertIn("주문 전체", focus.question)
+
+    def test_unknown_tracking_and_other_conditions_are_not_rewritten(self):
+        row = source("ship", self.split_rule)
+        for question in (self.split_query.replace("있으면", "없으면"),
+                         self.split_query.replace("있으면", "있는지 모르는데"),
+                         self.split_query.replace("있으면", "있지만 파손이면"),
+                         self.split_query.replace("있으면", "있고 반품도 하려면"),
+                         self.split_query + " 환불도 될까요?", "한 주문에서 상자 하나만 왔어요."):
+            self.assertIsNone(answer_scope.select(question, [row]))
+        for rows in ([row, row], [dict(row, source_positions=[])],
+                     [source("ship", self.split_rule.replace("않는다", "않아도 된다"))],
+                     [source("ship", self.split_rule.replace("설명하고", "설명하지 않고"))],
+                     [source("ship", self.split_rule + "\n단, 선물은 예외다.")]):
+            self.assertIsNone(answer_scope.select(self.split_query, rows))
+
+    def test_only_identical_verified_answers_share_display(self):
+        first = dict(answer="5일입니다.", status="confirmed", quotes=[{"id": 1}], question="첫 항목")
+        second = dict(first, question="다른 항목")
+        result = dict(parts=[first, second], answer="원래 답변", coverage={"confirmed": 2, "total": 2})
+        grouped = answer_scope.group_repeats(result)
+        self.assertEqual(grouped["answer"].count(first["answer"]), 1)
+        self.assertEqual(grouped["parts"][1]["shared_with"], 1)
+        self.assertEqual(grouped["parts"][1]["question"], second["question"])
+        self.assertNotIn("shared_with", second)
+        self.assertEqual(grouped["coverage"], result["coverage"])
+        for delta in (dict(status="unconfirmed"), dict(quotes=[{"id": 2}]), dict(answer="15일입니다."),
+                      dict(customer_check={"prompt": "확인"}), dict(followup={"token": "test"}),
+                      dict(unavailable=True), dict(guidance={"prompt": "안내"})):
+            block = dict(result, parts=[first, dict(second, **delta)])
+            self.assertIs(answer_scope.group_repeats(block), block)

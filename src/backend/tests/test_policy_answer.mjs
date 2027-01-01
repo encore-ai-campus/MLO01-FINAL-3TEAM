@@ -73,6 +73,20 @@ test("customer check is offered after a supported answer without starting a cont
   assert.ok(!noQuote.some(n => n.tag === "aside"));
 });
 
+test("shared verified response renders one answer and one citation with both labels", async () => {
+  const data = {answer: "배송 규정입니다.", quotes: [quote], status: "confirmed"};
+  const output = await render({greeting, coverage: {confirmed: 2, total: 3}, parts: [
+    data, {answer: "다시 확인해 주세요.", quotes: [], status: "unconfirmed"},
+    {...data, shared_with: 1},
+  ]});
+  const text = output.map(n => n.textContent);
+  assert.equal(text.filter(line => line === data.answer).length, 1);
+  assert.equal(text.filter(line => line === quote.text).length, 1);
+  assert.ok(text.includes("항목 1 · 항목 3"));
+  assert.ok(text.includes("다시 확인해 주세요."));
+  assert.ok(text.includes("3개 항목 중 2개 확인"));
+});
+
 test("mask policy identifiers before sending the request and retaining the question", async () => {
   const cases = JSON.parse(readFileSync(new URL("policy_identifiers.json", import.meta.url), "utf8"));
   for (const [question, expected] of cases) {
