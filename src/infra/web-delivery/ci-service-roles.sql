@@ -11,3 +11,6 @@ BEGIN
     ALTER ROLE voc_live_classifier LOGIN;
 END $fixture$;
 GRANT USAGE ON SCHEMA voc TO voc, mcp_discord, mcp_gmail, mcp_notion;
+CREATE ROLE vip_eval_writer LOGIN;
+CREATE ROLE vip_eval_grafana LOGIN;
+GRANT USAGE ON SCHEMA evaluation TO vip_eval_writer, vip_eval_grafana;

@@ -45,6 +45,9 @@ def verify_upgrade(conn, prior):
             version text PRIMARY KEY, checksum text NOT NULL,
             applied_at timestamptz NOT NULL DEFAULT clock_timestamp())""")
         cur.executemany("INSERT INTO vip_release.history(version,checksum) VALUES (%s,%s)", old)
+        # DBA prerequisites in the disposable CI database, after checking the old contract.
+        cur.execute("CREATE SCHEMA IF NOT EXISTS evaluation")
+        cur.execute("GRANT USAGE ON SCHEMA evaluation TO vip_eval_writer, vip_eval_grafana")
     run(conn, "platform", preflight=True)
     run(conn, "platform", apply=True, exact=True)
     with conn, conn.cursor() as cur:

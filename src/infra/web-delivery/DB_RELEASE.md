@@ -315,3 +315,60 @@ GitOps 갱신을 뜻한다. 운영 배포 성공은 Argo CD에서 해당 리비�
 기존 담당자 승인 표시가 포함된 GitOps 문서도 새 형식으로 교체한다. 새 워크플로는
 개인 계정의 상태 게시를 기다리지 않는다. 전환을 확인하면 이전 버전의 Mac 확인 프로세스와
 전용 저장소 변수를 제거한다. 전환 전 버전의 워크플로는 재실행하지 않는다.
+
+## Agent 평가 저장소 최초 배포
+
+현재 기준은 V0010 다음의 V0011__evaluation_v1.json이다. 병합 직전에 최신 develop과
+대기 중인 마이그레이션 번호를 대조한다. 이미 게시된 이력은 변경하지 않는다.
+번호가 겹치면 아직 배포되지 않은 새 파일만 다음 연속 번호로 옮기고 업그레이드 검사를 반복한다.
+
+### DBA 준비
+
+1. Operator로 결과 기록 로그인 `vip_eval_writer`와 평가 대시보드 로그인
+   `vip_eval_grafana`를 준비한다. DB CONNECT만 있는 전용 계정으로 시작한다.
+   기존 서비스 역할을 상속하거나 슈퍼유저, DB CREATE 또는 기존 티켓 접근 권한을 주지 않는다.
+   각 계정의 인증 정보는 Runner와 Grafana에서 따로 관리한다.
+2. DBA가 대상 DB와 기존 객체 및 기본 권한을 확인한 뒤 최초 1회 아래 SQL을 적용한다.
+   기존 동명 스키마가 있으면 소유권과 접근 범위를 확인하고 임의로 덮어쓰지 않는다.
+
+```sql
+BEGIN;
+CREATE SCHEMA evaluation;
+REVOKE ALL ON SCHEMA evaluation FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA evaluation TO vip_release_writer;
+GRANT USAGE ON SCHEMA evaluation TO vip_eval_writer, vip_eval_grafana;
+COMMIT;
+```
+
+3. 새 버전을 포함하는 웹 이미지에 vip-db-release 네임스페이스의 vip-db-platform
+   Secret 키 dsn을 /run/db/dsn으로 마운트하고 읽기 전용 검사를 수행한다.
+
+```bash
+python -m config.db_release.runner preflight platform
+```
+
+4. 권한 누락이나 체크섬 오류가 있으면 배포를 보류한다. 통과하면 웹 PreSync가
+   apply platform으로 테이블 5개와 뷰 3개를 생성하고 서비스 권한을 적용한다.
+   정책 조회 계정은 별도다. 워커는 vip_release_reader로 wait platform을 수행한다.
+   두 평가 계정의 evaluation 객체 권한과 public.ticket 및 public.ticket_message 직접 접근은
+   열 단위와 상속된 권한까지 검사한다. 허용 범위를 넘으면 PreSync가 중단된다.
+   권한을 자동 회수하지 않으므로 DBA가 원인과 다른 객체의 접근 범위를 확인한다.
+5. 기존 데이터가 없는 신규 설치는 schema-order.txt로 동일한 SQL을 읽는다.
+   이 경우 객체 소유자와 배포 역할이 다르면 PreSync가 중단될 수 있다. 최초 초기화부터
+   평가 객체는 배포 역할 소유로 준비한다. 기존 환경에서 전체 초기화 SQL을 재실행하지 않는다.
+
+### 격리 검증
+
+Develop local release의 PostgreSQL 16 fixture에서 verify-db-ci.sh, verify-upgrade.sh
+순으로 실행한다. 기존 정책과 이력, 신규 설치 구조, 직전 버전에서의 업그레이드,
+반복 적용, 권한, 롤백을 확인한다. 후속 저장소 검증은 psycopg 3이 있는 환경에서
+아래 명령으로 수행한다. fixture에서만 실행하고 검증 후 컨테이너를 폐기한다.
+
+```bash
+EVALUATION_TEST_DSN=postgresql://postgres:fixture@localhost/vip_upgrade_ci \
+  python -m unittest evaluation.agent.test_dataset evaluation.agent.test_storage
+```
+
+상세 공개 기본값은 false다. 승인된 실행만 DBA가 해당 run_id의 detail_visible을
+true로 바꿀 수 있다. 철회 시 false로 되돌리고 별도 보존 정책을 따른다.
+실행 원본 대신 Collector가 검수된 공개 필드만 담은 display를 제공한다.

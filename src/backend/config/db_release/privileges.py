@@ -175,6 +175,19 @@ class Preflight:
                     self.owner("voc.mcp_stream")
                 else:
                     self.creating.add("voc.mcp_stream")
+            elif op == "install_evaluation_v1":
+                self.schema("evaluation", create=True)
+                self.language("plpgsql")
+                for table in ("agent_version", "environment_version", "evaluation_run",
+                              "evaluation_case", "evaluation_score", "v_evaluation_summary",
+                              "v_evaluation_metrics", "v_evaluation_failures"):
+                    name = "evaluation." + table
+                    if not self.relation(name):
+                        self.creating.add(name)
+                    elif table.startswith("v_"):
+                        self.owner(name, replace=True)
+                    elif not self.relation(name)[1]:
+                        self.fail(name, "OWNER")
             elif op == "install_ticket_read_all_v1":
                 self.columns("public.permission", "INSERT", ("code", "name"))
                 self.columns("public.permission", "SELECT", ("code",))  # ON CONFLICT (code)

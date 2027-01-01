@@ -15,5 +15,6 @@ COPY collector/retraining_schema.sql collector/model_policy_schema.sql /app/src/
 COPY collector/schema-order.txt collector/rename_schema.sql collector/classifier_recontact_grants.sql /app/src/collector/
 COPY collector/knowledge_schema.sql collector/embedding_schema.sql collector/agent_schema.sql collector/agent_intake.sql collector/agent_worker.sql /app/src/collector/
 COPY workers/classification/schema.sql /app/src/workers/classification/
+COPY backend/config/db_release/evaluation_v1.sql /app/src/backend/config/db_release/
 COPY collector/experiment.py collector/experiment_data.py collector/experiment_stages.py collector/validation.py /app/src/collector/
 ENTRYPOINT ["python", "-m", "collector"]

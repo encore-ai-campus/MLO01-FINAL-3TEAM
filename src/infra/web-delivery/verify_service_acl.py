@@ -70,6 +70,20 @@ def exercise(conn):
                GRANT SELECT(version,checksum), INSERT(version,checksum) ON vip_release.history TO vip_test_writer;
                ALTER TABLE voc.mcp_stream OWNER TO vip_test_writer;
                REVOKE UPDATE (enabled) ON voc.mcp_stream FROM voc""")
+    # Drift must stop both the read-only init container and the writer.
+    for privilege, target, role in (
+        ("SELECT", "public.ticket", "vip_eval_grafana"),
+        ("SELECT (body)", "public.ticket_message", "vip_eval_writer"),
+        ("UPDATE", "evaluation.agent_version", "vip_eval_writer"),
+        ("UPDATE (judge_model)", "evaluation.environment_version", "vip_eval_writer"),
+        ("DELETE", "evaluation.evaluation_case", "vip_eval_grafana"),
+    ):
+        execute(f"GRANT {privilege} ON {target} TO {role}")
+        for preflight in (True, False):
+            with blocked(f"{role} unexpected"):
+                run(conn, "platform", apply=not preflight, preflight=preflight)
+        execute(f"REVOKE {privilege} ON {target} FROM {role}")
+    run(conn, "platform", preflight=True)
     with login("vip_test_reader"):
         with blocked("voc needs UPDATE (enabled)"):
             wait_for_release(conn, attempts=1)
