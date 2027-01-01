@@ -262,10 +262,7 @@ class Runner:
         if ENDPOINT.aws and not self.current(self.job):
             raise LostJob
         self.ordinal += 1
-        with self.connect() as db:
-            db.execute("""INSERT INTO voc.agent_call(run_id,ordinal,stage,provider,model_id,model_revision,
-                          prompt_name,prompt_version) VALUES(%s,%s,%s,'vllm',%s,%s,%s,%s)""",
-                       (self.run_id,self.ordinal,stage,model_id,REVISION,stage,hashlib.sha256(prompt.encode()).hexdigest()))
+        self.begin_call(stage, model_id, prompt)
         payload = dict(model=model_id, temperature=0, max_tokens=512, chat_template_kwargs={"enable_thinking":False},
                        messages=[{"role":"system","content":prompt},*messages], **options)
         future = Future()
@@ -316,18 +313,27 @@ class Runner:
             raise ValueError("invalid model payload") from exc
         finally:
             self.last_error = code
-            tool, arguments = audit_tool(answer) if stage == "intent" else (None, None)
-            reason_code, reason, context = tool_evidence(answer) if arguments else (None, None, None)
-            cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-            with self.connect() as db:
-                db.execute("""UPDATE voc.agent_call SET finished_at=clock_timestamp(),
-                              input_tokens=%s,output_tokens=%s,cached_tokens=%s,result_code=%s,
-                              tool_name=%s,tool_arguments=%s::jsonb,
-                              tool_reason_code=%s,tool_reason=%s,decision_context=%s::jsonb
-                              WHERE run_id=%s AND ordinal=%s""",
-                           (usage.get("prompt_tokens"),
-                            usage.get("completion_tokens"),cached,code,tool,arguments,
-                            reason_code,reason,json.dumps(context) if context else None,self.run_id,self.ordinal))
+            self.end_call(stage, model_id, answer, usage, code, started)
+
+    def begin_call(self, stage, model_id, prompt):
+        with self.connect() as db:
+            db.execute("""INSERT INTO voc.agent_call(run_id,ordinal,stage,provider,model_id,model_revision,
+                          prompt_name,prompt_version) VALUES(%s,%s,%s,'vllm',%s,%s,%s,%s)""",
+                       (self.run_id,self.ordinal,stage,model_id,REVISION,stage,hashlib.sha256(prompt.encode()).hexdigest()))
+
+    def end_call(self, stage, model_id, answer, usage, code, started):
+        tool, arguments = audit_tool(answer) if stage == "intent" else (None, None)
+        reason_code, reason, context = tool_evidence(answer) if arguments else (None, None, None)
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+        with self.connect() as db:
+            db.execute("""UPDATE voc.agent_call SET finished_at=clock_timestamp(),
+                          input_tokens=%s,output_tokens=%s,cached_tokens=%s,result_code=%s,
+                          tool_name=%s,tool_arguments=%s::jsonb,
+                          tool_reason_code=%s,tool_reason=%s,decision_context=%s::jsonb
+                          WHERE run_id=%s AND ordinal=%s""",
+                       (usage.get("prompt_tokens"),
+                        usage.get("completion_tokens"),cached,code,tool,arguments,
+                        reason_code,reason,json.dumps(context) if context else None,self.run_id,self.ordinal))
 
     def intent(self, conversation):
         messages = [{"role":"user" if role=="customer" else "assistant","content":text}
@@ -358,6 +364,15 @@ class Runner:
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             yield cursor
 
+    def policy_sources(self, company, part):
+        return customer_policy.search(company, part, worker_snapshot=self.policy_snapshot)
+
+    def policy_allowed(self, company, materials):
+        return customer_policy.still_allowed(company, materials, worker_snapshot=self.policy_snapshot)
+
+    def answer_part(self, question, sources, peer):
+        return single_answer(question, sources, peer=peer, generate=self.generate)
+
     def search(self, company, query):
         if not settings.configured:
             from config import embedding_settings
@@ -373,7 +388,7 @@ class Runner:
         facts = {}
         for part in plan:
             try:
-                sources = customer_policy.search(company, part, worker_snapshot=self.policy_snapshot)
+                sources = self.policy_sources(company, part)
             except Unavailable:
                 # Never fall back to a counselor search when the index is down.
                 return None
@@ -385,7 +400,7 @@ class Runner:
             simple = (elapsed is not None and len(plan)==1 and len(sources)==1
                       and apply_refund_window(elapsed,[{"text":sources[0]["body_text"]}]) is not None)
             question = "미사용 상품은 구매 후 며칠 이내에 환불할 수 있나요?" if simple else part
-            result = single_answer(question,sources,peer=peers.get(part),generate=self.generate)
+            result = self.answer_part(question, sources, peers.get(part))
             if not result.get("quotes") or result.get("unavailable"):
                 return None
             # Recheck every version supplied to generation, including non-quoted context.
@@ -406,8 +421,7 @@ class Runner:
                                 {**facts, "대화":self.input.turns, "안내":answers, "근거":evidence},
                                 {"type":"object","properties":{"complete":{"type":"boolean"}},
                                  "required":["complete"],"additionalProperties":False})
-        if not verdict["complete"] or not customer_policy.still_allowed(
-                company, materials, worker_snapshot=self.policy_snapshot):
+        if not verdict["complete"] or not self.policy_allowed(company, materials):
             return None
         return Evidence(company,"\n".join(answers),True,True,True)
 
@@ -424,6 +438,9 @@ class Runner:
         job = self.claim()
         if not job:
             return "IDLE"
+        return self.run_graph(job)
+
+    def run_graph(self, job):
         graph = build_worker(Ports(lambda _: self.input,self.intent,self.search,self.complete,
                                    self.complete,self.current,self.record_decision))
         try:

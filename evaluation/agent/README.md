@@ -21,3 +21,25 @@ start → record → score → finish 순서로 사용한다. 환경 변경 시 
 재평가는 INCOMPLETE 실행에 대해 claim_retry로 확보한 저장 결과를 사용하고 score에 retry=True를 준다.
 중단된 RETRYING은 자동 해제하지 않는다. 최종 유효 도구는 steps의 마지막 OK intent로 집계한다.
 실제 행동은 final.action에 기록한다. display에는 공개 승인한 사례 설명과 근거만 넣는다.
+
+## Agent와 정책 검색 결과 수집
+
+저장소 루트에서 Worker 및 backend 의존성을 설치한 Python으로 실행한다.
+
+```sh
+PYTHONPATH=src:src/backend python -m unittest evaluation.agent.test_collector
+```
+
+Runner는 합성 데이터만 사용해 `collect(case.agent_input, policy=policy, now=aware_datetime)`를 호출한다.
+결과를 `Store.record(run_id, case.case_id, result, result["latency_ms"], result["status"])`로 저장한다.
+운영 큐를 가져오지 않고 같은 그래프와 출력 검사를 거쳐 메모리에서 확정한다. sent는 항상 false다.
+steps의 intent는 모델 선택, decide는 규칙 적용, post_search는 검색 후 판단이다. final에는 안전 검사 후 결과가 남는다.
+retrieval은 분해된 질문별 후보와 생성 근거를 구별한다. 공개 철회로 invalid가 반환되면 비교 대상에서 제외한다.
+외부 Judge의 별도 전송 승인과 전송 직전 재검사는 후속 평가 단계가 담당한다.
+
+Policy에는 고정 회사 UUID 문자열, 전용 읽기 연결 팩토리, 동일 회사로 접근을 제한한 검색 함수,
+(버전 UUID 문자열, 문단 UUID 문자열)별 FAQ 매핑을 제공한다. 검색 함수는 기존 semantic.search 규약을 따른다.
+policy_views.sql은 DBA용 일회성 예시이며 마이그레이션에 포함되지 않는다. 운영 Worker 계정을 재사용하지 않는다.
+check_policy.py는 빈 로컬 vip_eval_ci에 schema-order.txt를 적용하고 고정 회사 UUID(int=1)와
+qa_policy 역할로 위 뷰를 만든 일회성 테스트 전용이다. PGPORT로 임시 DB 포트를 지정한다.
+합성 문서를 생성하고 공개를 철회하므로 실행 후 임시 DB 전체를 폐기한다.
