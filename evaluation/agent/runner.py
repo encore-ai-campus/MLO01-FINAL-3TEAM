@@ -5,6 +5,7 @@ from hashlib import sha256
 from time import monotonic
 
 from .dataset import parse_case
+from .display import preview
 from .evaluator import Report, evaluate, summarize
 from .versions import canonical
 
@@ -64,6 +65,7 @@ def run(store, dataset, services, *, case_id=None, scenario=None):
                 store.record(key, case.case_id, {"error": "SOURCE_CHANGED"}, result["latency_ms"], "UNAVAILABLE")
                 store.finish(key, "INVALID")
                 return key
+            result["display"] = preview(case, result)
             result["input_hash"] = seal(case.reference, result)
             store.record(key, case.case_id, result, result["latency_ms"], result["status"])
             if result["status"] == "EXECUTED" and grade(store, key, case, result, services, env["search"]["k"]):

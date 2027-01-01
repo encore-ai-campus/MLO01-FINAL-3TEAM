@@ -118,8 +118,8 @@ jobs:
       - name: Collector, observability and release controller
         run: |
           ruby .github/discord-notifications/test_notify.rb
-          pip install -r src/collector/requirements.txt numpy prometheus-client==0.22.1
-          EVALUATION_TEST_DSN="${DATABASE_URL%/*}/vip_upgrade_ci" python -m unittest evaluation.agent.test_dataset evaluation.agent.test_storage
+          pip install -r src/collector/requirements.txt numpy prometheus-client==0.22.1 "httpx>=0.27,<1"
+          EVALUATION_TEST_DSN="${DATABASE_URL%/*}/vip_upgrade_ci" python -m unittest evaluation.agent.test_dataset evaluation.agent.test_storage evaluation.agent.test_dashboard
           (cd src/backend && python manage.py test --tag=collector)
           (cd src/workers/embedding && python -m unittest discover)
           PYTHONPATH=src python -m unittest collector.test_collection collector.test_mcp collector.test_mcp_reply collector.test_mcp_recovery collector.test_mcp_mapping infra.channel_probe.test_probe
@@ -130,7 +130,7 @@ jobs:
           (cd src/monitoring && python -m unittest discover)
           MONITOR_READER_PASSWORD=fixture-reader psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/monitoring/schema.sql
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f src/monitoring/smoke.sql
-          python src/monitoring/verify_dashboard_sql.py
+          EVALUATION_TEST_DSN="${DATABASE_URL%/*}/vip_upgrade_ci" python src/monitoring/verify_dashboard_sql.py
           python -m unittest discover -s src/infra/local-release -p 'test_*.py'
   silver:
     runs-on: ubuntu-latest
