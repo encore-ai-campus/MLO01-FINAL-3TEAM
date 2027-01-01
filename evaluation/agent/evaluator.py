@@ -203,15 +203,15 @@ def summarize(reports):
 
     rows = list(reports.values())
     tasks = [r.success for r in rows if r.success is not None]
-    done = sum(all(i["status"] in ("SCORED", "NOT_APPLICABLE") for i in r.scores.values()) for r in rows)
-    tp = sum(r.predicted and r.expected for r in rows)
-    pair = [reports[x].scores["decision"]["score"] for x in ("GD-15", "GD-16") if x in reports]
-    times = sorted(r.latency for r in rows)
+    done = sum(bool(r.scores) and all(i["status"] in ("SCORED", "NOT_APPLICABLE") for i in r.scores.values()) for r in rows)
+    tp = sum(r.predicted and r.expected for r in rows if r.predicted is not None)
+    pair = [reports[x].scores["decision"]["score"] for x in ("GD-15", "GD-16") if x in reports and reports[x].scores.get("decision", {}).get("status") == "SCORED"]
+    times = sorted(r.latency for r in rows if r.latency is not None)
     metrics = {}
     for name in {k for r in rows for k in r.scores}:
-        values = [r.scores[name]["score"] for r in rows if r.scores[name]["status"] == "SCORED"]
+        values = [r.scores[name]["score"] for r in rows if name in r.scores and r.scores[name]["status"] == "SCORED"]
         metrics[name] = ratio(sum(values), len(values))
     return dict(metrics=metrics, task=ratio(sum(tasks), len(tasks)), coverage=ratio(len(tasks), len(rows)),
-                completion=ratio(done, len(rows)), precision=ratio(tp, sum(r.predicted for r in rows)),
-                recall=ratio(tp, sum(r.expected for r in rows)), context=ratio(int(len(pair)==2 and all(pair)), int(len(pair)==2)),
+                completion=ratio(done, len(rows)), precision=ratio(tp, sum(bool(r.predicted) for r in rows)),
+                recall=ratio(tp, sum(r.expected for r in rows if r.predicted is not None)), context=ratio(int(len(pair)==2 and all(pair)), int(len(pair)==2)),
                 p95_ms=times[ceil(.95*len(times))-1] if times else None)

@@ -1574,7 +1574,7 @@
   "evaluation.evaluation_case": "sha256:59c6ec0f84fc5c9710eb6a82dc3ab4a47f92c71f9eb4cc1eace50205687b68ed",
   "evaluation.evaluation_run": "sha256:59c6ec0f84fc5c9710eb6a82dc3ab4a47f92c71f9eb4cc1eace50205687b68ed",
   "evaluation.evaluation_score": "sha256:59c6ec0f84fc5c9710eb6a82dc3ab4a47f92c71f9eb4cc1eace50205687b68ed",
-  "evaluation.v_evaluation_failures": "sha256:b268472bce9b45b957dd5c73eba32dedc7fe7775cf27c8e6f354c28269046833",
+  "evaluation.v_evaluation_failures": "sha256:c8a0e276833f4a3f92ba2bff4461de4109143c276733c10bbac3e04b88f2ba1f",
   "evaluation.v_evaluation_metrics": "sha256:37d61cf6bfa3f8c7a1b6108a92a6f9e99d1d250b94feb6db02cc70ed1fc6c5f5",
   "evaluation.v_evaluation_summary": "sha256:8e5e32d2d139d5ea5238709016e874b1f862a1400755573fb20a1323290f763c",
   "knowledge.agent_chunks": "sha256:71f3f33544ecf4167a4e48fc30abb4e8eb4c91063b603a7a101a0dc4425558dd",

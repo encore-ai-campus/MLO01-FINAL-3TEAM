@@ -66,3 +66,50 @@ python -m unittest evaluation.agent.test_evaluator
   INVALID로 종료하고 재평가하지 않는다. 실환경 CLI와 비용 합산은 Runner 작업에 포함된다.
 - `summarize({case_id: report, ...})`는 응대 성공률과 판정 가능 범위, 전체 채점 완료율을 분리한다.
   P95는 가까운 순위 방식이다. 20건 전체가 아닌 실행이나 미완료 실행은 공식 비교에 쓰지 않는다.
+
+## 로컬 Runner
+
+저장소 루트에서 Worker 및 backend 의존성, httpx와 psycopg 3을 설치한 Python을 사용한다.
+아래 run 명령은 실제 추론과 유료 채점을 수행할 수 있다. 환경 승인 및 예산을 먼저 확인한다.
+
+```sh
+export PYTHONPATH=src:src/backend
+python -m evaluation.agent run
+python -m evaluation.agent run --case GD-17
+python -m evaluation.agent run --scenario SEARCH_ASK
+python -m evaluation.agent retry-judge --run-id <UUID>
+```
+
+|설정|내용|
+|---|---|
+|EVAL_WRITER_DSN, EVAL_POLICY_DSN|vip_eval_writer와 기업 고정 조회 전용 계정의 개별 연결 문자열|
+|EVAL_COMPANY, EVAL_APPROVAL_FILE|기업 UUID와 외부 전송 승인 JSON 파일의 로컬 경로|
+|EVAL_K, EVAL_INDEX_REVISION|상위 문단 수 1~6, 실제 검색 인덱스 리비전|
+|EVAL_MODEL_REVISION, EVAL_FINETUNING|확인한 불변 모델 리비전과 BASE 또는 체크포인트. 미확인 시 생략하고 비교 제외|
+|EVAL_JUDGE_KEY, EVAL_MAX_JUDGE_REQUESTS|Judge 전용 인증 키, 이번 명령의 최대 HTTP 요청 수. 재시도 포함|
+|EVAL_INPUT_USD_PER_MILLION, EVAL_OUTPUT_USD_PER_MILLION|확인한 입력·출력 100만 토큰당 USD 단가. 캐시 할인 미반영 추정치|
+
+Agent는 기존 Worker의 VOC_LLM_PROVIDER 및 vLLM 설정을 사용한다. 검색은
+VOC_EMBEDDING_POLICY_QUERY_URL, VOC_EMBEDDING_INDEX_URL, VOC_EMBEDDING_QUERY_REVISION,
+VOC_EMBEDDING_QUERY_TOKENIZER_FILE과 서비스의 인증 설정을 사용한다.
+인덱스 주소는 인프라에서 기업 범위를 강제한 경로로만 설정한다. CLI는 승인된 주소 일치만 확인한다.
+
+승인 파일은 관리자가 외부 제공을 승인한 합성 데이터셋과 공개 FAQ 문단만 포함한다.
+저장소 밖에서 관리하며 매 전송 직전에 다시 읽는다. 아래는 비활성 예시다.
+
+```json
+{"company":"<회사 UUID>","dataset":"<JSONL SHA-256>","external_judge":false,
+ "faq_version":"<FAQ v2 버전 UUID>","sections":{"<문단 UUID>":"Q1"},
+ "scoped_index":"<기업 고정 검색 주소>"}
+```
+
+승인된 경우에만 external_judge를 true로 설정한다. 인증 키를 JSON에 넣지 않는다.
+retry-judge는 기존 스냅샷과 ENV를 사용한다. Agent·인덱스 호출 없이 정책 공개 범위와
+전송 승인, 원본 해시, 채점 버전을 확인한다. 승인 철회나 데이터 변경으로 INVALID가 되면 재사용하지 않는다.
+이미 RETRYING인 사례는 자동 재실행하지 않는다. 비용과 실행 프로세스를 먼저 확인한다.
+
+표준 출력은 실행 ID, 상태, 분모별 지표, 실패·미채점 ID와 추정 비용을 담은 JSON이다.
+사용량을 확인할 수 없는 시도가 있으면 비용은 null이다. 종료 코드 0은 채점 완료(오답 포함),
+1은 미완료 또는 무효, 2는 인자·설정·실행 오류다. 실 API를 사용하지 않는 테스트는
+`python -m unittest evaluation.agent.test_runner`로 실행한다. DB 통합 테스트는 폐기용
+vip_upgrade_ci에만 EVALUATION_TEST_DSN을 설정한 경우 실행된다.

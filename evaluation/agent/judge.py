@@ -139,6 +139,10 @@ class Judge:
                 # Approval services can fail independently of the model.
                 verdict.error = "DENIED" if type(exc).__name__ == "PolicyDenied" else "ACCESS_CHECK_UNAVAILABLE"
                 break
+            if getattr(self.client, "remaining", None) == 0 and not self.stopped:
+                self.stopped = True
+                verdict.error = "BUDGET"
+                break
             if self.stopped:
                 verdict.error = "SKIPPED_AFTER_JUDGE_ERROR"
                 break
