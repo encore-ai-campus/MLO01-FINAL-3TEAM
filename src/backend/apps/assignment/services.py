@@ -1,6 +1,5 @@
 import random
 
-from django.conf import settings
 from django.db import connection, transaction
 
 from apps.tickets.action_repository import has_unsettled_reply
@@ -33,13 +32,9 @@ def save_policy(cursor, company_id, staff_uuid, policy):
 
 def _next_owner(eligible):
     """Update the locked workload snapshot before choosing for the next ticket."""
-    if settings.VOC_POC_RANDOM_ASSIGNMENT:
-        # Keep the opt-in, unrestricted lottery for the canary demo.
-        owner = random.choice(eligible)
-    else:
-        minimum = min(p["active_count"] for p in eligible)
-        tied = [p for p in eligible if p["active_count"] == minimum]
-        owner = tied[0] if len(tied) == 1 else random.choice(tied)
+    minimum = min(p["active_count"] for p in eligible)
+    tied = [p for p in eligible if p["active_count"] == minimum]
+    owner = tied[0] if len(tied) == 1 else random.choice(tied)
     owner["active_count"] += 1
     if owner["batch_size"] != UNLIMITED and owner["active_count"] >= owner["batch_size"]:
         eligible.remove(owner)

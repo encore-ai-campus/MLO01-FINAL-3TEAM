@@ -319,7 +319,6 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.release(tid).status_code,403)
         self.assertEqual(self.owner(tid),self.staff[0])
 
-    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=False)
     def test_two_waiting_tickets_split_across_ten_idle_agents(self):
         from apps.assignment.services import refill_team
         from django.db import transaction
@@ -346,7 +345,6 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(len(owners), 2)
         self.assertTrue(owners.issubset(agents))
 
-    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=False)
     def test_minimum_load_after_analysis_transfer(self):
         # The destination's first agent has spare capacity but already holds a ticket.
         event, held = self.ticket(thread="held")
@@ -369,7 +367,6 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.owner(held), self.staff[1])
         self.assertEqual(self.owner(waiting), self.staff[0])
 
-    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=False)
     def test_parallel_refills_preserve_fifo_and_capacity(self):
         from apps.assignment.services import refill_team
         from django.db import transaction
@@ -400,7 +397,6 @@ class AssignmentTests(unittest.TestCase):
         """, (tickets,))
         self.assertEqual(self.cursor.fetchone(), (6, 6))
 
-    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=False)
     def test_refill_rollback_and_retry_across_write_groups(self):
         from apps.assignment import repository, services
         from django.db import transaction
@@ -1360,19 +1356,22 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.result(event, self.categories[1])["outcome"], "linked")
         self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", review), self.categories[0])
 
-    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=True)
-    def test_random_assignment_respects_team_slots_and_duplicate_delivery(self):
+    def test_classification_draws_only_on_ties_and_respects_capacity_and_retries(self):
         self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0], self.staff[1]))
-        first, _ = self.ticket()
-        second, _ = self.ticket()
-        waiting, _ = self.ticket()
-        with patch("apps.assignment.services.random.choice", side_effect=lambda eligible: eligible[-1]) as choose:
-            assigned = self.result(first, self.categories[0])
-            self.assertEqual(self.result(first, self.categories[0])["outcome"], "already_applied")
-            other = self.result(second, self.categories[0])
-            self.assertEqual({assigned["assignee_uuid"], other["assignee_uuid"]}, set(self.staff))
-            self.assertIsNone(self.result(waiting, self.categories[0])["assignee_uuid"])
-            self.assertTrue(choose.called)
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=2,refill_mode='immediate' "
+                            "WHERE company_id=%s", (self.company,))
+        events = [self.ticket()[0] for _ in range(5)]
+        # Always choose the last candidate so an unrestricted draw would repeat the first owner.
+        with patch("apps.assignment.services.random.choice", side_effect=lambda tied: tied[-1]) as choose:
+            first = self.result(events[0], self.categories[0])
+            self.assertEqual(self.result(events[0], self.categories[0])["outcome"], "already_applied")
+            second = self.result(events[1], self.categories[0])
+            self.assertEqual({first["assignee_uuid"], second["assignee_uuid"]}, set(self.staff))
+            self.assertEqual(choose.call_count, 1)
+            owners = [self.result(event, self.categories[0])["assignee_uuid"] for event in events[2:4]]
+            self.assertCountEqual(owners, self.staff)
+            self.assertIsNone(self.result(events[4], self.categories[0])["assignee_uuid"])
+            self.assertEqual(choose.call_count, 2)
 
     def test_assignment_duplicate_and_manual_change(self):
         event, ticket = self.ticket()

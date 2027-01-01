@@ -26,7 +26,6 @@ spec:
               valueFrom: {secretKeyRef: {name: voc-classification-db, key: DATABASE_URL}}
             - name: DJANGO_SECRET_KEY
               valueFrom: {secretKeyRef: {name: canary-desk, key: django-key}}
-            - {name: VOC_POC_RANDOM_ASSIGNMENT, value: '1'}
             - name: DEMO_STAFF_PASSWORD
               valueFrom: {secretKeyRef: {name: canary-desk, key: staff-password}}
           readinessProbe:
@@ -47,7 +46,6 @@ spec:
           imagePullPolicy: Never
           command: ["python", "manage.py", "assign_classified_tickets", "--company", "22222222-2222-4222-8222-222222222222", "--model-version", "klue-v1"]
           env:
-            - {name: VOC_POC_RANDOM_ASSIGNMENT, value: '1'}
             - name: DATABASE_URL
               valueFrom: {secretKeyRef: {name: voc-classification-db, key: DATABASE_URL}}
             - name: DJANGO_SECRET_KEY

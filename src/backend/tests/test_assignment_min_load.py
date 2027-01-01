@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 from apps.assignment import services
 
@@ -9,7 +9,6 @@ def person(name, count=0, cap=3, mode="immediate"):
     return dict(staff_user_id=name, active_count=count, batch_size=cap, refill_mode=mode)
 
 
-@override_settings(VOC_POC_RANDOM_ASSIGNMENT=False)
 class MinLoadTests(SimpleTestCase):
     def allocate(self, staff, waiting):
         queue = list(range(waiting))

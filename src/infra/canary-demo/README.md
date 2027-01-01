@@ -2,7 +2,7 @@
 
 Mac의 Docker에서 전용 k3d 클러스터 `voc-canary-demo`를 실행한다. 감성은 Stable과 Canary에 나누고 카테고리는 Stable이 처리한다. 포함된 모델은 버전 구분과 배포 검증을 위해 항상 감성 `중립`, 카테고리 코드 `delivery`를 반환한다.
 
-실제 체크포인트와 상담사 무작위 배정 시연은 [KLUE 모델 실행 절차](klue/README.md)를 따른다.
+실제 체크포인트와 상담사 자동 배정 시연은 [KLUE 모델 실행 절차](klue/README.md)를 따른다.
 
 ## 실행
 
