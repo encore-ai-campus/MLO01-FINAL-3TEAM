@@ -21,5 +21,7 @@ class UnlimitedTests(SimpleTestCase):
                 rows = [dict(active_count=count, batch_size=size, staff_user_id=1, refill_mode="immediate")]
                 with override_settings(VOC_POC_RANDOM_ASSIGNMENT=random), patch.object(
                     services.repo, "team_policies", return_value=rows
-                ), patch.object(services.repo, "fill_staff_batch", side_effect=[1, 0]):
+                ), patch.object(services.repo, "lock_waiting", return_value=["ticket"]), patch.object(
+                    services.repo, "assign_locked"
+                ):
                     self.assertEqual(services.refill_team(None, 1, None), expected)
