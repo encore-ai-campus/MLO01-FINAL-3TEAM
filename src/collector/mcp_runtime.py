@@ -72,6 +72,11 @@ def resource(s):
         return "voc://discord/messages"
 
 
+class DiscordFormSignal(asyncio.Event):
+    # Keep a resubscription distinct from coalesced message notifications.
+    recover = False
+
+
 class ToolSlots(asyncio.Semaphore):
     """At most one audit call globally, leaving capacity for foreground calls."""
     def __init__(self, count):
@@ -261,6 +266,8 @@ async def listen(group, client, signals, active, ready, alerts=None):
                                             None if wanted[s.scope] in accepted else "not_accepted")
                     if wanted.get(s.scope) in accepted:
                         active.add(s.scope)
+                        if isinstance(signals[s.scope], DiscordFormSignal):
+                            signals[s.scope].recover = True
                         signals[s.scope].set()
                         log(s, "subscribed")
                 ready.set()
@@ -342,6 +349,12 @@ async def live_session(group, stores, client, token, signals, hooks, slots, aler
     running = {}
     active = set()
     listener = None
+
+    async def start_forms(s, bound, ready):
+        # Keep the membership loop free to cancel a paused stream during setup.
+        await asyncio.wait_for(ready.wait(), 30)
+        await worker(s, bound, client, signals[s.scope], active, slots, alerts)
+
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(heartbeat(group, client, token, active))
         while True:
@@ -354,12 +367,16 @@ async def live_session(group, stores, client, token, signals, hooks, slots, aler
             await cancel(listener)
             active.clear()
             active.update(set(hooks).intersection(stores))
+            ready = asyncio.Event()
             listener = tasks.create_task(listen([s for s, _ in members], client, signals, active,
-                                                asyncio.Event(), alerts))
+                                                ready, alerts))
             for s, bound in members:
                 if s.scope not in running and stores.get(s.scope) is bound:
                     log(s, "connected", mode="poll")
-                    task = tasks.create_task(worker(s, bound, client, signals[s.scope], active, slots, alerts))
+                    if s.discord_forms:
+                        task = tasks.create_task(start_forms(s, bound, ready))
+                    else:
+                        task = tasks.create_task(worker(s, bound, client, signals[s.scope], active, slots, alerts))
                     running[s.scope] = bound, task
             if not stores.changed.is_set():
                 stores.applied.set()
@@ -405,7 +422,7 @@ async def supervise(group, store, signals, hooks, slots, alerts=None):
 
 async def run_hybrid(groups, store):
     streams = [s for group in groups for s in group]
-    signals = {s.scope: asyncio.Event() for s in streams}
+    signals = {s.scope: DiscordFormSignal() if s.discord_forms else asyncio.Event() for s in streams}
     slots = ToolSlots(seconds("MCP_CONCURRENCY", 8))
     async with receiver(streams, signals) as hooks, asyncio.TaskGroup() as tasks:
         alerts = configured_alerts()
