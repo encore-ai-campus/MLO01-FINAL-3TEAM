@@ -19,3 +19,4 @@ collector/embedding_schema.sql
 collector/agent_schema.sql
 collector/agent_intake.sql
 collector/agent_worker.sql
+backend/config/db_release/evaluation_v1.sql
