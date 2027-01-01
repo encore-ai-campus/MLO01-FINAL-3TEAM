@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import psycopg2
 
-from .runner import Blocked, ROOT, ddl, run, wait_for_release
+from .runner import Blocked, ROOT, RevisionBlocked, ddl, run, wait_for_release
 
 
 def connect():
@@ -208,8 +208,21 @@ def main():
         execute("ALTER TABLE voc.collection_audit ADD CONSTRAINT unexpected CHECK (lane <> 'recent')")
         rejected()
         execute("ALTER TABLE voc.collection_audit DROP CONSTRAINT unexpected")
+        def incompatible_history():
+            for check in (lambda: wait_for_release(conn, attempts=1),
+                          lambda: run(conn, "platform", preflight=True),
+                          lambda: run(conn, "platform", apply=True)):
+                try:
+                    check()
+                except RevisionBlocked:
+                    continue
+                raise AssertionError("stale or divergent image must fail before applying SQL")
+
+        execute("INSERT INTO vip_release.history(version,checksum) VALUES ('V9999__future.json','future')")
+        incompatible_history()
+        execute("DELETE FROM vip_release.history WHERE version='V9999__future.json'")
         execute("UPDATE vip_release.history SET checksum='modified'")
-        rejected()
+        incompatible_history()
         execute("TRUNCATE vip_release.history")
         with TemporaryDirectory() as path:
             Path(path, "V0001__rollback.json").write_text(

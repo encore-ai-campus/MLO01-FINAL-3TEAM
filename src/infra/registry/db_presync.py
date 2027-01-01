@@ -57,6 +57,12 @@ def attach(doc, key, digest):
             "volumes": [{"name": "db", "secret": {"secretName": secret, "defaultMode": 0o440}}],
         }}},
     }
+    if scope == "platform":
+        # The image cannot catch up to an already newer DB. Let Argo CD
+        # refresh the revision instead of starting another identical Pod.
+        job["spec"]["podFailurePolicy"] = {"rules": [{
+            "action": "FailJob", "onExitCodes": {"operator": "In", "values": [42]},
+        }]}
     if operation == "apply":
         # Keep both phases on the pinned image. Kubernetes starts migrate only
         # after a successful read-only check. Apply rechecks under its DB lock.
