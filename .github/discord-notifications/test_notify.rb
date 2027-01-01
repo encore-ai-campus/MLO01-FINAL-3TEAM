@@ -345,6 +345,92 @@ class ProductionNoticeTest < Minitest::Test
     ENV["DISCORD_CICD_WEBHOOK_URL"] = old
   end
 
+  def test_diagnostic_reader_has_no_log_secret_or_write_permissions
+    manifest = File.expand_path("../../src/infra/web-delivery/discord.yaml", __dir__)
+    docs = YAML.load_stream(File.read(manifest)).select { |doc| doc.dig("metadata","namespace") == "vip-db-release" }
+    role, binding = docs.sort_by { |doc| doc["kind"] }
+    assert_equal 2, docs.size
+    assert_equal [
+      {"apiGroups"=>["batch"],"resources"=>["jobs"],"resourceNames"=>["vip-schema-web"],"verbs"=>["get"]},
+      {"apiGroups"=>[""],"resources"=>["pods"],"verbs"=>["list"]}
+    ], role.fetch("rules")
+    assert_equal role.dig("metadata","name"), binding.dig("roleRef","name")
+    assert_equal [{"kind"=>"ServiceAccount","name"=>"vip-discord","namespace"=>"voc-live"}], binding.fetch("subjects")
+  end
+
+  def preflight_failure(records)
+    op = @app["status"]["operationState"]
+    op["phase"] = "Failed"
+    op["syncResult"]["resources"] = [{"kind"=>"Job", "name"=>"vip-schema-web", "namespace"=>"vip-db-release",
+                                    "hookType"=>"PreSync", "hookPhase"=>"Failed", "message"=>"private-details"}]
+    uid = "a89cf226-1111-4320-a11b-aac04e1d80f9"
+    records[P::WEB_HOOK] = {"metadata"=>{"uid"=>uid,"creationTimestamp"=>"2026-12-18T09:00:30Z"},
+                            "status"=>{"conditions"=>[{"type"=>"Failed","status"=>"True"}]}}
+    message = JSON.generate("vip_preflight"=>[
+      ["V0010","public.permission","INSERT (code,name)"], ["V0010","public.permission","SELECT (code)"],
+      ["V0011","voc.agent_step","OWNER"], ["V0011","voc.agent_step","private-details"],
+      ["V0011","https://private-details","OWNER"], ["@everyone","public.ticket","OWNER"]
+    ])
+    result = {"exitCode"=>1, "message"=>message, "finishedAt"=>"2026-12-18T09:02:00Z"}
+    pod = {"metadata"=>{"creationTimestamp"=>"2026-12-18T09:00:40Z","ownerReferences"=>[{"controller"=>true,"kind"=>"Job","uid"=>uid}]},
+           "status"=>{"initContainerStatuses"=>[{"name"=>"preflight","state"=>{"terminated"=>result}}]}}
+    records[P::WEB_PODS + uid] = {"items"=>[pod]}
+    pod
+  end
+
+  def test_presync_permissions_are_scoped_sanitized_and_delivered_once
+    with_monitor do |sent,data,records|
+      preflight_failure(records)
+      3.times { P.check }
+      assert_equal 1, sent.size
+      values = sent.first["fields"].map { |field| field[:value] }.join(" ")
+      ["Argo CD PreSync","V0010 public.permission","INSERT (code,name)","SELECT (code)","V0011","OWNER"].each do |part|
+        assert_includes values, part
+      end
+      refute_match(/private-details|everyone|#298/,JSON.generate(sent))
+      refute_includes JSON.generate(data), "permission"
+    end
+  end
+
+  def test_presync_missing_or_stale_diagnostics_still_send_generic_failure
+    [
+      ->(r,_) { r.delete(P::WEB_HOOK) },
+      ->(r,_) { r[P::WEB_HOOK]["metadata"]["creationTimestamp"] = "2026-12-18T08:59:59Z" },
+      ->(_,p) { p["metadata"]["ownerReferences"].first["uid"] = "other-job" },
+      ->(_,p) { p["status"]["initContainerStatuses"].first["name"] = "other" },
+      ->(_,p) { p["status"]["initContainerStatuses"].first["state"]["terminated"]["message"] = "private-details" }
+    ].each do |change|
+      with_monitor do |sent,_,records|
+        change.call(records,preflight_failure(records))
+        2.times { P.check }
+        assert_equal 1, sent.size
+        assert_includes JSON.generate(sent), "Argo CD PreSync"
+        refute_match(/private-details|V0010/,JSON.generate(sent))
+      end
+    end
+  end
+
+  def test_old_privilege_failure_is_not_used_for_a_later_migration_failure
+    with_monitor do |sent,_,records|
+      latest = Marshal.load(Marshal.dump(preflight_failure(records)))
+      latest["metadata"]["creationTimestamp"] = "2026-12-18T09:02:01Z"
+      latest["status"]["initContainerStatuses"].first["state"]["terminated"]["exitCode"] = 0
+      records.values.last["items"] << latest
+      P.check
+      assert_includes JSON.generate(sent), "Argo CD PreSync"
+      refute_includes JSON.generate(sent), "V0010"
+    end
+  end
+
+  def test_failed_hook_during_an_ongoing_retry_is_silent
+    with_monitor do |sent,_,records|
+      preflight_failure(records)
+      @app["status"]["operationState"]["phase"] = "Running"
+      P.check
+      assert_empty sent
+    end
+  end
+
   def test_failed_operation_once_per_attempt_and_recovery_same_revision
     with_monitor do |sent, data, _|
       op = @app["status"]["operationState"]

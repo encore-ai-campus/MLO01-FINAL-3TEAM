@@ -117,9 +117,69 @@ module ProductionNotice
                  "data"=>data})
   end
 
-  def alert(rev, reason, deployments)
+  WEB_HOOK = "/apis/batch/v1/namespaces/vip-db-release/jobs/vip-schema-web"
+  WEB_PODS = "/api/v1/namespaces/vip-db-release/pods?labelSelector=batch.kubernetes.io%2Fcontroller-uid%3D"
+
+  def failed_presync?(op)
+    %w[Failed Error].include?(op["phase"]) && Array(op.dig("syncResult","resources")).any? do |r|
+      r.values_at("kind","name","namespace","hookType") == %w[Job vip-schema-web vip-db-release PreSync] &&
+        %w[Failed Error].include?(r["hookPhase"])
+    end
+  end
+
+  # Never forward raw command output, Argo errors, log text or connection details.
+  def privilege_summary(message)
+    return unless message.is_a?(String) && message.bytesize <= 4096
+    doc = JSON.parse(message)
+    return unless doc.is_a?(Hash) && doc["vip_preflight"].is_a?(Array)
+    lines = []
+    doc["vip_preflight"].each do |row|
+      next unless row.is_a?(Array) && row.size == 3 && row.all? { |v| v.is_a?(String) }
+      version, object, grant = row
+      next unless version.match?(/\A(?:V\d{4}|history)\z/)
+      next unless object.match?(/\A(?:sql|plpgsql|(?:public|voc|voc_monitor|vip_release|knowledge)(?:\.[a-z][a-z0-9_]{0,62})?)\z/)
+      next unless grant.match?(/\A(?:OWNER|EXECUTE|TRIGGER|schema (?:USAGE|CREATE)|language USAGE|existing (?:schema|relation)|(?:SELECT|INSERT|UPDATE)(?: \([a-z][a-z_0-9]*(?:,[a-z][a-z_0-9]*)*\))?)\z/)
+      lines << "#{version} #{object} · #{grant}"
+    end
+    "DB 사전 검사 차단 · #{lines.uniq.join(' / ')}" unless lines.empty?
+  rescue JSON::ParserError
+    nil
+  end
+
+  def presync_detail(op)
+    job = kube(WEB_HOOK)
+    uid = job.dig("metadata","uid")
+    return unless uid.to_s.match?(/\A[0-9a-f-]{36}\z/)
+    started = Time.iso8601(op.fetch("startedAt"))
+    finished = Time.iso8601(op.fetch("finishedAt"))
+    return unless Time.iso8601(job.dig("metadata","creationTimestamp")).between?(started, finished)
+    return unless Array(job.dig("status","conditions")).any? { |c| c["type"] == "Failed" && c["status"] == "True" }
+
+    # BeforeHookCreation replaces the Job on retry. Bind the pod to the exact
+    # failed Job UID. An earlier rejection may have passed on the last try.
+    checks = []
+    kube(WEB_PODS + uid).fetch("items").each do |pod|
+      next unless Array(pod.dig("metadata","ownerReferences")).any? do |ref|
+        ref["controller"] && ref["kind"] == "Job" && ref["uid"] == uid
+      end
+      created = Time.iso8601(pod.dig("metadata","creationTimestamp"))
+      next unless created.between?(started, finished)
+      init = Array(pod.dig("status","initContainerStatuses")).find { |c| c["name"] == "preflight" }
+      checks << [created, init&.dig("state","terminated")]
+    end
+    result = checks.max_by(&:first)&.last
+    return unless result && result["exitCode"].to_i.positive?
+    return unless Time.iso8601(result.fetch("finishedAt")).between?(started, finished)
+    privilege_summary(result["message"])
+  rescue StandardError
+    # A missing Job, expired Pod or denied read must not suppress the failure alert.
+    nil
+  end
+
+  def alert(rev, reason, deployments, presync: false)
     data = {"stage"=>"Argo CD", "gitops"=>rev[0,12],
             "reason"=>reason || "15분 이상 미완료 · 동기화와 Pod 준비 상태 확인"}
+    data["stage"] = "Argo CD PreSync" if presync
     url = if rev == "unresolved"
             data["gitops"] = "리비전 확인 불가"
             "#{D.github(REPO)}/tree/gitops-web-production"
@@ -177,9 +237,11 @@ module ProductionNotice
       return receipt(state, pending) unless data["pending"] == key
       return
     end
+    presync = failed_presync?(op)
+    detail = presync_detail(op) if presync
     fresh = kube(APP)
     return unless target(fresh) == [rev, op] && incident(fresh, op) == reason && revision(fresh) == live
-    D.deliver(ENV.fetch("DISCORD_CICD_WEBHOOK_URL").strip, alert(rev, reason, deployments))
+    D.deliver(ENV.fetch("DISCORD_CICD_WEBHOOK_URL").strip, alert(rev, detail || reason, deployments, presync: presync))
     receipt(state, pending.merge("alert"=>mark))
   end
 end
