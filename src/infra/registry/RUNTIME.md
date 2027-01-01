@@ -131,3 +131,38 @@ kubectl -n "$NS" patch deployment "$DEPLOYMENT" --type=json --patch-file cleanup
 - 기존 요청량이 4 CPU와 4GiB인 환경에서 두 Pod의 자리 확보가 안 되면 기존 다이제스트로 먼저 검증한 크기의 임시 복제본을 사용하거나 노드 용량을 늘린다. 두 Pod를 함께 실행할 수 있을 때만 진행한다. 새 Pod가 대기할 때 기존 Pod를 먼저 삭제하지 않는다.
 - 신규 Pod가 기존 HTTP 시작·준비 검사를 통과하고 10초 동안 가용해야 교체한다. 종료 전 10초간 엔드포인트 전파를 기다린다. 새 서버는 종료 신호를 받으면 새 요청을 받지 않고 처리 중인 요청을 기다린다. 종료 유예 시간은 총 60초다.
 - 교체 중 EndpointSlice의 준비 수와 실제 질의 성공률을 함께 확인한다. 리비전 불일치, 반복 오류나 메모리 압박이 발생하면 이전 다이제스트와 검증된 요청량으로 순차 복귀하고 교체를 중지한다. 복귀 시에도 동시에 배치할 자원을 확인한다.
+
+## DB 이력과 이전 리비전 재시도
+
+웹과 플랫폼 워커는 [Argo CD의 재시도 설정](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/#automatic-retry-refresh-on-new-revisions)에서
+`retry.refresh`를 활성화한다. 재시도 시 최신 GitOps 리비전을 확인한다. 진행 중인 Job은
+강제로 종료하지 않는다. 새 리비전이 아직 없으면 기존 재시도 횟수와 간격을 따른다.
+
+| DB 이력과 이미지 비교 | 처리 |
+|---|---|
+| 이력 없음 또는 DB가 이미지의 앞부분과 일치 | 웹은 누락분을 적용한다. 워커는 5초 간격으로 최대 24회 확인한다. |
+| 버전과 체크섬 일치 | 구조와 서비스 권한까지 확인한 뒤 배포한다. |
+| DB가 이미 앞섬 | 종료 코드 42로 중단한다. 최신 이미지와 GitOps 목표를 확인한다. |
+| 파일 순서 또는 체크섬 충돌 | 종료 코드 42로 중단한다. 적용 이력과 저장소 원본을 대조하고 변경된 파일을 복구한다. |
+
+종료 코드 42에만 Job의 `podFailurePolicy`로 `FailJob`을 적용한다. 같은 Job에서 동일한
+이미지의 Pod를 재생성하지 않는다. 권한 누락과 일시적인 연결 오류는 기존 재시도를 유지한다.
+워커는 이력 검사를 건너뛰지 않는다. Feature Store와 별도 배포 앱은 변경하지 않는다.
+
+### 기존 Application에 적용
+
+대상 클러스터의 kubectl 컨텍스트를 확인한다. 기존 앱은 GitOps 배포 파일 갱신만으로
+Application 자체가 갱신되지 않는다. 저장소 루트에서 아래 순서로 실행한다.
+
+```sh
+python3 src/infra/registry/retry_refresh.py
+python3 src/infra/registry/retry_refresh.py --apply
+python3 src/infra/registry/retry_refresh.py
+```
+
+첫 실행은 서버 측 dry-run이다. 두 번째는 같은 검사를 수행하고 설치된 대상 앱에만
+`spec.syncPolicy.retry.refresh=true`를 기록한다. 마지막 실행에서 대상별 `already enabled`를
+확인한다. 변경 도중 리소스 버전이 달라지면 다시 대조한 뒤 재실행한다. 원복할 때는
+이번에 변경한 앱의 해당 필드만 기존 값으로 되돌린다. 자동 동기화, selfHeal, 재시도
+횟수와 backoff는 유지한다. [DB 복구 절차](../web-delivery/DB_RELEASE.md)와
+[PreSync 권한 오류 알림](../../../docs/discord-notifications.md#웹-presync-권한-오류)도 확인한다.

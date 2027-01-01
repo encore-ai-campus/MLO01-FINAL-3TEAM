@@ -111,9 +111,8 @@ class _Turn(runtime.Runner):
                 self.end_call(stage, None, None, {}, type(exc).__name__, start)
             raise
 
-    def answer_part(self, question, sources, peer):
+    def answer_part(self, question, sources, peer, audit):
         trace = self.parts[-1]
-        audit = {}
         try:
             return runtime.single_answer(question, sources, peer=peer, generate=self.generate, audit=audit)
         finally:

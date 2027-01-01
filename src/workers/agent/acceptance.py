@@ -112,7 +112,7 @@ def acceptance(db, connect, scalar, company, public, staff):
         # Create real successful deliveries, not an UPDATE of the counter.
         for root,body,expected in (("8201","어제 샀고 안 썼어요. 환불 가능한가요?","ANSWER"),
                                    ("8301","어제 샀어요. 환불 가능한가요?","HANDOFF")):
-            for i in range(5):
+            for i in range(10):
                 stamp=scalar("SELECT '2025-12-22 13:58+09'::timestamptz+%s*interval '10 seconds'",i)
                 scalar("SELECT set_config('test.at',(%s+interval '3 seconds')::text,false)",stamp)
                 scalar("SELECT pg_temp.intake(%s,%s,%s,'환불 문의입니다.')",root,str(int(root)+i),stamp)
@@ -121,11 +121,11 @@ def acceptance(db, connect, scalar, company, public, staff):
                 with patch.dict(os.environ,VOC_DISCORD_REPLY_SOURCE_COMPANY="discord-closure",
                                 VOC_DISCORD_REPLY_PARENT_ID=parent),patch.object(delivery,"discord_bot_token",return_value="fixture"):
                     assert dispatch(db,"67",post)=="sent"
-            t=run("Q09-"+expected,root,str(int(root)+5),body)
+            t=run("Q09-"+expected,root,str(int(root)+10),body)
             assert log[-1]["outcome"]==expected
-            assert scalar("SELECT agent_question_count FROM ticket WHERE ticket_id=%s",t)==5
-            assert scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND agent_kind='ASK'",t)==5
-        print("OK Q09 five confirmed questions, no sixth question",flush=True)
+            assert scalar("SELECT agent_question_count FROM ticket WHERE ticket_id=%s",t)==10
+            assert scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND agent_kind='ASK'",t)==10
+        print("OK Q09 ten confirmed questions, no eleventh question",flush=True)
         return
     if os.getenv("AGENT_FOCUS")!="handoff":
         q="구매한 지 10일 됐고 미사용인데 환불되나요?"

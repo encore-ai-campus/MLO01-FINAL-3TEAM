@@ -94,7 +94,7 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn("example.org", json.dumps(r))
 
     def test_question_cap_and_price(self):
-        inputs = AgentInput((("user", "네"), ("assistant", "언제인가요?")) * 5, "오늘")
+        inputs = AgentInput((("user", "네"), ("assistant", "언제인가요?")) * 10, "오늘")
         r = self.execute(lambda *_: ({"name": "ASK", "arguments": {"question": "42000원인가요?"}}, {}), inputs)
         self.assertEqual(r["steps"][0]["arguments"], {"question": "42000원인가요?"})
         self.assertEqual(r["final"]["handoff_reason"], "MAX_QUESTIONS")
@@ -108,3 +108,28 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(PolicyDenied):
             policy.search("other", QUESTION, {})
         policy.connect.assert_not_called()
+
+    def test_search_clarification_keeps_generation_evidence(self):
+        question = "상품을 사용하셨나요?"
+
+        def search(company, part, trace):
+            trace.update(status="OK", hits=[{"section_id": "s"}])
+            return [{"body_text": "사용 여부에 따라 환불 조건이 달라집니다."}]
+
+        def answer(*args, audit, **kwargs):
+            audit["generation"] = [{"section_id": "s", "number": 1, "text": RULE}]
+            return {"answer": question, "quotes": []}
+
+        def provider(payload, timeout):
+            if payload.get("structured_outputs", {}).get("json", {}).get("required") == ["needed"]:
+                self.assertIn(RULE, str(payload))
+                return {"needed": True}, {}
+            return model(payload, timeout)
+
+        self.policy.search.side_effect = search
+        with patch("workers.agent.runtime.single_answer", side_effect=answer):
+            result = self.execute(provider)
+        self.assertEqual(result["steps"][-1], {"stage": "post_search", "tool": "ASK",
+                                              "arguments": {"question": question}})
+        self.assertEqual(result["final"]["action"], "ASK")
+        self.assertFalse(result["final"]["sent"])

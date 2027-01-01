@@ -75,6 +75,8 @@ def bootstrap(key):
     if key in db_presync.PLATFORM or key == "feature-store":
         result["items"][2] = db_presync.project_overlay(result["items"][2])
     _, _, _, application = result["items"]
+    if key in db_presync.PLATFORM:
+        application["spec"]["syncPolicy"]["retry"]["refresh"] = True
     application["spec"]["syncPolicy"]["automated"]["selfHeal"] = True
     return result
 

@@ -40,6 +40,25 @@ metadata: {name: vip-discord, namespace: voc-live}
 subjects: [{kind: ServiceAccount, name: vip-discord, namespace: voc-live}]
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vip-discord}
 ---
+# Only the web hook and pod status are needed. No logs, Secrets or write access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vip-discord-presync, namespace: vip-db-release}
+rules:
+  - apiGroups: ["batch"]
+    resources: [jobs]
+    resourceNames: [vip-schema-web]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vip-discord-presync, namespace: vip-db-release}
+subjects: [{kind: ServiceAccount, name: vip-discord, namespace: voc-live}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vip-discord-presync}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: vip-discord, namespace: voc-live}

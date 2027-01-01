@@ -75,6 +75,13 @@ def main(host, name):
         a,b = (Runner(connect,"fixture",model=model,tick=.02) for _ in range(2))
         from .check_notice import exercise as notices
         notices(db, scalar, submit, a)
+        capped = submit("5990","5990")
+        db.execute("UPDATE ticket SET agent_question_count=10 WHERE ticket_id=%s",(capped,))
+        assert a.claim().ticket == str(capped)
+        assert a.step("ASK","한 번 더 물어볼까요?") == "HANDOFF"
+        assert db.execute("SELECT question_count,reason_code FROM voc.agent_handoff WHERE ticket_id=%s",
+                          (capped,)).fetchone() == (10,"MAX_QUESTIONS")
+        print("OK eleventh ASK blocked and ten questions preserved",flush=True)
         locked = submit("6000","6000")
         other = submit("6010","6010")
         with db.transaction():
@@ -233,6 +240,51 @@ def main(host, name):
         assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",target)=="HANDOFF"
         db.execute("UPDATE knowledge.document SET document_kind='customer' WHERE document_id="
                    "(SELECT document_id FROM knowledge.document_version WHERE version_id=%s)", (public,))
+        # Keep single_answer, LangGraph, persistence and delivery real. Stub only
+        # the model, index and the Discord boundary.
+        import json
+        from .delivery import dispatch, delivery
+        inquiry = "어제 구매한 상품을 환불할 수 있나요?"
+        ask = "상품을 사용하셨나요?"
+
+        def ask_model(payload, timeout):
+            if payload.get("tools"):
+                return {"name":"SEARCH","arguments":{"query":inquiry}}, {}
+            key, = payload["structured_outputs"]["json"]["required"]
+            return {key: {"parts":[{"question": inquiry}], "evidence":[1], "claims":[],
+                          "question": ask, "needed": True}[key]}, {}
+
+        parent = "1574583810085879871"
+        sent = []
+
+        def send(url, data=None, *args, **kwargs):
+            if not data:
+                return dict(id=url.split("/")[-1], type=12, guild_id="1567812692176019546", parent_id=parent)
+            body = json.loads(data)
+            sent.append(body["content"])
+            return dict(id=str(910000+len(sent)), channel_id=url.split("/")[-2], nonce=body["nonce"],
+                        author={"id":"67"}, timestamp=scalar("SELECT clock_timestamp()").isoformat())
+
+        with (patch.object(semantic, "search", return_value=hits),
+              patch.object(semantic, "query_revision", return_value="fixture"),
+              patch.dict(os.environ, VOC_DISCORD_REPLY_SOURCE_COMPANY="discord-closure",
+                         VOC_DISCORD_REPLY_PARENT_ID=parent),
+              patch.object(delivery, "discord_bot_token", return_value="fixture")):
+            pending = submit("6260","6260",inquiry)
+            first = Runner(connect,"fixture",model=ask_model)
+            assert first.once()=="ASK", first.outcome
+            assert db.execute("SELECT decide_result,outcome FROM voc.agent_run WHERE run_id=%s",
+                              (first.run_id,)).fetchone()==("SEARCH","ASK")
+            assert dispatch(db,"67",send)=="sent" and sent==[ask]
+            assert scalar("SELECT agent_question_count FROM ticket WHERE ticket_id=%s",pending)==1
+            assert submit("6260","6261","미사용입니다.")==pending
+            assert a.once()=="ANSWER", a.outcome
+            assert any(text==ask for _,text in a.input.turns)
+            assert dispatch(db,"67",send)=="sent" and "7일" in sent[-1]
+            from .maintenance import deadlines
+            assert deadlines(db,scalar("SELECT agent_deadline_at FROM ticket WHERE ticket_id=%s",pending))==1
+            assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",pending)=="CLOSED"
+        print("OK policy SEARCH -> ASK -> customer reply -> SEARCH -> ANSWER",flush=True)
         submit("6290","6290")
         with patch.object(semantic, "search", side_effect=semantic.Unavailable("offline")), \
              patch.object(repository, "search") as fallback:

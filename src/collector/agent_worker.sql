@@ -128,7 +128,7 @@ BEGIN
     ELSIF action='RENEW' THEN
         UPDATE voc.agent_outbox SET lease_until=clock_timestamp()+interval '30 seconds' WHERE ticket_id=target;
         RETURN 'CURRENT';
-    ELSIF action='ASK' AND item.agent_question_count>=5 THEN
+    ELSIF action='ASK' AND item.agent_question_count>=10 THEN
         action:='HANDOFF'; content:='MAX_QUESTIONS';
     ELSIF action='ANSWER' THEN
         IF voc.agent_public(tenant,ids) IS NOT TRUE THEN

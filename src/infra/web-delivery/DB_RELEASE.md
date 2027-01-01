@@ -63,6 +63,7 @@ PR 대상 커밋의 SQL과 플랫폼 구조를 복원한다. develop push에서�
      준비된 이력 테이블은 스키마 USAGE와 version·checksum 두 컬럼의 SELECT가 필요하다.
      새 버전 기록 시 두 컬럼에 INSERT가 필요하다. V0001은 voc 스키마 CREATE가 필요하다.
      슈퍼유저와 권한을 공유하지 않는다. 서비스별 DML 권한과 기본 권한은 DBA가 검토한다.
+     운영 백업을 복원한 뒤에는 아래 [배포 계정 소유자 권한 복구](#배포-계정-소유자-권한-복구)를 수행한다.
    - `vip-db-platform-reader`는 플랫폼 카탈로그와 vip_release.history 조회만 허용한다.
      테이블 생성 이전에 마이그레이션 계정 소유의 vip_release 기본 SELECT 권한과
      스키마 USAGE를 준비한다. 테이블이 이미 있으면 해당 테이블 권한도 확인한다.
@@ -118,9 +119,8 @@ public, voc를 확인한다.
   필요한 경우 승인된 소유자 작업 경로에서 같은 잠금과 이력 검사를 거친 뒤 해당 버전만 적용한다.
   기존 소유자로 실행한 DDL, 이력 기록과 전체 구조 확인은 한 트랜잭션으로 처리한다.
   오류가 나면 모두 롤백한다. 이후 원래 배포 계정으로 preflight를 재확인하고 동일 리비전을 동기화한다.
-- 이 검사는 역할 전환이나 소유권 이전, 권한 부여를 수행하지 않는다. 배포 계정에 업무 소유자
-  역할이나 슈퍼유저 권한을 상시 부여하지 않는다. 다음 버전이 다른 소유자의 객체를 변경하면
-  해당 버전도 권한 검토가 필요하다.
+- 이 검사는 역할 전환이나 소유권 이전, 권한 부여를 수행하지 않는다. 운영 배포 계정은
+  DBA가 설정한 `voc` 소유자 권한을 상속한다. 다른 소유자의 객체는 별도로 검토한다.
 - 새 작업 종류나 고정 SQL을 추가할 때에는 `config/db_release/privileges.py`의 대상과
   권한 조건을 함께 검토한다. 미등록 작업은 차단한다. 이 검사는 스키마 접근·생성, 테이블·뷰·함수
   소유권, 지정된 컬럼과 트리거 등 알려진 권한을 확인한다. 데이터 정합성, 함수 실행 중 권한,
@@ -277,14 +277,15 @@ PostgreSQL 16에서 웹 PreSync는 전용 로그인 역할인 `vip_release_write
 `voc_monitor`의 CREATE는 이 스키마에 다른 객체를 만들 수도 있는 권한이다.
 배포용 Secret과 이미지 변경 권한을 제한한다.
 
-### 새 환경에서 준비하는 순서
+### 새 환경에서 Agent 전용 소유자 준비
 
 1. 격리된 Docker에서 `bash src/infra/web-delivery/test-agent-release-owners.sh`를 실행한다.
 2. DBA가 V0008 적용 이력, 기존 소유자, 워커의 테이블·컬럼 권한, RLS 및 배포 계정의
    역할 멤버십을 대조한다. `agent_release_owners.sql`은 이 조건과 일치하는 환경에서만
    실행하는 1회성 준비 작업이다. 일반 배포에 포함하지 않는다. 짧은 배타 잠금이 필요하다.
    같은 이름의 역할이 이미 있으면 중단하고 해당 역할과 멤버를 확인한다.
-3. 동일 이미지와 배포 계정으로 `preflight platform`을 실행한다. 웹의 `apply platform`이
+3. 운영과 동일한 상속 구성이 필요하면 아래 복구 절차를 수행한다. 같은 이미지와
+   배포 계정으로 `preflight platform`을 실행한다. 웹의 `apply platform`이
    원본 SQL과 이력 기록을 함께 처리한다. 이미 적용된 버전의 이력을 수정하지 않는다.
 4. 웹 성공 후 워커의 `wait`와 목표 복제본, 신규 컬럼의 UPDATE 및 뷰의 SELECT를 확인한다.
    다른 테이블이나 기존 뷰를 변경하는 버전은 해당 객체의 소유권을 별도로 검사한다.
@@ -292,6 +293,44 @@ PostgreSQL 16에서 웹 PreSync는 전용 로그인 역할인 `vip_release_write
 상속을 철회할 때는 배포를 멈추고 DBA가 종속 객체와 후속 마이그레이션을 먼저 검토한다.
 복구 시 두 테이블을 기존 소유자에게 돌린 뒤 멤버십과 추가된 스키마 권한만 회수한다.
 새 뷰의 원본 조회 권한 및 워커의 컬럼 권한을 다시 검증한다. 기존 역할을 일괄 삭제하지 않는다.
+
+## 배포 계정 소유자 권한 복구
+
+운영에서는 `vip_release_writer`가 DB 소유자 `voc`의 권한을 상시 상속한다.
+`voc`가 현재 소유하거나 앞으로 생성하는 객체의 데이터 변경, DDL, 객체 권한 부여 및
+소유자 권한으로 실행되는 함수 교체까지 가능하다. 멤버십은 PostgreSQL 클러스터 전체에
+적용된다. 다른 DB에서 같은 역할을 공유하는지 먼저 확인한다. 배포 계정에는 역할 전환과
+멤버십 재부여 권한을 주지 않지만 이 계정과 배포 이미지는 DB 소유자 수준으로 보호해야 한다.
+`postgres` 소유의 수집 전환 테이블 등은 이 상속 범위에서 제외된다.
+
+1. 배포를 일시 중지하고 PostgreSQL 16 이상 주 서버에서 `voc` DB와 역할, 객체 소유자,
+   Agent 전용 멤버십 및 이력을 먼저 복원한다. 역할과 비밀번호는 이 SQL이 생성하지 않는다.
+   기존 전용 소유자 구성을 복원한 경우 일회성 `agent_release_owners.sql`을 다시 실행하지 않는다.
+2. DBA가 대상 연결을 확인한 뒤 저장소 루트에서 다음 명령을 실행한다.
+   정상 멤버십은 유지하고 누락된 멤버십만 추가한다. 예상하지 못한 상위 역할,
+   관리자 속성, 역할 전환 권한, 대상 객체 권한 누락이 있으면 전체 작업이 롤백된다.
+   실패 시 원인을 검토한 뒤 다시 실행한다. PreSync나 웹 시작 명령에 이 SQL을 넣지 않는다.
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -d voc -f src/infra/web-delivery/restore_release_writer.sql
+   ```
+
+3. 아래 조회 결과가 한 행이고 순서대로 `true, false, false`인지 확인한다.
+   배포 계정의 현행 이미지로 `preflight platform`을 재검증한 뒤 동기화를 재개한다.
+
+   ```sql
+   SELECT inherit_option, set_option, admin_option
+   FROM pg_auth_members
+   WHERE roleid='voc'::regrole AND member='vip_release_writer'::regrole;
+   ```
+
+4. 새로 추가한 상속만 철회할 경우 배포를 중지하고 후속 버전의 의존성을 검토한 뒤
+   해당 권한을 부여한 DBA가 `REVOKE voc FROM vip_release_writer;`를 실행한다.
+   기존 Agent 역할은 유지하고 배포 계정으로 사전 검사를 다시 수행한다.
+
+`bash src/infra/web-delivery/test-agent-release-owners.sh`는 네트워크가 없는 임시 DB에서
+복구 전후의 V0009~V0011 SQL 실행, 잘못된 역할·소유자 차단, 롤백, 반복 적용,
+신규 객체 변경과 읽기 계정 격리를 확인한다.
 
 ### 웹 배포의 DB 검사 순서
 
@@ -318,7 +357,7 @@ GitOps 갱신을 뜻한다. 운영 배포 성공은 Argo CD에서 해당 리비�
 
 ## Agent 평가 저장소 최초 배포
 
-현재 기준은 V0010 다음의 V0011__evaluation_v1.json이다. 병합 직전에 최신 develop과
+현재 기준은 V0011 다음의 V0012__evaluation_v1.json과 V0013__evaluation_cases.json이다. 병합 직전에 최신 develop과
 대기 중인 마이그레이션 번호를 대조한다. 이미 게시된 이력은 변경하지 않는다.
 번호가 겹치면 아직 배포되지 않은 새 파일만 다음 연속 번호로 옮기고 업그레이드 검사를 반복한다.
 
@@ -373,7 +412,7 @@ EVALUATION_TEST_DSN=postgresql://postgres:fixture@localhost/vip_upgrade_ci \
 true로 바꿀 수 있다. 철회 시 false로 되돌리고 별도 보존 정책을 따른다.
 실행 원본 대신 Collector가 검수된 공개 필드만 담은 display를 제공한다.
 
-### V0012 평가 사례 조회
+### V0013 평가 사례 조회
 
-평가 대시보드 갱신 전에 V0012로 evaluation.v_evaluation_cases를 생성하고 vip_eval_grafana의 SELECT 권한을 확인한다.
+평가 대시보드 갱신 전에 V0013로 evaluation.v_evaluation_cases를 생성하고 vip_eval_grafana의 SELECT 권한을 확인한다.
 모든 평가 사례를 조회하며, 완료 후 상세 공개를 승인한 합성 사례에 한해 원문과 채점 사유를 표시한다.

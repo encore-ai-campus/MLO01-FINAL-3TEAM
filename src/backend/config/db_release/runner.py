@@ -58,6 +58,7 @@ def ddl(step):
         "install_evaluation_v1": "evaluation_v1.sql",
         "install_ticket_read_all_v1": "ticket_read_all_v1.sql",
         "install_agent_evidence_v1": "agent_evidence_v1.sql",
+        "install_agent_question_limit_v1": "agent_question_limit_v1.sql",
         "install_agent_decision_v1": "agent_decision_v1.sql",
         "install_mcp_stream_v1": "mcp_stream_v1.sql",
         "install_assignment_rules_v1": "assignment_rules_v1.sql",
@@ -151,6 +152,22 @@ def verify(cur, scope, *, exact=False, upgrading=False):
     print(f"{scope} schema passed, {len(changes)} additional or renamed objects")
 
 
+class RevisionBlocked(Blocked):
+    """Waiting longer cannot make an incompatible release history safe."""
+
+    exit_code = 42  # vip-schema-* podFailurePolicy
+
+
+def history_matches(done, wanted):
+    # Only a strict prefix can be completed by the pending web migration.
+    shared = min(len(done), len(wanted))
+    if done[:shared] != wanted[:shared]:
+        raise RevisionBlocked("unknown, reordered or modified migration history")
+    if len(done) > len(wanted):
+        raise RevisionBlocked("database is ahead of this image; sync the latest GitOps revision")
+    return len(done) == len(wanted)
+
+
 def inspect_pending(cur, migrations, requirements):
     access = Preflight(cur)
     history = access.history()
@@ -158,9 +175,7 @@ def inspect_pending(cur, migrations, requirements):
     if history:
         cur.execute('SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE "C"')
         done = cur.fetchall()
-        if done != [(name, digest) for name, digest, _ in migrations[:len(done)]]:
-            raise Blocked("unknown, reordered or modified migration history")
-        if len(done) < len(migrations):
+        if not history_matches(done, [(name, digest) for name, digest, _ in migrations]):
             access.columns("vip_release.history", "INSERT", ("version", "checksum"))
     for name, _, _ in migrations[len(done):]:
         access.inspect(name, requirements[name])
@@ -239,7 +254,7 @@ def wait_for_release(conn, *, attempts=24):
             cur.execute("SELECT to_regclass('vip_release.history')")
             if cur.fetchone()[0]:
                 cur.execute('SELECT version,checksum FROM vip_release.history ORDER BY version COLLATE "C"')
-                if cur.fetchall() == wanted:
+                if history_matches(cur.fetchall(), wanted):
                     verify(cur, "platform")
                     # Web may still be reconciling ACLs with unchanged version history.
                     try:
@@ -251,7 +266,7 @@ def wait_for_release(conn, *, attempts=24):
                         return
         if attempt + 1 < attempts:
             time.sleep(5)
-    raise Blocked("platform migration is pending or revision differs")
+    raise Blocked("platform migration is pending")
 
 
 def main():
@@ -281,5 +296,8 @@ if __name__ == "__main__":
         main()
     except psycopg2.Error as exc:
         sys.exit("DB release failed: " + (exc.pgcode or type(exc).__name__))
+    except RevisionBlocked as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(exc.exit_code)
     except Blocked as exc:
         sys.exit(str(exc))

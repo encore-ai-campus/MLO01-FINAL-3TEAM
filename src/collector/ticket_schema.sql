@@ -287,7 +287,7 @@ ALTER TABLE public.ticket
   ADD COLUMN IF NOT EXISTS agent_state text CHECK (agent_state IN
     ('PENDING','PROCESSING','SENDING','WAITING_CUSTOMER','ANSWERED','EXPIRED','CLOSED','HANDOFF')),
   ADD COLUMN IF NOT EXISTS customer_message_revision bigint NOT NULL DEFAULT 0 CHECK (customer_message_revision >= 0),
-  ADD COLUMN IF NOT EXISTS agent_question_count smallint NOT NULL DEFAULT 0 CHECK (agent_question_count BETWEEN 0 AND 5),
+  ADD COLUMN IF NOT EXISTS agent_question_count smallint NOT NULL DEFAULT 0 CHECK (agent_question_count BETWEEN 0 AND 10),
   ADD COLUMN IF NOT EXISTS agent_deadline_at timestamptz,
   ADD COLUMN IF NOT EXISTS agent_closed_at timestamptz;
 

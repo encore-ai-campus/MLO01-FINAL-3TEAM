@@ -36,6 +36,7 @@ class PermissionsTests(unittest.TestCase):
     def test_web_destinations_and_observation(self):
         project, app = yaml.safe_load_all((HERE / "application.yaml").read_text())
         self.assertEqual(app["spec"]["destination"]["namespace"], "voc-live")
+        self.assertIs(app["spec"]["syncPolicy"]["retry"]["refresh"], True)
         self.assertEqual([item["namespace"] for item in project["spec"]["destinations"]],
                          ["voc-live", "vip-db-release"])
         self.assertEqual(project["spec"]["namespaceResourceWhitelist"],
