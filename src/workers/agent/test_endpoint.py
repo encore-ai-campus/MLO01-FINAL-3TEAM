@@ -121,7 +121,7 @@ class EndpointTests(TestCase):
         runner.deadline = float("inf")
         runner.ordinal, runner.run_id, runner.last_error = 0, "run", None
         reserve, handoff = Mock(return_value=True), Mock(return_value=True)
-        ports = runtime.Ports(lambda job: runner.input, runner.intent, Mock(), reserve, handoff, runner.current)
+        ports = runtime.Ports(lambda job: runner.input, runner.intent, Mock(), reserve, handoff, runner.current, Mock())
         with patch.object(runtime, "ENDPOINT", endpoint), patch.object(runtime, "CLIENT", endpoint.client), \
                 patch.object(endpoint.client, "open", side_effect=responses) as send:
             result = runtime.build_worker(ports).invoke({"job":runner.job})

@@ -419,7 +419,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "voc-postgres"
           },
-          "rawSql": "\n            SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,\n                   count(*) FILTER (WHERE commit_result='ASK') AS \"질문\",\n                   count(*) FILTER (WHERE commit_result='ANSWER') AS \"답변\",\n                   count(*) FILTER (WHERE commit_result='HANDOFF') AS \"이관\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1 ORDER BY 1",
+          "rawSql": "\n            SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,\n                   count(*) FILTER (WHERE commit_result='ASK') AS \"질문\",\n                   count(*) FILTER (WHERE commit_result='ANSWER') AS \"답변\",\n                   count(*) FILTER (WHERE commit_result='END') AS \"대화 종료\",\n                   count(*) FILTER (WHERE commit_result='HANDOFF') AS \"이관\"\n            FROM voc_monitor.agent_decisions WHERE started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz GROUP BY 1 ORDER BY 1",
           "rawQuery": true,
           "format": "time_series",
           "editorMode": "code"
@@ -476,6 +476,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "END": {
+                        "text": "END",
+                        "color": "purple"
+                      },
                       "ASK": {
                         "text": "ASK",
                         "color": "yellow"
@@ -516,6 +520,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "END": {
+                        "text": "END",
+                        "color": "purple"
+                      },
                       "ASK": {
                         "text": "ASK",
                         "color": "yellow"
@@ -556,6 +564,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "END": {
+                        "text": "END",
+                        "color": "purple"
+                      },
                       "ASK": {
                         "text": "ASK",
                         "color": "yellow"
@@ -759,6 +771,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "END": {
+                        "text": "END",
+                        "color": "purple"
+                      },
                       "ASK": {
                         "text": "ASK",
                         "color": "yellow"
@@ -815,6 +831,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "END": {
+                        "text": "END",
+                        "color": "purple"
+                      },
                       "ASK": {
                         "text": "ASK",
                         "color": "yellow"
@@ -883,6 +903,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "END": {
+                        "text": "END",
+                        "color": "purple"
+                      },
                       "ASK": {
                         "text": "ASK",
                         "color": "yellow"
@@ -954,7 +978,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "voc-postgres"
           },
-          "rawSql": "\n        WITH recent AS (\n            SELECT ticket_id, run_id, ordinal, started_at, tool_name, decide_result, commit_result,\n                   result_code, tool_reason_code, tool_reason, context_value, elapsed_ms\n            FROM voc_monitor.agent_decisions_calls\n            WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n              AND (${ticket:sqlstring} IN ('ALL','') OR ticket_id::text = ${ticket:sqlstring})\n            ORDER BY started_at DESC, run_id DESC, ordinal DESC LIMIT 200\n        )\n        SELECT right(ticket_id::text, 6) AS \"티켓\",\n               row_number() OVER (PARTITION BY ticket_id ORDER BY started_at,run_id,ordinal) AS \"순서\",\n               to_char(started_at AT TIME ZONE 'Asia/Seoul','MM-DD HH24:MI:SS') AS \"시각\",\n               tool_name AS \"도구 선택\",\n               CASE WHEN result_code='OK' THEN decide_result ELSE result_code END AS \"결정\",\n               tool_reason_code AS \"사유 코드\", tool_reason AS \"선택 근거\",\n               CASE tool_name WHEN 'ASK' THEN 'missing_information'\n                              WHEN 'SEARCH' THEN 'policy_topic'\n                              WHEN 'HANDOFF' THEN 'request_type' END || ' = ' || context_value AS \"판단 맥락\",\n               commit_result AS \"최종 결과\", elapsed_ms AS \"호출(ms)\", ticket_id AS \"티켓 UUID\"\n        FROM recent\n        ORDER BY max(started_at) OVER (PARTITION BY ticket_id) DESC, ticket_id, started_at,run_id,ordinal",
+          "rawSql": "\n        WITH recent AS (\n            SELECT ticket_id, run_id, ordinal, started_at, tool_name, decide_result, commit_result,\n                   result_code, tool_reason_code, tool_reason, context_value, elapsed_ms\n            FROM voc_monitor.agent_decisions_calls\n            WHERE run_started_at BETWEEN $__timeFrom()::timestamptz AND $__timeTo()::timestamptz\n              AND (${ticket:sqlstring} IN ('ALL','') OR ticket_id::text = ${ticket:sqlstring})\n            ORDER BY started_at DESC, run_id DESC, ordinal DESC LIMIT 200\n        )\n        SELECT right(ticket_id::text, 6) AS \"티켓\",\n               row_number() OVER (PARTITION BY ticket_id ORDER BY started_at,run_id,ordinal) AS \"순서\",\n               to_char(started_at AT TIME ZONE 'Asia/Seoul','MM-DD HH24:MI:SS') AS \"시각\",\n               tool_name AS \"도구 선택\",\n               CASE WHEN result_code='OK' THEN decide_result ELSE result_code END AS \"결정\",\n               tool_reason_code AS \"사유 코드\", tool_reason AS \"선택 근거\",\n               CASE tool_name WHEN 'ASK' THEN 'missing_information'\n                              WHEN 'SEARCH' THEN 'policy_topic'\n                              WHEN 'END' THEN 'closing_type'\n                              WHEN 'HANDOFF' THEN 'request_type' END || ' = ' || context_value AS \"판단 맥락\",\n               commit_result AS \"최종 결과\", elapsed_ms AS \"호출(ms)\", ticket_id AS \"티켓 UUID\"\n        FROM recent\n        ORDER BY max(started_at) OVER (PARTITION BY ticket_id) DESC, ticket_id, started_at,run_id,ordinal",
           "rawQuery": true,
           "format": "table",
           "editorMode": "code"

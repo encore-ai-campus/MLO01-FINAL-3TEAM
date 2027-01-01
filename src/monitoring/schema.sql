@@ -314,6 +314,7 @@ BEGIN
                c.tool_reason_code, c.tool_reason,
                CASE c.tool_name WHEN 'ASK' THEN c.decision_context->>'missing_information'
                                 WHEN 'SEARCH' THEN c.decision_context->>'policy_topic'
+                                WHEN 'END' THEN c.decision_context->>'closing_type'
                                 WHEN 'HANDOFF' THEN c.decision_context->>'request_type' END AS context_value,
                round(extract(epoch FROM c.finished_at-c.started_at)*1000) AS elapsed_ms,
                r.decide_result, r.outcome AS commit_result, r.reason_code AS commit_reason

@@ -108,11 +108,13 @@ class OperationsDashboardsTests(unittest.TestCase):
             ("HANDOFF", "HANDOFF", "HANDOFF", "CUSTOMER_REQUEST"),
             ("HANDOFF", "HANDOFF", "HANDOFF", "CUSTOMER_REQUEST"),
             ("HANDOFF", "HANDOFF", "HANDOFF", "UNSUPPORTED_REQUEST"),
+            ("END", "END", "END", "CUSTOMER_RESOLVED"),
             ("SEARCH", "SEARCH", "ANSWER", None),
         ])
         self.assertCountEqual(db.execute(query).fetchall(), [
             ("HANDOFF", "HANDOFF", "HANDOFF", "CUSTOMER_REQUEST", 2),
             ("HANDOFF", "HANDOFF", "HANDOFF", "UNSUPPORTED_REQUEST", 1),
+            ("END", "END", "END", "—", 1),
             ("SEARCH", "SEARCH", "ANSWER", "—", 1),
         ])
         fields = panel["fieldConfig"]
@@ -122,7 +124,7 @@ class OperationsDashboardsTests(unittest.TestCase):
         self.assertEqual(mappings["이관 사유"]["UNSUPPORTED_REQUEST"]["text"], "지원하지 않는 요청")
         for column in ("도구 선택", "결정", "최종 결과"):
             self.assertEqual({k: v["color"] for k, v in mappings[column].items()},
-                             {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red", "SEARCH": "blue"})
+                             {"END": "purple", "ASK": "yellow", "ANSWER": "green", "HANDOFF": "red", "SEARCH": "blue"})
 
     def test_agent_call_history(self):
         doc = ops.agent_decisions()

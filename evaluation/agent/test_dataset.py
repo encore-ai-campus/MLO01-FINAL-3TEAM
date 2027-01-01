@@ -48,7 +48,7 @@ class DatasetTests(unittest.TestCase):
             (6, "conversation_history", [{"role": "system", "content": "x"}] * 2),
             (16, "expected.missing_information", None), (18, "expected.handoff", False),
             (18, "policy_reference.role", "topic"), (0, "policy_reference.sections", ["Q261"]),
-            (4, "expected.tool_arguments.reason", "INVALID"), (6, "target_only", False),
+            (4, "expected.tool_arguments.reason", "INVALID"), (6, "target_only", True),
         ]:
             with self.subTest(path=path):
                 lines = GOLDEN.read_text(encoding="utf-8").splitlines()

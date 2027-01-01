@@ -578,7 +578,7 @@ def agent_outcomes(source):
         "INFERENCE_FAILED": "모델 추론 실패", "MODEL_RESPONSE_TIMEOUT": "모델 응답 시간 초과",
         "UNSAFE_OUTPUT": "답변 안전성 검사 실패", "DELIVERY_FAILED": "답변 발송 실패",
     }
-    colors = {"ASK": "yellow", "ANSWER": "green", "HANDOFF": "red", "SEARCH": "blue"}
+    colors = {"END": "purple", "ASK": "yellow", "ANSWER": "green", "HANDOFF": "red", "SEARCH": "blue"}
     fields = panel["fieldConfig"]
     fields["defaults"]["custom"] = {"minWidth": 48, "wrapText": True}
     fields["overrides"] = [
@@ -618,6 +618,7 @@ def agent_call_detail():
                tool_reason_code AS "사유 코드", tool_reason AS "선택 근거",
                CASE tool_name WHEN 'ASK' THEN 'missing_information'
                               WHEN 'SEARCH' THEN 'policy_topic'
+                              WHEN 'END' THEN 'closing_type'
                               WHEN 'HANDOFF' THEN 'request_type' END || ' = ' || context_value AS "판단 맥락",
                commit_result AS "최종 결과", elapsed_ms AS "호출(ms)", ticket_id AS "티켓 UUID"
         FROM recent
@@ -627,7 +628,7 @@ def agent_call_detail():
                     "사유 코드, 선택 근거, 판단 맥락은 tool_reason_code, tool_reason, decision_context에 해당합니다.")
     fields = panel["fieldConfig"]
     fields["defaults"].update(noValue="—", custom={"minWidth": 46, "wrapText": True})
-    colors = {"ASK": "yellow", "SEARCH": "blue", "ANSWER": "green", "HANDOFF": "red",
+    colors = {"END": "purple", "ASK": "yellow", "SEARCH": "blue", "ANSWER": "green", "HANDOFF": "red",
               "INVALID_TOOL": "orange", "UNKNOWN": "orange", "STALE": "light-purple"}
     widths = {"티켓": 78, "순서": 54, "시각": 136, "도구 선택": 100, "결정": 108,
               "사유 코드": 194, "최종 결과": 98, "호출(ms)": 86}
@@ -666,6 +667,7 @@ def agent_decisions():
             SELECT date_bin('5 minutes',started_at,'2000-01-01') AS time,
                    count(*) FILTER (WHERE commit_result='ASK') AS "질문",
                    count(*) FILTER (WHERE commit_result='ANSWER') AS "답변",
+                   count(*) FILTER (WHERE commit_result='END') AS "대화 종료",
                    count(*) FILTER (WHERE commit_result='HANDOFF') AS "이관"
             {source} GROUP BY 1 ORDER BY 1""", kind="timeseries"),
         agent_outcomes(source),

@@ -190,6 +190,13 @@ class Preflight:
                     self.fail("voc.agent_run", "SELECT")
                 self.schema("voc_monitor", create=True)
                 self.owner("voc_monitor.agent_decisions_calls", replace=True)
+            elif op == "install_agent_end_v1":
+                self.language("plpgsql")
+                self.owner("voc.agent_run")
+                self.schema("voc_monitor", create=True)
+                self.owner("voc_monitor.agent_decisions_calls", replace=True)
+                self.functions(("voc.agent_step(uuid,uuid,uuid,bigint,uuid,uuid,text,text,uuid[])",
+                                "voc.agent_deadline_decision(uuid,uuid,timestamptz)"))
             elif op == "install_agent_question_limit_v1":
                 self.language("plpgsql")
                 self.owner("public.ticket")

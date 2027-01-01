@@ -7,7 +7,7 @@ python3 -m unittest -v evaluation.agent.test_dataset
 python3 -c 'from evaluation.agent.dataset import load_dataset; d = load_dataset(); print(len(d.cases), d.digest)'
 ```
 
-FAQ v2를 바탕으로 만든 합성 문의 20건이다. PENDING은 사람의 정답 검토가 남았다는 뜻이다. END 두 건도 분모에 포함한다. GD-15와 GD-16은 마지막 발화가 같은 맥락 비교용이다. GD-19와 GD-20의 related_only 문항은 확답 근거로 쓰지 않는다.
+FAQ v2를 바탕으로 만든 합성 문의 20건이다. PENDING은 사람의 정답 검토가 남았다는 뜻이다. GD-07·08은 END 선택과 확정, 추가 발송·이관 없음, 질문 수 유지, ANSWERED 상태와 마지막 고객 메시지 수신 시각 기준 72시간 만료를 확인한다. 종료 사유는 수집만 한다. GD-15와 GD-16은 마지막 발화가 같은 맥락 비교용이다. GD-19와 GD-20의 related_only 문항은 확답 근거로 쓰지 않는다.
 
 Runner는 필터링 전에 load_dataset()으로 전체 파일을 검증한다. case.agent_input만 실행 어댑터로 넘긴다. messages()는 대화 순서대로 새 목록을 만든다. case.reference와 expected_decisions는 결과 저장과 채점에만 쓴다.
 

@@ -27,6 +27,7 @@ class Ports:
     reserve: Callable[[Job, Decision], bool]
     handoff: Callable[[Job, Decision], bool]
     current: Callable[[Job], bool]
+    finish: Callable[[Job, Decision], bool]
     record_decision: Callable[[Job, Decision], None] | None = None
 
 
@@ -82,7 +83,7 @@ def build_worker(ports: Ports):
 
     def commit(state: State):
         d = state["decision"]
-        save = ports.handoff if d.kind == "HANDOFF" else ports.reserve
+        save = {"END": ports.finish, "HANDOFF": ports.handoff}.get(d.kind, ports.reserve)
         return {"outcome": d.kind if save(state["job"], d) else "STALE"}
 
     def route(state: State):

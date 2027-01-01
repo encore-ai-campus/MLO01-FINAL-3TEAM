@@ -125,7 +125,7 @@ def parse_case(row):
     require(row["scenario"] == scenario, "scenario")
     require(row["version"] == "0.1" and row["source"] == "SYNTHETIC", "dataset source")
     require(row["review_status"] in {"PENDING", "APPROVED"}, "review status")
-    require(row["target_only"] is (scenario == "END"), "target_only")
+    require(row["target_only"] is False, "target_only")
     paired = scenario == "CONTEXT_SENSITIVITY"
     require(row["pair_id"] == ("P01" if paired else None), "pair_id")
     check_policy(row["policy_reference"], scenario)

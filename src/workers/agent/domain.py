@@ -31,7 +31,7 @@ class Evidence:
 
 @dataclass(frozen=True)
 class Decision:
-    kind: Literal["ASK", "SEARCH", "ANSWER", "HANDOFF"]
+    kind: Literal["ASK", "SEARCH", "ANSWER", "HANDOFF", "END"]
     value: str
 
 
@@ -43,6 +43,12 @@ REASONS = {
     }),
     "SEARCH": ("policy_topic", {
         "POLICY_LOOKUP": ("정책 확인에 필요한 정보가 충분함", ("REFUND", "SHIPPING", "EXCHANGE", "OTHER")),
+    }),
+    "END": ("closing_type", {
+        "CUSTOMER_ACKNOWLEDGEMENT": ("고객이 안내를 확인하거나 감사를 표현함", ("ACKNOWLEDGEMENT",)),
+        "CUSTOMER_RESOLVED": ("고객이 직접 문제를 해결함", ("RESOLVED",)),
+        "CUSTOMER_WITHDRAWAL": ("고객이 문의를 철회함", ("WITHDRAWAL",)),
+        "CONVERSATION_CLOSED": ("고객이 대화를 마치겠다고 명시함", ("CLOSED",)),
     }),
     "HANDOFF": ("request_type", {
         "CUSTOMER_REQUEST": ("고객이 상담사 연결을 요청함", ("HUMAN",)),
@@ -75,6 +81,11 @@ def parse_tool(raw: object, questions: int) -> Decision | None:
     name = raw["name"]
     if not isinstance(args, dict) or not isinstance(name, str):
         return None
+    if name == "END":
+        code = args.get("tool_reason_code")
+        if not isinstance(code, str) or code not in REASONS["END"][1] or args.keys() - OBSERVATION:
+            return None
+        return Decision("END", code)
     key = {"ASK": "question", "SEARCH": "query", "HANDOFF": "reason"}.get(name)
     if not key or (args.keys() - OBSERVATION) != {key} or not isinstance(args[key], str):
         return None
