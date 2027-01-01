@@ -129,6 +129,16 @@ def save_manual_category(cursor, ticket_id, category_id):
 
 
 def save_manual_sentiment(cursor, ticket_id, sentiment):
+    # Preserve a late label before an operator overwrites the ticket.
+    cursor.execute("""
+        UPDATE ticket_event e SET detail_json=e.detail_json ||
+               jsonb_build_object('initial_sentiment',t.sentiment)
+        FROM ticket t JOIN event_type et ON et.code='assigned'
+        WHERE t.ticket_id=%s AND e.ticket_id=t.ticket_id AND e.event_type_id=et.event_type_id
+          AND e.detail_json->>'route'='automatic' AND e.detail_json->>'initial_sentiment' IS NULL
+          AND t.sentiment_status='succeeded' AND t.sentiment IS NOT NULL
+          AND e.created_at >= date_trunc('day',now(),'Asia/Seoul')
+    """, (ticket_id,))
     cursor.execute("""
         UPDATE ticket SET sentiment=%s,sentiment_base=%s,sentiment_status='succeeded',
             sentiment_base_status='succeeded',updated_at=now() WHERE ticket_id=%s
@@ -191,7 +201,9 @@ def team_policies(cursor, company_id, team_id):
         return []
     lock_recipients(cursor, company_id, team=team_id)
     cursor.execute(f"""
-        SELECT s.staff_user_id, p.batch_size, p.refill_mode, work.active_count
+        SELECT s.staff_user_id, p.batch_size, p.refill_mode, work.active_count,
+               (SELECT assignment_defaults->>'sentiment_enabled' = 'true'
+                  FROM company WHERE company_id=%s) AS sentiment_enabled
         FROM staff_user s JOIN staff_assignment_policy p USING(company_id,staff_user_id)
         CROSS JOIN LATERAL (
             SELECT count(*) AS active_count FROM visible_ticket t
@@ -200,11 +212,12 @@ def team_policies(cursor, company_id, team_id):
         WHERE s.company_id=%s {"AND s.team_id=%s" if team_id is not None else ""} AND p.is_enabled AND {CONDUCT}
         ORDER BY s.staff_user_id
         FOR KEY SHARE OF s
-    """, params)
+    """, (company_id, *params))
     return fetch_rows(cursor)
 
 
-def lock_waiting(cursor, company_id, team_id, limit):
+def lock_waiting(cursor, company_id, team_id, limit, *, with_labels=False):
+    label = ", (t.sentiment_status='succeeded' AND t.sentiment IN ('부정','매우 부정'))" if with_labels else ""
     if team_id is None:
         scope = f"""((t.assigned_team_id IS NOT NULL AND t.category_review_reason IS NULL
                     AND {TEAM_FORM_ROOT}) OR ({UNMAPPED_WAITING} AND NOT {HAS_ROUTE}))"""
@@ -213,14 +226,15 @@ def lock_waiting(cursor, company_id, team_id, limit):
         scope = "t.assigned_team_id=%s AND t.category_review_reason IS NULL"
         params = (company_id, team_id)
     cursor.execute(f"""
-            SELECT t.ticket_id FROM ticket t
+            SELECT t.ticket_id{label} FROM ticket t
             WHERE t.company_id=%s AND {scope} AND t.assignee_id IS NULL
               AND t.status='미처리' AND t.category_status='succeeded' AND t.category_id IS NOT NULL
               AND {ASSIGNABLE_INQUIRY}
               AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
             ORDER BY t.created_at,t.ticket_number LIMIT %s FOR UPDATE OF t SKIP LOCKED
     """, (*params, limit))
-    return [row[0] for row in cursor.fetchall()]
+    rows = cursor.fetchall()
+    return rows if with_labels else [row[0] for row in rows]
 
 
 def assign_locked(cursor, company_id, tickets, owners):
@@ -234,12 +248,15 @@ def assign_locked(cursor, company_id, tickets, owners):
             JOIN staff_user s ON s.staff_user_id=plan.staff_id
             WHERE t.ticket_id=plan.ticket_id AND t.company_id=%s
               AND s.company_id=t.company_id AND t.assignee_id IS NULL
-            RETURNING t.ticket_id,t.assigned_team_id,t.assignee_id,t.company_id
+            RETURNING t.ticket_id,t.assigned_team_id,t.assignee_id,t.company_id,
+                      CASE WHEN t.sentiment_status='succeeded' THEN t.sentiment END AS initial_sentiment,
+                      t.category_applied_body_version AS body, t.category_applied_preprocess_version AS prep
         )
         INSERT INTO ticket_event(ticket_id,event_type_id,recipient_id,detail_json)
         SELECT a.ticket_id,ev.event_type_id,p.staff_user_id,
             jsonb_build_object('team_id',a.assigned_team_id,'route','automatic',
               'capacity',nullif(p.batch_size,2147483647),'refill_mode',p.refill_mode,
+              'initial_sentiment',a.initial_sentiment,'body_version',a.body,'preprocess_version',a.prep,
               'batch_count',count(*) OVER (PARTITION BY a.assignee_id))
         FROM assigned a JOIN staff_assignment_policy p
           ON p.staff_user_id=a.assignee_id AND p.company_id=a.company_id
