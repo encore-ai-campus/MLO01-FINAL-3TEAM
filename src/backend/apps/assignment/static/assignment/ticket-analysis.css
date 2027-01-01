@@ -19,3 +19,11 @@
 @media (max-width: 560px) {
   .ticket-analysis-labels { grid-template-columns: minmax(0, 1fr); }
 }
+.ticket-analysis-form #analysis-team-help {
+  background: var(--desk-soft);
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.ticket-analysis-form select:disabled { opacity: .6; }

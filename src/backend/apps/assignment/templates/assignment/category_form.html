@@ -10,7 +10,9 @@
     </div>
     <a class="desk-button" href="{% url 'tickets:detail' ticket.ticket_id %}{% querystring %}">티켓으로 돌아가기</a>
   </header>
-  <form method="post" class="ticket-analysis-form">
+  <form method="post" class="ticket-analysis-form" data-resolving="{{ resolving|yesno:'1,0' }}">
+    <input type="hidden" name="route_version" value="{{ route_version }}">
+    <input type="hidden" name="expected_team">
     {% csrf_token %}
     {% if ticket.feature_snapshot_id %}<input type="hidden" name="feature_snapshot_id" value="{{ ticket.feature_snapshot_id }}">{% endif %}
     <div class="ticket-analysis-labels">
@@ -23,23 +25,24 @@
         </select>
       </label>
       <label for="category-uuid">카테고리 분석
-        <select id="category-uuid" name="category_id">
-          <option value="">{{ ticket|analysis_label:"category" }} (현재)</option>
+        <select id="category-uuid" name="category_id" {% if resolving %}required{% endif %}>
+          <option value="">{% if resolving %}기타 문의 (재분류 필요){% else %}{{ ticket|analysis_label:"category" }} (현재){% endif %}</option>
           {% for category in categories %}
-            {% if category.category_id != ticket.category_id %}<option value="{{ category.category_id }}">{{ category.name }}</option>{% endif %}
+            {% if category.category_id != ticket.category_id %}<option value="{{ category.category_id }}" data-team="{{ category.team_id|default:'' }}">{{ category.name }}</option>{% endif %}
           {% endfor %}
+          {% if can_route and not resolving %}<option value="other">기타 문의 · 관리자 검토</option>{% endif %}
         </select>
       </label>
     </div>
     <label for="analysis-team">담당 부서
-      <select id="analysis-team" name="team_id" aria-describedby="analysis-team-help">
-        <option value="">{{ current_team }} (현재)</option>
+      <select id="analysis-team" name="team_id" data-current="{{ ticket.assigned_team_id|default:'' }}" {% if resolving %}required{% endif %} aria-describedby="analysis-team-help">
+        <option value="">{% if resolving %}담당 부서 선택{% else %}{{ current_team }} (현재){% endif %}</option>
         {% for team in teams %}
           {% if team.team_id != ticket.assigned_team_id %}<option value="{{ team.team_id }}">{{ team.name }}</option>{% endif %}
         {% endfor %}
       </select>
     </label>
-    <p id="analysis-team-help">담당 부서를 변경하면 기존 상담사 배정이 해제됩니다.</p>
+    <p id="analysis-team-help" role="status" data-active="{{ can_route|yesno:'1,0' }}">담당 부서를 바꾸면 기존 상담사 배정이 해제됩니다.</p>
     {% if ticket.feature_snapshot_id %}
     <label for="analysis-urgency">긴급 여부 (선택)
       <select id="analysis-urgency" name="is_urgent">
@@ -49,10 +52,11 @@
       </select>
     </label>
     {% endif %}
-    <label for="category-reason">{% if ticket.feature_snapshot_id %}변경·검수 사유{% else %}변경 사유 (선택){% endif %}
-      <textarea id="category-reason" name="reason" maxlength="1000" rows="3"></textarea>
+    <label for="category-reason"><span id="analysis-reason-label">{% if ticket.feature_snapshot_id %}변경·검수 사유{% else %}변경 사유 (선택){% endif %}</span>
+      <textarea id="category-reason" name="reason" maxlength="2000" rows="3"></textarea>
     </label>
     <div><button class="desk-button desk-button-solid" type="submit">변경 사항 저장</button></div>
   </form>
 </section>
 {% endblock %}
+{% block scripts %}<script defer src="{% static 'assignment/ticket-analysis.js' %}"></script>{% endblock %}
