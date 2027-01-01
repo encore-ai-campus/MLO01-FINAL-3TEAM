@@ -53,3 +53,23 @@ class CounselorGroundingTests(TestCase):
         self.assertTrue(unsupported_request(q, rows[:1]))
         self.assertTrue(unsupported_request(q, rows[1:]))
         self.assertFalse(unsupported_request(q, rows))
+
+    def test_joint_refund_requires_both_charges_but_shipping_context_does_not(self):
+        rows = [{"text": "할부 수수료를 환급한다."}, {"text": "연회비는 제외한다."}]
+        for phrase in ("둘 다", "모두", "각각"):
+            question = f"할부 수수료와 연회비가 {phrase} 환급되나요?"
+            with self.subTest(question=question):
+                self.assertTrue(unsupported_request(question, rows[:1]))
+                self.assertTrue(unsupported_request(question, rows[1:]))
+                self.assertFalse(unsupported_request(question, rows))
+        self.assertFalse(unsupported_request("할부 수수료와 연회비가 모두 포함된 주문의 배송 예정일은?", []))
+        self.assertTrue(unsupported_request("할부 수수료와 연회비를 비교해 주세요.", rows[:1]))
+        self.assertTrue(unsupported_request("할부 수수료와 연회비의 차이는?", rows[1:]))
+
+    def test_joined_list_does_not_swallow_other_requests(self):
+        question = "할부 수수료와 연회비 및 환전 수수료도 모두 반환되나요?"
+        rows = [{"text": "할부 수수료와 연회비."}, {"text": "환전 수수료."}]
+        self.assertTrue(unsupported_request(question, rows[1:]))
+        self.assertTrue(unsupported_request(question, rows[:1]))
+        self.assertFalse(unsupported_request(question, rows))
+        self.assertTrue(unsupported_request("환율은 얼마인가요? 연회비가 포함된 상품입니다.", []))
