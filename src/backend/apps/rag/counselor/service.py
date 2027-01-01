@@ -362,8 +362,12 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                 if (settings.VOC_POLICY_CONTEXT_RULES and not peers.get(part)
                         and not any(map(needs_review, sources))):
                     focus = answer_scope.select(part, sources)
+                prior = None
+                if not focus and len(clauses) == 2 and len(answers) == 1:
+                    first, answer = next(iter(answers.items()))
+                    prior = answer_scope.shared_quote(first, part, answer, peers.get(part))
                 result = safe_answer(focus.question if focus else part, [focus.source] if focus else sources,
-                                     peer=peers.get(part), detailed=selected == "detailed",
+                                     peer=peers.get(part), detailed=selected == "detailed", prior=prior,
                                      audit=entry if audit is not None else None)
                 answers[part] = answer_scope.explain_recipient(result, focus)
     if route.gpu_notice:

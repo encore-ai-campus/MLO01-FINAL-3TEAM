@@ -1,7 +1,9 @@
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from apps.rag.counselor import answer_scope, routing
 from apps.rag.counselor.grounding import unsupported_request
+from apps.skills.policy import agent
 
 
 def source(section, body):
@@ -155,3 +157,85 @@ class AnswerScopeTests(TestCase):
                       dict(unavailable=True), dict(guidance={"prompt": "안내"})):
             block = dict(result, parts=[first, dict(second, **delta)])
             self.assertIs(answer_scope.group_repeats(block), block)
+
+
+class ComparisonDraftTests(TestCase):
+    first = "구매의 한도은?"
+    second = "대여의 한도은?"
+    body = "구매는 월 30,000원, 대여는 월 10,000원까지 지원한다."
+
+    def setUp(self):
+        self.row = dict(source("a", self.body), title="지원", version_no=3)
+        self.quote = dict(id=7, section_id="a", version_no=3, heading_path="운영 지침", title="지원",
+                          effective_from=None, location="1행", text=self.body)
+        self.answer = {"answer": self.body, "quotes": [self.quote]}
+        self.prior = answer_scope.shared_quote(self.first, self.second, self.answer, self.first)
+        self.assertIsNotNone(self.prior)
+
+    def test_requires_distinct_mentions_and_exact_verified_text(self):
+        self.assertNotIn("id", self.prior)
+        for delta in (dict(answer="월 10,000원"), dict(quotes=[]), dict(quotes=[self.quote, self.quote]),
+                      dict(customer_check={"prompt": "어떤 상품인가요?"}), dict(unavailable=True)):
+            self.assertIsNone(answer_scope.shared_quote(self.first, self.second, {**self.answer, **delta}, self.first))
+        self.assertIsNone(answer_scope.shared_quote(self.first, self.second, self.answer, None))
+        self.assertIsNone(answer_scope.shared_quote(self.first, "구매의 기한은?", self.answer, self.first))
+        self.assertIsNone(answer_scope.shared_quote(self.first, "해외 대여의 한도은?", self.answer, self.first))
+
+    def test_verifies_again_for_the_current_question_and_remaps_citation(self):
+        audit = {}
+        with patch.object(agent, "run_skill", return_value={"lines": [1]}) as call:
+            result = agent.safe_answer(self.second, [self.row], peer=self.first, prior=self.prior, audit=audit)
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args[0], agent.VERIFY)
+        self.assertEqual(call.call_args.args[1]["질문"], self.second)
+        self.assertEqual(result["quotes"], [dict(self.quote, id=1)])
+        self.assertTrue(audit["reused_draft"])
+        self.assertEqual(audit["generation"], [dict(self.prior, number=1)])
+
+    def test_failed_verification_generates_and_verifies_a_fresh_draft(self):
+        audit = {}
+        draft = {"claims": [{"text": self.body, "lines": [1]}]}
+        with patch.object(agent, "run_skill", side_effect=[{"lines": []}, draft, {"lines": [1]}]) as call:
+            result = agent.safe_answer(self.second, [self.row], peer=self.first, prior=self.prior, audit=audit)
+        self.assertEqual([c.args[0].name for c in call.call_args_list],
+                         ["verify_answer.md", "compose.md", "verify_answer.md"])
+        self.assertEqual(result["answer"], self.body)
+        self.assertNotIn("reused_draft", audit)
+
+    def test_changed_evidence_does_not_reuse(self):
+        for delta in (dict(version_no=4), dict(section_id="b"), dict(location="2행"), dict(text="다른 규정")):
+            with self.subTest(delta=delta), patch.object(agent, "run_skill", side_effect=ValueError) as call:
+                result = agent.safe_answer(self.second, [self.row], peer=self.first,
+                                           detailed=True, prior={**self.prior, **delta})
+                self.assertTrue(result["unavailable"])
+                self.assertEqual(call.call_args.args[0].name, "detailed.md")
+        with patch.object(agent, "run_skill") as call:
+            self.assertFalse(agent.safe_answer(self.second, [], peer=self.first, prior=self.prior)["quotes"])
+            call.assert_not_called()
+
+    def test_qualified_subject_must_still_have_independent_body_evidence(self):
+        first = "직무 도서 구매의 연간 한도는?"
+        second = "외부 강의의 연간 한도는?"
+        for text, expected in (("도서 구매는 연 10만원이다. 외부 강의는 연 20만원이다.", True),
+                               ("도서 구매는 연 10만원이다.", False)):
+            q = dict(self.quote, heading_path="직무 도서 및 교육", text=text)
+            candidate = answer_scope.shared_quote(first, second, {"answer": text, "quotes": [q]}, first)
+            self.assertEqual(candidate is not None, expected)
+
+    def test_reuse_cannot_be_forced_on_customer_generator(self):
+        generate = Mock()
+        generate.side_effect = [{"claims": [{"text": self.body, "lines": [1]}]}, {"lines": [1]}]
+        agent.single_answer(self.second, [self.row], peer=self.first, generate=generate, prior=self.prior)
+        self.assertEqual(generate.call_args_list[0].args[0], agent.INSTRUCTIONS)
+
+    def test_notice_reuse_requires_identical_context_and_both_facts_in_one_sentence(self):
+        first = "긴급 질병은 누구에게 알려야 하나요?"
+        second = first.replace("누구에게", "언제")
+        for text, question, expected in (
+            ("긴급 질병은 가능한 시점에 담당자에게 통지한다.", second, True),
+            ("긴급 질병은 가능한 시점에 담당자에게 통지한다.", second.replace("질병", "출동"), False),
+            ("긴급 질병은 담당자에게 통지한다.", second, False),
+            ("질병은 담당자에게 통지한다. 사고는 즉시 보고한다.", second, False),
+        ):
+            answer = {"answer": text, "quotes": [dict(self.quote, text=text)]}
+            self.assertEqual(answer_scope.shared_quote(first, question, answer, None) is not None, expected)

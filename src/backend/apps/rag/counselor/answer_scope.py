@@ -185,3 +185,57 @@ def group_repeats(result):
         return result
     blocks = [f"{'·'.join(map(str, numbers))}. {parts[i - 1]['answer']}" for i, numbers in visible.items()]
     return {**result, "parts": marked, "answer": "\n\n".join(blocks)}
+
+
+def _mentions(subject, heading, text):
+    """Bound subject matching to one short phrase inside a sentence."""
+    words = subject.split()
+    if not words or len(words) > 8:
+        return []
+    # An article heading may supply a qualifier, but never the whole subject.
+    if len(words) >= 3 and " ".join(words[:2]) in heading and words[0] not in text:
+        words = words[1:]
+    spans = []
+    for start in re.finditer(re.escape(words[0]), text):
+        end = start.end()
+        for word in words[1:]:
+            pos = text.find(word, end, end + 10 + len(word))
+            if pos < 0 or re.search(r"[.?!]", text[end:pos]):
+                break
+            end = pos + len(word)
+        else:
+            spans.append((start.start(), end))
+    return spans
+
+
+def _same_notice(first, question, text):
+    """The addressee and timing must apply to the very same notification."""
+    who, when = (first, question) if "누구에게" in first else (question, first)
+    if (who.count("누구에게") != 1 or who.replace("누구에게", "언제") != when
+            or not re.search(r"누구에게\s*(?:알려|통지|보고)", who)):
+        return False
+    return any("에게" in line and re.search(r"시점|즉시|이내|까지", line)
+               and re.search(r"통지|알린다|보고", line) for line in _SCAN.split(text))
+
+
+def shared_quote(first, question, answer, peer):
+    """Nominate a verbatim paragraph from this request, never a previous model rewrite."""
+    quotes = answer.get("quotes", [])
+    if len(quotes) != 1 or answer.get("unavailable") or answer.get("customer_check"):
+        return None
+    text = quotes[0].get("text", "")
+    if not text or text != answer.get("answer") or len(text) > 350 or "|" in text:
+        return None
+    if not peer:
+        from .next_question import eligible
+        if eligible(first) or eligible(question) or not _same_notice(first, question, text):
+            return None
+    elif peer != first:
+        return None
+    # Each side needs its own mention. One mention of "제주 이외" cannot support both sides.
+    heading = quotes[0].get("heading_path", "")
+    if peer:
+        left, right = (_mentions(part.rsplit("의 ", 1)[0], heading, text) for part in (first, question))
+        if not any(b <= c or d <= a for a, b in left for c, d in right):
+            return None
+    return {k: v for k, v in quotes[0].items() if k != "id"}
