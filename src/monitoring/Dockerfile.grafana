@@ -2,5 +2,3 @@ FROM grafana/grafana:12.3.2
 COPY --chmod=0644 grafana/dashboards/*.json /etc/grafana/dashboards/
 COPY --chmod=0644 grafana/liquid/index.html /usr/share/grafana/public/views/index.html
 COPY --chmod=0644 grafana/provisioning/dashboards/voc.yml /etc/grafana/provisioning/dashboards/voc.yml
-ENV EVAL_GRAFANA_SSLMODE=verify-full
-COPY --chmod=0644 grafana/provisioning/datasources/evaluation.yml /etc/grafana/provisioning/datasources/evaluation.yml

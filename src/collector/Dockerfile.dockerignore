@@ -63,3 +63,4 @@
 !collector/experiment_stages.py
 !collector/validation.py
 !backend/config/db_release/evaluation_v1.sql
+!backend/config/db_release/evaluation_cases.sql

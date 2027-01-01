@@ -179,10 +179,10 @@ KPI의 관측 대상 가용률은 Prometheus up의 비율이며 서비스 SLO가
 
 - 평가 마이그레이션과 조회 계정 준비 후 기존 `VOC_MONITOR_DB_HOST`, `VOC_MONITOR_DB_NAME`에
   연결한다. Grafana 런타임에 `EVAL_GRAFANA_PASSWORD`를 Secret으로 주입하고
-  `EVAL_GRAFANA_SSLMODE`는 기본 `verify-full`에 맞게 인증서와 호스트 이름을 준비한다.
+  `EVAL_GRAFANA_SSLMODE`를 `verify-full`로 지정하고 인증서와 호스트 이름을 준비한다.
   데이터 소스 UID는 `vip-evaluation`이며 `vip_eval_grafana`에는 evaluation 스키마의
   v_evaluation_summary, v_evaluation_metrics, v_evaluation_failures, v_evaluation_cases 조회만 허용한다.
-  배포 시 provisioning 디렉터리를 덮어쓰는 경우 datasources/evaluation.yml도 포함한다.
+  운영 Grafana는 데이터 소스를 런타임에 주입한다. 기존 설정을 유지하고 grafana/provisioning/datasources/evaluation.yml을 /etc/grafana/provisioning/datasources/evaluation.yml에 읽기 전용으로 마운트한다.
 - 평가 환경, Agent 버전, 평가 일시를 선택한다. 하단 평가 비교에서 모델과 평가 환경 열을 필터링하고 빈 원을 누른다. 초록색은 기준 모델, 파란색은 비교 모델이다.
   다른 환경은 구성 차이만 보여준다. 같은 환경에서 20건을 전부 채점한 서로 다른 전체 평가끼리만
   성능과 사례를 비교한다. 달성률 차이는 기준 모델 달성률에서 비교 모델 달성률을 뺀 값이다.

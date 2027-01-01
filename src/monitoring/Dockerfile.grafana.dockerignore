@@ -2,4 +2,3 @@
 !grafana/dashboards/*.json
 !grafana/liquid/index.html
 !grafana/provisioning/dashboards/voc.yml
-!grafana/provisioning/datasources/evaluation.yml
