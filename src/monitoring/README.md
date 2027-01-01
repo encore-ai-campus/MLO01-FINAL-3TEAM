@@ -171,3 +171,24 @@ KPI의 관측 대상 가용률은 Prometheus up의 비율이며 서비스 SLO가
 [Mac 수집기 설치 및 운영](actions_metrics.md)을 참조한다. 운영 커밋 일치와 웹 응답은
 기존 운영 스냅샷에서 조회한다. 두 워크플로의 최근 결과가 서로 다른 커밋에 해당할 수 있으므로
 특정 커밋의 게시 여부는 GitHub Actions 링크에서 확인한다.
+
+## Agent Evaluation · 로컬 평가
+
+기존 Grafana에서 `/d/voc-agent-evaluation`을 연다. 평가는 로컬 CLI에서 실행하며
+대시보드는 저장된 결과만 읽는다. 실제 배포 버전 및 고객 발송 여부는 별도로 확인한다.
+
+- 평가 마이그레이션과 조회 계정 준비 후 기존 `VOC_MONITOR_DB_HOST`, `VOC_MONITOR_DB_NAME`에
+  연결한다. Grafana 런타임에 `EVAL_GRAFANA_PASSWORD`를 Secret으로 주입하고
+  `EVAL_GRAFANA_SSLMODE`를 `verify-full`로 지정하고 인증서와 호스트 이름을 준비한다.
+  데이터 소스 UID는 `vip-evaluation`이며 `vip_eval_grafana`에는 evaluation 스키마의
+  v_evaluation_summary, v_evaluation_metrics, v_evaluation_failures, v_evaluation_cases 조회만 허용한다.
+  운영 Grafana는 데이터 소스를 런타임에 주입한다. 기존 설정을 유지하고 grafana/provisioning/datasources/evaluation.yml을 /etc/grafana/provisioning/datasources/evaluation.yml에 읽기 전용으로 마운트한다.
+- 평가 환경, Agent 버전, 평가 일시를 선택한다. 하단 평가 비교에서 모델과 평가 환경 열을 필터링하고 빈 원을 누른다. 초록색은 기준 모델, 파란색은 비교 모델이다.
+  다른 환경은 구성 차이만 보여준다. 같은 환경에서 20건을 전부 채점한 서로 다른 전체 평가끼리만
+  성능과 사례를 비교한다. 달성률 차이는 기준 모델 달성률에서 비교 모델 달성률을 뺀 값이다.
+  조회 기간은 추이에 적용된다. 링크를 공유할 때 환경과 실행 ID를 유지한다.
+- 전체 사례에서 결과별 건수를 누르면 목록을 필터링한다. 사례 ID로 상세를 연다. 승인된 완료 실행의 합성 데이터만
+  검토 후 공개한다. 자동 가림은 보조 수단이며 상세 승인 전에 원문과 평가 사유를 검토한다.
+- 생성기 수정 후 src/monitoring에서 `python build_dashboards.py`와
+  `python -m unittest discover`를 실행한다. 저장소 루트에서 격리된 vip_upgrade_ci를
+  EVALUATION_TEST_DSN으로 지정해 `python -m unittest evaluation.agent.test_dashboard`를 실행한다.

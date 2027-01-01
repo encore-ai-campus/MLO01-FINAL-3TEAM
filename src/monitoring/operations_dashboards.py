@@ -697,7 +697,8 @@ def documents(old):
 def generate(old, destination):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    for d in documents(old):
+    from evaluation_dashboard import build
+    for d in [*documents(old), build()]:
         p = destination / (d["uid"].removeprefix("voc-") + ".json")
         p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # Delete only the known retired, repository-owned files. Never glob-delete user dashboards.
