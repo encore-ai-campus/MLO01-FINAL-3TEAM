@@ -7,16 +7,17 @@
   <section class="desk-card settings-account-card">
     <h2>{{ document.title }}</h2>
     <p>{% if document.document_kind == "customer" %}공통 문서{% else %}상담사 전용{% endif %} · {{ document.category }}</p>
+    <p>게시된 버전은 시행일부터 검색할 수 있으며, 종료일 당일부터는 검색에서 제외됩니다.</p>
     <ol class="policy-document-list">
       {% for item in items %}
-        <li>
+        <li{% if item.status == "active" %} class="policy-current-version"{% endif %}>
           <div class="policy-document-info">
             <div class="policy-version-title">
               <strong>v{{ item.version_no }}</strong>
-              {% include "chat/version_badges.html" %}
+              {% include "chat/version_badges.html" with show_period=True %}
             </div>
             <span>{{ item.original_name }}</span>
-            <small>등록 {{ item.uploaded_at|date:"Y-m-d H:i" }}{% if item.uploader %} ({{ item.uploader }}){% endif %}{% if item.published_at %} · 게시 {{ item.published_at|date:"Y-m-d H:i" }}{% endif %}{% if item.effective_to %} · 대체 {{ item.effective_to|date:"Y-m-d" }}{% endif %}</small>
+            <small>등록 {{ item.uploaded_at|date:"Y-m-d H:i" }}{% if item.uploader %} ({{ item.uploader }}){% endif %}{% if item.published_at %} · 게시 {{ item.published_at|date:"Y-m-d H:i" }}{% endif %}</small>
           </div>
           <a class="desk-button" aria-label="v{{ item.version_no }} 미리보기" href="{% url 'policy:preview' item.version_id %}?back={{ request.get_full_path|urlencode:'' }}">미리보기</a>
         </li>

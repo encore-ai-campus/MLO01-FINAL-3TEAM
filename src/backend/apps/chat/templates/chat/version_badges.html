@@ -1,4 +1,21 @@
 <span class="policy-version-badges">
-  {% if item.published_at %}<span class="policy-publication is-published">게시됨</span>{% else %}<span class="policy-publication is-draft">미게시</span>{% endif %}
+  {% if item.status == "active" %}
+    <span class="policy-publication is-published">게시 중</span>
+    <span class="policy-rag-current">현재 RAG 검색 대상</span>
+  {% elif item.status == "scheduled" %}
+    <span class="policy-publication is-scheduled">게시 예정</span>
+  {% elif item.status == "expired" %}
+    <span class="policy-publication is-expired">시행 종료</span>
+  {% else %}
+    <span class="policy-publication is-draft">미게시</span>
+  {% endif %}
   <time datetime="{{ item.effective_from|date:'Y-m-d' }}">시행일 {{ item.effective_from|date:"Y-m-d" }}</time>
+  {% if show_period and item.published_at %}
+    {% if item.effective_to %}
+      <time datetime="{{ item.effective_to|date:'Y-m-d' }}">종료일 {{ item.effective_to|date:"Y-m-d" }}</time>
+      {% if item.effective_from == item.effective_to %}<span>같은 시행일의 개정판으로 대체</span>{% endif %}
+    {% else %}
+      <span>종료일 미정</span>
+    {% endif %}
+  {% endif %}
 </span>

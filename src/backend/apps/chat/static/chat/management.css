@@ -73,11 +73,23 @@
 .policy-version-badges time { font-variant-numeric: tabular-nums; color: var(--heading); }
 .policy-publication { padding: 2px 9px; border-radius: 6px; font-weight: 700; }
 .policy-publication.is-published { background: #dcf5eb; color: #07583e; }
-.policy-publication.is-draft { background: #ffefcf; color: #824000; }
+.policy-publication.is-draft { background: #edf0f4; color: #485263; }
+.policy-publication.is-scheduled { background: #e3efff; color: #164b9c; }
+.policy-publication.is-expired { background: #ffecd8; color: #8c3b09; }
+.policy-document-list .policy-current-version {
+  border-inline-start: 4px solid #188261; padding-inline: 12px;
+  background: color-mix(in srgb, #188261 7%, var(--paper));
+}
+.policy-rag-current, .policy-document-info a.policy-rag-current {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+  border-radius: 6px; background: #096347; color: #fff; font-size: 13px; font-weight: 650;
+}
+.policy-rag-current::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #8cf0bf; }
+a.policy-rag-current { text-decoration: underline; text-underline-offset: 3px; }
 .policy-document-info a { font-size: 16px; font-weight: 600; }
 .policy-document-info a:hover { text-decoration: underline; }
 .policy-document-info small { color: var(--desk-muted); }
-.policy-version-meta { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.policy-version-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 13px; }
 .policy-extension {
   display: inline-block; padding: 1px 7px; border-radius: 5px;
   color: #51449b; background: #f0edff; font-size: 12px; font-weight: 650; line-height: 1.5;

@@ -116,6 +116,16 @@ def page_number(request):
     return max(1, int(raw)) if raw.isascii() and raw.isdecimal() and len(raw) <= 8 else 1
 
 
+def version_status(item, today):
+    if not item["published_at"]:
+        return "draft"
+    start, end = item["effective_from"], item["effective_to"]
+    # A higher revision on the same date leaves the earlier one with an empty period.
+    if end is not None and (end <= today or end <= start):
+        return "expired"
+    return "scheduled" if start > today else "active"
+
+
 def page_context(rows, page):
     return {"items": rows[:PAGE_SIZE], "page": page, "has_next": len(rows) > PAGE_SIZE}
 
@@ -247,10 +257,13 @@ def documents(request, actor, document=None):
     form.fields["document"].required = True
     query = request.GET.get("q", "").strip()[:200]
     page = page_number(request)
+    today = timezone.localdate()
     with connection.cursor() as cursor:
         rows = repository.document_list(cursor, actor["company_id"], query, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE,
-                                        document_kind=kind)
+                                        today=today, document_kind=kind)
         imports = pdf_imports.jobs(cursor, actor, document_kind=kind)
+    for item in rows:
+        item["status"] = version_status(item, today)
     back = navigation.previous(request, document_kind=kind) if target else None
     list_url = navigation.local_page(request.get_full_path(), navigation.DOCUMENT_FORMS)
     return render(request, "chat/documents.html", {"back_url": back, "form": form, "max_file_mib": MAX_FILE_MIB, "max_pdf_pages": MAX_PAGES, **page_context(rows, page),
@@ -293,6 +306,9 @@ def history(request, actor, document):
         rows = repository.version_history(cursor, actor["company_id"], document, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
     if not rows:
         raise missing()
+    today = timezone.localdate()
+    for item in rows:
+        item["status"] = version_status(item, today)
     return render(request, "chat/history.html", {
         **page_context(rows, page), "document": rows[0],
         "back_url": navigation.previous(request, document_kind=rows[0]["document_kind"]),
@@ -445,6 +461,7 @@ def preview(request, actor, version):
         item = repository.preview(cursor, actor["company_id"], version)
     if not item:
         raise missing()
+    item["status"] = version_status(item, timezone.localdate())
     registered = just_registered(request, version)
     response = render(request, "chat/preview.html", {
         "registered": registered,

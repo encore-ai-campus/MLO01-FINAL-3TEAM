@@ -212,7 +212,7 @@ def save_draft(cursor, actor, document_id, start, filename, content, sections, e
     return version_id
 
 
-def document_list(cursor, company, query, limit, offset, *, document_kind="internal"):
+def document_list(cursor, company, query, limit, offset, *, today, document_kind="internal"):
     # Pick one version per document, including an older revision when only it matches.
     match = """
         AND (strpos(lower(d.title), lower(%(q)s)) > 0 OR strpos(lower(d.category), lower(%(q)s)) > 0
@@ -221,19 +221,28 @@ def document_list(cursor, company, query, limit, offset, *, document_kind="inter
                  AND (strpos(lower(s.heading_path), lower(%(q)s)) > 0
                       OR strpos(lower(s.body_text), lower(%(q)s)) > 0)))
     """ if query else ""
+    # An upload or text match can be a different version from the one used by RAG.
+    active = ACTIVE.replace("%s", "%(today)s")
     cursor.execute(f"""
-        SELECT d.document_id, d.document_kind, d.category, d.title, selected.*
+        SELECT d.document_id, d.document_kind, d.category, d.title, selected.*,
+               current_version.version_id AS active_id, current_version.version_no AS active_no
         FROM {DOCUMENTS} d
         CROSS JOIN LATERAL (
-            SELECT v.version_id, v.version_no, v.source_format, v.effective_from, v.published_at
+            SELECT v.version_id, v.version_no, v.source_format, v.effective_from, v.effective_to, v.published_at
             FROM knowledge.document_version v WHERE v.document_id=d.document_id AND v.company_id=d.company_id
-        """ + match + """
+            {match}
             ORDER BY v.version_no DESC LIMIT 1
         ) selected
+        LEFT JOIN LATERAL (
+            SELECT v.version_id, v.version_no FROM knowledge.document_version v
+            WHERE v.company_id=d.company_id AND v.document_id=d.document_id {active}
+            ORDER BY v.effective_from DESC, v.version_no DESC LIMIT 1
+        ) current_version ON TRUE
         WHERE d.company_id=%(company)s AND d.document_kind=%(document_kind)s
         ORDER BY d.category, d.title, d.document_id
         LIMIT %(limit)s OFFSET %(offset)s
-    """, {"q": query, "company": company, "document_kind": document_kind, "limit": limit, "offset": offset})
+    """, {"q": query, "company": company, "document_kind": document_kind, "today": today,
+          "limit": limit, "offset": offset})
     return fetch_rows(cursor)
 
 
