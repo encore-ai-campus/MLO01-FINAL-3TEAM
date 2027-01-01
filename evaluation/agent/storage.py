@@ -85,6 +85,19 @@ class Store:
                 (Jsonb(result), latency_ms, status, run_id, case_id)).rowcount:
                 raise ValueError("case not pending")
 
+    def revoke_retry(self, run_id):
+        """Approval for the entire run was withdrawn before any retry."""
+        with self.db.transaction():
+            self._lock(run_id, "INCOMPLETE")
+            self.db.execute("""UPDATE evaluation.evaluation_score s
+                SET status='UNAVAILABLE', evaluation_reason='DENIED'
+                FROM evaluation.evaluation_case c
+                WHERE c.run_id=%s AND c.case_result_id=s.case_result_id
+                AND c.status='JUDGE_FAILED' AND s.status='JUDGE_FAILED'""", (run_id,))
+            self.db.execute("""UPDATE evaluation.evaluation_case SET status='UNAVAILABLE'
+                WHERE run_id=%s AND status='JUDGE_FAILED'""", (run_id,))
+            self._finish(run_id, "INVALID")
+
     def claim_retry(self, run_id, case_id):
         with self.db.transaction():
             self._lock(run_id, "INCOMPLETE")
@@ -128,6 +141,11 @@ class Store:
 
     def _finish(self, run_id, override):
         return self.db.execute("""UPDATE evaluation.evaluation_run r SET finished_at=clock_timestamp(),
+            cost_usd=(SELECT CASE WHEN count(*)=count(a->>'cost_usd')
+                         THEN coalesce(sum((a->>'cost_usd')::numeric),0) END
+                    FROM evaluation.evaluation_case c
+                    CROSS JOIN LATERAL jsonb_array_elements(c.execution_result->'judge_attempts') a
+                    WHERE c.run_id=r.run_id),
             status=coalesce(%s, CASE WHEN expected_count=(SELECT count(task_success)
                 FROM evaluation.evaluation_case c WHERE c.run_id=r.run_id)
                 THEN 'COMPLETED' ELSE 'INCOMPLETE' END)

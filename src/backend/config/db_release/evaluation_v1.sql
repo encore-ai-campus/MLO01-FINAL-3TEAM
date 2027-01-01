@@ -110,14 +110,14 @@ CREATE OR REPLACE VIEW evaluation.v_evaluation_failures AS
 SELECT c.run_id,c.case_id,c.scenario,c.status,c.task_success,c.latency_ms,
        c.snapshot->'expected'->>'final_action' AS expected_action,
        c.execution_result->'final'->>'action' AS actual_action,
-       CASE WHEN r.detail_visible THEN c.snapshot->'expected' END AS expected,
-       CASE WHEN r.detail_visible THEN c.execution_result->'display' END AS display,
+       CASE WHEN r.detail_visible AND r.status='COMPLETED' THEN c.snapshot->'expected' END AS expected,
+       CASE WHEN r.detail_visible AND r.status='COMPLETED' THEN c.execution_result->'display' END AS display,
        s.metrics
 FROM evaluation.evaluation_case c JOIN evaluation.evaluation_run r USING (run_id)
 LEFT JOIN LATERAL (
    SELECT bool_or(score < 1) AS deducted,
           jsonb_object_agg(metric_name,jsonb_build_object('score',score,'status',status,
-             'reason',CASE WHEN r.detail_visible THEN evaluation_reason END)) AS metrics
+             'reason',CASE WHEN r.detail_visible AND r.status='COMPLETED' THEN evaluation_reason END)) AS metrics
    FROM evaluation.evaluation_score WHERE case_result_id=c.case_result_id
 ) s ON true
 WHERE c.task_success IS NOT TRUE OR s.deducted;
