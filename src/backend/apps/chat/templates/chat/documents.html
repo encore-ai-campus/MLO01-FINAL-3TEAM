@@ -102,6 +102,9 @@
                 <small class="policy-version-meta">
                   {% if query %}검색 일치{% else %}최신{% endif %} v{{ item.version_no }}
                   {% if item.source_format %}<span class="policy-extension">.{{ item.source_format|lower }}</span>{% endif %}
+                  {% if item.active_id and item.active_id != item.version_id %}
+                    <a class="policy-rag-current" href="{% url 'policy:preview' item.active_id %}?back={{ list_url|urlencode:'' }}">현재 RAG 검색 대상 v{{ item.active_no }}</a>
+                  {% endif %}
                 </small>
               </div>
               <div class="policy-document-actions">

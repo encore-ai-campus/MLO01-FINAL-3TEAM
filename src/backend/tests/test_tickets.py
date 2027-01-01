@@ -1954,7 +1954,7 @@ class TicketTests(unittest.TestCase):
             path = reverse("policy:publish", args=[item["version_id"]])
             published = self.client.post(path, follow=True)
             self.assertEqual(published.context["document_kind"], kind)
-            self.assertContainsHTML(published, 'class="policy-publication is-published">게시됨')
+            self.assertContainsHTML(published, 'class="policy-publication is-published">게시 중')
             self.assertEqual("동일한 환불 안내" in customer_policy.titles(company), kind == "customer")
         self.assertNotEqual(docs["internal"], docs["customer"])
         for kind, document in docs.items():
@@ -1979,6 +1979,68 @@ class TicketTests(unittest.TestCase):
         self.addCleanup(self.delete_test_policy, preview.context["item"]["document_id"])
         self.assertEqual(preview.context["item"]["document_kind"], "customer")
         self.assertEqual(preview.context["back_url"], customer)
+
+    def test_policy_version_badges_match_search_scope_in_both_libraries(self):
+        from apps.chat import repository
+
+        self.login()
+        self.cur.execute("UPDATE staff_user SET role='admin' WHERE staff_user_id=%s", (self.employees[0],))
+        self.addCleanup(self.cur.execute, "UPDATE staff_user SET role=NULL WHERE staff_user_id=%s", (self.employees[0],))
+        library = reverse("policy:documents")
+        catalog = reverse("policy:categories")
+        today = timezone.localdate()
+        tomorrow = today + timedelta(days=1)
+        for kind in ("customer", "internal"):
+            with self.subTest(kind=kind):
+                category = "시행 기간 확인"
+                fields = {"name": category, "document_kind": kind}
+                self.client.post(catalog, dict(fields, action="add"))
+                self.addCleanup(self.client.post, catalog, dict(fields, action="delete"))
+                url = library
+                versions = []
+                for n, start in enumerate((today - timedelta(days=1), today, tomorrow, tomorrow, today), 1):
+                    data = {"effective_from": start.isoformat(), "document_kind": kind,
+                            "document": SimpleUploadedFile(f"sample-{n}.docx", policy_file(f"문구 {n}"))}
+                    data.update({"category": category, "title": "시행 기간"} if n == 1 else {"expected": n})
+                    page = self.client.post(url, data, follow=True)
+                    item = page.context["item"]
+                    if n == 1:
+                        doc = item["document_id"]
+                        self.addCleanup(self.delete_test_policy, doc)
+                        url = reverse("policy:revise", args=[doc])
+                    versions.append(item["version_id"])
+                    if n < 5:
+                        self.client.post(reverse("policy:publish", args=[item["version_id"]]))
+
+                history = reverse("policy:history", args=[doc])
+                timeline = self.client.get(history)
+                self.assertEqual([v["status"] for v in timeline.context["items"]],
+                                 ["draft", "scheduled", "expired", "active", "expired"])
+                self.assertEqual(timeline.text.count("현재 RAG 검색 대상"), 1)
+                self.assertEqual(timeline.text.count("종료일 당일부터는 검색에서 제외됩니다."), 1)
+                self.assertContainsHTML(timeline, "같은 시행일의 개정판으로 대체")
+                self.assertContainsHTML(timeline, "종료일 미정")
+                self.assertContainsHTML(timeline, f"종료일 {today}</time>")
+                self.assertContainsHTML(timeline, f"종료일 {tomorrow}</time>")
+                for num, label in ((1, "시행 종료"), (2, "게시 중"), (4, "게시 예정"), (5, "미게시")):
+                    preview = self.client.get(reverse("policy:preview", args=[versions[num - 1]]))
+                    self.assertContainsHTML(preview, f">{label}</span>")
+                    self.assertEqual("현재 RAG 검색 대상" in preview.text, num == 2)
+
+                for query in ("", "sample-1.docx", "sample-4.docx"):
+                    listing = self.client.get(library, {"q": query, "document_kind": kind})
+                    self.assertContainsHTML(listing, "현재 RAG 검색 대상 v2")
+                    self.assertContainsHTML(listing, reverse("policy:preview", args=[versions[1]]))
+                with patch("apps.chat.views.timezone.localdate", return_value=tomorrow):
+                    listing = self.client.get(library, {"document_kind": kind, "q": "sample-2.docx"})
+                    self.assertContainsHTML(listing, "시행 종료")
+                    self.assertContainsHTML(listing, "현재 RAG 검색 대상 v4")
+                    history_rows = self.client.get(history).context["items"]
+                    active = [v["version_id"] for v in history_rows if v["status"] == "active"]
+                    eligible = (repository.customer_versions if kind == "customer" else repository.active_versions)
+                    allowed = eligible(self.cur, page.context["actor"]["company_id"], tomorrow)
+                    self.assertEqual(active, [versions[3]])
+                    self.assertEqual(set(versions).intersection(allowed), set(active))
 
     def test_policy_library_finds_prior_revisions_and_scopes_history(self):
         self.login()
@@ -2022,7 +2084,7 @@ class TicketTests(unittest.TestCase):
         timeline = self.client.get(history, {"back": back})
         self.assertContainsHTML(timeline, "뒤로가기")
         self.assertEqual(timeline.context["back_url"], back)
-        self.assertContainsHTML(timeline, 'class="policy-publication is-published">게시됨')
+        self.assertContainsHTML(timeline, 'class="policy-publication is-published">게시 중')
         self.assertContainsHTML(timeline, 'class="policy-publication is-draft">미게시')
         self.assertEqual(timeline.context["items"][0]["uploader"], "시험 상담사")
         self.assertEqual([v["version_id"] for v in timeline.context["items"]], [new["version_id"], old["version_id"]])
