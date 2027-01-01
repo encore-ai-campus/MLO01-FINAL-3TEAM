@@ -6,6 +6,7 @@ from pathlib import Path
 from django.conf import settings
 
 from apps.skills.ollama import instructions, run_skill
+from apps.skills.policy.customer_faq import product_specification
 from apps.skills.policy.customer_trace import phase
 from apps.skills.policy.faq_ranking import single_basket_question
 from apps.skills.policy.query_guard import single_condition_request, split_failure
@@ -131,6 +132,18 @@ def _single_amount_query(question):
     return not COMPOUND.search(target) and asks[0].start() >= len(text) - len(target)
 
 
+def _single_discounted_shipping(text):
+    """Coupons and points are inputs to one shipping quote, not separate requests."""
+    if (len(text) > 120 or len(_MONEY.findall(text)) != 3
+            or not re.search(r"쿠폰.*(?:적립금|포인트)", text)
+            or re.search(r"변경|교환|취소|환불|기간|수수료|반품|차액|재고|무료|함께|주고|각각|[+/]", text)):
+        return False
+    if not re.search(r"면\s+(?:총\s*)?(?:배송비|배송료|운임)(?:은|는|이|가)?\s*"
+                     r"얼마(?:인가요|일까요|죠|예요|입니까|나요)?[?？.]?$", text):
+        return False
+    return _single_amount_query(text)
+
+
 _SINGLE_CUSTOMER = re.compile(
     r"(?:나요|까요|가요|해요|돼요|되죠|하죠|이죠|인가|얼마|언제|며칠|몇\s*일|습니까|주세요)[?？.]?$"
 )
@@ -200,7 +213,8 @@ def _plan(question, generate, fallback_on_unanchored, event=None):
         if event is not None:
             event["result"] = "SINGLE_CONDITION"
         return {question: read_operation(question)}
-    if generate is not None and (_simple_customer_query(question.strip()) or single_basket_question(question)):
+    if generate is not None and (_simple_customer_query(question.strip()) or single_basket_question(question)
+                                 or product_specification(question) or _single_discounted_shipping(question)):
         operation = read_operation(question)
         if operation == "policy":
             event["result"] = "SINGLE_QUERY"
