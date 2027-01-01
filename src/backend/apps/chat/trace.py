@@ -118,6 +118,8 @@ ROUTE_REASONS = {
     "SINGLE_RULE": "별도의 상세 설명 조건이 감지되지 않음",
     "MULTIPLE_EVIDENCE": "두 검색 방식에서 여러 후보 조항이 겹침",
     "SEARCH_DISAGREEMENT": "벡터와 BM25의 1위 조항이 다름",
+    "COMPLEMENTARY_TERMS": "상위 두 근거가 질문의 서로 다른 표현을 보완함",
+    "LIMITED_EXTRA_TERMS": "추가 조항에서 새롭게 일치하는 질문 표현이 적음",
     "FALLBACK": "두 검색 결과를 비교할 수 없어 기존 방식을 사용함",
     "REVIEW_REQUIRED": "원문 검토 필요",
     "WORKED_CASES": "사례의 날짜·금액이 섞일 수 있어 일반 방식 유지",
@@ -138,7 +140,7 @@ def _routing_view(route):
         return mapping.get(key, default) if isinstance(key, str) else default
 
     return {
-        "strategy": label({"shadow": "비교 기록", "active": "운영 적용"}, "strategy"),
+        "strategy": label({"shadow": "비교 기록", "active": "운영 적용", "comparison": "비교 질문만 적용"}, "strategy"),
         "requested": label(ROUTE_MODES, "requested_mode"),
         "selected": label(ROUTE_MODES, "selected_mode"),
         "recommended": label(ROUTE_MODES, "recommended_mode"),
@@ -161,7 +163,7 @@ def routing_history(cursor, company):
     for execution, when, routes in runs:
         for route in json.loads(routes):
             labels = _routing_view(route)
-            if (not labels or route.get("requested_mode") != "auto" or route.get("strategy") not in ("active", "shadow")
+            if (not labels or route.get("requested_mode") != "auto" or route.get("strategy") not in ("active", "shadow", "comparison")
                     or route.get("selected_mode") not in ("standard", "detailed")
                     or route.get("recommended_mode") not in ("standard", "detailed", "clarify", "abstain")):
                 continue

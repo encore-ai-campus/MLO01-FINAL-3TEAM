@@ -23,7 +23,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import Queries, current, policy_stage
 
-from . import context_rules, financial, priority, routing
+from . import answer_scope, context_rules, financial, priority, routing
 
 
 class CounselorRAG:
@@ -48,7 +48,7 @@ class CounselorRAG:
     def stream(self, question, *, continuation="", mode="auto"):
         # Authenticate before a streaming response can send the HTTP status.
         actor, question, turn, salt = self._scope(question, continuation)
-        if mode == "auto" and settings.VOC_POLICY_ROUTING not in ("shadow", "active"):
+        if mode == "auto" and settings.VOC_POLICY_ROUTING not in ("shadow", "active", "comparison"):
             mode = routing.legacy_mode(question)
         if mode not in ("auto", "standard", "detailed"):
             raise DeskError(422, "INVALID_MODE", "답변 형식을 확인해 주세요.")
@@ -358,8 +358,18 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                 if (settings.VOC_POLICY_GROUNDING and selected == "standard" and not peers.get(part)
                         and len(sources) > 1 and not any(map(needs_review, sources))):
                     sources = financial.select_case(part, sources)
-                answers[part] = safe_answer(part, sources, peer=peers.get(part), detailed=selected == "detailed",
-                                            audit=entry if audit is not None else None)
+                focus = None
+                if (settings.VOC_POLICY_CONTEXT_RULES and not peers.get(part)
+                        and not any(map(needs_review, sources))):
+                    focus = answer_scope.select(part, sources)
+                prior = None
+                if not focus and len(clauses) == 2 and len(answers) == 1:
+                    first, answer = next(iter(answers.items()))
+                    prior = answer_scope.shared_quote(first, part, answer, peers.get(part))
+                result = safe_answer(focus.question if focus else part, [focus.source] if focus else sources,
+                                     peer=peers.get(part), detailed=selected == "detailed", prior=prior,
+                                     audit=entry if audit is not None else None)
+                answers[part] = answer_scope.explain_recipient(result, focus)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
         return
@@ -393,7 +403,7 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                 routing.finish(audit[part]["routing"], block)
         if block.get("unavailable") and part in matches:
             block["items"] = [item for item in matches[part][0] if str(item["section_id"]) in valid]
-    result = combine_answers({part: answers[part] for part in parts})
+    result = answer_scope.group_repeats(combine_answers({part: answers[part] for part in parts}))
     candidate_method = methods[parts[0]] if len(set(methods.values())) == 1 else "mixed"
     method = "semantic" if candidate_method in {"semantic", "hybrid"} else candidate_method
     yield {"result": {**result, "items": [item for key, item in items.items() if str(key) in valid],
