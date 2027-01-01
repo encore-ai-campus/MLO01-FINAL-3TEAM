@@ -83,6 +83,16 @@ def revise(source, changes):
     return data
 
 
+def keep_partial_returns(manifest):
+    """Leave Q321–330 at their original wording in a separate control document."""
+    original = set(range(321, 331))
+    changes = manifest["changes"]
+    removed = [c["number"] for c in changes if c["number"] in original]
+    if len(removed) != len(original) or set(removed) != original:
+        raise ValueError("부분 반품 대조군 10문항을 확인하세요")
+    return {**manifest, "changes": [c for c in changes if c["number"] not in original]}
+
+
 def build(source, output, manifest):
     if output.suffix.lower() != ".docx":
         raise ValueError("DOCX 출력 파일을 지정하세요.")
@@ -99,6 +109,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--keep-partial-returns", action="store_true",
+                        help="대조용 사본에서 Q321~330만 기준판 문구 유지")
     args = parser.parse_args()
     spec = json.loads((HERE / "revision.json").read_text(encoding="utf-8"))
+    if args.keep_partial_returns:
+        spec = keep_partial_returns(spec)
     print(build(args.source, args.output, spec))

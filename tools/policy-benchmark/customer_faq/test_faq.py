@@ -130,6 +130,17 @@ class PolicyExamples(unittest.TestCase):
             fee = self.regional(title) + (3000 if price - coupon < 50000 else 0)
             self.assertEqual(self.amounts(answer)[:5], [price, coupon, points, fee, price - coupon], key)
 
+    def test_partial_return_control(self):
+        manifest = json.loads((build.HERE / "revision.json").read_text(encoding="utf-8"))
+        control = build.keep_partial_returns(manifest)
+        self.assertEqual(len(control["changes"]), len(manifest["changes"]) - 10)
+        self.assertEqual(control["source_sha256"], manifest["source_sha256"])
+        self.assertEqual(control["changes"], [
+            item for n, item in self.items.items() if n < 321 or n > 330
+        ])
+        with self.assertRaises(ValueError):
+            build.keep_partial_returns(control)
+
     def test_partial_return(self):
         for key, title, answer in self.examples(321, 330):
             remaining = self.amounts(title)[0]
