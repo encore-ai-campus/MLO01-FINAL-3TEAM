@@ -31,7 +31,7 @@ PR 생성·병합 알림은 유지한다. PR 및 develop 검증 성공과 이미
 ## 운영 배포 확인기 설치
 
 1. `develop`에 승격 코드와 알림 코드를 병합한다. 두 Deployment를 함께 관리하는 VIP_SOFTENING_AUTO_PROMOTE 설정이 켜져 있어야 한다. 운영 관리자만 `voc-live`에 `vip-discord-webhook` Secret의 `url` 키를 CI/CD 전용 웹후크로 등록한다. GitHub Actions Secret이 클러스터에 자동 전달되지는 않는다. 고객 접수용 Discord 자격 증명을 사용하지 않는다.
-2. 기존 배포가 정상일 때 운영 클러스터 컨텍스트를 확인한 후 저장소 루트에서 다음 명령을 실행한다. 알림 프로세스에는 두 Deployment와 한 Application의 조회 권한, 전용 수신 기록 ConfigMap 조회·패치 권한만 부여한다. Kubernetes API와 Discord HTTPS 연결이 필요하다.
+2. 기존 배포가 정상일 때 운영 클러스터 컨텍스트를 확인한 후 저장소 루트에서 다음 명령을 실행한다. 알림 프로세스에는 두 Deployment와 한 Application의 조회 권한, 전용 수신 기록 ConfigMap 조회·패치 권한과 아래 PreSync 진단 조회 권한을 부여한다. 먼저 DB 배포 전용 네임스페이스 `vip-db-release`가 있어야 한다. Kubernetes API와 Discord HTTPS 연결이 필요하다.
 
 ```sh
 kubectl -n voc-live create configmap vip-discord-code \
@@ -51,9 +51,21 @@ kubectl -n voc-live get configmap vip-discord-receipt -o jsonpath='{.data.revisi
 ## 실패 알림 적용과 검증
 
 - GitHub 쪽은 기본 브랜치 `main`에 워크플로와 같은 버전의 `notify.rb`, `events.yaml`을 함께 반영한다. GHCR 준비 단계에서는 `develop` 푸시의 실패·시간 초과·시작 실패·조치 필요만 전송한다. 취소·건너뜀·PR 검증 및 성공은 대상에서 제외한다. 실패한 작업 이름을 조회할 수 없으면 실행 링크와 공통 단계명을 제공한다.
-- 운영 확인기는 위 명령으로 코드 ConfigMap을 갱신하고 Deployment를 재시작한다. 기존 `vip-discord-receipt`와 RBAC를 그대로 사용한다. `revision`은 마지막 성공 값이고, 장애 추적용 `pending`, `since`, `alert` 키만 추가로 쓰며 정상 확인 시 비운다. 이미 배포된 확인기가 있다면 수신 기록을 삭제하거나 초기화하지 않는다.
+- 운영 확인기는 위 명령으로 코드 ConfigMap을 갱신하고 Deployment를 재시작한다. 기존 `vip-discord-receipt`를 유지하고 `discord.yaml`로 RBAC를 갱신한다. `revision`은 마지막 성공 값이고, 장애 추적용 `pending`, `since`, `alert` 키만 추가로 쓰며 정상 확인 시 비운다. 이미 배포된 확인기가 있다면 수신 기록을 삭제하거나 초기화하지 않는다.
 - Argo CD가 커밋을 확인하기 전 비교 오류가 발생하면 GitOps 브랜치로 연결한다. 실패한 작업에 이전 버전의 PR 번호가 잘못 붙지 않도록 실행 정보는 동기화 이후 두 배포에서 일치할 때만 사용한다.
 - 로컬 테스트는 웹후크를 호출하지 않는다. 적용 후 별도 테스트 환경에서 동기화 실패, 같은 상태의 반복 조회, 정상 재시도를 순서대로 확인한다. 확인기 자체가 중지됐거나 Kubernetes API를 읽지 못하는 동안에는 이 경로로 경보를 보낼 수 없다.
+
+## 웹 PreSync 권한 오류
+
+`vip-web`의 `vip-schema-web` PreSync가 재시도 후 최종 실패하면 기존 운영 배포 실패 카드의 점검 단계에 **Argo CD PreSync**가 표시된다. 배포 계정의 객체 권한 검사에서 차단됐다면 아래와 같이 버전과 대상, 필요한 권한을 표시한다.
+
+> DB 사전 검사 차단 · V0010 public.permission · INSERT (code,name) / V0011 voc.agent_step · OWNER
+
+- GitOps 리비전과 작업 시작 시각이 같은 실패는 한 번만 보낸다. 재시도 도중에는 권한 실패 알림을 보내지 않는다.
+- 검사기는 Kubernetes 종료 메시지에 버전과 객체 이름, 필요한 권한만 기록한다. 확인기는 해당 동기화 시간대의 실패 Job UID에 속한 마지막 Pod의 `preflight` 결과를 검증한다. Discord에는 형식과 허용 목록을 통과한 항목만 표시하며 확인 사항은 최대 280자다. 접속 정보, SQL 본문, 함수 인자, 원본 오류나 로그는 보내지 않는다.
+- `vip-db-release`의 `vip-schema-web` Job 조회와 이 네임스페이스의 Pod 목록 조회 권한이 필요하다. 조회 요청은 Job UID로 필터링한다. RBAC의 Pod 목록 권한 자체는 네임스페이스 전체에 적용되므로 DB 배포 전용으로 유지한다. 로그와 Secret 조회 권한은 부여하지 않는다.
+- 병합 후 새 웹 이미지와 함께 위 설치 명령으로 코드 ConfigMap과 `discord.yaml`을 갱신하고 기존 확인기를 재시작한다. 이 단계는 GitOps 웹 승격과 별도다. 이전 이미지, 조회 권한 부족, 종료 메시지 누락, 권한 검사 외의 실패에는 일반 실패 안내가 유지된다. 웹 스키마를 기다리는 워커는 중복 경보를 보내지 않는다.
+- 로컬 검증은 `ruby .github/discord-notifications/test_notify.rb`와 `PYTHONPATH=src/backend python -m unittest discover -s src/infra/web-delivery -p test_db_preflight_notice.py`로 실행한다. 운영 DB와 웹후크는 사용하지 않는다.
 
 ## 메시지 편집
 

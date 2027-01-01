@@ -5,6 +5,31 @@ connection details, switch roles or change grants here.
 """
 
 
+import json
+import os
+
+
+def report_preflight(errors):
+    """Only write structured plan metadata to the Kubernetes termination file."""
+    if not os.environ.get("KUBERNETES_SERVICE_HOST"):
+        return
+    # Leave headroom below Kubernetes' 4096-byte per-container limit.
+    rows = []
+    for version, target, missing in errors:
+        row = [version.split("__")[0], target.split("(")[0], missing]
+        if len(json.dumps(rows + [row])) > 4000:
+            break
+        rows.append(row)
+    try:
+        # Never create a file on a local runner or follow a symlink.
+        with open("/dev/termination-log", "w", encoding="ascii",
+                  opener=lambda path, _: os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)) as report:
+            json.dump({"vip_preflight": rows}, report)
+    except OSError:
+        # Reporting must not mask a blocked migration.
+        pass
+
+
 class Blocked(Exception):
     pass
 
@@ -18,11 +43,13 @@ class Preflight:
         self.delegates = {}
 
     def fail(self, target, missing):
-        self.errors[f"{self.version} {target} requires {missing}"] = None
+        self.errors[(self.version, target, missing)] = None
 
     def check(self):
         if self.errors:
-            raise Blocked("DB privilege preflight blocked: " + "; ".join(self.errors)
+            report_preflight(self.errors)
+            messages = (f"{version} {target} requires {missing}" for version, target, missing in self.errors)
+            raise Blocked("DB privilege preflight blocked: " + "; ".join(messages)
                           + ". Review pending objects with the DBA before retrying.")
 
     def schema(self, schema, *, create=False):

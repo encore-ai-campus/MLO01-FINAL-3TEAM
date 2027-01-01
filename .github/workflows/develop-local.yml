@@ -102,6 +102,8 @@ jobs:
         run: python -m config.schema_preflight
       - name: Verify complete database contracts and transactional upgrades
         run: bash src/infra/web-delivery/verify-db-ci.sh
+      - name: Verify release owner recovery in isolated PostgreSQL
+        run: bash src/infra/web-delivery/test-agent-release-owners.sh
       - name: Verify platform upgrade from the target commit
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
