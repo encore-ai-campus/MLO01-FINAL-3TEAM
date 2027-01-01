@@ -3,7 +3,7 @@ import re
 from time import perf_counter
 
 from apps.skills.policy.compact import has_dated_example
-from apps.skills.policy.retrieval import EXCEPTION
+from apps.skills.policy.retrieval import EXCEPTION, terms
 
 
 # A small gap is only a candidate for expansion, never proof of relevance.
@@ -27,6 +27,20 @@ def legacy_mode(question):
 
 def _ranked(rows, kind):
     return [r for r in rows if r["kind"] == kind][:3]
+
+
+def _complementary(question, sources, shared):
+    """An extra clause should cover more than a single coincidental bigram."""
+    query = set(terms(question))
+    if len(query) < 2:
+        return None
+    overlap = []
+    for source in sources:
+        if source["section_id"] not in shared:
+            continue
+        text = source.get("heading_path", "").split("›")[-1] + " " + source.get("body_text", "")
+        overlap.append(query.intersection(terms(text)))
+    return any(len(other - overlap[0]) >= 2 and len(overlap[0] - other) >= 2 for other in overlap[1:])
 
 
 def decide(question, sources, search, *, strategy, peer=None, review=False):
@@ -61,7 +75,11 @@ def decide(question, sources, search, *, strategy, peer=None, review=False):
           and leading["section_id"] in left & right):
         # Close scores alone can mean ambiguity. Require independent agreement
         # on several candidate clauses before allowing extra supported claims.
-        recommended, reasons = "detailed", ["MULTIPLE_EVIDENCE", "SEARCH_DISAGREEMENT"]
+        reasons = ["MULTIPLE_EVIDENCE", "SEARCH_DISAGREEMENT"]
+        extra = _complementary(question, sources, left & right)
+        recommended = "standard" if extra is False else "detailed"
+        if extra is not None:
+            reasons.append("COMPLEMENTARY_TERMS" if extra else "LIMITED_EXTRA_TERMS")
     else:
         recommended, reasons = "standard", ["SINGLE_RULE"]
     if (recommended == "detailed" and baseline == "standard" and not peer
@@ -69,7 +87,7 @@ def decide(question, sources, search, *, strategy, peer=None, review=False):
         recommended = "standard"
         reasons.append("WORKED_CASES")
     selected = recommended if strategy == "active" and recommended in ("standard", "detailed") else baseline
-    return dict(version="v2", strategy=strategy, requested_mode="auto", selected_mode=selected,
+    return dict(version="v3", strategy=strategy, requested_mode="auto", selected_mode=selected,
                 recommended_mode=recommended, reason_codes=reasons, top1_score=top, score_gap=gap,
                 rank_agreement=agreement, section_count=len(sections), document_count=len(versions),
                 latency_ms=round(1000 * (perf_counter() - start), 4))

@@ -28,6 +28,13 @@ def probes():
         yield "문서명에만 존재", question, [{**generic, "title": term}], True
         background = f"{term} 관련 문의를 남긴 주문의 배송 상태를 확인하려면?"
         yield "배송 질문의 배경", background, [generic], False
+    # Distinguish an explicit proposed amount from the same number as context.
+    for term in SUBJECTS:
+        evidence = {"text": f"{term} 산정 기준을 적용한다."}
+        for suffix in (" 취소 시에도 환급되나요?", " 따로 환급되나요?", " 0원인가요?"):
+            yield "조건이 붙은 다른 비용", term + suffix, [generic], True
+            yield "조건이 붙은 해당 비용", term + suffix, [evidence], False
+        yield "금액이 배송 질문의 배경", term + " 0원인 주문의 배송일은?", [generic], False
     both = list(questions())[-1]
     one = {"text": "할부 수수료는 환급됩니다."}
     two = {"text": "연회비는 별도 기준을 따릅니다."}

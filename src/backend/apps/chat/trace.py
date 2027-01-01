@@ -118,6 +118,8 @@ ROUTE_REASONS = {
     "SINGLE_RULE": "별도의 상세 설명 조건이 감지되지 않음",
     "MULTIPLE_EVIDENCE": "두 검색 방식에서 여러 후보 조항이 겹침",
     "SEARCH_DISAGREEMENT": "벡터와 BM25의 1위 조항이 다름",
+    "COMPLEMENTARY_TERMS": "상위 두 근거가 질문의 서로 다른 표현을 보완함",
+    "LIMITED_EXTRA_TERMS": "추가 조항에서 새롭게 일치하는 질문 표현이 적음",
     "FALLBACK": "두 검색 결과를 비교할 수 없어 기존 방식을 사용함",
     "REVIEW_REQUIRED": "원문 검토 필요",
     "WORKED_CASES": "사례의 날짜·금액이 섞일 수 있어 일반 방식 유지",

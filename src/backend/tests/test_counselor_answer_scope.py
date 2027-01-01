@@ -1,0 +1,75 @@
+from unittest import TestCase
+
+from apps.rag.counselor import answer_scope, routing
+from apps.rag.counselor.grounding import unsupported_request
+
+
+def source(section, body):
+    return {"section_id": section, "body_text": body, "heading_path": "운영 지침",
+            "source_positions": [f"{i}행" for i, _ in enumerate(body.splitlines(), 1)]}
+
+
+class AnswerScopeTests(TestCase):
+    leave = "일반 휴가는 시작일 4영업일 전 전자결재로 신청한다."
+    emergency = "긴급 질병으로 사전 신청이 어려운 때에는 담당자에게 통지한다."
+    recipient = "휴가 신청은 누구에게 해야 하나요?"
+    credit = ("카드 한도가 늘어나면 대행사 원장에서 취소 거래번호와 완료 시각을 확인한다. "
+              "한도 화면만으로 명세 반영을 확정하지 않는다.")
+
+    def test_leave_uses_only_cited_line_after_success(self):
+        original = source("a", "회사 내규\n" + self.leave + "\n" + self.emergency)
+        example = source("b", "일반 휴가와 리프레시 휴가의 동시 신청. 사후에 담당자에게 알린 시각을 대조한다.")
+        focus = answer_scope.select(self.recipient, [example, original])
+        self.assertEqual(focus.source["body_text"], self.leave)
+        self.assertEqual(focus.source["source_positions"], ["2행"])
+        self.assertIn(self.emergency, original["body_text"])
+        result = {"answer": self.leave, "quotes": [{"section_id": "a", "text": self.leave}]}
+        enriched = answer_scope.explain_recipient(result, focus)
+        self.assertIn("명시되어 있지 않습니다", enriched["answer"])
+        self.assertNotIn("담당자", enriched["answer"])
+        for change in ({"quotes": []}, {"unavailable": True},
+                       {"quotes": [{"section_id": "b", "text": self.leave}]}):
+            block = {**result, **change}
+            self.assertIs(answer_scope.explain_recipient(block, focus), block)
+
+    def test_keep_named_recipient_other_policies_and_ambiguities(self):
+        for suffix in ("신청 수신자는 부서장이다.", "단, 해외 직원은 다르다.", self.leave):
+            self.assertIsNone(answer_scope.select(self.recipient, [source("a", self.leave + "\n" + suffix)]))
+        for question in ("가족 돌봄 휴가를 누구에게 신청하나요?", "휴가는 누가 신청할 수 있나요?",
+                         "휴가 신청은 누구에게 하나요? 수수료는요?", "휴가 예외 신청은 누구에게 하나요?"):
+            self.assertIsNone(answer_scope.select(question, [source("a", self.leave)]))
+
+    def test_credit_limit_proof_does_not_extend_to_other_payment_questions(self):
+        row = source("a", self.credit + " 선불형 지갑은 잔액을 조회한다.")
+        question = "카드 한도 복원 시점이 환급 완료 시점과 같은가요?"
+        span = answer_scope.select(question, [row])
+        self.assertEqual(span.source["body_text"], self.credit)
+        for other in ("한도가 언제 복구되나요?", "부분 취소로 한도가 늘어나면 환불 완료인가요?",
+                      "한도가 돌아오면 할부 수수료도 환급 완료인가요?"):
+            self.assertIsNone(answer_scope.select(other, [row]))
+        self.assertIsNone(answer_scope.select(question, [row, source("b", self.credit)]))
+
+    def test_different_rank_requires_complementary_query_terms(self):
+        rows = [source("a", "해지 신청서 제출 방법"), source("b", "해지 신청서 제출 기한")]
+        hits = [{"kind": kind, "section_id": sid, "score": 0.71 - i * .01}
+                for kind, order in [("semantic", "ab"), ("bm25", "ba")] for i, sid in enumerate(order)]
+        q = "해지 신청서 제출과 위약금 반환"
+        small = routing.decide(q, rows, hits, strategy="active")
+        self.assertEqual(small["selected_mode"], "standard")
+        self.assertIn("LIMITED_EXTRA_TERMS", small["reason_codes"])
+        rows[1] = source("b", "해지 위약금 반환")
+        for strategy, selected in [("active", "detailed"), ("shadow", "standard")]:
+            result = routing.decide(q, rows, hits, strategy=strategy)
+            self.assertEqual(result["recommended_mode"], "detailed")
+            self.assertEqual(result["selected_mode"], selected)
+        self.assertEqual(routing.decide(q+" 자세히", rows[:1], hits, strategy="active")["selected_mode"], "detailed")
+
+    def test_charge_conditions_and_numeric_confirmation(self):
+        for term, request in (("해외 결제 수수료", "가 취소 시에도 환급되나요?"),
+                              ("중도상환 수수료", "도 따로 환급되나요?"),
+                              ("할부 수수료", "가 0원인가요?"), ("연체 이자", "가 2% 맞나요?")):
+            question = term + request
+            self.assertTrue(unsupported_request(question, [{"text": "일반 수수료만 면제한다."}]))
+            self.assertFalse(unsupported_request(question, [{"text": term + " 부과 조건"}]))
+        for q in ("할부 수수료가 0원인 주문의 배송일은?", "해외 결제 수수료를 낸 주문의 배송 상태는?"):
+            self.assertFalse(unsupported_request(q, []))

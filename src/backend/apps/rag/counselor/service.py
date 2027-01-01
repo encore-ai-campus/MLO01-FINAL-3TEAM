@@ -23,7 +23,7 @@ from config.database import read_snapshot
 from config.http import DeskError
 from config.timing import Queries, current, policy_stage
 
-from . import context_rules, financial, priority, routing
+from . import answer_scope, context_rules, financial, priority, routing
 
 
 class CounselorRAG:
@@ -358,8 +358,14 @@ def answer_events(session, company, question, *, audit=None, mode="standard", tu
                 if (settings.VOC_POLICY_GROUNDING and selected == "standard" and not peers.get(part)
                         and len(sources) > 1 and not any(map(needs_review, sources))):
                     sources = financial.select_case(part, sources)
-                answers[part] = safe_answer(part, sources, peer=peers.get(part), detailed=selected == "detailed",
-                                            audit=entry if audit is not None else None)
+                focus = None
+                if (settings.VOC_POLICY_CONTEXT_RULES and not peers.get(part)
+                        and not any(map(needs_review, sources))):
+                    focus = answer_scope.select(part, sources)
+                result = safe_answer(focus.question if focus else part, [focus.source] if focus else sources,
+                                     peer=peers.get(part), detailed=selected == "detailed",
+                                     audit=entry if audit is not None else None)
+                answers[part] = answer_scope.explain_recipient(result, focus)
     if route.gpu_notice:
         yield gpu_notice(route.gpu_notice)
         return
