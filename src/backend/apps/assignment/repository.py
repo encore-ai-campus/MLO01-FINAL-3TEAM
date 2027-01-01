@@ -198,16 +198,13 @@ def team_policies(cursor, company_id, team_id):
             WHERE t.company_id=s.company_id AND t.assignee_id=s.staff_user_id AND {ACTIVE}
         ) work
         WHERE s.company_id=%s {"AND s.team_id=%s" if team_id is not None else ""} AND p.is_enabled AND {CONDUCT}
-        ORDER BY work.active_count,
-            (SELECT max(ev.created_at) FROM ticket_event ev JOIN event_type et USING(event_type_id)
-             WHERE ev.recipient_id=s.staff_user_id AND et.code IN ('assigned','ticket_transfer'))
-                NULLS FIRST, s.staff_user_id
+        ORDER BY s.staff_user_id
         FOR KEY SHARE OF s
     """, params)
     return fetch_rows(cursor)
 
 
-def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
+def lock_waiting(cursor, company_id, team_id, limit):
     if team_id is None:
         scope = f"""((t.assigned_team_id IS NOT NULL AND t.category_review_reason IS NULL
                     AND {TEAM_FORM_ROOT}) OR ({UNMAPPED_WAITING} AND NOT {HAS_ROUTE}))"""
@@ -216,30 +213,40 @@ def fill_staff_batch(cursor, company_id, team_id, staff_uuid, slots):
         scope = "t.assigned_team_id=%s AND t.category_review_reason IS NULL"
         params = (company_id, team_id)
     cursor.execute(f"""
-        WITH waiting AS (
             SELECT t.ticket_id FROM ticket t
             WHERE t.company_id=%s AND {scope} AND t.assignee_id IS NULL
               AND t.status='미처리' AND t.category_status='succeeded' AND t.category_id IS NOT NULL
               AND {ASSIGNABLE_INQUIRY}
               AND EXISTS (SELECT FROM visible_ticket v WHERE v.ticket_id=t.ticket_id)
             ORDER BY t.created_at,t.ticket_number LIMIT %s FOR UPDATE OF t SKIP LOCKED
-        ), assigned AS (
+    """, (*params, limit))
+    return [row[0] for row in cursor.fetchall()]
+
+
+def assign_locked(cursor, company_id, tickets, owners):
+    """Write the FIFO plan and its per-recipient audit records atomically."""
+    cursor.execute("""
+        WITH assigned AS (
             UPDATE ticket t SET assignee_id=s.staff_user_id,
                 assigned_team_id=coalesce(t.assigned_team_id,s.team_id),
                 category_review_reason=NULL,updated_at=now()
-            FROM staff_user s WHERE s.staff_user_id=%s AND s.company_id=t.company_id
-              AND t.ticket_id IN (SELECT ticket_id FROM waiting)
-            RETURNING t.ticket_id,t.assigned_team_id
+            FROM unnest(%s::uuid[], %s::uuid[]) AS plan(ticket_id,staff_id)
+            JOIN staff_user s ON s.staff_user_id=plan.staff_id
+            WHERE t.ticket_id=plan.ticket_id AND t.company_id=%s
+              AND s.company_id=t.company_id AND t.assignee_id IS NULL
+            RETURNING t.ticket_id,t.assigned_team_id,t.assignee_id,t.company_id
         )
         INSERT INTO ticket_event(ticket_id,event_type_id,recipient_id,detail_json)
         SELECT a.ticket_id,ev.event_type_id,p.staff_user_id,
             jsonb_build_object('team_id',a.assigned_team_id,'route','automatic',
               'capacity',nullif(p.batch_size,2147483647),'refill_mode',p.refill_mode,
-              'batch_count',count(*) OVER ())
-        FROM assigned a JOIN staff_assignment_policy p ON p.staff_user_id=%s AND p.company_id=%s
+              'batch_count',count(*) OVER (PARTITION BY a.assignee_id))
+        FROM assigned a JOIN staff_assignment_policy p
+          ON p.staff_user_id=a.assignee_id AND p.company_id=a.company_id
         CROSS JOIN (SELECT event_type_id FROM event_type WHERE code='assigned') ev
-    """, (*params, slots, staff_uuid, staff_uuid, company_id))
-    return cursor.rowcount
+    """, (tickets, owners, company_id))
+    if cursor.rowcount != len(tickets):
+        raise RuntimeError("Incomplete assignment plan or missing assignment events")
 
 
 def routing_options(cursor, company_id):

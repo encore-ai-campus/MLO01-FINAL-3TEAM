@@ -319,6 +319,121 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.release(tid).status_code,403)
         self.assertEqual(self.owner(tid),self.staff[0])
 
+    def test_two_waiting_tickets_split_across_ten_idle_agents(self):
+        from apps.assignment.services import refill_team
+        from django.db import transaction
+
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        tickets = [self.queued(), self.queued()]
+        agents = [self.staff[0]]
+        for i in range(9):
+            agent = self.insert("""
+                INSERT INTO staff_user(company_id,team_id,email,password_hash,role)
+                SELECT company_id,team_id,%s,password_hash,role FROM staff_user
+                WHERE staff_user_id=%s RETURNING staff_user_id
+            """, f"idle{i}@example.test", self.staff[0])
+            self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM staff_permission "
+                                "WHERE staff_user_id=%s", (agent, self.staff[0]))
+            self.cursor.execute("INSERT INTO staff_assignment_policy VALUES (%s,%s,true,5,'immediate')",
+                                (self.company, agent))
+            agents.append(agent)
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true,batch_size=5,refill_mode='immediate' "
+                            "WHERE staff_user_id=%s", (self.staff[0],))
+        with transaction.atomic(), connection.cursor() as cur:
+            self.assertEqual(refill_team(cur, self.company, self.teams[0]), 2)
+        owners = {self.owner(t) for t in tickets}
+        self.assertEqual(len(owners), 2)
+        self.assertTrue(owners.issubset(agents))
+
+    def test_minimum_load_after_analysis_transfer(self):
+        # The destination's first agent has spare capacity but already holds a ticket.
+        event, held = self.ticket(thread="held")
+        self.result(event, self.categories[1])
+        moved = self.queued()
+        waiting = self.queued()
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=3,refill_mode='immediate' "
+                            "WHERE staff_user_id=%s", (self.staff[1],))
+        free = self.insert("""
+            INSERT INTO staff_user(company_id,team_id,email,password_hash,role)
+            SELECT company_id,team_id,'free@example.test',password_hash,role FROM staff_user
+            WHERE staff_user_id=%s RETURNING staff_user_id
+        """, self.staff[1])
+        self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM staff_permission "
+                            "WHERE staff_user_id=%s", (free, self.staff[1]))
+        self.cursor.execute("INSERT INTO staff_assignment_policy VALUES (%s,%s,true,3,'immediate')",
+                            (self.company, free))
+        self.correct(moved, self.categories[1], self.teams[1])
+        self.assertEqual(self.owner(moved), free)
+        self.assertEqual(self.owner(held), self.staff[1])
+        self.assertEqual(self.owner(waiting), self.staff[0])
+
+    def test_parallel_refills_preserve_fifo_and_capacity(self):
+        from apps.assignment.services import refill_team
+        from django.db import transaction
+
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0], self.staff[1]))
+        tickets = [self.queued() for _ in range(7)]
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true,batch_size=3,refill_mode='immediate' "
+                            "WHERE company_id=%s", (self.company,))
+        barrier = Barrier(2)
+
+        def compete(_):
+            try:
+                with transaction.atomic(), connection.cursor() as cur:
+                    cur.execute("SET LOCAL lock_timeout='10s'")
+                    barrier.wait(timeout=10)
+                    return refill_team(cur, self.company, self.teams[0])
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(compete, range(2))), [0, 6])
+        self.assertIsNone(self.owner(tickets[-1]))
+        self.assertCountEqual([self.owner(t) for t in tickets[:-1]], self.staff * 3)
+        self.cursor.execute("""
+            SELECT count(*),count(DISTINCT e.ticket_id) FROM ticket_event e JOIN event_type USING(event_type_id)
+            WHERE e.ticket_id=ANY(%s::uuid[]) AND code='assigned'
+        """, (tickets,))
+        self.assertEqual(self.cursor.fetchone(), (6, 6))
+
+    def test_refill_rollback_and_retry_across_write_groups(self):
+        from apps.assignment import repository, services
+        from django.db import transaction
+
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=false WHERE company_id=%s", (self.company,))
+        first = self.queued()
+        self.cursor.execute("""
+            INSERT INTO ticket(company_id,domain_id,channel_id,customer_id,title,csv_import_kind,
+                               category_id,category_status,assigned_team_id,created_at,updated_at)
+            SELECT company_id,domain_id,channel_id,customer_id,title,'migration',category_id,
+                   category_status,assigned_team_id,now()+i*interval '1 second',now()
+            FROM ticket CROSS JOIN generate_series(1,100) AS i WHERE ticket_id=%s
+        """, (first,))
+        self.cursor.execute("UPDATE staff_assignment_policy SET is_enabled=true,batch_size=101 "
+                            "WHERE staff_user_id=%s", (self.staff[0],))
+        original = repository.assign_locked
+
+        def fail_second(cur, cid, tickets, owners):
+            if len(tickets) == 1:
+                raise RuntimeError("second group")
+            original(cur, cid, tickets, owners)
+
+        with self.assertRaisesRegex(RuntimeError, "second group"), patch.object(
+            repository, "assign_locked", side_effect=fail_second
+        ), transaction.atomic(), connection.cursor() as cur:
+            services.refill_team(cur, self.company, self.teams[0])
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket WHERE company_id=%s AND assignee_id IS NOT NULL",
+                                     self.company), 0)
+        with transaction.atomic(), connection.cursor() as cur:
+            self.assertEqual(services.refill_team(cur, self.company, self.teams[0]), 101)
+            self.assertEqual(services.refill_team(cur, self.company, self.teams[0]), 0)
+        self.cursor.execute("""
+            SELECT count(*),count(DISTINCT e.ticket_id) FROM ticket_event e JOIN event_type USING(event_type_id)
+            WHERE e.recipient_id=%s AND code='assigned'
+        """, (self.staff[0],))
+        self.assertEqual(self.cursor.fetchone(), (101, 101))
+
     def test_capacity_race(self):
         # Two distinct tickets compete for the last slot, one via a manual assignment.
         from apps.assignment.services import refill_team
@@ -1241,19 +1356,22 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.result(event, self.categories[1])["outcome"], "linked")
         self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", review), self.categories[0])
 
-    @override_settings(VOC_POC_RANDOM_ASSIGNMENT=True)
-    def test_random_assignment_respects_team_slots_and_duplicate_delivery(self):
+    def test_classification_draws_only_on_ties_and_respects_capacity_and_retries(self):
         self.cursor.execute("UPDATE staff_user SET team_id=%s WHERE staff_user_id=%s", (self.teams[0], self.staff[1]))
-        first, _ = self.ticket()
-        second, _ = self.ticket()
-        waiting, _ = self.ticket()
-        with patch("apps.assignment.services.random.choice", side_effect=lambda eligible: eligible[-1]) as choose:
-            assigned = self.result(first, self.categories[0])
-            self.assertEqual(self.result(first, self.categories[0])["outcome"], "already_applied")
-            other = self.result(second, self.categories[0])
-            self.assertEqual({assigned["assignee_uuid"], other["assignee_uuid"]}, set(self.staff))
-            self.assertIsNone(self.result(waiting, self.categories[0])["assignee_uuid"])
-            self.assertTrue(choose.called)
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=2,refill_mode='immediate' "
+                            "WHERE company_id=%s", (self.company,))
+        events = [self.ticket()[0] for _ in range(5)]
+        # Always choose the last candidate so an unrestricted draw would repeat the first owner.
+        with patch("apps.assignment.services.random.choice", side_effect=lambda tied: tied[-1]) as choose:
+            first = self.result(events[0], self.categories[0])
+            self.assertEqual(self.result(events[0], self.categories[0])["outcome"], "already_applied")
+            second = self.result(events[1], self.categories[0])
+            self.assertEqual({first["assignee_uuid"], second["assignee_uuid"]}, set(self.staff))
+            self.assertEqual(choose.call_count, 1)
+            owners = [self.result(event, self.categories[0])["assignee_uuid"] for event in events[2:4]]
+            self.assertCountEqual(owners, self.staff)
+            self.assertIsNone(self.result(events[4], self.categories[0])["assignee_uuid"])
+            self.assertEqual(choose.call_count, 2)
 
     def test_assignment_duplicate_and_manual_change(self):
         event, ticket = self.ticket()

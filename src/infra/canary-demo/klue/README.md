@@ -19,7 +19,7 @@ python3 src/infra/canary-demo/klue/verify.py
 
 v1은 감성과 카테고리, v2는 감성만 서빙한다. 모델 파일의 SHA-256과 릴리스 설정은 `build.py` 및 `values.json`에 있다. 체크포인트를 외부 레지스트리에 전송하지 않는다. `route.py`는 로컬 Application의 `spec.source.helm.valuesObject`를 변경하고 실제 동기화와 워커 롤아웃을 기다린다. 검증은 0 → 10 → 50 → 0% 순서로 동작하며 Git 커밋을 생성하지 않는다. 기존 모의 모델 시연으로 전환할 때는 `up.sh`를 사용한다.
 
-시연 회사의 도메인은 커머스로 매핑했다. 모델 코드와 업무 분류의 대응은 `domains.json`에서 관리한다. 세 상담사에게 열람·상담 권한과 같은 팀, 즉시 보충 정책을 적용한다. Django의 `assign_classified_tickets` 소비자는 완료된 v1 카테고리 결과와 전달 표시를 같은 DB 트랜잭션에서 처리한다. `VOC_POC_RANDOM_ASSIGNMENT=1`인 시연 환경에서만 여유가 있는 팀원 중 무작위로 뽑는다. 수동 지정, 기존 담당자, 재전달 방지는 Django의 기존 배정 서비스를 사용한다.
+시연 회사의 도메인은 커머스로 매핑했다. 모델 코드와 업무 분류의 대응은 `domains.json`에서 관리한다. 세 상담사에게 열람·상담 권한과 같은 팀, 즉시 보충 정책을 적용한다. Django의 `assign_classified_tickets` 소비자는 완료된 v1 카테고리 결과와 전달 표시를 같은 DB 트랜잭션에서 처리한다. 티켓마다 배정 가능한 팀원 중 미처리 티켓이 가장 적은 사람을 선택한다. 최소 보유 건수가 같을 때만 무작위로 뽑는다. 수동 지정, 기존 담당자, 재전달 방지는 Django의 기존 배정 서비스를 사용한다.
 
 실행마다 새 합성 티켓 36건이 추가된다. `.local/canary/klue-verification.json`에서 API 응답·모델별 건수·티켓별 담당자를 확인할 수 있다. `desk/desk.py open`으로 연 시연 웹에서 각 상담사가 로그인할 수 있다. 계정 정보는 `.local/canary/klue-agent-logins.json`에 로컬 전용으로 저장한다.
 
