@@ -81,6 +81,33 @@ class CustomerPolicyTests(unittest.TestCase):
                             (chunk, chunk, semantic.MODEL, len(text)))
         return version, section, chunk
 
+    def test_worker_views_keep_scope_rank_spans_and_recheck(self):
+        # Exercise the same security-barrier projections as the production worker.
+        ddl = (Path(__file__).resolve().parents[2] / "collector/agent_worker.sql").read_text()
+        self.cursor.execute(ddl[ddl.index("CREATE OR REPLACE FUNCTION voc.agent_now"):
+                                ddl.index("CREATE OR REPLACE FUNCTION voc.agent_claim")])
+        extra = self.add("추가 고객 안내")
+        hidden = [self.internal, self.draft, self.other_entry, self.add("만료", ends=self.today),
+                  self.add("미래", starts=self.today + timedelta(days=1))]
+        stale = self.add("벡터 갱신 중")
+        self.cursor.execute("UPDATE voc.embedding_item SET generation=2 WHERE section_id=%s", (stale[1],))
+        hits = [row[2] for row in hidden + [stale, extra, self.shared]]
+        snapshot = customer_policy.read_snapshot
+        with patch.object(semantic, "search", return_value=hits):
+            reference = customer_policy.search(self.company, "환불")
+            result = customer_policy.search(self.company, "환불", worker_snapshot=snapshot)
+        self.assertEqual(result, reference)
+        self.assertCountEqual([str(s["section_id"]) for s in result], [self.shared[1], extra[1]])
+        self.assertTrue(all(s["hit_spans"] for s in result))
+        self.assertTrue(customer_policy.still_allowed(self.company, result, worker_snapshot=snapshot))
+        self.assertFalse(customer_policy.still_allowed(self.other, result, worker_snapshot=snapshot))
+        self.cursor.execute("UPDATE knowledge.document_version SET published_at=NULL WHERE version_id=%s",
+                            (extra[0],))
+        self.assertFalse(customer_policy.still_allowed(self.company, result, worker_snapshot=snapshot))
+        with patch.object(semantic, "search", return_value=hits):
+            result = customer_policy.search(self.company, "환불", worker_snapshot=snapshot)
+        self.assertEqual([str(s["section_id"]) for s in result], [self.shared[1]])
+
     def test_faq_ranking_applies_after_shared_scope_revalidation(self):
         version, section, first = self.add("FAQ")
         title = "조립품 2세트의 연결선은 몇 개인가요?"

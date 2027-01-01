@@ -8,6 +8,8 @@ from django.conf import settings
 
 from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.capacity import answer_turn
+from apps.skills.policy.customer_faq import bound_passage, prioritize_confirmation
+from apps.skills.policy.customer_trace import observe_answer
 from apps.skills.policy.compact import can_group, deadline_question, draft_materials, fee_sources
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
                                          other_comparison_scope, quantities, quantity_relations, table_matches)
@@ -353,6 +355,8 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                 sources = fee_sources(question, sources)
                 if not sources:
                     return empty
+        if not counselor and not peer:
+            sources = prioritize_confirmation(question, sources)
         evidence = collect_evidence(question, sources, peer, counselor=counselor)
     complete = counselor and not detailed and not peer and settings.VOC_POLICY_COMPLETENESS
     # Keep the source span intact before item-code filtering. Draft guidance
@@ -416,6 +420,12 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         if not ids:
             return empty
         materials = [row for row in materials if row["번호"] in ids]
+    excerpt = None
+    if not counselor and not peer:
+        excerpt = bound_passage(question, sources[0], evidence, {row["번호"] for row in materials})
+        if excerpt:
+            evidence = {1: excerpt}
+            materials = [{"번호": 1, "문서명": excerpt["title"], "조항": excerpt["heading_path"], "원문": excerpt["text"]}]
     source_ids = [row["번호"] for row in materials]
     # Each model call sees a contiguous numbering. Resolve its local references back
     # to the server's identifiers before checking or displaying a citation.
@@ -472,12 +482,15 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
     if counselor and settings.VOC_COUNSELOR_NEXT_QUESTION and audit is not None and not peer:
         from apps.rag.counselor import next_question
         draft = next_question.compose(generate, compose, draft_payload, schema, question, audit)
+    elif excerpt:
+        # Use a literal draft, never a post-rejection fallback. Keep all normal checks.
+        draft = {"claims": [{"text": excerpt["text"], "lines": [1]}]}
     else:
         draft = generate(compose, draft_payload, schema)
     if audit is not None:
         audit["generation"] = [{**evidence[source], "number": number}
                                for number, source in enumerate(source_ids, 1)]
-        audit["model"] = skill_metadata(compose)
+        audit["model"] = skill_metadata(VERIFY if excerpt else compose)
     claims = draft.get("claims")
     if not isinstance(claims, list) or len(claims) > max_claims:
         raise ValueError("invalid_policy_claims")
@@ -526,6 +539,10 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
         if not any(item["text"] == checked["answer"] for item in details):
             details.append({"text": checked["answer"], "quote_ids": [q["id"] for q in checked["quotes"]]})
     return {"answer": "\n".join(d["text"] for d in details), "quotes": list(quotes.values()), "details": details}
+
+
+# Instrument the public entry point without coupling the wrapper to its keyword signature.
+single_answer = observe_answer(single_answer)
 
 
 def _prepare_claim(question, claim, source_ids, displayed_ids, evidence, materials, ref_schema, counselor):

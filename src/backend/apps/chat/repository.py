@@ -395,6 +395,30 @@ def scope_versions(cursor, company, versions, kind):
     return [row[0] for row in cursor]
 
 
+class _WorkerChunkTables(WorkerTables):
+    # The security-barrier views join one another. Avoid rescanning the complete
+    # authorized projection for every row of an outer nested loop. These CTEs
+    # live for one statement only. The usual company/version checks still apply.
+    chunks = "visible_chunks"
+    items = "visible_items"
+    sections = "visible_sections"
+
+
+def _chunk_scope(tables):
+    if tables is not WorkerTables:
+        return "", tables
+    return f"""
+        WITH visible_sections AS MATERIALIZED (
+            SELECT version_id,section_id,heading_path,body_text,source_locator FROM {tables.sections} AS allowed
+        ), visible_items AS MATERIALIZED (
+            SELECT item_id,section_id,generation,encoded_generation FROM {tables.items}
+        ), visible_chunks AS MATERIALIZED (
+            SELECT item_id,chunk_id,model_name,model_revision,start_char,end_char,start_line,end_line
+            FROM {tables.chunks}
+        )
+    """, _WorkerChunkTables
+
+
 def _active_chunks(tables):
     return f"""
     JOIN {tables.items} i USING(item_id)
@@ -415,7 +439,8 @@ def lexical_batch(cursor, company, questions, today, model, revision, limit, *,
                   customer_versions=_STAFF, tables=WebTables, include_scores=False):
     """Share one corpus revision only within this authorized read snapshot."""
     eligible, params = _eligible(today, customer_versions)
-    scope = f" FROM {tables.chunks} c " + _active_chunks(tables) + eligible
+    prefix, scoped = _chunk_scope(tables)
+    scope = f" FROM {scoped.chunks} c " + _active_chunks(scoped) + eligible
     args = (company, model, revision, *params)
 
     from django.conf import settings
@@ -424,7 +449,7 @@ def lexical_batch(cursor, company, questions, today, model, revision, limit, *,
 
     def rows():
         extra = ", d.document_kind='customer'" if split else ""
-        cursor.execute(f"""
+        cursor.execute(prefix + f"""
             SELECT c.chunk_id::text,s.section_id,
                    concat_ws(' ',d.title,s.heading_path,substr(s.body_text,c.start_char+1,c.end_char-c.start_char)){extra}
         """ + scope, args)
@@ -461,14 +486,15 @@ def lexical_batch(cursor, company, questions, today, model, revision, limit, *,
 
 def matched_chunks(cursor, company, hits, today, model, revision, limit=6, *, customer_versions=_STAFF, tables=WebTables):
     eligible, params = _eligible(today, customer_versions)
-    cursor.execute(f"""
+    prefix, scoped = _chunk_scope(tables)
+    cursor.execute(prefix + f"""
         SELECT s.section_id,d.title,d.category,v.version_no,v.effective_from,s.heading_path,s.source_locator,
                CASE WHEN d.document_kind='customer' THEN v.version_id END AS shared_version,
                ARRAY[c.start_char,c.end_char,c.start_line,c.end_line] AS hit_span,
                c.chunk_id, substr(s.body_text,c.start_char+1,c.end_char-c.start_char) AS chunk_text
         FROM unnest(%s::uuid[]) WITH ORDINALITY hit(id,rank)
-        JOIN {tables.chunks} c ON c.chunk_id=hit.id
-    """ + _active_chunks(tables) + eligible + " ORDER BY hit.rank LIMIT %s",
+        JOIN {scoped.chunks} c ON c.chunk_id=hit.id
+    """ + _active_chunks(scoped) + eligible + " ORDER BY hit.rank LIMIT %s",
                    (list(hits), company, model, revision, *params, limit))
     return fetch_rows(cursor)
 
