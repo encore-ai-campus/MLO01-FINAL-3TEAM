@@ -31,41 +31,44 @@ def save_policy(cursor, company_id, staff_uuid, policy):
     """, (company_id, staff_uuid, policy["enabled"], policy["batch_size"], policy["refill_mode"]))
 
 
-def refill_team(cursor, company_id, team_id):
-    """Fill team slots, or use company capacity for forms and unmapped classifications."""
-    policies = repo.team_policies(cursor, company_id, team_id)
-    total = 0
+def _next_owner(eligible):
+    """Update the locked workload snapshot before choosing for the next ticket."""
     if settings.VOC_POC_RANDOM_ASSIGNMENT:
-        eligible = [p for p in policies if (p["batch_size"] == UNLIMITED or p["active_count"] < p["batch_size"])
-                    and (p["refill_mode"] == "immediate" or not p["active_count"])]
-        while eligible and (total < 50 or all(p["batch_size"] != UNLIMITED for p in eligible)):
-            policy = random.choice(eligible)
-            assigned = repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], 1)
-            if not assigned:
-                break
-            total += assigned
-            policy["active_count"] += 1
-            if policy["batch_size"] != UNLIMITED and policy["active_count"] == policy["batch_size"]:
-                eligible.remove(policy)
-        return total
-    unlimited = []
-    for policy in policies:
-        active = policy["active_count"]
-        if policy["refill_mode"] == "after_all" and active:
-            continue
-        if policy["batch_size"] == UNLIMITED:
-            unlimited.append(policy)
-            continue
-        slots = policy["batch_size"] - active
-        if slots > 0:
-            total += repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], slots)
-    # Keep a single transaction bounded even if new tickets arrive continuously.
-    for _ in range(50 if unlimited else 0):
-        policy = min(unlimited, key=lambda p: p["active_count"])
-        if not repo.fill_staff_batch(cursor, company_id, team_id, policy["staff_user_id"], 1):
+        # Keep the opt-in, unrestricted lottery for the canary demo.
+        owner = random.choice(eligible)
+    else:
+        minimum = min(p["active_count"] for p in eligible)
+        tied = [p for p in eligible if p["active_count"] == minimum]
+        owner = tied[0] if len(tied) == 1 else random.choice(tied)
+    owner["active_count"] += 1
+    if owner["batch_size"] != UNLIMITED and owner["active_count"] >= owner["batch_size"]:
+        eligible.remove(owner)
+    return owner["staff_user_id"]
+
+
+def refill_team(cursor, company_id, team_id):
+    """Select per ticket, persist in groups under the existing team/staff locks."""
+    policies = repo.team_policies(cursor, company_id, team_id)
+    # after_all gates entry to this refill, not every pick within it.
+    eligible = [
+        p for p in policies
+        if (p["refill_mode"] == "immediate" or not p["active_count"])
+        and (p["batch_size"] == UNLIMITED or p["active_count"] < p["batch_size"])
+    ]
+    finite_slots = sum(p["batch_size"] - p["active_count"] for p in eligible if p["batch_size"] != UNLIMITED)
+    # Bound one transaction by the original total capacity, even during continuous intake.
+    budget = finite_slots + (50 if any(p["batch_size"] == UNLIMITED for p in eligible) else 0)
+    total = 0
+    while eligible and total < budget:
+        limit = min(100, budget - total)
+        tickets = repo.lock_waiting(cursor, company_id, team_id, limit)
+        if not tickets:
             break
-        policy["active_count"] += 1
-        total += 1
+        owners = [_next_owner(eligible) for _ in tickets]
+        repo.assign_locked(cursor, company_id, tickets, owners)
+        total += len(tickets)
+        if len(tickets) < limit:
+            break
     return total
 
 
