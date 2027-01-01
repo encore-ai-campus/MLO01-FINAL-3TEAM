@@ -67,3 +67,12 @@ class RoutingHistoryTests(SimpleTestCase):
         self.assertNotContains(response, "비공개")
         history = trace.routing_history(self.cursor, self.actor["company_id"])
         self.assertEqual([history[k] for k in ("different", "detailed", "answered")], [1, 1, 1])
+
+    @override_settings(VOC_POLICY_ROUTING="comparison")
+    def test_comparison_strategy_is_visible_in_history(self):
+        route = dict(requested_mode="auto", strategy="comparison", selected_mode="detailed",
+                     recommended_mode="detailed", outcome="answered", reason_codes=["COMPARISON"])
+        self.cursor.fetchall.return_value = [(uuid4(), timezone.now(), json.dumps([route]))]
+        response = self.request()
+        self.assertContains(response, "비교 질문만 적용", count=2)
+        self.assertContains(response, "자동 판단 1건")

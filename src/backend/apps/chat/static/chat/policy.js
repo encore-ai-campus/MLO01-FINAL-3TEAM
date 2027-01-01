@@ -174,9 +174,12 @@ if (widget) {
       response.append(element('p', total + '개 항목 중 ' + confirmed + '개 확인'));
     }
     for (const [index, part] of data.parts.entries()) {
+      if (part.shared_with) continue;
       const group = element('section', '');
       group.className = 'policy-part';
-      group.append(element('h3', part.label || '항목 ' + (index + 1)));
+      const labelsForGroup = data.parts.flatMap((item, i) =>
+        i === index || item.shared_with === index + 1 ? [item.label || '항목 ' + (i + 1)] : []);
+      group.append(element('h3', labelsForGroup.join(' · ')));
       if (labels[part.status]) group.append(element('small', labels[part.status]));
       showAnswer(part, group);
       response.append(group);

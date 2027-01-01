@@ -11,6 +11,8 @@
         <h2 id="routing-title">상담사 규정찾기 · 자동 라우팅</h2>
         {% if strategy == "shadow" %}
           <p><b>비교 기록 (Shadow)</b> 검색 결과로 모드를 추천하고, 기존 기준으로 답변합니다.</p>
+        {% elif strategy == "comparison" %}
+          <p><b>비교 질문만 적용</b> 두 대상을 비교할 때만 상세 추천을 적용합니다. 직접 선택한 모드는 유지합니다.</p>
         {% elif strategy == "active" %}
           <p><b>운영 적용 (Active)</b> 검색 결과에 따라 일반 또는 상세 모드를 선택합니다.</p>
         {% endif %}
