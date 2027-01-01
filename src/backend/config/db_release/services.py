@@ -25,7 +25,7 @@ POLICY = {
     "evaluation.evaluation_score": {"vip_eval_writer": {
         "SELECT": (), "INSERT": (), "UPDATE": ("score", "status", "details", "evaluation_reason")}},
     **{f"evaluation.v_evaluation_{name}": {"vip_eval_grafana": {"SELECT": ()}}
-       for name in ("summary", "metrics", "failures")},
+       for name in ("summary", "metrics", "failures", "cases")},
     "voc.collection_audit": {role: WRITES for role in COLLECTORS},
     "voc.mcp_stream": {
         **{role: WRITES for role in COLLECTORS},

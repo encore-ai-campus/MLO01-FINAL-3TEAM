@@ -11,7 +11,7 @@ from .versions import RunIdentity, agent_version, environment_version
 
 DOC = json.loads((Path(__file__).resolve().parents[2] /
                   "src/monitoring/grafana/dashboards/agent-evaluation.json").read_text())
-PANELS = {p["id"]: p for p in DOC["panels"] + DOC["panels"][-1]["panels"]}
+PANELS = {p["id"]: p for p in DOC["panels"] + [c for r in DOC["panels"] for c in r.get("panels", [])]}
 
 
 class DisplayTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class Dashboard(unittest.TestCase):
     login = test_storage.StorageTests.login
     setUp = test_storage.StorageTests.setUp
 
-    def seed(self, model="Gemma", misses=1, kind="FULL", tenant="demo"):
+    def seed(self, model="Gemma", misses=1, kind="FULL", tenant="dashboard-test"):
         agent = agent_version(model=model, revision="1", finetuning="BASE",
                               prompts="fixture", code="fixture", inference={"temperature": 0})
         env = environment_version(self.data, tenant=tenant, policies=[{"faq": 2}], search={"k": 5},
@@ -53,7 +53,7 @@ class Dashboard(unittest.TestCase):
     def query(self, panel, base, target, **kwargs):
         sql = panel if isinstance(panel, str) else PANELS[panel]["targets"][0]["rawSql"]
         values = dict(env=target[2], baseline_agent=base[0], baseline_run=base[1],
-                      target_agent=target[0], target_run=target[1], sample="GD-01")
+                      target_agent=target[0], target_run=target[1], sample="GD-01", outcome="ALL")
         values.update(kwargs)
         for k, v in values.items():
             sql = sql.replace("${" + k + ":sqlstring}", "'" + v.replace("'", "''") + "'")
@@ -63,15 +63,37 @@ class Dashboard(unittest.TestCase):
     def test_scope(self):
         base = self.seed(misses=4)
         self.assertIsNone(self.query(9, base, base)[0][-1])
+        notice = self.query(19,base,base)[0][0]
+        self.assertIn("1건" if len(self.query(12,base,base)) == 1 else "◯",notice)
         target = self.seed()
+        self.assertEqual(len(self.query(14,base,target,sample="ALL")),20)
+        self.assertEqual(self.query(12,base,target)[1][0],"🔵")
+        self.assertEqual(self.query(12,base,target,baseline_run="NONE")[1][0],"◯")
+        self.assertEqual(self.query(12,base,target)[0][0],"🟢")
+        self.assertEqual(self.query(12,base,target)[0][-4],base[1])
+        self.assertEqual(self.query(12,base,target)[1][-4],"NONE")
+        self.assertEqual(self.query(10,base,target)[0][-1],"=")
+        self.assertEqual(self.query(9,target,base)[0][-1],-15)
+        other = self.seed(model="Other",tenant="other")
+        self.assertEqual(self.query(10,other,target)[0][1:],("Gemma","Other","≠"))
+        self.assertIn("환경이 달라",self.query(19,other,target)[0][0])
+        self.assertIsNone(self.query(9,other,target)[0][-1])
         for var in DOC["templating"]["list"]:
-            self.query(var["query"], base, target)
+            if var["type"] == "query":
+                self.query(var["query"], base, target)
         for panel in PANELS.values():
             if panel.get("targets"):
                 self.query(panel["id"], base, target)
-        self.assertEqual(self.query(9, base, target)[0][1:], (80,20,95,20,15))
-        self.assertEqual(self.query(13, base, target)[0][0], "GD-01")
-        self.assertTrue(all(v is None for _, v in self.query(14, base, target)))
+        self.assertEqual(self.query(9, base, target)[0][1:], ("95% (19/20)","80% (16/20)",15))
+        self.assertEqual(self.query(13, base, target)[0][1], "GD-01")
+        for code, count in [("ALL",20),("PASS",19),("FAIL",1),("PENDING",0)]:
+            rows = self.query(13, base, target, outcome=code)
+            self.assertEqual(sum(row[1] is not None for row in rows), count)
+            self.assertEqual([row[-1] for row in rows[:4]], ["ALL","PASS","FAIL","PENDING"])
+            self.assertEqual([row[-1] for row in rows if (row[0] or "").startswith("●")], [code])
+        self.assertEqual(self.query(1, base, target), [(20,)])
+        self.assertEqual(self.query(1, base, self.seed(kind="PARTIAL")), [(1,)])
+        self.assertTrue(all(v is None for _, v, _ in self.query(14, base, target)))
         for invalid in [self.seed(tenant="other"), self.seed(kind="PARTIAL"), self.seed(kind="INCOMPLETE")]:
             self.assertIsNone(self.query(9, invalid, target)[0][-1])
         self.assertFalse(self.query(9, base, invalid))

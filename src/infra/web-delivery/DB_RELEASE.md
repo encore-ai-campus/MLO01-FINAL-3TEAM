@@ -372,3 +372,8 @@ EVALUATION_TEST_DSN=postgresql://postgres:fixture@localhost/vip_upgrade_ci \
 상세 공개 기본값은 false다. 승인된 실행만 DBA가 해당 run_id의 detail_visible을
 true로 바꿀 수 있다. 철회 시 false로 되돌리고 별도 보존 정책을 따른다.
 실행 원본 대신 Collector가 검수된 공개 필드만 담은 display를 제공한다.
+
+### V0012 평가 사례 조회
+
+평가 대시보드 갱신 전에 V0012로 evaluation.v_evaluation_cases를 생성하고 vip_eval_grafana의 SELECT 권한을 확인한다.
+모든 평가 사례를 조회하며, 완료 후 상세 공개를 승인한 합성 사례에 한해 원문과 채점 사유를 표시한다.

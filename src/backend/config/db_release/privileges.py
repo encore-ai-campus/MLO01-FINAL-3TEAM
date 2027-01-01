@@ -175,6 +175,13 @@ class Preflight:
                     self.owner("voc.mcp_stream")
                 else:
                     self.creating.add("voc.mcp_stream")
+            elif op == "install_evaluation_cases":
+                self.schema("evaluation", create=True)
+                name = "evaluation.v_evaluation_cases"
+                if not self.relation(name):
+                    self.creating.add(name)
+                else:
+                    self.owner(name, replace=True)
             elif op == "install_evaluation_v1":
                 self.schema("evaluation", create=True)
                 self.language("plpgsql")

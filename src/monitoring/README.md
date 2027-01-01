@@ -181,12 +181,13 @@ KPI의 관측 대상 가용률은 Prometheus up의 비율이며 서비스 SLO가
   연결한다. Grafana 런타임에 `EVAL_GRAFANA_PASSWORD`를 Secret으로 주입하고
   `EVAL_GRAFANA_SSLMODE`는 기본 `verify-full`에 맞게 인증서와 호스트 이름을 준비한다.
   데이터 소스 UID는 `vip-evaluation`이며 `vip_eval_grafana`에는 evaluation 스키마의
-  v_evaluation_summary, v_evaluation_metrics, v_evaluation_failures 조회만 허용한다.
+  v_evaluation_summary, v_evaluation_metrics, v_evaluation_failures, v_evaluation_cases 조회만 허용한다.
   배포 시 provisioning 디렉터리를 덮어쓰는 경우 datasources/evaluation.yml도 포함한다.
-- 환경과 대상 Agent 및 실행을 선택한다. 기준 실행은 선택 사항이다. 동일 환경에서 20건을
-  전부 채점한 전체 실행끼리만 비교한다. 같은 실행을 양쪽에 선택하면 차이는 N/A다.
-  기간은 추이와 이력을 제한한다. 링크를 공유할 때 환경과 실행 ID를 유지한다.
-- 실패 목록에서 사례를 선택하고 하단 상세를 펼친다. 승인된 완료 실행의 합성 데이터만
+- 평가 환경, Agent 버전, 평가 일시를 선택한다. 하단 평가 비교에서 모델과 평가 환경 열을 필터링하고 빈 원을 누른다. 초록색은 기준 모델, 파란색은 비교 모델이다.
+  다른 환경은 구성 차이만 보여준다. 같은 환경에서 20건을 전부 채점한 서로 다른 전체 평가끼리만
+  성능과 사례를 비교한다. 달성률 차이는 기준 모델 달성률에서 비교 모델 달성률을 뺀 값이다.
+  조회 기간은 추이에 적용된다. 링크를 공유할 때 환경과 실행 ID를 유지한다.
+- 전체 사례에서 결과별 건수를 누르면 목록을 필터링한다. 사례 ID로 상세를 연다. 승인된 완료 실행의 합성 데이터만
   검토 후 공개한다. 자동 가림은 보조 수단이며 상세 승인 전에 원문과 평가 사유를 검토한다.
 - 생성기 수정 후 src/monitoring에서 `python build_dashboards.py`와
   `python -m unittest discover`를 실행한다. 저장소 루트에서 격리된 vip_upgrade_ci를
