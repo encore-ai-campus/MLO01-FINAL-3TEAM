@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from django.utils import timezone
 
 from apps.semantic import client as semantic
+from apps.skills.policy import customer_parallel
 from apps.skills.policy.customer_trace import phase
 from config.database import read_snapshot
 from config.timing import policy_stage
@@ -35,11 +36,16 @@ def _search(company_id, question, worker_snapshot, event):
     with policy_stage("versions"), snapshot() as cursor:
         versions = repository.customer_versions(cursor, company_id, timezone.localdate(), tables=tables)
     if not versions:
+        if worker_snapshot:
+            customer_parallel.clear()
         event["result"] = "NO_ACTIVE_DOCUMENT"
         return []
     # Do not hold a database transaction during model or index calls.
     event["step"] = "dense"
-    hits = semantic.search(question, company_id, "policy", versions=versions)
+    if worker_snapshot:
+        hits = customer_parallel.search(company_id, question, versions, worker_snapshot, event)
+    else:
+        hits = semantic.search(question, company_id, "policy", versions=versions)
     event["step"] = "candidates"
     with policy_stage("candidates"), snapshot() as cursor:
         _, sources, method = repository.answer_candidates(

@@ -8,7 +8,7 @@ from django.conf import settings
 
 from apps.skills.ollama import run_skill, skill_metadata
 from apps.skills.policy.capacity import answer_turn
-from apps.skills.policy.customer_faq import bound_passage
+from apps.skills.policy.customer_faq import bound_passage, prioritize_confirmation
 from apps.skills.policy.customer_trace import observe_answer
 from apps.skills.policy.compact import can_group, deadline_question, draft_materials, fee_sources
 from apps.skills.policy.evidence import (ITEM_CODE, NEGATION, answers_threshold, comparison_search_terms, condition_rows, conflicting_values,
@@ -355,6 +355,8 @@ def single_answer(question, sources, *, peer=None, audit=None, generate=None, de
                 sources = fee_sources(question, sources)
                 if not sources:
                     return empty
+        if not counselor and not peer:
+            sources = prioritize_confirmation(question, sources)
         evidence = collect_evidence(question, sources, peer, counselor=counselor)
     complete = counselor and not detailed and not peer and settings.VOC_POLICY_COMPLETENESS
     # Keep the source span intact before item-code filtering. Draft guidance

@@ -6,6 +6,7 @@ from pathlib import Path
 from django.conf import settings
 
 from apps.skills.ollama import instructions, run_skill
+from apps.skills.policy import customer_parallel
 from apps.skills.policy.customer_faq import product_specification
 from apps.skills.policy.customer_trace import phase
 from apps.skills.policy.faq_ranking import single_basket_question
@@ -132,6 +133,18 @@ def _single_amount_query(question):
     return not COMPOUND.search(target) and asks[0].start() >= len(text) - len(target)
 
 
+def _kit_contents(text):
+    """Two component names can refer to a single kit contents lookup."""
+    if len(text) > 100 or re.search(
+            r"[?？.]\s*\S|[;\n/]|가격|비용|추가|배송|교환|제외|누락|부족|비교|분실|구매|각각|그리고|또한|"
+            r"환불|취소|반품|금액|언제|문의|방법|기한|알려주고|궁금하고|재고|할인|색상", text):
+        return False
+    return (len(re.findall(r"(?:\d+|한|두|세|네)\s*세트", text)) == 1
+            and sorted(re.findall("핀|받침발", text)) == ["받침발", "핀"]
+            and bool(re.search(r"(?:구성품|포함|들어 있).*(?:핀|받침발)(?:이랑|과|하고)\s*"
+                               r"(?:연결)?(?:핀|받침발)(?:의|은|는|이|가)?\s*(?:개수|수량|몇 개)", text)))
+
+
 def _single_discounted_shipping(text):
     """Coupons and points are inputs to one shipping quote, not separate requests."""
     if (len(text) > 120 or len(_MONEY.findall(text)) != 3
@@ -168,10 +181,12 @@ def _simple_customer_query(text):
 
 
 def plan_question(question, *, generate=None, fallback_on_unanchored=True):
+    customer_parallel.clear()
     if generate is None:
         return _plan(question, None, fallback_on_unanchored)
     with phase("plan") as event:
         plan = _plan(question, generate, fallback_on_unanchored, event)
+        plan = customer_parallel.prepare(plan, generate)
         event["parts"] = len(plan)
         if len(plan) > MAX_PARTS:
             event["result"] = "TOO_MANY_PARTS"
@@ -214,7 +229,8 @@ def _plan(question, generate, fallback_on_unanchored, event=None):
             event["result"] = "SINGLE_CONDITION"
         return {question: read_operation(question)}
     if generate is not None and (_simple_customer_query(question.strip()) or single_basket_question(question)
-                                 or product_specification(question) or _single_discounted_shipping(question)):
+                                 or product_specification(question) or _single_discounted_shipping(question)
+                                 or _kit_contents(question)):
         operation = read_operation(question)
         if operation == "policy":
             event["result"] = "SINGLE_QUERY"
