@@ -3,10 +3,11 @@
 {% if waiting %}{% if selected %}<a href="?team={{ selected.key }}">{{ selected.name }}</a> › {% endif %}<b>담당자 미지정</b>{% elif member %}<a href="{{ root }}?team={{ selected.key }}">{{ selected.name }}</a> › <b>{{ member.name }}</b>
 {% elif selected %}<b>{{ selected.name }}</b>{% else %}<b>전체 팀</b>{% endif %}
 <span style="margin-left:auto">{{ now|date:"H:i:s" }} 기준</span></nav>
-<div class="metrics" data-work-summary>
+<div class="metrics{% if member %} personal{% endif %}" data-work-summary>
 {% if member %}
 <div><small>담당자</small><strong>{{ member.name }}</strong></div>
 <div><small>미처리 티켓</small><strong>{{ member.held }} <small>건</small></strong></div>
+<div><small title="오늘 자동 배정으로 받은 부정 문의 수">오늘 누적 부정 문의</small><strong>{{ member.negative_today }} <small>건</small></strong></div>
 <div><small>자동 배정 한도</small><strong>{{ member.limit }}{% if member.limit != '무제한' %} <small>건</small>{% endif %}</strong></div>
 <div><small>자동 배정</small><strong>{{ member.auto|yesno:"ON,OFF" }}</strong></div>
 {% else %}
@@ -37,10 +38,11 @@
 {% elif selected %}
 <div class="flex"><h3>{{ selected.name }} · 팀원별 현황</h3><small>팀원을 선택해 미처리 티켓을 확인하세요.</small></div>
 <div class="board staff">
-<div class="row label"><span>팀원</span><span>자동 배정</span><span>미처리 건수 / 자동 배정 한도</span><span>자동 배정 한도 상태</span></div>
+<div class="row label"><span>팀원</span><span>자동 배정</span><span>미처리 건수 / 자동 배정 한도</span><span title="오늘 자동 배정으로 받은 부정 문의 수">오늘 누적 부정 문의</span><span>자동 배정 한도 상태</span></div>
 {% for p in selected.people %}
 <a class="row" href="?team={{ selected.key }}&amp;staff={{ p.staff_user_id }}"><b>{{ p.name }}<small>{{ p.email }}</small></b>
 <span data-label="자동 배정">{{ p.auto|yesno:"ON,OFF" }}</span>{% include 'assignment/work_meter.html' with item=p %}
+<span data-label="오늘 누적 부정 문의">{{ p.negative_today }}건</span>
 {% if p.over %}<span class="tag warn">자동 배정 한도 초과</span>{% elif p.full %}<span class="tag warn">자동 배정 한도 도달</span>{% else %}<span class="tag">여유 있음</span>{% endif %}<i>›</i></a>
 {% empty %}<p class="empty">등록된 팀원이 없습니다.</p>{% endfor %}</div>
 {% else %}

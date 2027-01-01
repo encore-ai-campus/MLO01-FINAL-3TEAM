@@ -10,6 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
 from apps.accounts.presentation.views import session_token
+from apps.assignment.sentiment import negative_history
 from apps.accounts.repository import work_permissions
 from apps.accounts.roles import VOC_ROLES
 from apps.accounts.services import current_actor
@@ -150,6 +151,10 @@ def _load_workload(cid, scope, key, person, waiting):
                 (cid, person),
             )
             tickets = fetch_rows(cur)
+        if selected and not waiting and members:
+            counts, _ = negative_history(cur, cid, [p["staff_user_id"] for p in members])
+            for p in members:
+                p["negative_today"] = counts.get(p["staff_user_id"], 0)
         summary = metrics(members)
         summary["waiting"] = sum(t["waiting"] for t in groups)
     return dict(
