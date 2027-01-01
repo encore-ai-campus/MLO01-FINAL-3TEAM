@@ -129,6 +129,37 @@ class StorageTests(unittest.TestCase):
             self.assertIsNone(self.db.execute(
                 "SELECT 1 FROM evaluation.evaluation_run WHERE run_id=%s", (candidate.run_id,)).fetchone())
 
+    def test_partial_judge_preserves_task(self):
+        from .test_evaluator import turn
+        from .evaluator import evaluate
+        from .judge import Verdict
+        from unittest.mock import Mock
+        self.store.start(self.run_info, self.data, scenario="SEARCH_HANDOFF")
+        for n in (19, 20):
+            case = self.data.cases[n-1]
+            result = turn(n)
+            if n == 20:
+                result["final"]["handoff_reason"] = "MODEL_RESPONSE_TIMEOUT"
+            self.store.record(self.key, case.case_id, result, n)
+            judge = Mock()
+            judge.evaluate.return_value = Verdict(error="NETWORK")
+            report = evaluate(case, result, judge)
+            self.store.score(self.key, case.case_id, **report.storage())
+        self.assertEqual(self.store.finish(self.key), "INCOMPLETE")
+        def counts():
+            return self.reader.execute("""SELECT numerator,denominator FROM evaluation.v_evaluation_metrics
+                WHERE run_id=%s AND scenario IS NULL AND metric_name='task_verdict'""", (self.key,)).fetchone()
+        self.assertEqual(counts(), (1, 2))
+        for n in (19, 20):
+            case = self.data.cases[n-1]
+            result = self.store.claim_retry(self.key, case.case_id)
+            judge.evaluate.side_effect = lambda c, r, d: Verdict(result=dict(
+                checks=dict.fromkeys(d["checks"], True), reason="ok"))
+            report = evaluate(case, result, judge)
+            self.store.score(self.key, case.case_id, retry=True, **report.storage())
+        self.assertEqual(counts(), (1, 2))
+        self.assertEqual(self.summary()[:4], ("COMPLETED", 2, 1, 1))
+
     def test_full(self):
         self.store.start(self.run_info, self.data)
         for case in self.data.cases:

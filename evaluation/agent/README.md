@@ -43,3 +43,26 @@ policy_views.sql은 DBA용 일회성 예시이며 마이그레이션에 포함�
 check_policy.py는 빈 로컬 vip_eval_ci에 schema-order.txt를 적용하고 고정 회사 UUID(int=1)와
 qa_policy 역할로 위 뷰를 만든 일회성 테스트 전용이다. PGPORT로 임시 DB 포트를 지정한다.
 합성 문서를 생성하고 공개를 철회하므로 실행 후 임시 DB 전체를 폐기한다.
+
+## Evaluator와 Judge
+
+저장소 루트에서 httpx와 jsonschema가 설치된 Python으로 실행한다. HTTP 테스트는 MockTransport만 사용한다.
+
+```sh
+python -m unittest evaluation.agent.test_evaluator
+```
+
+- 실행마다 Judge를 새로 만든다. 인증된 동기 httpx.Client(전송 재시도 0), 회사에 고정한 Policy,
+  외부 제공 승인 함수 approve(case, refs, data)를 주입한다. 승인 함수는 전송할 합성 대화와 정답,
+  최종 문구, 실제 근거까지 외부 제공 및 개인정보 기준에 맞는지 매번 확인하고 명시적으로 True를 반환해야 한다.
+  권한 조회 장애는 예외로, 승인 거부는 False로 구분한다. 실제 호출 전 모델 권한과 비용을 확인한다.
+- `report = evaluate(case, result, judge, k=k)`는 수집된 EXECUTED 결과만 채점한다. K를 지정하지 않으면
+  보조 Recall은 N/A다. 평가 규칙 버전에는 RULES_HASH와 데이터셋 해시, Judge 버전에는 PROMPT와
+  judge.py 해시를 포함한다. 시도별 usage가 없으면 비용을 미확인으로 둔다.
+- `store.score(run_id, case.case_id, **report.storage())`로 저장한다. 검색어만 미채점이어도
+  확정된 응대 판정은 task_verdict 지표에 보존한다. 불완전한 실행의 응대 판정 범위는
+  v_evaluation_metrics의 task_verdict 분모로, 채점 완료 건수는 v_evaluation_summary.scored로 읽는다.
+  재평가 때는 같은 원본과 구성으로 retry=True를 사용한다. report.invalid이면 Runner가 실행을
+  INVALID로 종료하고 재평가하지 않는다. 실환경 CLI와 비용 합산은 Runner 작업에 포함된다.
+- `summarize({case_id: report, ...})`는 응대 성공률과 판정 가능 범위, 전체 채점 완료율을 분리한다.
+  P95는 가까운 순위 방식이다. 20건 전체가 아닌 실행이나 미완료 실행은 공식 비교에 쓰지 않는다.
