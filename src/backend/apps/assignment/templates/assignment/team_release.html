@@ -1,0 +1,67 @@
+<style>
+#team-release{margin:auto;width:min(450px,92vw);padding:24px;border:1px solid #dce4df;border-radius:16px;color:#202a25;background:white}
+#team-release::backdrop{background:#10251c55}
+#team-release h3{font-size:19px;margin:0 0 14px}
+#team-release p{font-size:14px;line-height:1.65;color:#53615b;margin:10px 0}
+#team-release strong{display:block;background:#edf6f2;color:#176652;padding:13px;border-radius:8px;font-size:14px}
+#team-release footer{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+#team-release [role=alert]{color:#a54224}
+#feedback{white-space:pre-line;line-height:1.7}
+</style>
+<dialog id="team-release" aria-labelledby="team-release-title">
+<form method="post">{% csrf_token %}
+<h3 id="team-release-title">팀 일괄 배정 해제</h3>
+<strong aria-live="polite"></strong>
+<p>담당자가 없는 문의도 포함합니다. 기존 담당자를 해제하고 각 문의의 카테고리에 따라 담당 팀과 상담사를 자동으로 다시 찾습니다.</p>
+<p>받을 상담사가 없으면 해당 팀에서 대기합니다. 분류·검토 중이거나 답변 발송 확인이 필요한 문의는 제외합니다.</p>
+<p role="alert"></p>
+<footer><button type="button" class="desk-button">취소</button>
+<button type="submit" class="desk-button desk-button-solid" disabled>일괄 배정 해제</button></footer>
+</form></dialog>
+<script>
+(()=>{
+ const box=document.querySelector('#team-release'), form=box.querySelector('form');
+ const cancel=form.querySelector('[type=button]'), confirm=form.querySelector('[type=submit]');
+ const error=form.querySelector('[role=alert]'), summary=form.querySelector('strong');
+ let stamp, endpoint, busy=false, serial=0;
+ cancel.onclick=()=>box.close();
+ box.oncancel=e=>{if(busy)e.preventDefault()};
+ async function read(options){
+   const res=await fetch(endpoint,options);
+   if(res.redirected || !res.headers.get('content-type')?.includes('application/json'))
+     throw Error('새로고침 후 로그인 상태를 확인해 주세요.');
+   const data=await res.json();
+   if(!res.ok)throw Error(data.error||'대상 문의를 다시 확인해 주세요.');
+   return data;
+ }
+ document.addEventListener('click',async event=>{
+   const button=event.target.closest('[data-team-release]');
+   if(!button||busy||box.open)return;
+   const current=++serial;
+   endpoint=button.dataset.teamRelease;stamp=null;confirm.disabled=true;
+   form.querySelector('h3').textContent='팀 일괄 배정 해제';
+   summary.textContent='대상 문의 확인 중…';error.textContent='';box.showModal();
+   try{
+     const data=await read({cache:'no-store'});
+     if(!box.open||current!==serial)return;
+     form.querySelector('h3').textContent=data.team+' · 일괄 배정 해제';
+     summary.textContent=data.count?'총 '+data.count+'건 · 담당자 지정 '+(data.count-data.waiting)+'건 · 미지정 '+data.waiting+'건':'해제할 문의가 없습니다.';
+     stamp=data.stamp;confirm.disabled=!data.count;
+   }catch(e){if(current===serial){summary.textContent='조회 실패';error.textContent=e.message}}
+ });
+ form.onsubmit=async e=>{
+   e.preventDefault();if(busy||confirm.disabled||!stamp)return;
+   busy=cancel.disabled=confirm.disabled=true;
+   try{
+     const body=new URLSearchParams(new FormData(form));body.set('stamp',stamp);
+     const data=await read({method:'POST',body});
+     const assigned=data.teams.reduce((n,t)=>n+t.assigned,0);
+     const text='팀 일괄 배정 해제 '+data.count+'건 (기존 미지정 '+data.waiting+'건 포함) · 자동 배정 '+assigned+'건 · 대기 '+(data.count-assigned)+'건\n'+
+       data.teams.map(t=>t.name+' '+t.total+'건'+(t.total>t.assigned?' (대기 '+(t.total-t.assigned)+'건)':'')).join('  ·  ');
+     try{sessionStorage.setItem('assignment-release:'+location.pathname+location.search,text);location.reload()}
+     catch{box.close();document.querySelector('#feedback').textContent=text;document.querySelector('#reload-work').click()}
+   }catch(e){error.textContent=e.message}
+   finally{busy=cancel.disabled=false;stamp=null}
+ };
+})();
+</script>

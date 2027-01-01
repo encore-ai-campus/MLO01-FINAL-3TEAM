@@ -1,9 +1,10 @@
 from django.urls import path
 
-from . import views, rules, workload
+from . import views, rules, workload, team_release
 
 app_name = "assignment"
 urlpatterns = [
+    path("settings/workload/team/<uuid:team_id>/release/", team_release.team_release, name="team-release"),
     path("settings/workload/release/", workload.release_tickets, name="release"),
     path("settings/workload/", workload.workload, name="workload"),
     path("settings/workload/<uuid:ticket_id>/assign/", workload.manage_ticket, name="workload-assign"),

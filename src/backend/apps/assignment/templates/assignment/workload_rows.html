@@ -36,7 +36,9 @@
 <button class="desk-button assign" type="button" data-url="{% url 'assignment:workload-assign' t.ticket_id %}" data-number="{{ t.ticket_number }}" data-expected="{{ member.staff_user_id|default:'' }}" data-current="{{ member.name|default:'미지정' }}">{% if waiting %}담당자 지정{% else %}재배정{% endif %}</button></div>{% else %}<small>조회 전용</small>{% endif %}</div>
 {% empty %}<p class="empty">{% if waiting %}담당자가 없는 티켓이 없습니다.{% else %}현재 보유한 티켓이 없습니다.{% endif %}</p>{% endfor %}</div>
 {% elif selected %}
-<div class="flex"><h3>{{ selected.name }} · 팀원별 현황</h3><small>팀원을 선택해 미처리 티켓을 확인하세요.</small></div>
+<div class="flex"><h3>{{ selected.name }} · 팀원별 현황</h3>{% if admin and can_manage and selected.team_id %}
+<button type="button" class="desk-button" data-team-release="{% url 'assignment:team-release' selected.team_id %}">팀 일괄 배정 해제</button>
+{% else %}<small>팀원을 선택해 미처리 티켓을 확인하세요.</small>{% endif %}</div>
 <div class="board staff">
 <div class="row label"><span>팀원</span><span>자동 배정</span><span>미처리 건수 / 자동 배정 한도</span><span title="오늘 자동 배정으로 받은 부정 문의 수">오늘 누적 부정 문의</span><span>자동 배정 한도 상태</span></div>
 {% for p in selected.people %}
