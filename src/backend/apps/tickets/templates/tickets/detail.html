@@ -166,11 +166,11 @@
             {% if routing.suggested %}<p>담당 팀 미등록 · {{ routing.suggested }}</p>{% endif %}
             <p>{{ routing.reason }}</p>
             {% if routing.can_resolve and not delivery_uncertain %}
-              {% include "tickets/includes/mismatch.html" with resolve=True %}
+              <a class="desk-button detail-analysis-button" href="{% url 'assignment:ticket-category' ticket.ticket_id %}{% querystring %}">분석·배정 수정</a>
             {% endif %}
           </section>
           {% endif %}
-          {% if can_conduct and can_act_on_ticket and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
+          {% if not routing.other and can_conduct and can_act_on_ticket and not delivery_uncertain and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}
             <a class="desk-button detail-analysis-button" href="{% url 'assignment:ticket-category' ticket.ticket_id %}{% querystring %}">분석·배정 수정</a>
           {% endif %}
           {% if can_conduct and ticket.status != '해결' and ticket.inquiry_state != 'linked' %}{% include "tickets/includes/collaboration.html" %}{% endif %}

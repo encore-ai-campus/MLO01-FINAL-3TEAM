@@ -125,7 +125,7 @@ def render_detail(request, ticket_id, *, as_json=False, followup_form=None, foll
         can_act = not result["link_only"] and actions.can_act_on_ticket(desk.actor, ticket)
         routing = {}
         if result["can_conduct"] and (can_act or desk.actor["all_categories"]):
-            category_transfer.options(desk._cursor, desk.actor, ticket_id, routing)
+            category_transfer.review_info(desk._cursor, desk.actor, ticket_id, routing)
         routing["can_resolve"] = desk.actor["is_company_admin"] and ticket["status"] in ("신규", "재문의")
         result["routing"] = routing
         is_assignee = actions.can_act_on_ticket(desk.actor, ticket, allow_super_admin=False)
@@ -221,16 +221,9 @@ def ticket_action(request, ticket_id, action, as_json=False):
                                        expected_source=expected, expected_recipient=data.get("gmail_recipient"),
                                        require_preview=not as_json,
                                        reuse_retry_files=data.get("reuse_retry_files", "1") == "1")
-    elif action == "transfer" and data.get("mode") == "mismatch":
-        choice = data.get("destination_category")
-        category = None if choice == "other" else action_forms.identifier(choice)
-        reason = action_forms.text(data["reason"], "이관 사유").strip() if data.get("reason") else ""
-        target = category_transfer.move(token, ticket_id, category, reason, data.get("expected_team", ""),
-                                        data.get("version"))
-        if as_json:
-            return JsonResponse({"destination": target})
-        return redirect(reverse("tickets:list", query={"routed": target}))
     elif action == "transfer":
+        if data.get("mode") == "mismatch" or "destination_category" in data:
+            raise DeskError(422, "USE_ANALYSIS", "카테고리는 분석·배정 수정에서 변경해 주세요.")
         result = actions.transfer(token, ticket_id, action_forms.identifier(data.get("recipient_id")),
                                   action_forms.text(data.get("reason"), "이관 사유"),
                                   action_forms.text(data["attached_reply"], "첨부 답변") if data.get("attached_reply") else None,

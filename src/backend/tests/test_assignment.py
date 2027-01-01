@@ -228,6 +228,24 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.insert("SELECT count(*) FROM ticket_category_team_route WHERE category_id=%s",
                                      self.categories[2]), 0)
 
+    def test_analysis_concurrency_and_direct_transfer_only(self):
+        ticket = self.queued()
+        page = self.client.get(f"/tickets/{ticket}/")
+        self.assertNotIn("카테고리 불일치", page.text)
+        self.assertNotIn("destination_category", page.text)
+        self.assertIn("detail-transfer-recipient", page.text)
+        version = self.analysis_version(ticket)
+        response = self.client.post(f"/tickets/{ticket}/transfer/", {
+            "mode": "mismatch", "destination_category": self.categories[1],
+            "expected_team": self.teams[1], "version": version,
+        })
+        self.assertEqual(response.status_code, 422)
+        self.cursor.execute("UPDATE ticket SET updated_at=updated_at+interval '1 second' WHERE ticket_id=%s", (ticket,))
+        self.correct(ticket, self.categories[1], self.teams[1], version=version, status=409)
+        self.correct(ticket, self.categories[1], self.teams[1], destination="")
+        self.assertEqual(self.owner(ticket), self.staff[0])
+        self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", ticket), self.categories[1])
+
     def test_analysis_moves_to_full_team_queue(self):
         event, first = self.ticket()
         self.result(event, self.categories[1])

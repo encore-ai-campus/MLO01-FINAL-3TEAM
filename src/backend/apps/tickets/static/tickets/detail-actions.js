@@ -248,31 +248,3 @@ document.querySelectorAll("[data-recipient-search]").forEach(search => {
     if (recipients.selectedOptions[0]?.hidden) recipients.value = "";
   });
 });
-
-const transferDialog = document.querySelector('#detail-transfer-dialog');
-transferDialog?.querySelectorAll('[name="route-mode"]').forEach(radio => {
-  radio.addEventListener('change', () => {
-    const mismatch = radio.value === 'mismatch';
-    transferDialog.querySelector('#general-transfer').hidden = mismatch;
-    transferDialog.querySelector('.route-correction').hidden = !mismatch;
-  });
-});
-document.querySelectorAll('.route-correction').forEach(form => {
-  const select = form.elements.destination_category;
-  const reason = form.elements.reason;
-  function refreshRoute() {
-    const option = select.selectedOptions[0];
-    const other = Boolean(select.value && !option.dataset.team);
-    form.elements.expected_team.value = option.dataset.team || '';
-    reason.required = other;
-    reason.setCustomValidity(other && !reason.value.trim() ? '이관 사유를 입력하세요.' : '');
-    form.querySelector('label span').textContent = other ? '이관 사유 (필수)' : '이관 메시지 (선택)';
-    form.querySelector('.route-hint').textContent = !select.value ? '선택한 카테고리의 담당 팀으로 자동 이관합니다.'
-      : other ? (select.value === 'other' ? '' : '담당 팀이 없습니다. ') + '기타 문의에 보관하며 자동 배정하지 않습니다.'
-      : '이관 예정 부서 · ' + option.dataset.name + ' (자동 배정)';
-    form.querySelector('button').textContent = other ? '기타 문의로 보내기' : '담당 팀으로 이관';
-  }
-  select.addEventListener('change', refreshRoute);
-  reason.addEventListener('input', refreshRoute);
-  refreshRoute();
-});
