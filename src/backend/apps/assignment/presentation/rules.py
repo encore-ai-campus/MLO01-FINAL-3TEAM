@@ -196,6 +196,11 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
                             (json.dumps(rule), cid, team),
                         )
                     else:
+                        mode = request.POST.get("sentiment_enabled")
+                        if mode in ("on", "off"):
+                            rule["sentiment_enabled"] = mode == "on"
+                        elif "sentiment_enabled" in common:
+                            rule["sentiment_enabled"] = common["sentiment_enabled"]
                         if not configured:
                             adopt_defaults(cur, cid, rule)
                         cur.execute(
@@ -232,7 +237,7 @@ def dashboard(request, kind="home", team=None, staff_uuid=None):
                                 management_tab="assignment", count=len(affected),
                                 excess=sum(n-cap for _, cap, n in affected), signature=signature,
                                 fields=[(k, v) for k, v in request.POST.items()
-                                        if k in ("enabled", "capacity", "batch_size", "refill_mode", "reset", "unlimited")],
+                                        if k in ("enabled", "capacity", "batch_size", "refill_mode", "reset", "unlimited", "sentiment_enabled")],
                             ), status=409)
                 if not legacy:
                     for tid in sorted(teams):

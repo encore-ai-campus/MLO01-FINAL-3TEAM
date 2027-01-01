@@ -20,7 +20,8 @@
 .wl .warm{color:#a05a0b}
 .wl .board{margin:12px 0;border:1px solid #e1e5e3;background:white;border-radius:12px;overflow:hidden}
 .wl .row{display:grid;align-items:center;grid-template-columns:1.5fr 1fr 2fr 1fr 1fr 16px;gap:22px;padding:19px 22px}
-.wl .staff .row{grid-template-columns:1.7fr 1fr 2fr minmax(139px,1.35fr) 16px}
+.wl .staff .row{grid-template-columns:minmax(0,1.6fr) .8fr 1.8fr 1.2fr minmax(139px,1.35fr) 16px}
+@media(min-width:951px){.wl .metrics.personal{grid-template-columns:repeat(5,1fr)}}
 .wl .tickets .row{grid-template-columns:1fr 3fr 1fr .85fr 1.25fr 16px}
 .wl .row+.row{border-top:1px solid #eee}
 .wl .row.label{padding-block:13px;background:#f6f8f7;font-size:13px;color:#5b635f}
@@ -38,7 +39,7 @@
 .wl .sync button{min-height:32px}
 @media(max-width:950px){
 .wl .metrics{grid-template-columns:1fr 1fr;row-gap:20px}
-.wl .metrics div:nth-child(3){border:0}
+.wl .metrics div:nth-child(odd){border:0}
 .wl .board .row{grid-template-columns:1fr 1fr;gap:12px;padding:16px}
 .wl .row.label,.wl .row i{display:none}
 .wl .row b{grid-column:1/-1}

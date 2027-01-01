@@ -8,6 +8,7 @@ from config.http import DeskError
 
 from . import repository as repo
 from .capacity import UNLIMITED
+from .sentiment import negative_history
 
 
 def get_policy(cursor, company_id, staff_uuid):
@@ -30,10 +31,14 @@ def save_policy(cursor, company_id, staff_uuid, policy):
     """, (company_id, staff_uuid, policy["enabled"], policy["batch_size"], policy["refill_mode"]))
 
 
-def _next_owner(eligible):
+def _next_owner(eligible, negative_counts=None):
     """Update the locked workload snapshot before choosing for the next ticket."""
-    minimum = min(p["active_count"] for p in eligible)
-    tied = [p for p in eligible if p["active_count"] == minimum]
+    candidates = eligible
+    if negative_counts is not None:
+        fewest = min(negative_counts[p["staff_user_id"]] for p in eligible)
+        candidates = [p for p in eligible if negative_counts[p["staff_user_id"]] == fewest]
+    minimum = min(p["active_count"] for p in candidates)
+    tied = [p for p in candidates if p["active_count"] == minimum]
     owner = tied[0] if len(tied) == 1 else random.choice(tied)
     owner["active_count"] += 1
     if owner["batch_size"] != UNLIMITED and owner["active_count"] >= owner["batch_size"]:
@@ -53,13 +58,30 @@ def refill_team(cursor, company_id, team_id):
     finite_slots = sum(p["batch_size"] - p["active_count"] for p in eligible if p["batch_size"] != UNLIMITED)
     # Bound one transaction by the original total capacity, even during continuous intake.
     budget = finite_slots + (50 if any(p["batch_size"] == UNLIMITED for p in eligible) else 0)
+    enabled = bool(eligible and eligible[0].get("sentiment_enabled"))
+    counts = None
     total = 0
     while eligible and total < budget:
         limit = min(100, budget - total)
-        tickets = repo.lock_waiting(cursor, company_id, team_id, limit)
+        if enabled:
+            rows = repo.lock_waiting(cursor, company_id, team_id, limit, with_labels=True)
+            tickets = [ticket for ticket, _ in rows]
+        else:
+            tickets = repo.lock_waiting(cursor, company_id, team_id, limit)
         if not tickets:
             break
-        owners = [_next_owner(eligible) for _ in tickets]
+        if enabled:
+            owners = []
+            for ticket, negative in rows:
+                if negative and counts is None:
+                    counts, seen = negative_history(cursor, company_id, [p["staff_user_id"] for p in eligible])
+                owner = _next_owner(eligible, counts if negative else None)
+                owners.append(owner)
+                if negative and (owner, ticket) not in seen:
+                    counts[owner] += 1
+                    seen.add((owner, ticket))
+        else:
+            owners = [_next_owner(eligible) for _ in tickets]
         repo.assign_locked(cursor, company_id, tickets, owners)
         total += len(tickets)
         if len(tickets) < limit:

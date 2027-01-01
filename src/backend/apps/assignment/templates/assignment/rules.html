@@ -82,6 +82,9 @@
 {% for field in form %}
 <div class="field" id="wrap-{{ field.name }}"><b>{{ field.label_tag }}</b><div>{{ field }}{% if field.name == 'batch_size' %} 건{% endif %}{{ field.errors }}</div></div>
 {% endfor %}
+{% if kind == 'common' %}
+<div class="field"><b><label for="sentiment_enabled">감성 기반 자동 배정</label></b><div>
+<select name="sentiment_enabled" id="sentiment_enabled"><option value="off">OFF</option><option value="on" {% if common.sentiment_enabled %}selected{% endif %}>ON</option></select></div></div>{% endif %}
 <p class="hint" id="mode-note" hidden></p>
 <div class="actions">
 {% if parent and custom %}<button class="desk-button reset" name="reset" value="1" formnovalidate>상위 규칙으로 복원</button>{% endif %}
