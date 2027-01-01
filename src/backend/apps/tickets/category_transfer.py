@@ -86,3 +86,27 @@ def move(token, ticket_id, category, reason, expected_team, version):
         if team:
             transaction.on_commit(lambda: refill_destination(cid, team), robust=True)
         return details["destination"]
+
+
+def is_other(ticket):
+    return ticket["is_category_manual"] and ticket["category_id"] is None and ticket["category_status"] == "succeeded"
+
+
+def check_route(cur, ticket, version, category, expected_team):
+    from apps.assignment import repository as routes
+
+    ticket_id = ticket["ticket_id"]
+    cur.execute("SELECT updated_at FROM ticket WHERE ticket_id=%s", (ticket_id,))
+    if cur.fetchone()[0].isoformat() != version:
+        raise DeskError(409, "STALE_TICKET", "티켓이 변경되었습니다. 새로고침 후 다시 확인하세요.")
+    cur.execute("SELECT 1 FROM collab_request WHERE ticket_id=%s AND request_type='transfer' AND status='pending'", (ticket_id,))
+    if cur.fetchone():
+        raise DeskError(409, "TRANSFER_PENDING", "수락 대기 중인 이관이 있습니다.")
+    if category:
+        # Both company route editors lock this row before updating a mapping.
+        cur.execute("SELECT 1 FROM company WHERE company_id=%s FOR SHARE", (ticket["company_id"],))
+        route = routes.category_team(cur, ticket, category)
+        if not route:
+            raise DeskError(422, "INVALID_CATEGORY", "변경할 카테고리를 다시 선택하세요.")
+        if route[0] != expected_team:
+            raise DeskError(409, "STALE_ROUTE", "담당 팀이 변경되었습니다. 새로고침 후 다시 확인하세요.")

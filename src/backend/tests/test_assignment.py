@@ -128,16 +128,19 @@ class AssignmentTests(unittest.TestCase):
     def owner(self, tid):
         return self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", tid)
 
-    def mismatch(self, ticket, category, team="", reason="", status=302):
-        path = f"/tickets/{ticket}/"
-        page = self.client.get(path)
+    def analysis_version(self, ticket):
+        page = self.client.get(f"/tickets/{ticket}/category/")
         self.assertEqual(page.status_code, 200)
-        version = html.fromstring(page.content).xpath('//input[@name="version"]/@value')[0]
-        response = self.client.post(path + "transfer/", {
-            "mode": "mismatch", "version": version, "destination_category": category,
-            "expected_team": team, "reason": reason,
+        return html.fromstring(page.content).xpath('//input[@name="route_version"]/@value')[0]
+
+    def correct(self, ticket, category, team="", reason="", status=302, *, destination=None, version=None):
+        response = self.client.post(f"/tickets/{ticket}/category/", {
+            "route_version": version or self.analysis_version(ticket), "category_id": category,
+            "expected_team": team, "team_id": team if destination is None else destination,
+            "reason": reason,
         })
         self.assertEqual(response.status_code, status, response.content[:250])
+        return response
 
     def test_category_tabs_group_by_route_within_read_scope(self):
         def groups():
@@ -160,9 +163,9 @@ class AssignmentTests(unittest.TestCase):
         event2, waiting = self.ticket()
         self.result(event2, self.categories[0])
         self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
-        self.mismatch(ticket, self.categories[1], self.teams[0], status=409)
+        self.correct(ticket, self.categories[1], self.teams[0], status=409)
         self.assertEqual(self.owner(ticket), self.staff[0])
-        self.mismatch(ticket, self.categories[1], self.teams[1])
+        self.correct(ticket, self.categories[1], self.teams[1])
         self.assertEqual(self.owner(ticket), self.staff[1])
         self.assertEqual(self.owner(waiting), self.staff[0])
         linked = self.client.get(f"/tickets/{ticket}/")
@@ -202,23 +205,37 @@ class AssignmentTests(unittest.TestCase):
         event, ticket = self.ticket()
         self.result(event, self.categories[0])
         self.ticket()  # Pending AI classification is outside the manual inbox.
-        self.mismatch(ticket, "other", reason="   ", status=422)
-        self.mismatch(ticket, self.categories[2], status=422)
-        self.mismatch(ticket, "other", reason="담당 업무 확인 필요")
+        self.correct(ticket, "other", reason="   ", status=422)
+        self.correct(ticket, "other", reason="담당 업무 확인 필요")
         self.assertIsNone(self.owner(ticket))
         self.assertEqual(self.result(event, self.categories[1])["outcome"], "manual_preserved")
         self.assertEqual(self.client.get("/api/tickets", {"category":"other", "scope":"unassigned"}).json()["total"], 1)
         self.assertIn("담당 업무 확인 필요", self.client.get(f"/tickets/{ticket}/").text)
-        self.mismatch(ticket, self.categories[1], self.teams[1])
+        self.correct(ticket, self.categories[1], self.teams[1])
         self.assertEqual(self.owner(ticket), self.staff[1])
         self.assertEqual(self.client.get("/api/tickets", {"category":"other"}).json()["total"], 0)
 
-    def test_unmapped_category_routes_to_other(self):
-        event, ticket = self.ticket()
-        self.result(event, self.categories[0])
-        self.mismatch(ticket, self.categories[2], reason="팀 없음")
+    def test_unmapped_category_preserves_owner_or_explicit_team(self):
+        ticket = self.queued()
+        self.correct(ticket, self.categories[2], reason="분류만 수정")
+        self.assertEqual(self.owner(ticket), self.staff[0])
+        self.assertEqual(self.insert("SELECT category_id::text FROM ticket WHERE ticket_id=%s", ticket), self.categories[2])
+        self.assertEqual(self.client.get("/api/tickets", {"category":"other"}).json()["total"], 0)
+        self.correct(ticket, self.categories[0], self.teams[0])
+        self.assertEqual(self.owner(ticket), self.staff[0])
+        self.correct(ticket, self.categories[2], destination=self.teams[1], reason="부서 지정")
+        self.assertEqual(self.owner(ticket), self.staff[1])
+        self.assertEqual(self.insert("SELECT count(*) FROM ticket_category_team_route WHERE category_id=%s",
+                                     self.categories[2]), 0)
+
+    def test_analysis_moves_to_full_team_queue(self):
+        event, first = self.ticket()
+        self.result(event, self.categories[1])
+        self.assertEqual(self.owner(first), self.staff[1])
+        ticket = self.queued()
+        self.correct(ticket, self.categories[1], self.teams[1])
         self.assertIsNone(self.owner(ticket))
-        self.assertEqual(self.client.get("/api/tickets", {"category":"other"}).json()["total"], 1)
+        self.assertEqual(self.insert("SELECT assigned_team_id::text FROM ticket WHERE ticket_id=%s", ticket), self.teams[1])
 
     def test_bulk_urlencoded_release_and_refill(self):
         from urllib.parse import urlencode
@@ -1250,7 +1267,7 @@ class AssignmentTests(unittest.TestCase):
         """, ticket, self.staff[0]), 1)
 
         detail_url = f"/tickets/{ticket}/"
-        response = self.client.post(detail_url + "category/", {"category_id": self.categories[2]})
+        response = self.client.post(detail_url + "category/", {"category_id": self.categories[2], "route_version": self.analysis_version(ticket)})
         self.assertEqual((response.status_code, response.url), (302, detail_url))
         self.cursor.execute("""
             SELECT category_id::text,assigned_team_id::text,assignee_id::text,category_review_reason
@@ -1392,7 +1409,7 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(self.insert("SELECT assignee_id FROM ticket WHERE ticket_id=%s", waiting),
                          self.staff[0])
 
-    def test_analysis_form_saves_only_selected_values_and_unassigns_on_team_change(self):
+    def test_analysis_form_saves_selected_values_and_refills_on_team_change(self):
         event, ticket = self.ticket()
         self.assertEqual(self.result(event, self.categories[0])["assignee_uuid"], self.staff[0])
         form = f"/tickets/{ticket}/category/"
@@ -1414,9 +1431,9 @@ class AssignmentTests(unittest.TestCase):
         invalid = self.client.post(form, {"team_id": str(uuid4()), "sentiment": "부정"})
         self.assertEqual(invalid.status_code, 422)
         self.assertEqual(stored()[0], "중립")
-        changed = self.client.post(form, {"team_id": self.teams[1], "category_id": self.categories[2]})
+        changed = self.client.post(form, {"team_id": self.teams[1], "category_id": self.categories[2], "route_version": self.analysis_version(ticket)})
         self.assertEqual(changed.status_code, 302, changed.content)
-        self.assertEqual(stored(), ("중립", "succeeded", self.categories[2], self.teams[1], None))
+        self.assertEqual(stored(), ("중립", "succeeded", self.categories[2], self.teams[1], self.staff[1]))
         self.assertEqual(self.client.post(form, {"sentiment": "긍정"}).status_code, 403)
         self.cursor.execute("""
             SELECT code FROM event_type JOIN ticket_event USING(event_type_id)

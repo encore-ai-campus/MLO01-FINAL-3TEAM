@@ -55,6 +55,22 @@ class SentimentField(forms.ChoiceField):
 
 
 class AnalysisChangeForm(CategoryChangeForm):
+    route_version = forms.CharField(required=False, max_length=64)
+    expected_team = forms.UUIDField(required=False)
+    reason = forms.CharField(max_length=2000, required=False)
+
+    def __init__(self, data=None, **kwargs):
+        self.to_other = data is not None and data.get("category_id") == "other"
+        if self.to_other:
+            data = data.copy()
+            data["category_id"] = ""
+        super().__init__(data, **kwargs)
+
+    def clean(self):
+        data = super().clean()
+        data["to_other"] = self.to_other
+        return data
+
     category_id = forms.UUIDField(required=False)
     sentiment = SentimentField(choices=[(value, value) for value in SENTIMENTS], required=False)
     team_id = forms.UUIDField(required=False)

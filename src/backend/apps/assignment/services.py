@@ -164,29 +164,47 @@ def apply_category_result(*, company_id, event_id, preprocess_version, body_vers
         return assignment_result(current, "review_required" if current["category_review_reason"] else "applied")
 
 
+def _refill_destination(company_id, team_id):
+    with transaction.atomic(), connection.cursor() as cursor:
+        refill_team(cursor, company_id, team_id)
+
+
 def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_id=None, reason="",
-                    feature_snapshot_id=None, is_urgent=None):
+                    feature_snapshot_id=None, is_urgent=None, route_version=None,
+                    expected_team=None, to_other=False):
+    from apps.tickets.category_transfer import check_route, is_other
     from apps.tickets.actions import require_assignee, write_ticket
 
     with write_ticket(token, ticket_id) as (cursor, actor, locked_ticket):
-        require_assignee(actor, locked_ticket)
         company_id = actor["company_id"]
         ticket = repo.read_ticket(cursor, company_id, ticket_id)
-        team_changed = team_id is not None and team_id != ticket["assigned_team_id"]
-        if team_changed:
-            if team_id not in {team["team_id"] for team in repo.team_choices(cursor, company_id)}:
-                raise DeskError(422, "INVALID_TEAM", "소속 회사의 부서를 선택해 주세요.")
-            if has_unsettled_reply(cursor, ticket_id):
-                raise DeskError(409, "DELIVERY_UNCERTAIN", "답변 발송 결과를 확인한 뒤 담당 부서를 바꿔 주세요.")
+        resolving = route_version is not None and is_other(ticket)
+        if not (resolving and actor["is_company_admin"]):
+            require_assignee(actor, locked_ticket)
+        if resolving and (not category_id or not team_id):
+            raise DeskError(422, "MISSING_DESTINATION", "기타 문의 재분류 시 카테고리와 담당 부서를 선택하세요.")
+        if to_other and (not reason.strip() or team_id or category_id):
+            raise DeskError(422, "OTHER_REASON", "기타 문의는 담당 부서 없이 사유를 입력하세요.")
+        team_changed = to_other or (team_id is not None and team_id != ticket["assigned_team_id"])
+        active = locked_ticket["processing_status"] in ("신규", "재문의")
+        if (to_other or resolving) and not active:
+            raise DeskError(409, "NOT_ACTIVE", "미처리 문의만 이관할 수 있습니다.")
+        if team_id and team_id not in {t["team_id"] for t in repo.team_choices(cursor, company_id)}:
+            raise DeskError(422, "INVALID_TEAM", "소속 회사의 부서를 선택해 주세요.")
+        if route_version is not None and (category_id or team_changed):
+            check_route(cursor, ticket, route_version, category_id, expected_team)
+        if team_changed and has_unsettled_reply(cursor, ticket_id):
+            raise DeskError(409, "DELIVERY_UNCERTAIN", "답변 발송 결과를 먼저 확인하세요.")
 
-        category_changed = category_id is not None and (
+        category_changed = to_other or category_id is not None and (
             ticket["category_id"] != category_id or not ticket["is_category_manual"]
             or ticket["category_review_reason"] is not None
         )
-        if category_changed:
+        if category_changed and not to_other:
             categories = repo.category_choices(cursor, ticket["domain_id"], company_id)
             if category_id not in {category["category_id"] for category in categories}:
                 raise DeskError(422, "CATEGORY_OUTSIDE_TICKET_DOMAIN", "티켓 도메인에 속한 카테고리를 선택해 주세요.")
+        if category_changed:
             repo.save_manual_category(cursor, ticket_id, category_id)
 
         sentiment_changed = bool(sentiment) and (
@@ -198,6 +216,8 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
         if team_changed:
             repo.reassign_team(cursor, ticket_id, team_id)
             schedule_reassignment_refill(company_id, locked_ticket)
+            if team_id and active:
+                transaction.on_commit(lambda: _refill_destination(company_id, team_id), robust=True)
         if not (category_changed or sentiment_changed or team_changed or is_urgent is not None):
             return assignment_result(ticket, "already_applied")
         result = repo.read_ticket(cursor, company_id, ticket_id)
@@ -225,9 +245,11 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
                 category_id=category_id if category_id != ticket["category_id"] else None,
                 urgent=is_urgent, evidence=evidence,
             )
+        destination = "other" if to_other else "team" if team_changed and active else None
         if category_changed:
             repo.record_event(cursor, ticket_id, "ticket_category_changed", actor=actor_id, reason=reason, details={
                 **assignment_changes, "feature_uuid": feature_snapshot_id,
+                "destination": destination, "source": "analysis_edit",
                 "category_before": ticket["category_id"], "category_after": category_id,
                 "review_reason": result["category_review_reason"],
             })
@@ -241,4 +263,7 @@ def change_analysis(token, ticket_id, *, category_id=None, sentiment=None, team_
         if team_changed:
             repo.record_manual_event(cursor, ticket_id, "ticket_team_reassigned",
                                      actor=actor_id, reason=reason, details=assignment_changes)
-        return assignment_result(result, "applied")
+        if destination and reason:
+            from apps.tickets.repository import add_memo
+            add_memo(cursor, company_id, actor_id, ticket_id, reason)
+        return {**assignment_result(result, "applied"), "destination": destination}
