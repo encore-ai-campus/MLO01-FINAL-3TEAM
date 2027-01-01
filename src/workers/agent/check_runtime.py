@@ -75,6 +75,44 @@ def main(host, name):
         a,b = (Runner(connect,"fixture",model=model,tick=.02) for _ in range(2))
         from .check_notice import exercise as notices
         notices(db, scalar, submit, a)
+        # Real intake, LangGraph, worker ACLs and watch. Only the provider is synthetic.
+        from .maintenance import deadlines
+        def finish(payload, timeout):
+            assert payload.get("tools")
+            return {"name": "END", "arguments": {"tool_reason_code": "CUSTOMER_ACKNOWLEDGEMENT",
+                    "decision_context": {"closing_type": "ACKNOWLEDGEMENT"}}}, {}
+
+        closer = Runner(connect, "fixture", model=finish, tick=.02)
+        ticket = submit("5980", "5980", "해결했어요.")
+        stamp = scalar("SELECT '2025-12-22 13:59:30+09'::timestamptz")
+        event = scalar("SELECT pg_temp.intake('5980','5981',%s,'감사합니다.')", stamp)
+        db.execute("INSERT INTO voc.agent_receipt VALUES(%s,%s,%s) ON CONFLICT DO NOTHING", (event,ticket,stamp))
+        assert closer.once() == "END"
+        assert closer.step("END", "CUSTOMER_ACKNOWLEDGEMENT") == "STALE"
+        assert scalar("""SELECT agent_state='ANSWERED' AND status='답변완료' AND agent_question_count=0
+                         AND agent_deadline_at=%s+interval '72 hours' FROM ticket WHERE ticket_id=%s""", stamp,ticket)
+        assert db.execute("""SELECT tool_name,tool_reason_code,context_value,decide_result,commit_result
+                             FROM voc_monitor.agent_decisions_calls WHERE ticket_id=%s""", (ticket,)).fetchall() == [
+            ("END","CUSTOMER_ACKNOWLEDGEMENT","ACKNOWLEDGEMENT","END","END")]
+        assert not scalar("SELECT count(*) FROM voc.agent_outbox WHERE ticket_id=%s",ticket)
+        assert not scalar("SELECT count(*) FROM voc.agent_handoff WHERE ticket_id=%s",ticket)
+        assert not scalar("SELECT count(*) FROM ticket_message WHERE ticket_id=%s AND sender_type='agent'",ticket)
+        from datetime import timedelta
+        expiry = stamp + timedelta(hours=72)
+        with db.transaction():
+            db.execute("SET LOCAL ROLE voc_agent_watch")
+            deadlines(db, expiry-timedelta(microseconds=1))
+            assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",ticket) == "ANSWERED"
+            deadlines(db, expiry)
+            assert scalar("SELECT agent_state FROM ticket WHERE ticket_id=%s",ticket) == "CLOSED"
+        ticket = submit("5982","5982","감사합니다.")
+        assert closer.once()=="END"
+        assert submit("5982","5983","추가 문의가 있어요.") == ticket
+        assert closer.claim().ticket == str(ticket)
+        submit("5982","5984","상담사 연결해주세요.")
+        assert closer.step("END","CONVERSATION_CLOSED") == "STALE"
+        assert a.claim().ticket == str(ticket) and a.step("HANDOFF","CUSTOMER_REQUEST") == "HANDOFF"
+        print("OK silent END, audit, expiry, duplicate, follow-up and stale END",flush=True)
         capped = submit("5990","5990")
         db.execute("UPDATE ticket SET agent_question_count=10 WHERE ticket_id=%s",(capped,))
         assert a.claim().ticket == str(capped)

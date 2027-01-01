@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS voc.agent_run (
   started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   finished_at timestamptz,
   outcome text NOT NULL DEFAULT 'RUNNING' CHECK (outcome IN
-    ('RUNNING','ASK','ANSWER','HANDOFF','STALE','FAILED','ABANDONED')),
+    ('RUNNING','ASK','ANSWER','END','HANDOFF','STALE','FAILED','ABANDONED')),
   reason_code text,
   policy_trace_id uuid,
   tool_version text,
@@ -276,8 +276,9 @@ RETURNS text LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     state text;
     deadline timestamptz;
+    rev bigint;
 BEGIN
-    SELECT agent_state,agent_deadline_at INTO STRICT state,deadline
+    SELECT agent_state,agent_deadline_at,customer_message_revision INTO STRICT state,deadline,rev
       FROM public.ticket WHERE company_id=tenant AND ticket_id=target FOR UPDATE;
     IF deadline IS NULL OR checked_at IS NULL OR checked_at<deadline THEN RETURN 'KEEP'; END IF;
     IF EXISTS (
@@ -293,6 +294,10 @@ BEGIN
             ON m.source_event_id=r.event_id AND m.ticket_id=r.ticket_id
         WHERE r.ticket_id=target AND r.received_at >= deadline-interval '72 hours'
           AND r.received_at<deadline AND m.sender_type='customer'
+          -- END starts its window at the consumed customer's receipt, not an outbound send.
+          AND NOT (state='ANSWERED' AND r.received_at=deadline-interval '72 hours'
+                   AND EXISTS (SELECT FROM voc.agent_run a WHERE a.ticket_id=target
+                               AND a.revision=rev AND a.outcome='END'))
     ) THEN RETURN 'REPLIED'; END IF;
     RETURN CASE state WHEN 'WAITING_CUSTOMER' THEN 'EXPIRED' WHEN 'ANSWERED' THEN 'CLOSED' ELSE 'KEEP' END;
 END $$;

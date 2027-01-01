@@ -139,6 +139,23 @@ BEGIN
         IF voc.handoff_agent(tenant,target,rev,content,execution) THEN RETURN 'HANDOFF'; END IF;
         RETURN 'STALE';
     END IF;
+    IF action='END' THEN
+        IF content IS NULL OR content NOT IN ('CUSTOMER_ACKNOWLEDGEMENT','CUSTOMER_RESOLVED',
+                                               'CUSTOMER_WITHDRAWAL','CONVERSATION_CLOSED') THEN
+            RAISE EXCEPTION 'invalid END reason';
+        END IF;
+        SELECT max(s.received_at) INTO stamp FROM public.ticket_message m
+          JOIN voc.silver_message s ON s.event_id=m.source_event_id
+          WHERE m.ticket_id=target AND m.sender_type='customer' AND m.message_type='inquiry'
+            AND s.schema_version=4 AND s.source_channel_type='discord' AND s.message_kind='customer_inquiry';
+        IF stamp IS NULL THEN RAISE EXCEPTION 'missing customer receipt'; END IF;
+        UPDATE voc.agent_run SET outcome='END',reason_code=content,finished_at=clock_timestamp()
+          WHERE run_id=execution;
+        UPDATE public.ticket SET agent_state='ANSWERED',status='답변완료',
+          agent_deadline_at=stamp+interval '72 hours',updated_at=clock_timestamp() WHERE ticket_id=target;
+        DELETE FROM voc.agent_outbox WHERE ticket_id=target;
+        RETURN 'END';
+    END IF;
     IF action NOT IN ('ASK','ANSWER') OR nullif(btrim(content),'') IS NULL THEN RAISE EXCEPTION 'invalid action'; END IF;
     UPDATE voc.agent_run SET outcome=action,finished_at=clock_timestamp(),policy_versions=ids WHERE run_id=execution;
     INSERT INTO public.ticket_message(ticket_id,sender_type,message_type,body,created_at,request_key,
@@ -271,6 +288,7 @@ BEGIN
         GRANT SELECT,INSERT,UPDATE ON voc.agent_outage TO voc_agent_watch;
         GRANT SELECT,INSERT,UPDATE,DELETE ON voc.agent_outage_target TO voc_agent_watch;
         GRANT SELECT,DELETE ON voc.agent_outbox TO voc_agent_watch;
+        GRANT SELECT (ticket_id,revision,outcome) ON voc.agent_run TO voc_agent_watch;
         GRANT SELECT ON voc.agent_receipt TO voc_agent_watch;
         GRANT SELECT (ticket_id,sender_type,delivery_status,source_event_id) ON public.ticket_message TO voc_agent_watch;
         GRANT SELECT (company_id,ticket_id,agent_deadline_at,agent_state,customer_message_revision),

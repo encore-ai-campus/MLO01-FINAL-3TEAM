@@ -116,11 +116,13 @@ def audit_tool(raw):
     if not isinstance(raw, dict):
         return None, None
     name = raw.get("name")
-    if name not in ("ASK", "SEARCH", "HANDOFF"):
+    if name not in ("ASK", "SEARCH", "HANDOFF", "END"):
         return ("UNKNOWN" if isinstance(name, str) else None), None
     choice = parse_tool(raw, 0)  # Preserve ASK even when the question limit forces HANDOFF.
     if not choice:
         return name, None
+    if name == "END":
+        return name, "{}"
     value = choice.value
     if name != "HANDOFF":
         value = re.sub(r"(?i)https?://\S+|\S+@\S+|\+?\d(?:[ .()-]*\d){3,}|"
@@ -233,7 +235,7 @@ class Runner:
             text = "MODEL_RESPONSE_TIMEOUT"
         if action == "ASK" and (not text.endswith(("?", "？")) or sensitive_question(text)):
             action, text = "HANDOFF", "UNSAFE_OUTPUT"
-        if action != "HANDOFF" and (UNSAFE.search(text) or len(text)>1900 or "\x00" in text):
+        if action in ("ASK", "ANSWER") and (UNSAFE.search(text) or len(text)>1900 or "\x00" in text):
             action, text = "HANDOFF", "UNSAFE_OUTPUT"
         return job == self.job and self.step(action,text) == action
 
@@ -466,7 +468,7 @@ class Runner:
             db.execute('''UPDATE voc.agent_run SET decide_result=%s, decide_reason=%s
                           WHERE run_id=%s AND worker_id=%s AND ticket_id=%s AND revision=%s
                             AND outcome='RUNNING' AND decide_result IS NULL''',
-                       (choice.kind, choice.value if choice.kind == "HANDOFF" else None,
+                       (choice.kind, choice.value if choice.kind in ("HANDOFF", "END") else None,
                         self.run_id, self.worker, job.ticket, job.revision))
 
     def once(self):
@@ -476,8 +478,11 @@ class Runner:
         return self.run_graph(job)
 
     def run_graph(self, job):
-        graph = build_worker(Ports(lambda _: self.input,self.intent,self.search,self.complete,
-                                   self.complete,self.current,self.record_decision))
+        graph = build_worker(Ports(
+            load=lambda _: self.input, intent=self.intent, search=self.search,
+            reserve=self.complete, handoff=self.complete, finish=self.complete,
+            current=self.current, record_decision=self.record_decision,
+        ))
         try:
             result = graph.invoke({"job":job})["outcome"]
         except LostJob:

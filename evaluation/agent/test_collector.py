@@ -34,6 +34,22 @@ class CollectorTests(unittest.TestCase):
     def execute(self, provider, inputs=AgentInput((), QUESTION)):
         return collect(inputs, policy=self.policy, now=NOW, model=provider)
 
+    def test_silent_end(self):
+        for message, code, kind in [
+            ("제가 해결했어요", "CUSTOMER_RESOLVED", "RESOLVED"),
+            ("문의는 취소할게요", "CUSTOMER_WITHDRAWAL", "WITHDRAWAL"),
+        ]:
+            provider = Mock(return_value=({"name": "END", "arguments": {
+                "tool_reason_code": code, "decision_context": {"closing_type": kind}}}, {}))
+            r = self.execute(provider, AgentInput((), message))
+            provider.assert_called_once()
+            self.assertEqual(r["steps"][0]["tool_reason_code"], code)
+            self.assertEqual(r["final"], dict(action="END", text=None, handoff_reason=None,
+                                              delivery_intent=False, sent=False))
+            self.assertEqual(r["after"]["state"], "ANSWERED")
+            self.assertEqual(r["after"]["deadline"], "2027-01-04T00:00:00+00:00")
+        self.policy.search.assert_not_called()
+
     def test_retry(self):
         def empty(company, part, trace):
             trace.update(status="EMPTY", hits=[])

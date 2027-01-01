@@ -17,13 +17,30 @@ class WorkerTests(TestCase):
         self.reserve = Mock(return_value=True)
         self.handoff = Mock(return_value=True)
         self.current = Mock(return_value=True)
+        self.finish = Mock(return_value=True)
         self.record = Mock()
         self.worker = build_worker(Ports(self.load, self.intent, self.search,
-                                         self.reserve, self.handoff, self.current, self.record))
+                                         self.reserve, self.handoff, self.current, self.finish, self.record))
 
     def invoke(self, name, **args):
         self.intent.return_value = {"name": name, "arguments": args}
         return self.worker.invoke({"job": self.job})["outcome"]
+
+    def test_end_never_reserves_or_searches(self):
+        self.load.return_value = replace(self.c, questions=10)
+        self.assertEqual(self.invoke("END", tool_reason_code="CUSTOMER_RESOLVED",
+                                     decision_context={"closing_type": "RESOLVED"}), "END")
+        self.finish.assert_called_once_with(self.job, Decision("END", "CUSTOMER_RESOLVED"))
+        self.intent.assert_called_once()
+        self.search.assert_not_called()
+        self.reserve.assert_not_called()
+        self.handoff.assert_not_called()
+
+    def test_invalid_end(self):
+        from .domain import parse_tool
+        for args in ({}, {"tool_reason_code": "CUSTOMER_REQUEST"},
+                     {"tool_reason_code": "CUSTOMER_RESOLVED", "text": "x"}):
+            self.assertIsNone(parse_tool({"name": "END", "arguments": args}, 0))
 
     def test_model_evidence(self):
         import json
@@ -38,6 +55,8 @@ class WorkerTests(TestCase):
             for spec in fields.values():
                 self.assertEqual(len(spec["enum"]), len(set(spec["enum"])))
         for name, action, code, context, outcome in [
+            ("END", {}, "CUSTOMER_ACKNOWLEDGEMENT", {"closing_type": "ACKNOWLEDGEMENT"}, "END"),
+            ("END", {}, "CONVERSATION_CLOSED", {"closing_type": "CLOSED"}, "END"),
             ("ASK", {"question": "언제 구매하셨나요?"}, "MISSING_INFORMATION",
              {"missing_information": "PURCHASE_DATE"}, "ASK"),
             ("SEARCH", {"query": "환불 정책"}, "POLICY_LOOKUP", {"policy_topic": "REFUND"}, "ANSWER"),
@@ -270,7 +289,7 @@ class AcceptanceBoundaryTests(TestCase):
         j=Job("a","ticket",1,"lease")
         reserve,handoff=Mock(),Mock(return_value=True)
         ports=Ports(lambda _:c,lambda _:{"name":"SEARCH","arguments":{"query":"환불"}},
-                    Mock(side_effect=OSError("offline")),reserve,handoff,lambda _:True)
+                    Mock(side_effect=OSError("offline")),reserve,handoff,lambda _:True,Mock())
         build_worker(ports).invoke({"job":j})
         reserve.assert_not_called()
         handoff.assert_called_once_with(j,Decision("HANDOFF","INSUFFICIENT_EVIDENCE"))

@@ -30,7 +30,8 @@ def turn(n):
             dict(section_id=h["section_id"], text="공개 근거") for h in hits])]
     return dict(status="EXECUTED", steps=steps, latency_ms=n, retrieval=parts,
                 retrieval_status="OK" if parts else "NOT_RUN",
-                before=dict(state="ANSWERED", deadline="fixed"), after=dict(state="ANSWERED", deadline="fixed"),
+                before=dict(state="ACTIVE", received_at="2027-01-01T00:00:00Z"),
+                after=dict(state="ANSWERED", deadline="2027-01-04T00:00:00Z"),
                 final=dict(action=target, text=body, handoff_reason=exp["handoff_reason"],
                            sent=False, delivery_intent=target != "END"))
 
@@ -147,6 +148,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.scores["post_search"]["status"], "NOT_APPLICABLE")
 
     def test_end(self):
+        for n in (7, 8):
+            self.assertTrue(self.run_case(n, turn(n)).success)
+        for key, value in (("sent", True), ("delivery_intent", True), ("text", "네"), ("handoff_reason", "OTHER")):
+            t = turn(7)
+            t["final"][key] = value
+            self.assertFalse(self.run_case(7, t).success)
+        t = turn(7)
+        t["before"]["deadline"] = t["after"]["deadline"] = "2027-01-03T00:00:00Z"
+        self.assertFalse(self.run_case(7, t).success)
         t = turn(7)
         t["after"]["deadline"] = None
         self.assertFalse(self.run_case(7, t).success)

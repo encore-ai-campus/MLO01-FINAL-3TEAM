@@ -4,6 +4,12 @@
 
 신규 접수는 기본 비활성이다. 실제 Discord나 운영 DB를 사용하지 않는다. 추론 Worker는 발송을 예약한다. 검증 스크립트는 Discord 통신을 모의 객체로 대체한다.
 
+### END 처리
+
+LLM이 대화 전체를 보고 감사·확인, 자체 해결, 문의 철회, 명시적 종료 중 하나를 선택한다. 이전 답변 완료 이력은 필요하지 않다. END는 기존 commit에서 실행 버전과 임대를 확인하고 발송 예약 없이 답변완료(ANSWERED)로 저장한다. 마지막 고객 메시지 수신 시각에서 72시간 뒤 Watch가 CLOSED로 변경한다. 그 전에 후속 문의가 오면 기존처럼 PENDING으로 돌아간다.
+
+Worker 배포 전 플랫폼 V0014가 적용되어야 한다. 기존 판단 이력에서 END 사유와 맥락을 확인할 수 있다. Watch는 같은 버전에서 처리된 메시지를 구분하기 위해 voc.agent_run의 ticket_id, revision, outcome을 읽는다.
+
 신규 접수를 활성화하면 요일과 시각에 관계없이 문의를 처리한다. 실제 모델 장애, 상담사 요청, 72시간 만료 규칙은 유지한다.
 
 ## 공통 Policy RAG
@@ -79,7 +85,7 @@ python -m workers.agent.runtime --socket "$TEST_SOCKET" --database "$TEST_DB" --
 
 ## 로컬 장애 검증 구성
 
-- 격리 테스트는 test_agent_schema.sh에서 신규 및 이전 스키마에 대해 실행한다. maintenance의 watch는 독립 프로세스로 동작하며 마지막 생존 시각부터 300초와 발송 성공부터 72시간을 검사한다. delivery 모드는 실제 전송 경로이므로 로컬 Compose 및 k3s 구성에 포함하지 않는다.
+- 격리 테스트는 test_agent_schema.sh에서 신규 및 이전 스키마에 대해 실행한다. maintenance의 watch는 독립 프로세스로 동작하며 마지막 생존 시각부터 300초와 발송 성공부터 72시간(END는 마지막 고객 메시지 수신부터 72시간)을 검사한다. delivery 모드는 실제 전송 경로이므로 로컬 Compose 및 k3s 구성에 포함하지 않는다.
 - 이미지 voc-agent:local은 src를 빌드 문맥으로 workers/agent/Dockerfile에서 만든다. compose.local.yaml은 TEST_SOCKET, TEST_AGENT_USER, TEST_WATCH_USER를 사용한다. k3s.local.yaml은 단일 로컬 테스트 노드의 /tmp/voc-agent-test-db 소켓, agent-test-worker-db와 agent-test-watch-db Secret(PGUSER 등)을 요구한다. DB 이름은 agent_test이며 실서비스 자격 증명을 사용하지 않는다.
 - 추론 Worker 두 개는 호스트 루프백의 로컬 모델에 접근한다. 테스트 DB 계정은 voc_agent_worker로 역할 전환이 가능해야 한다. 별도 감시 계정에는 테스트 티켓 잠금·이관·종료 권한이 필요하다. 이 설정은 신규 접수를 활성화하지 않는다.
 - collector 이후 monitoring/schema.sql을 적용하면 voc_monitor.agent_metrics 집계를 읽는다. Grafana 데이터 파이프라인의 상세 분석에서 Agent Operations를 조회한다. 캐시 수치가 누락되면 0으로 간주하지 않는다.

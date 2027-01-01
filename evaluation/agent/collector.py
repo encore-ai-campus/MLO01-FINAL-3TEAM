@@ -40,7 +40,8 @@ class _Turn(runtime.Runner):
         questions = sum(text.rstrip().endswith(("?", "？")) for text in replies)
         self.input = Conversation(policy.company, self.job.ticket, 1, turns, questions)
         answered = replies and not replies[-1].rstrip().endswith(("?", "？"))
-        self.before = {"state": "ANSWERED" if answered else "ACTIVE", "questions": questions,
+        self.before = {"received_at": now.isoformat(),
+                       "state": "ANSWERED" if answered else "ACTIVE", "questions": questions,
                        "deadline": (now + timedelta(hours=72)).isoformat() if answered else None}
         self.outcome = self.last_error = None
         self.deadline = float("inf")
@@ -64,7 +65,9 @@ class _Turn(runtime.Runner):
             tool, _ = runtime.audit_tool(answer)
             choice = runtime.parse_tool(answer, 0)
             args = None
-            if choice:
+            if choice and tool == "END":
+                args = {}
+            elif choice:
                 key = {"ASK": "question", "SEARCH": "query", "HANDOFF": "reason"}[tool]
                 args = {key: safe_value(choice.value)}
             reason_code, reason, context = tool_evidence(answer)
@@ -137,7 +140,7 @@ class _Turn(runtime.Runner):
             return "CURRENT"
         self._check_sources()
         self.outcome = action
-        self.final = dict(action=action, text=None if action == "HANDOFF" else content,
+        self.final = dict(action=action, text=None if action in ("END", "HANDOFF") else content,
                           handoff_reason=content if action == "HANDOFF" else None,
                           delivery_intent=action in ("ASK", "ANSWER", "HANDOFF"), sent=False)
         return action
@@ -163,7 +166,7 @@ def collect(inputs: AgentInput, *, policy, now, model=runtime.chat):
     after = turn.before.copy()
     if turn.outcome == "HANDOFF":
         after.update(state="HANDOFF", deadline=None)
-    elif turn.outcome in ("ASK", "ANSWER"):
+    elif turn.outcome in ("ASK", "ANSWER", "END"):
         after.update(state="WAITING" if turn.outcome == "ASK" else "ANSWERED",
                      questions=turn.input.questions + int(turn.outcome == "ASK"),
                      deadline=(now + timedelta(hours=72)).isoformat())

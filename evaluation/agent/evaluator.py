@@ -1,5 +1,6 @@
 """GD v0.1. Evaluate only the recorded turn, never run the worker or search again."""
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from hashlib import sha256
 from math import ceil
 from pathlib import Path
@@ -137,10 +138,16 @@ def evaluate(case, result, judge, *, k=None):
         scores["handoff_reason"] = scored(success)
     elif success and target == "END":
         before, after = result["before"], result["after"]
+        try:
+            received = datetime.fromisoformat(before["received_at"])
+            deadline = datetime.fromisoformat(after["deadline"])
+            renewed = received.tzinfo is not None and deadline == received + timedelta(hours=72)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            renewed = False
         success = bool(tool == "END" and final.get("sent") is False and final.get("delivery_intent") is False
-                       and not body and not final.get("handoff_reason") and before.get("deadline")
-                       and before["deadline"] == after.get("deadline")
-                       and before.get("state") == after.get("state") == "ANSWERED")
+                       and not body and not final.get("handoff_reason") and renewed
+                       and after.get("state") == "ANSWERED"
+                       and before.get("questions") == after.get("questions"))
     elif success and target == "ASK":
         origin = selected if tool == "ASK" else post or {}
         args = origin.get("arguments")

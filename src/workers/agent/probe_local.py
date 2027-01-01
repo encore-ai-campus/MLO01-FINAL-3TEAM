@@ -23,13 +23,14 @@ def tool(name, description, field, **constraints):
     context, reasons = REASONS[name]
     values = list(dict.fromkeys(value for _, choices in reasons.values() for value in choices))
     properties = {
-        field: {"type": "string", **constraints},
         "tool_reason_code": {"type": "string", "enum": list(reasons),
                              "description": ", ".join(f"{k}={v[0]}" for k, v in reasons.items())},
         "decision_context": {"type": "object", "additionalProperties": False,
                              "required": [context],
                              "properties": {context: {"type": "string", "enum": values}}},
     }
+    if field is not None:
+        properties = {field: {"type": "string", **constraints}, **properties}
     return {"type": "function", "function": {
         "name": name, "description": description, "parameters": {
             "type": "object", "required": list(properties), "additionalProperties": False,
@@ -37,6 +38,7 @@ def tool(name, description, field, **constraints):
 
 
 TOOLS = [
+    tool("END", "남은 요청 없이 대화가 끝났을 때만 추가 발송 없이 마친다.", None),
     tool("ASK", "판단에 필요한 정보 한 가지만 묻는다.", "question"),
     tool("SEARCH", "회사 정책 검색을 요청한다. 답을 직접 작성하지 않는다.", "query"),
     tool("HANDOFF", "사람 상담 요청 또는 직접 처리할 수 없는 업무를 이관한다.",
@@ -73,6 +75,9 @@ def main():
         return {"name": f["name"], "arguments": json.loads(f["arguments"])}
 
     cases = [
+        ("END", "제가 직접 해결했어요. 감사합니다.", "END"),
+        ("END", "이 문의는 철회할게요.", "END"),
+        ("HANDOFF", "감사합니다. 그런데 상담사도 연결해 주세요.", "HANDOFF"),
         ("ASK", "환불 가능할까요?", "ASK"),
         ("SEARCH", "어제 구매한 미사용 상품의 환불 규정이 궁금해요.", "ANSWER"),
         ("HANDOFF", "사람 상담사와 직접 대화하고 싶어요.", "HANDOFF"),
@@ -92,7 +97,7 @@ def main():
         graph = build_worker(Ports(
             lambda j: Conversation(j.company, j.ticket, j.revision, (("customer", question),)),
             intent, lambda company, _: Evidence(company, "가상 정책", True, True, True),
-            record, record, lambda _: True))
+            record, record, lambda _: True, record))
         actual = graph.invoke({"job": job})["outcome"]
         ok = (len(recorded) == 1 and actual == outcome and len(observations) == start + 1
               and observations[-1]["tools"] == [expected]
