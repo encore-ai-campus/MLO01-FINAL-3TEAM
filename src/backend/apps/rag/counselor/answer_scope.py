@@ -24,9 +24,44 @@ def _span(source, index, text):
             "hit_spans": []}
 
 
+_AFTER_HANDOFF = re.compile(
+    r"(?:이미\s*)?(?:발송된\s*(?:택배|상품|물건)(?:의)?|"
+    r"(?:택배사(?:에|로)?\s*)?(?:인계|집하)(?:된)?\s*(?:이후|후)(?:에|에도)?)\s*"
+    r"(?:수령지|배송지|주소)(?:를|의)?\s*(?:정정|변경)(?:이|을|은)?\s*"
+    r"(?:(?:방법|절차)(?:을|를|는|은)?\s*(?:알려\s*주세요|어떻게\s*되나요)?|"
+    r"가능한가요|할\s*수\s*있나요|어떻게\s*하나요)[.?!？]?"
+)
+_POST_RULE = re.compile(r"집하 후에는\s+택배사에\s+배송지 변경 가능 여부를 문의한다\.")
+
+
+def _after_handoff(sources):
+    """Keep the post-pickup rule and its qualifications together, with the original locator."""
+    candidates = []
+    for source in sources:
+        body = source.get("body_text", "")
+        lines = body.splitlines()
+        for index, line in enumerate(lines):
+            match = _POST_RULE.search(line)
+            if not match:
+                continue
+            if (len(lines) != len(source.get("source_positions", []))
+                    or "|" in body or re.search(r"다만|단[,，]|예외|제외|에 한해|한하여", body)
+                    or not line[:match.start()].rstrip().endswith("다.")
+                    or "집하 스캔 전에는" not in line[:match.start()]
+                    or not line.endswith("다.") or len(line) - match.start() > 350
+                    or _POST_RULE.search(line, match.end())):
+                return None
+            candidates.append(_span(source, index, line[match.start():]))
+    if len(candidates) == 1:
+        return Focus(candidates[0], "집하 후 배송지 변경 가능 여부는 어디에 문의해야 하나요?")
+    return None
+
+
 def select(question, sources):
     if not sources or len(question) > 90 or _OTHER.search(question):
         return None
+    if _AFTER_HANDOFF.fullmatch(question.strip()):
+        return _after_handoff(sources)
     leave = ("휴가" in question and _RECIPIENT.search(question)
              and "신청" in question
              and not re.search(r"긴급|가족|병가|질병|리프레시|출산|경조|연차|특별|사후|통지|대리|승인\s*권한", question))

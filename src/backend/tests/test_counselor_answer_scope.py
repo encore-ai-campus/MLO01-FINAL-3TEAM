@@ -73,3 +73,42 @@ class AnswerScopeTests(TestCase):
             self.assertFalse(unsupported_request(question, [{"text": term + " 부과 조건"}]))
         for q in ("할부 수수료가 0원인 주문의 배송일은?", "해외 결제 수수료를 낸 주문의 배송 상태는?"):
             self.assertFalse(unsupported_request(q, []))
+
+    before = "집하 스캔 전에는 창고에 출고 보류를 요청한다."
+    after = ("집하 후에는 택배사에 배송지 변경 가능 여부를 문의한다. "
+             "전환이 어렵다면 임의로 취소하지 않는다.")
+    address = "발송된 택배의 수령지 정정 방법을 알려주세요."
+
+    def test_after_handoff_preserves_conditions_and_paragraph(self):
+        rule = source("ship", "배송지 정정\n" + self.before + " " + self.after + "\n주소 기재 방법")
+        for question in (self.address, "택배사 인계 이후 주소 변경이 가능한가요?",
+                         "집하 후 배송지 변경 방법을 알려주세요."):
+            with self.subTest(question=question):
+                focus = answer_scope.select(question, [source("misc", "택배 접수처"), rule])
+                self.assertEqual(focus.source["body_text"], self.after)
+                self.assertIn(self.before, rule["body_text"])
+                self.assertEqual(focus.source["source_positions"], ["2행"])
+                self.assertEqual(focus.source["section_id"], "ship")
+                self.assertEqual(focus.source["hit_spans"], [])
+                self.assertIn("가능 여부", focus.question)
+
+    def test_handoff_keeps_ambiguous_or_compound_requests_intact(self):
+        rule = source("ship", self.before + " " + self.after)
+        for question in ("송장만 발급된 택배의 수령지 정정 방법을 알려주세요.",
+                         "발송된 택배의 수령지 정정 방법과 비용을 알려주세요.",
+                         "집하 전과 집하 후의 배송지 정정 절차를 비교해 주세요.",
+                         "인계 후 주소 변경이 불가능하면 취소하나요?", "집하 후 수령인 변경 방법은?",
+                         "아직 인계 후가 아닌데 배송지 변경 가능한가요?",
+                         "집하 후 주소 변경이 가능한가요? 반송도 되나요?", "배송지 변경이 가능한가요?"):
+            with self.subTest(question=question):
+                self.assertIsNone(answer_scope.select(question, [rule]))
+
+    def test_handoff_requires_unique_complete_and_locatable_policy(self):
+        text = self.before + " " + self.after
+        row = source("ship", text)
+        for rows in ([row, source("other", text)], [dict(row, source_positions=[])],
+                     [source("ship", text + "\n단, 제주도는 지점에 문의한다.")],
+                     [source("ship", text + " 배송지 변경은")], [source("ship", text + " " + self.after)],
+                     [source("ship", text.replace("문의한다", "문의하지 않는다"))],
+                     [source("ship", text.replace(" ", " | ", 1))], [source("ship", self.after)]):
+            self.assertIsNone(answer_scope.select(self.address, rows))
