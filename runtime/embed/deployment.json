@@ -13,7 +13,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:a441458ffe99c8daeafac18055e07e798595a1a7843df2216840fd137948b59d",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:705b7be95ea64ea9a35f49ae6024a2bf521658d5dfa9db574c0697d62af9e375",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "embed"
               }
@@ -59,7 +59,7 @@
                   "wait",
                   "platform"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:a441458ffe99c8daeafac18055e07e798595a1a7843df2216840fd137948b59d",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:705b7be95ea64ea9a35f49ae6024a2bf521658d5dfa9db574c0697d62af9e375",
                 "name": "migrate",
                 "resources": {
                   "limits": {

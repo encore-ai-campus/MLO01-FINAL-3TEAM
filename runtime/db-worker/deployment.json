@@ -13,7 +13,7 @@
           "spec": {
             "containers": [
               {
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:7a6f8bf14e90c0a8ef705695684c884808b3f8597e24cfec490b68215b49a6f2",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-runtime-collector@sha256:76e2fac5a32d7fde56f5b3add18e00de7b3e6ab13196be3eff99af5eeba97534",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "db-worker"
               }
@@ -59,7 +59,7 @@
                   "wait",
                   "platform"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:a441458ffe99c8daeafac18055e07e798595a1a7843df2216840fd137948b59d",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:705b7be95ea64ea9a35f49ae6024a2bf521658d5dfa9db574c0697d62af9e375",
                 "name": "migrate",
                 "resources": {
                   "limits": {
