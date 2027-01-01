@@ -15,6 +15,12 @@ class Conversation:
 
 
 @dataclass(frozen=True)
+class Clarification:
+    company: str
+    question: str
+
+
+@dataclass(frozen=True)
 class Evidence:
     company: str
     answer: str
@@ -77,12 +83,20 @@ def parse_tool(raw: object, questions: int) -> Decision | None:
         return None
     if name == "HANDOFF" and value not in {"CUSTOMER_REQUEST", "UNSUPPORTED_REQUEST", "UNRESOLVED"}:
         return None
-    if name == "ASK" and questions >= 5:
+    if name == "ASK" and questions >= 10:
         return Decision("HANDOFF", "MAX_QUESTIONS")
     return Decision(name, value)
 
 
-def policy_decision(company: str, result: Evidence | None) -> Decision:
+def policy_decision(conversation: Conversation, result: Evidence | Clarification | None) -> Decision:
+    company = conversation.company
+    if isinstance(result, Clarification):
+        if result.company == company:
+            choice = parse_tool({"name": "ASK", "arguments": {"question": result.question}},
+                                conversation.questions)
+            if choice:
+                return choice
+        return Decision("HANDOFF", "INSUFFICIENT_EVIDENCE")
     if (result and result.company == company and result.verified and result.public
             and result.active and result.answer.strip()):
         return Decision("ANSWER", result.answer)

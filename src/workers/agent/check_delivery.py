@@ -69,11 +69,11 @@ def exercise(db, scalar, submit, runner, company, public, staff):
     retries = "SELECT value FROM voc.agent_metrics WHERE metric='retries'"
     baseline = scalar(retries)
     count = "SELECT agent_question_count FROM ticket WHERE ticket_id=%s"
-    target = prepare("7111",count=4)
-    assert attempt("failed")=="RETRY" and scalar(count,target)==4
+    target = prepare("7111",count=9)
+    assert attempt("failed")=="RETRY" and scalar(count,target)==9
     assert scalar("SELECT delivery_due_at>now()+interval '30 seconds' FROM voc.agent_outbox WHERE ticket_id=%s",target)
     due(target)
-    assert attempt()=="sent" and scalar(count,target)==5 and posts[0]==posts[1]
+    assert attempt()=="sent" and scalar(count,target)==10 and posts[0]==posts[1]
     assert attempt()=="IDLE"
     expiry = scalar("SELECT agent_deadline_at FROM ticket WHERE ticket_id=%s",target)
     assert deadlines(db,expiry-timedelta(milliseconds=1))==0

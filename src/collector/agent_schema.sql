@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS voc.agent_handoff (
   revision bigint NOT NULL CHECK (revision > 0),
   reason_code text NOT NULL CHECK (btrim(reason_code) <> ''),
   error_code text,
-  question_count smallint NOT NULL CHECK (question_count BETWEEN 0 AND 5),
+  question_count smallint NOT NULL CHECK (question_count BETWEEN 0 AND 10),
   handed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   customer_inputs jsonb NOT NULL CHECK (jsonb_typeof(customer_inputs)='array'
     AND jsonb_array_length(customer_inputs)>0),
