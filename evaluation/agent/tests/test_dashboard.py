@@ -53,7 +53,7 @@ class Dashboard(unittest.TestCase):
     def query(self, panel, base, target, **kwargs):
         sql = panel if isinstance(panel, str) else PANELS[panel]["targets"][0]["rawSql"]
         values = dict(env=target[2], baseline_agent=base[0], baseline_run=base[1],
-                      target_agent=target[0], target_run=target[1], sample="GD-01", outcome="ALL")
+                      target_agent=target[0], target_run=target[1], sample="GD-01", compare_sample="ALL", outcome="ALL")
         values.update(kwargs)
         for k, v in values.items():
             sql = sql.replace("${" + k + ":sqlstring}", "'" + v.replace("'", "''") + "'")
@@ -66,7 +66,10 @@ class Dashboard(unittest.TestCase):
         notice = self.query(19,base,base)[0][0]
         self.assertIn("1건" if len(self.query(12,base,base)) == 1 else "◯",notice)
         target = self.seed()
-        self.assertEqual(len(self.query(14,base,target,sample="ALL")),20)
+        self.assertEqual(len(self.query(15,base,target)),20)
+        self.assertEqual(self.query(15,base,target)[0][-1], "GD-01")
+        self.assertFalse(self.query(15,base,target,baseline_run="NONE"))
+        self.assertFalse(self.query(15,base,base))
         self.assertEqual(self.query(12,base,target)[1][0],"🔵")
         self.assertEqual(self.query(12,base,target,baseline_run="NONE")[1][0],"◯")
         self.assertEqual(self.query(12,base,target)[0][0],"🟢")
@@ -93,8 +96,40 @@ class Dashboard(unittest.TestCase):
             self.assertEqual([row[-1] for row in rows if (row[0] or "").startswith("●")], [code])
         self.assertEqual(self.query(1, base, target), [(20,)])
         self.assertEqual(self.query(1, base, self.seed(kind="PARTIAL")), [(1,)])
-        self.assertTrue(all(v is None for _, v, _ in self.query(14, base, target)))
+        single = self.query(14, base, target)
+        self.assertEqual(len(single), 9)
+        self.assertTrue(all(v is None for _, v in single[:-1]))
+        self.assertEqual(single[-1], ("평가 결과", "🔴 실패"))
+        self.assertEqual(single, self.query(14, other, target, compare_sample="GD-03"))
+        self.assertFalse(self.query(14, base, target, sample="GD-01' OR true --"))
+        self.assertFalse(self.query(14, base, target, target_agent=other[0]))
+        self.assertFalse(self.query(14, base, target, env=other[2]))
         for invalid in [self.seed(tenant="other"), self.seed(kind="PARTIAL"), self.seed(kind="INCOMPLETE")]:
             self.assertIsNone(self.query(9, invalid, target)[0][-1])
+            self.assertFalse(self.query(15, invalid, target, compare_sample="GD-01"))
         self.assertFalse(self.query(9, base, invalid))
         self.assertFalse(self.query(1, base, target, target_run="x' OR '1'='1"))
+
+    def test_case_links_and_approved_detail(self):
+        def link(panel, name):
+            overrides = PANELS[panel]["fieldConfig"]["overrides"]
+            return next(prop["value"][0]["url"] for field in overrides if field["matcher"]["options"] == name
+                        for prop in field["properties"] if prop["id"] == "links")
+
+        self.assertIn("var-sample=${__value.raw}&viewPanel=14", link(13, "ID"))
+        self.assertIn("var-compare_sample=", link(15, "항목"))
+        self.assertNotIn("viewPanel", link(15, "항목"))
+        self.assertNotIn("baseline_run", PANELS[14]["targets"][0]["rawSql"])
+        target = self.seed(misses=0)
+        base = self.seed("Other", misses=2)
+        with self.psycopg.connect(os.environ["EVALUATION_TEST_DSN"]) as owner:
+            owner.execute("UPDATE evaluation.evaluation_run SET detail_visible=true WHERE run_id=%s", (target[1],))
+        single = self.query(14, base, target)
+        self.assertTrue(single[0][1])
+        self.assertEqual(single[-1], ("평가 결과", "🟢 성공"))
+        self.assertEqual(single, self.query(14, base, target, baseline_run="NONE"))
+        both = self.query(15, base, target, sample="GD-02", compare_sample="GD-01")
+        self.assertEqual([row[:2] for row in both], single)
+        self.assertTrue(all(row[2] is None for row in both[:-1]))
+        self.assertEqual(both[-1][2:], ("🔴 실패", "ALL"))
+        self.assertEqual(self.query(14, base, self.seed(kind="PARTIAL"))[-1][0], "평가 결과")

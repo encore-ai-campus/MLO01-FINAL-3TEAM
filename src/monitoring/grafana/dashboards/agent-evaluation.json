@@ -43,8 +43,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "vip-evaluation"
         },
-        "query": "SELECT model_name||' · '||left(agent_version,13) AS __text,\n            agent_version AS __value FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} GROUP BY agent_version,model_name\n            ORDER BY bool_or(eligible) DESC,max(started_at) DESC,agent_version",
-        "definition": "SELECT model_name||' · '||left(agent_version,13) AS __text,\n            agent_version AS __value FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} GROUP BY agent_version,model_name\n            ORDER BY bool_or(eligible) DESC,max(started_at) DESC,agent_version",
+        "query": "SELECT model_name||' · '||CASE prompt_hash WHEN 'bc8714dde6aaa3578b55559dfa50ece0a99c9138ab7840ef548c4875ada7d2db' THEN 'v0.1' WHEN '892761fa9df8ec89643d1335ae73048beb748e4671fbd9bc50d5920ada608601' THEN 'v1.0' ELSE '미등록' END||' · '||left(agent_version,13) AS __text,\n            agent_version AS __value FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} GROUP BY agent_version,model_name,prompt_hash\n            ORDER BY bool_or(eligible) DESC,max(started_at) DESC,agent_version",
+        "definition": "SELECT model_name||' · '||CASE prompt_hash WHEN 'bc8714dde6aaa3578b55559dfa50ece0a99c9138ab7840ef548c4875ada7d2db' THEN 'v0.1' WHEN '892761fa9df8ec89643d1335ae73048beb748e4671fbd9bc50d5920ada608601' THEN 'v1.0' ELSE '미등록' END||' · '||left(agent_version,13) AS __text,\n            agent_version AS __value FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} GROUP BY agent_version,model_name,prompt_hash\n            ORDER BY bool_or(eligible) DESC,max(started_at) DESC,agent_version",
         "refresh": 1,
         "sort": 0,
         "hide": 0,
@@ -73,6 +73,17 @@
       },
       {
         "name": "sample",
+        "type": "textbox",
+        "hide": 2,
+        "query": "ALL",
+        "current": {
+          "text": "ALL",
+          "value": "ALL"
+        },
+        "skipUrlSync": false
+      },
+      {
+        "name": "compare_sample",
         "type": "textbox",
         "hide": 2,
         "query": "ALL",
@@ -117,7 +128,7 @@
         "w": 12,
         "h": 7
       },
-      "description": "",
+      "description": "System Prompt 버전과 Agent 프롬프트 묶음의 해시 앞 12자리를 표시합니다. 버전 번호가 없는 해시는 미등록으로 표시합니다.",
       "fieldConfig": {
         "defaults": {
           "noValue": "N/A",
@@ -126,6 +137,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "값"
+            },
+            "properties": [
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -151,7 +174,7 @@
             "type": "grafana-postgresql-datasource",
             "uid": "vip-evaluation"
           },
-          "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n, info AS (\n SELECT run_id,max(dataset_version) AS dataset,max(aws) AS aws FROM evaluation.v_evaluation_cases\n WHERE run_id IN (SELECT run_id FROM chosen) GROUP BY run_id\n) SELECT label AS \"항목\",content AS \"값\" FROM chosen LEFT JOIN info USING(run_id)\nCROSS JOIN LATERAL (VALUES \n (1,'모델',model_name),(2,'파인튜닝',CASE WHEN finetuning_version='BASE' THEN '기본 모델' ELSE finetuning_version END),\n (3,'프롬프트',left(prompt_hash,12)),(4,'코드',left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END),\n (5,'평가 일시',to_char(started_at AT TIME ZONE 'Asia/Seoul','YYYY.MM.DD HH24:MI:SS')||' KST')\n) v(ord,label,content) ORDER BY ord",
+          "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n, info AS (\n SELECT run_id,max(dataset_version) AS dataset,max(aws) AS aws FROM evaluation.v_evaluation_cases\n WHERE run_id IN (SELECT run_id FROM chosen) GROUP BY run_id\n) SELECT label AS \"항목\",content AS \"값\" FROM chosen LEFT JOIN info USING(run_id)\nCROSS JOIN LATERAL (VALUES \n (1,'모델',model_name),(2,'파인튜닝',CASE WHEN finetuning_version='BASE' THEN '기본 모델' ELSE finetuning_version END),\n (3,'프롬프트 버전','System Prompt ' || CASE prompt_hash WHEN 'bc8714dde6aaa3578b55559dfa50ece0a99c9138ab7840ef548c4875ada7d2db' THEN 'v0.1' WHEN '892761fa9df8ec89643d1335ae73048beb748e4671fbd9bc50d5920ada608601' THEN 'v1.0' ELSE '미등록' END || ' · ' || left(prompt_hash,12)),(4,'코드',left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END),\n (5,'평가 일시',to_char(started_at AT TIME ZONE 'Asia/Seoul','YYYY.MM.DD HH24:MI:SS')||' KST')\n) v(ord,label,content) ORDER BY ord",
           "rawQuery": true,
           "format": "table",
           "editorMode": "code"
@@ -825,8 +848,8 @@
       }
     },
     {
-      "id": 18,
-      "title": "평가 비교",
+      "id": 17,
+      "title": "선택한 사례 상세",
       "type": "row",
       "collapsed": true,
       "gridPos": {
@@ -837,12 +860,97 @@
       },
       "panels": [
         {
+          "id": 14,
+          "title": "사례 상세 · ${sample:text}",
+          "type": "table",
+          "gridPos": {
+            "x": 0,
+            "y": 41,
+            "w": 24,
+            "h": 14
+          },
+          "description": "",
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "항목"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 155
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "평가 내용"
+                },
+                "properties": [
+                  {
+                    "id": "custom.wrapText",
+                    "value": true
+                  }
+                ]
+              }
+            ]
+          },
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "vip-evaluation"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "vip-evaluation"
+              },
+              "rawSql": "\nSELECT label AS \"항목\",content AS \"평가 내용\"\nFROM evaluation.v_evaluation_cases f JOIN (SELECT run_id FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}) chosen USING(run_id)\nCROSS JOIN LATERAL (VALUES\n (1,'고객 대화',display->>'conversation'),\n (2,'기대 도구와 인자',(expected->>'tool')||' · '||(expected->'tool_arguments')::text),\n (3,'기대 결과',expected->>'criterion'),\n (4,'도구 선택과 결정',display->>'steps'),\n (5,'모델 판단 사유',display->>'reasons'),\n (6,'실제 검색 근거',display->>'evidence'),\n (7,'최종 응대',display->>'final'),\n (8,'평가 사유',(SELECT string_agg(key||' · '||(value->>'reason'), E'\\n' ORDER BY key)\n    FROM jsonb_each(metrics) WHERE value->>'reason' IS NOT NULL)),\n (9,'평가 결과',CASE WHEN task_success THEN '🟢 성공' WHEN NOT task_success THEN '🔴 실패' ELSE '미채점' END)\n) v(ord,label,content)\nWHERE case_id=${sample:sqlstring}\nORDER BY ord",
+              "rawQuery": true,
+              "format": "table",
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false
+            },
+            "noDataMessage": "사례별 결과에서 ID를 선택하세요."
+          }
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "평가 비교",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
           "id": 19,
           "title": "🟢 기준 모델　　🔵 비교 모델　　◯ 선택 가능",
           "type": "table",
           "gridPos": {
             "x": 0,
-            "y": 41,
+            "y": 42,
             "w": 24,
             "h": 3
           },
@@ -900,7 +1008,7 @@
           "type": "table",
           "gridPos": {
             "x": 0,
-            "y": 44,
+            "y": 45,
             "w": 24,
             "h": 6
           },
@@ -974,6 +1082,22 @@
                   {
                     "id": "custom.width",
                     "value": 175
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "프롬프트 버전"
+                },
+                "properties": [
+                  {
+                    "id": "custom.filterable",
+                    "value": true
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 135
                   }
                 ]
               },
@@ -1067,7 +1191,7 @@
                 "type": "grafana-postgresql-datasource",
                 "uid": "vip-evaluation"
               },
-              "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n\nSELECT CASE WHEN r.run_id=c.run_id THEN '🟢'\n            WHEN r.run_id IN (SELECT run_id FROM candidate) THEN '🔵'\n            ELSE '◯' END AS \"선택\",\n       r.model_name AS \"모델\", CASE r.finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE r.finetuning_version END AS \"파인튜닝\",\n       coalesce((SELECT CASE max(aws) WHEN 'true' THEN 'AWS GPU' WHEN 'false' THEN '로컬 vLLM' END\n                 FROM evaluation.v_evaluation_cases f WHERE f.run_id=r.run_id)||' · ','')||r.judge_model||' · '||left(r.environment_version,10) AS \"평가 환경\",\n       r.started_at AS \"평가 일시\",left(r.agent_version,11) AS \"Agent 버전\",\n       CASE WHEN NOT r.eligible THEN '부분 또는 미완료'\n            WHEN r.environment_version=${env:sqlstring} THEN '동일 환경' ELSE '다른 환경' END AS \"조건\",\n       CASE WHEN r.run_id=c.run_id THEN coalesce((SELECT run_id::text FROM candidate),'NONE')\n            WHEN r.run_id IN (SELECT run_id FROM candidate) OR NOT EXISTS(SELECT FROM t)\n            THEN 'NONE' ELSE r.run_id::text END AS pick,\n       CASE WHEN c.eligible THEN c.environment_version ELSE r.environment_version END AS env_id,\n       CASE WHEN c.eligible THEN c.agent_version ELSE r.agent_version END AS agent_id,\n       CASE WHEN c.eligible THEN c.run_id ELSE r.run_id END::text AS run_id\nFROM evaluation.v_evaluation_summary r CROSS JOIN chosen c\nWHERE r.run_id=c.run_id OR r.eligible\nORDER BY (r.run_id=c.run_id) DESC,(r.run_id IN (SELECT run_id FROM candidate)) DESC,r.started_at DESC",
+              "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n\nSELECT CASE WHEN r.run_id=c.run_id THEN '🟢'\n            WHEN r.run_id IN (SELECT run_id FROM candidate) THEN '🔵'\n            ELSE '◯' END AS \"선택\",\n       r.model_name AS \"모델\", CASE r.prompt_hash WHEN 'bc8714dde6aaa3578b55559dfa50ece0a99c9138ab7840ef548c4875ada7d2db' THEN 'v0.1' WHEN '892761fa9df8ec89643d1335ae73048beb748e4671fbd9bc50d5920ada608601' THEN 'v1.0' ELSE '미등록' END AS \"프롬프트 버전\",\n       CASE r.finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE r.finetuning_version END AS \"파인튜닝\",\n       coalesce((SELECT CASE max(aws) WHEN 'true' THEN 'AWS GPU' WHEN 'false' THEN '로컬 vLLM' END\n                 FROM evaluation.v_evaluation_cases f WHERE f.run_id=r.run_id)||' · ','')||r.judge_model||' · '||left(r.environment_version,10) AS \"평가 환경\",\n       r.started_at AS \"평가 일시\",left(r.agent_version,11) AS \"Agent 버전\",\n       CASE WHEN NOT r.eligible THEN '부분 또는 미완료'\n            WHEN r.environment_version=${env:sqlstring} THEN '동일 환경' ELSE '다른 환경' END AS \"조건\",\n       CASE WHEN r.run_id=c.run_id THEN coalesce((SELECT run_id::text FROM candidate),'NONE')\n            WHEN r.run_id IN (SELECT run_id FROM candidate) OR NOT EXISTS(SELECT FROM t)\n            THEN 'NONE' ELSE r.run_id::text END AS pick,\n       CASE WHEN c.eligible THEN c.environment_version ELSE r.environment_version END AS env_id,\n       CASE WHEN c.eligible THEN c.agent_version ELSE r.agent_version END AS agent_id,\n       CASE WHEN c.eligible THEN c.run_id ELSE r.run_id END::text AS run_id\nFROM evaluation.v_evaluation_summary r CROSS JOIN chosen c\nWHERE r.run_id=c.run_id OR r.eligible\nORDER BY (r.run_id=c.run_id) DESC,(r.run_id IN (SELECT run_id FROM candidate)) DESC,r.started_at DESC",
               "rawQuery": true,
               "format": "table",
               "editorMode": "code"
@@ -1087,7 +1211,7 @@
           "type": "table",
           "gridPos": {
             "x": 0,
-            "y": 50,
+            "y": 51,
             "w": 12,
             "h": 8
           },
@@ -1193,7 +1317,7 @@
                 "type": "grafana-postgresql-datasource",
                 "uid": "vip-evaluation"
               },
-              "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n, configs AS (\n        SELECT side,ord,label,val FROM (\n          SELECT 'A' AS side,* FROM chosen UNION ALL SELECT 'B',* FROM candidate\n        ) r LEFT JOIN LATERAL (\n          SELECT max(dataset_version) AS dataset,max(aws) AS aws FROM evaluation.v_evaluation_cases f WHERE f.run_id=r.run_id\n        ) info ON true CROSS JOIN LATERAL (VALUES (0,'모델',(model_name)::text),(1,'파인튜닝',(CASE finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE finetuning_version END)::text),(2,'시스템 프롬프트',(left(prompt_hash,10))::text),(3,'코드 버전',(left(code_hash,10))::text),(4,'Git 커밋',(left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END)::text),(5,'Agent 버전',(left(agent_version,13))::text)) v(ord,label,val)\n    )\n    SELECT a.label AS \"항목\",a.val AS \"🟢 기준 모델\",other.val AS \"🔵 비교 모델\",\n           CASE WHEN other.side IS NULL THEN '—' WHEN a.val IS DISTINCT FROM other.val THEN '≠' ELSE '=' END AS \"차이\"\n    FROM configs a LEFT JOIN configs other ON other.ord=a.ord AND other.side='B'\n    WHERE a.side='A' ORDER BY a.ord",
+              "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n, configs AS (\n        SELECT side,ord,label,val FROM (\n          SELECT 'A' AS side,* FROM chosen UNION ALL SELECT 'B',* FROM candidate\n        ) r LEFT JOIN LATERAL (\n          SELECT max(dataset_version) AS dataset,max(aws) AS aws FROM evaluation.v_evaluation_cases f WHERE f.run_id=r.run_id\n        ) info ON true CROSS JOIN LATERAL (VALUES (0,'모델',(model_name)::text),(1,'파인튜닝',(CASE finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE finetuning_version END)::text),(2,'프롬프트 버전',('System Prompt ' || CASE prompt_hash WHEN 'bc8714dde6aaa3578b55559dfa50ece0a99c9138ab7840ef548c4875ada7d2db' THEN 'v0.1' WHEN '892761fa9df8ec89643d1335ae73048beb748e4671fbd9bc50d5920ada608601' THEN 'v1.0' ELSE '미등록' END || ' · ' || left(prompt_hash,12))::text),(3,'코드 버전',(left(code_hash,10))::text),(4,'Git 커밋',(left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END)::text),(5,'Agent 버전',(left(agent_version,13))::text)) v(ord,label,val)\n    )\n    SELECT a.label AS \"항목\",a.val AS \"🟢 기준 모델\",other.val AS \"🔵 비교 모델\",\n           CASE WHEN other.side IS NULL THEN '—' WHEN a.val IS DISTINCT FROM other.val THEN '≠' ELSE '=' END AS \"차이\"\n    FROM configs a LEFT JOIN configs other ON other.ord=a.ord AND other.side='B'\n    WHERE a.side='A' ORDER BY a.ord",
               "rawQuery": true,
               "format": "table",
               "editorMode": "code"
@@ -1213,7 +1337,7 @@
           "type": "table",
           "gridPos": {
             "x": 12,
-            "y": 50,
+            "y": 51,
             "w": 12,
             "h": 8
           },
@@ -1339,7 +1463,7 @@
           "type": "table",
           "gridPos": {
             "x": 0,
-            "y": 58,
+            "y": 59,
             "w": 24,
             "h": 14
           },
@@ -1416,16 +1540,16 @@
           }
         },
         {
-          "id": 14,
+          "id": 15,
           "title": "사례별 응대 비교",
           "type": "table",
           "gridPos": {
             "x": 0,
-            "y": 72,
+            "y": 73,
             "w": 24,
             "h": 12
           },
-          "description": "",
+          "description": "사례 ID로 두 모델의 응대를 비교합니다. 상세에서 항목을 누르면 전체 목록으로 돌아갑니다.",
           "fieldConfig": {
             "defaults": {
               "noValue": "—",
@@ -1441,8 +1565,29 @@
                 },
                 "properties": [
                   {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "사례 비교 또는 전체 목록",
+                        "url": "/d/voc-agent-evaluation?${__url_time_range}&${env:queryparam}&${target_agent:queryparam}&${target_run:queryparam}&${baseline_run:queryparam}&${outcome:queryparam}&var-compare_sample=${__data.fields[\"next_sample\"]}"
+                      }
+                    ]
+                  },
+                  {
                     "id": "custom.width",
                     "value": 165
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "next_sample"
+                },
+                "properties": [
+                  {
+                    "id": "custom.hidden",
+                    "value": true
                   }
                 ]
               },
@@ -1483,7 +1628,7 @@
                 "type": "grafana-postgresql-datasource",
                 "uid": "vip-evaluation"
               },
-              "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n\n , details AS (\nSELECT run_id,ord,label,content FROM evaluation.v_evaluation_cases f\n\nCROSS JOIN LATERAL (VALUES\n (1,'고객 대화',display->>'conversation'),\n (2,'기대 도구와 인자',(expected->>'tool')||' · '||(expected->'tool_arguments')::text),\n (3,'기대 결과',expected->>'criterion'),\n (4,'도구 선택과 결정',display->>'steps'),\n (5,'모델 판단 사유',display->>'reasons'),\n (6,'실제 검색 근거',display->>'evidence'),\n (7,'최종 응대',display->>'final'),\n (8,'평가 사유',(SELECT string_agg(key||' · '||(value->>'reason'), E'\\n' ORDER BY key)\n    FROM jsonb_each(metrics) WHERE value->>'reason' IS NOT NULL))\n) v(ord,label,content)\nWHERE case_id=${sample:sqlstring} AND (run_id IN (SELECT run_id FROM chosen) OR run_id IN (SELECT run_id FROM b))\n), shown AS (\n SELECT ord,label,content AS current_value,\n (SELECT d.content FROM details d JOIN b USING(run_id) WHERE d.ord=cur.ord) AS other_value\n FROM details cur JOIN chosen USING(run_id)\n UNION ALL\n SELECT row_number() OVER (ORDER BY a.case_id),a.case_id,\n a.actual_action||CASE WHEN a.task_success THEN ' · 성공' WHEN NOT a.task_success THEN ' · 실패' ELSE ' · 미채점' END,\n z.actual_action||CASE WHEN z.task_success THEN ' · 성공' WHEN NOT z.task_success THEN ' · 실패' ELSE ' · 미채점' END\n FROM evaluation.v_evaluation_cases a JOIN chosen USING(run_id)\n LEFT JOIN evaluation.v_evaluation_cases z ON z.case_id=a.case_id AND z.run_id=(SELECT run_id FROM b)\n WHERE ${sample:sqlstring}='ALL'\n) SELECT label AS \"항목\",current_value AS \"🟢 기준 모델\",other_value AS \"🔵 비교 모델\" FROM shown ORDER BY ord",
+              "rawSql": "WITH chosen AS (SELECT * FROM evaluation.v_evaluation_summary WHERE environment_version=${env:sqlstring} AND agent_version=${target_agent:sqlstring} AND run_id::text=${target_run:sqlstring}),\nt AS (SELECT * FROM chosen WHERE eligible),\ncandidate AS (SELECT * FROM evaluation.v_evaluation_summary WHERE eligible\n      AND run_id::text=${baseline_run:sqlstring} AND run_id<>(SELECT run_id FROM t)),\nb AS (SELECT * FROM candidate WHERE environment_version=${env:sqlstring})\n\n , details AS (\n SELECT run_id,ord,label,content FROM evaluation.v_evaluation_cases f\n CROSS JOIN LATERAL (VALUES\n (1,'고객 대화',display->>'conversation'),\n (2,'기대 도구와 인자',(expected->>'tool')||' · '||(expected->'tool_arguments')::text),\n (3,'기대 결과',expected->>'criterion'),\n (4,'도구 선택과 결정',display->>'steps'),\n (5,'모델 판단 사유',display->>'reasons'),\n (6,'실제 검색 근거',display->>'evidence'),\n (7,'최종 응대',display->>'final'),\n (8,'평가 사유',(SELECT string_agg(key||' · '||(value->>'reason'), E'\\n' ORDER BY key)\n    FROM jsonb_each(metrics) WHERE value->>'reason' IS NOT NULL)),\n (9,'평가 결과',CASE WHEN task_success THEN '🟢 성공' WHEN NOT task_success THEN '🔴 실패' ELSE '미채점' END)\n) v(ord,label,content)\n WHERE case_id=${compare_sample:sqlstring}\n   AND run_id IN (SELECT run_id FROM t UNION ALL SELECT run_id FROM b)\n ), shown AS (\n SELECT cur.ord,cur.label,cur.content AS current_value,other.content AS other_value\n FROM details cur JOIN t USING(run_id)\n JOIN (SELECT * FROM details JOIN b USING(run_id)) other ON other.ord=cur.ord\n UNION ALL\n SELECT row_number() OVER (ORDER BY a.case_id),a.case_id,\n a.actual_action||CASE WHEN a.task_success THEN ' · 성공' WHEN NOT a.task_success THEN ' · 실패' ELSE ' · 미채점' END,\n z.actual_action||CASE WHEN z.task_success THEN ' · 성공' WHEN NOT z.task_success THEN ' · 실패' ELSE ' · 미채점' END\n FROM evaluation.v_evaluation_cases a JOIN t USING(run_id)\n JOIN evaluation.v_evaluation_cases z ON z.case_id=a.case_id AND z.run_id=(SELECT run_id FROM b)\n WHERE ${compare_sample:sqlstring}='ALL'\n) SELECT label AS \"항목\",current_value AS \"🟢 기준 모델\",other_value AS \"🔵 비교 모델\",\n CASE WHEN ${compare_sample:sqlstring}='ALL' THEN label ELSE 'ALL' END AS next_sample FROM shown ORDER BY ord",
               "rawQuery": true,
               "format": "table",
               "editorMode": "code"
@@ -1494,7 +1639,8 @@
             "cellHeight": "sm",
             "footer": {
               "show": false
-            }
+            },
+            "noDataMessage": "같은 환경에서 비교할 전체 평가를 선택하세요."
           }
         },
         {
@@ -1503,7 +1649,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 0,
-            "y": 84,
+            "y": 85,
             "w": 24,
             "h": 7
           },
