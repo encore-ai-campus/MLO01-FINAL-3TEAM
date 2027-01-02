@@ -35,9 +35,9 @@
     "source": "v2:99a7ca4423cb9b37f896cb6ea37a7e66c531ea32229e5c26af3a4aed82892aaf"
   },
   "grafana": {
-    "digest": "sha256:5736b341bcd44c36df43b7bb2e2cedd42da53dba861eeb68b211912373627cfb",
-    "revision": "9a540f1fa366d4cb76b6984a5e03fea27ab06b98",
-    "source": "v2:83e9f8881bd9dbc68eb4fb2c0755b1716c25b38531e4ec4355ad4b74f418a5ad"
+    "digest": "sha256:d103bc4fcff67317b35305ec1a58931bebf1335b893251e62e86ab72082a69df",
+    "revision": "c0370413a196dcbe2e0788f3ecb2b3b3f61f6942",
+    "source": "v2:c800036a47fa957d21f7c52e94dfa92206a1538d43aba761a26ffe05fe4800b5"
   },
   "inference": {
     "digest": "sha256:cf9370c2ab1a67f06a440780db5df126459b9492236483869d8656e39d86fd42",
