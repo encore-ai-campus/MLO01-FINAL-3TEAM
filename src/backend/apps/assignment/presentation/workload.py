@@ -269,12 +269,44 @@ def manage_ticket(request, ticket_id):
     except DeskError as exc:
         return JsonResponse({"error": exc.message}, status=exc.status)
 
+def release_and_refill(cur, actor, rows, *, team_release=False):
+    from ..repository import route_released
+    from ..services import refill_team
+
+    cid = actor["company_id"]
+    ids = [str(r["ticket_id"]) for r in rows]
+    owners = [str(r["assignee_id"]) for r in rows if r["assignee_id"]]
+    cur.execute("SELECT DISTINCT team_id FROM staff_user WHERE company_id=%s AND staff_user_id=ANY(%s::uuid[])",
+                (cid, owners))
+    teams = {team for team, in cur.fetchall() if team}
+    cur.execute("""
+        UPDATE ticket SET assignee_id=NULL, updated_at=clock_timestamp()
+        WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
+    """, (cid, ids))
+    routes = route_released(cur, cid, ids)
+    if team_release and any(routes.get(r["ticket_id"]) != r["destination"] for r in rows):
+        raise DeskError(409, "STALE", "담당 팀 설정이 변경됐습니다. 다시 확인해 주세요.")
+    teams.update(team for team in routes.values() if team)
+    cur.execute("INSERT INTO event_type(code) VALUES ('ticket_unassigned') ON CONFLICT (code) DO NOTHING")
+    cur.execute("""
+        INSERT INTO ticket_event(ticket_id,event_type_id,actor_id,detail_json,created_at)
+        SELECT t.ticket_id,e.event_type_id,%s,
+               jsonb_build_object('previous_owner',b.owner,'team_before',b.team,
+                                  'team_after',t.assigned_team_id,'team_release',%s::boolean),clock_timestamp()
+        FROM unnest(%s::uuid[],%s::uuid[],%s::uuid[]) AS b(id,owner,team)
+        JOIN ticket t ON t.ticket_id=b.id CROSS JOIN event_type e
+        WHERE t.company_id=%s AND e.code='ticket_unassigned'
+    """, (actor["staff_user_id"], team_release, ids, [r["assignee_id"] for r in rows],
+          [r["assigned_team_id"] for r in rows], cid))
+    # Release the whole batch before checking FIFO, limits and after-all eligibility.
+    for team in sorted(teams, key=str):
+        refill_team(cur, cid, team)
+    refill_team(cur, cid, None)
+
+
 @never_cache
 @require_http_methods(["POST"])
 def release_tickets(request):
-    from ..repository import record_event
-    from ..services import refill_team
-
     try:
         ids = sorted({UUID(v) for v in request.POST.getlist("ticket")})
         expected = UUID(request.POST.get("expected", ""))
@@ -283,7 +315,7 @@ def release_tickets(request):
     except ValueError:
         return JsonResponse({"error": "담당자와 선택한 티켓(1~100건)을 확인하세요."}, status=422)
 
-    teams = set()
+    rows = []
     try:
         with transaction.atomic(), connection.cursor() as cur:
             actor = current_actor(session_token(request), cur)
@@ -300,22 +332,8 @@ def release_tickets(request):
                 if str(ticket["assignee_id"]) != str(expected):
                     raise DeskError(409, "CHANGED", "담당자가 변경됐습니다. 새로고침해 주세요.")
                 validate_change(cur, actor, ticket)
-                teams.add(team)
-
-            cur.execute("SELECT team_id FROM staff_user WHERE company_id=%s AND staff_user_id=%s", (cid, expected))
-            teams.add(cur.fetchone()[0])
-            cur.execute("""
-                UPDATE ticket SET assignee_id=NULL, updated_at=clock_timestamp()
-                WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])
-            """, (cid, [str(tid) for tid in ids]))
-            cur.execute("INSERT INTO event_type(code) VALUES ('ticket_unassigned') ON CONFLICT (code) DO NOTHING")
-            for tid in ids:
-                record_event(cur, tid, "ticket_unassigned", actor=actor["staff_user_id"],
-                             details={"previous_owner": expected})
-            # Release the full selection before applying FIFO and after_all.
-            for team in sorted(filter(None, teams), key=str):
-                refill_team(cur, cid, team)
-            refill_team(cur, cid, None)
+                rows.append(ticket)
+            release_and_refill(cur, actor, rows)
             cur.execute("""
                 SELECT count(assignee_id),count(*) FILTER (WHERE assignee_id=%s)
                 FROM ticket WHERE company_id=%s AND ticket_id=ANY(%s::uuid[])

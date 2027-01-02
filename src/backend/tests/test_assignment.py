@@ -117,6 +117,124 @@ class AssignmentTests(unittest.TestCase):
             })
             self.assertEqual(response.status_code, 302, response.content)
 
+    def poc_fixture(self):
+        source = self.insert("INSERT INTO team(company_id,name) VALUES (%s,'PoC 상담팀') RETURNING team_id",
+                             self.company)
+        self.cursor.execute("UPDATE team SET name='고객지원팀' WHERE team_id=%s", (self.teams[0],))
+        self.cursor.execute("UPDATE team SET name='상품팀' WHERE team_id=%s", (self.teams[1],))
+        for cat, name in zip(self.categories, ['일반 문의', '상품 불량', '배송']):
+            self.cursor.execute("UPDATE category SET name=%s WHERE category_id=%s", (name, cat))
+        self.cursor.execute("UPDATE staff_assignment_policy SET batch_size=5,refill_mode='immediate' WHERE company_id=%s",
+                            (self.company,))
+        self.cursor.execute("UPDATE staff_user SET name='상담사 13' WHERE staff_user_id=%s", (self.staff[0],))
+        self.cursor.execute("UPDATE staff_user SET name='상품 상담사' WHERE staff_user_id=%s", (self.staff[1],))
+        held = self.queued()
+        extra = []
+        for i, team in enumerate([self.teams[0], self.teams[0], source]):
+            uid = self.insert("""
+                INSERT INTO staff_user(company_id,team_id,email,password_hash,role,name)
+                SELECT company_id,%s,%s,password_hash,'agent',%s FROM staff_user
+                WHERE staff_user_id=%s RETURNING staff_user_id
+            """, team, f"test{i}@{self.tenant}.test", ["상담사 14","상담사 15","PoC 상담사"][i], self.staff[0])
+            self.cursor.execute("INSERT INTO staff_permission SELECT %s,permission_id FROM staff_permission "
+                                "WHERE staff_user_id=%s", (uid, self.staff[0]))
+            self.cursor.execute("INSERT INTO staff_assignment_policy VALUES (%s,%s,true,5,'immediate')",
+                                (self.company, uid))
+            extra.append(uid)
+        delivery = self.insert("INSERT INTO team(company_id,name) VALUES (%s,'배송팀') RETURNING team_id",
+                               self.company)
+        self.teams.append(delivery)
+        self.cursor.execute("INSERT INTO ticket_category_team_route(company_id,domain_id,category_id,team_id) "
+                            "VALUES (%s,%s,%s,%s)", (self.company, self.domain, self.categories[2], delivery))
+        tickets = []
+        for i, cat in enumerate([0, 0, 1, 2]):
+            _, tid = self.ticket(thread=f"poc{i}")
+            self.cursor.execute("""UPDATE ticket SET category_id=%s,category_status='succeeded',
+                                assigned_team_id=%s,assignee_id=%s,category_review_reason=NULL
+                                WHERE ticket_id=%s""",
+                                (self.categories[cat], source, extra[2], tid))
+            tickets.append(tid)
+        return source, tickets, extra, held
+
+    def mixed_poc_fixture(self):
+        source, ids, extra, held = self.poc_fixture()
+        self.cursor.execute("UPDATE ticket SET assignee_id=NULL WHERE ticket_id=ANY(%s::uuid[])",
+                            ([ids[1], ids[3]],))
+        return source, ids, extra, held
+
+    def test_team_release_includes_ownerless_and_routes_all(self):
+        source, ids, extra, held = self.mixed_poc_fixture()
+        url = reverse("assignment:team-release", args=[source])
+        preview = self.client.get(url).json()
+        self.assertEqual((preview["count"], preview["waiting"]), (4, 2))
+        self.assertIsNone(self.owner(ids[1]))
+        self.assertEqual(self.owner(ids[0]), extra[2])
+        with patch("apps.assignment.services.random.choice", side_effect=lambda tied: tied[-1]) as draw:
+            result = self.client.post(url, {"stamp": preview["stamp"]})
+            self.assertEqual(result.status_code, 200, result.content[:200])
+            self.assertEqual(draw.call_count, 1)
+        self.assertEqual({r["name"]: (r["total"], r["assigned"]) for r in result.json()["teams"]},
+                         {"고객지원팀": (2, 2), "상품팀": (1, 1), "배송팀": (1, 0)})
+        self.assertCountEqual([self.owner(t) for t in ids[:2]], extra[:2])
+        self.assertEqual(self.owner(held), self.staff[0])
+        self.assertEqual(self.owner(ids[2]), self.staff[1])
+        self.assertIsNone(self.owner(ids[3]))
+        self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ids[3]), self.teams[2])
+        self.assertEqual(self.client.post(url, {"stamp": preview["stamp"]}).status_code, 409)
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=ANY(%s::uuid[]) AND code='ticket_unassigned'""", ids), 4)
+
+    def test_team_release_scope_stale_and_rollback(self):
+        source, ids, extra, held = self.mixed_poc_fixture()
+        url = reverse("assignment:team-release", args=[source])
+        token = self.client.get(url).json()["stamp"]
+        with patch("apps.assignment.services.refill_team", side_effect=RuntimeError("abort")):
+            with self.assertRaises(RuntimeError):
+                self.client.post(url, {"stamp": token})
+        self.assertEqual(self.owner(ids[0]), extra[2])
+        self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", ids[1]), source)
+        self.cursor.execute("UPDATE ticket SET assignee_id=NULL WHERE ticket_id=%s", (ids[0],))
+        self.assertEqual(self.client.post(url, {"stamp": token}).status_code, 409)
+        self.assertEqual(self.owner(ids[2]), extra[2])
+        self.assertEqual(self.client.get(reverse("assignment:team-release", args=[uuid4()])).status_code, 404)
+        self.cursor.execute("UPDATE staff_user SET role='agent' WHERE staff_user_id=%s", (self.staff[0],))
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, {"stamp": token}).status_code, 403)
+
+    def test_release_routes_by_current_category_and_balances_team(self):
+        source, ids, extra, held = self.poc_fixture()
+        with patch("apps.assignment.services.random.choice", side_effect=lambda tied: tied[-1]) as draw:
+            result = self.release(ids, extra[2])
+            self.assertEqual(result.json(), {"count": 4, "assigned": 3, "returned": 0})
+            self.assertEqual(draw.call_count, 1)
+        self.assertCountEqual([self.owner(t) for t in ids[:2]], extra[:2])
+        self.assertEqual(self.owner(held), self.staff[0])
+        self.assertEqual(self.owner(ids[2]), self.staff[1])
+        self.assertIsNone(self.owner(ids[3]))
+        for tid, target in zip(ids, [self.teams[0], self.teams[0], self.teams[1], self.teams[2]]):
+            self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", tid), target)
+        self.assertEqual(self.release(ids, extra[2]).status_code, 409)
+        self.assertEqual(self.insert("""SELECT count(*) FROM ticket_event JOIN event_type USING(event_type_id)
+            WHERE ticket_id=ANY(%s::uuid[]) AND code='ticket_unassigned'""", ids), 4)
+
+    def test_single_release_uses_latest_route_and_preserves_category(self):
+        source, ids, extra, held = self.poc_fixture()
+        self.cursor.execute("UPDATE ticket_category_team_route SET team_id=%s WHERE company_id=%s AND category_id=%s",
+                            (self.teams[1], self.company, self.categories[0]))
+        self.assertEqual(self.release(ids[0], extra[2]).status_code, 200)
+        self.assertEqual(self.owner(ids[0]), self.staff[1])
+        self.assertEqual(self.insert("SELECT category_id FROM ticket WHERE ticket_id=%s", ids[0]), self.categories[0])
+        self.assertEqual(self.owner(ids[1]), extra[2])
+
+    def test_release_routing_failure_rolls_back(self):
+        source, ids, extra, held = self.poc_fixture()
+        with patch("apps.assignment.services.refill_team", side_effect=RuntimeError("abort")):
+            with self.assertRaises(RuntimeError):
+                self.release(ids, extra[2])
+        for tid in ids:
+            self.assertEqual(self.owner(tid), extra[2])
+            self.assertEqual(self.insert("SELECT assigned_team_id FROM ticket WHERE ticket_id=%s", tid), source)
+
     def queued(self):
         event, tid = self.ticket()
         self.result(event, self.categories[0])

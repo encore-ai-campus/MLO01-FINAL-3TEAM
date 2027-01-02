@@ -89,7 +89,7 @@
 </form></dialog>
 <div id="work-data" style="margin-top:16px">{% include 'assignment/workload_rows.html' %}</div>
 </section>
-{% if can_manage %}{% include 'assignment/release.html' %}{% endif %}
+{% if can_manage %}{% include 'assignment/release.html' %}{% if admin %}{% include 'assignment/team_release.html' %}{% endif %}{% endif %}
 <script>
 (()=>{
  const out=document.querySelector('#work-data'),note=document.querySelector('#sync-text'),btn=document.querySelector('#reload-work');
@@ -110,7 +110,7 @@
    if(count>100)bulk.textContent+=' · 한 번에 최대 100건';
  });
  const url=new URL(location.href);url.searchParams.set('fragment','1');
- function editing(){return dialog.open||document.querySelector('#release-box[open]')}
+ function editing(){return dialog.open||document.querySelector('#team-release[open]')||document.querySelector('#release-box[open]')}
  async function reload(force=false){
   if(btn.disabled||editing()||(!force&&document.hidden))return;
   btn.disabled=true;
