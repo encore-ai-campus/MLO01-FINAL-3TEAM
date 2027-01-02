@@ -30,7 +30,7 @@ python3 -m unittest -v evaluation.agent.tests.test_dataset
 python3 -c 'from evaluation.agent.src.dataset import load_dataset; d = load_dataset(); print(len(d.cases), d.digest)'
 ```
 
-FAQ v2를 바탕으로 만든 합성 문의 20건이다. PENDING은 사람의 정답 검토가 남았다는 뜻이다. GD-07·08은 END 선택과 확정, 추가 발송·이관 없음, 질문 수 유지, ANSWERED 상태와 마지막 고객 메시지 수신 시각 기준 72시간 만료를 확인한다. 종료 사유는 수집만 한다. GD-15와 GD-16은 마지막 발화가 같은 맥락 비교용이다. GD-19와 GD-20의 related_only 문항은 확답 근거로 쓰지 않는다.
+FAQ v3를 바탕으로 만든 합성 문의 20건이다. PENDING은 사람의 정답 검토가 남았다는 뜻이다. GD-07·08은 END 선택과 확정, 추가 발송·이관 없음, 질문 수 유지, ANSWERED 상태와 마지막 고객 메시지 수신 시각 기준 72시간 만료를 확인한다. 종료 사유는 수집만 한다. GD-15와 GD-16은 마지막 발화가 같은 맥락 비교용이다. GD-19와 GD-20의 related_only 문항은 확답 근거로 쓰지 않는다.
 
 Runner는 필터링 전에 load_dataset()으로 전체 파일을 검증한다. case.agent_input만 실행 어댑터로 넘긴다. messages()는 대화 순서대로 새 목록을 만든다. case.reference와 expected_decisions는 결과 저장과 채점에만 쓴다.
 
@@ -117,12 +117,15 @@ VOC_EMBEDDING_POLICY_QUERY_URL, VOC_EMBEDDING_INDEX_URL, VOC_EMBEDDING_QUERY_REV
 VOC_EMBEDDING_QUERY_TOKENIZER_FILE과 서비스의 인증 설정을 사용한다.
 인덱스 주소는 인프라에서 기업 범위를 강제한 경로로만 설정한다. CLI는 승인된 주소 일치만 확인한다.
 
+정책을 갱신할 때는 20건의 `policy_reference`에 같은 고객용 문서 URL, 양의 정수 `version`, 시행일 `effective_date`(YYYY-MM-DD)를 지정한다. 변경된 문항의 정답을 검토하고 JSONL 해시와 승인 파일의 버전 UUID, 문단 매핑, 검색 인덱스를 갱신한다. 문서 URL의 UUID와 승인 파일의 버전 UUID는 별개다.
+Runner는 모델 호출 전에 공개 정책의 문서 ID, 승인된 버전 UUID, 버전 번호, 시행일과 참조 문항 매핑을 확인한다. 재채점은 해당 실행의 스냅샷과 저장된 환경을 기준으로 공개 정책을 다시 확인한다.
+
 승인 파일은 관리자가 외부 제공을 승인한 합성 데이터셋과 공개 FAQ 문단만 포함한다.
 저장소 밖에서 관리하며 매 전송 직전에 다시 읽는다. 아래는 비활성 예시다.
 
 ```json
 {"company":"<회사 UUID>","dataset":"<JSONL SHA-256>","external_judge":false,
- "faq_version":"<FAQ v2 버전 UUID>","sections":{"<문단 UUID>":"Q1"},
+ "faq_version":"<승인된 문서 버전 UUID>","sections":{"<문단 UUID>":"Q01"},
  "scoped_index":"<기업 고정 검색 주소>"}
 ```
 

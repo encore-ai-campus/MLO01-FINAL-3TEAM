@@ -171,20 +171,44 @@ class RunnerTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_policy_mismatch_blocks_run(self):
+        from evaluation.agent.src.runner.runner import CheckError
+        ref = load_dataset().policy
+        svc = Services(None)
+        svc.cfg = {"faq_version": "approved", "sections": {"s": "Q01"}}
+        svc.policy = Mock()
+        for doc, uid, number, day, required in [
+            ("wrong", "approved", ref.version, ref.effective_date, {"Q01"}),
+            (ref.document_id, "wrong", ref.version, ref.effective_date, {"Q01"}),
+            (ref.document_id, "approved", ref.version + 1, ref.effective_date, {"Q01"}),
+            (ref.document_id, "approved", ref.version, "2000-01-01", {"Q01"}),
+            (ref.document_id, "approved", ref.version, ref.effective_date, {"Q02"}),
+        ]:
+            cur = Mock()
+            rows = iter([iter([(doc, uid, number, day)]), iter([("s",)])])
+            cur.__iter__ = Mock(side_effect=lambda: next(rows))
+            svc.policy.snapshot.return_value = nullcontext(cur)
+            with self.subTest(doc=doc, uid=uid, number=number, day=day, required=required):
+                with self.assertRaises(CheckError):
+                    svc.validate_policy(ref, required)
+
     def test_identity_and_budget_offline(self):
         from contextlib import ExitStack
         from uuid import UUID
         from django.conf import settings
-        from evaluation.agent.src.runner.services import DOCUMENT
         from evaluation.agent.src.collector.collector import runtime  # noqa: F401
 
         data = load_dataset()
-        tenant, version, section = [str(UUID(int=i)) for i in (1, 2, 3)]
-        cfg = dict(company=tenant, dataset=data.digest, sections={section: "Q1"},
+        tenant, version = str(UUID(int=1)), str(UUID(int=2))
+        required = {q for c in data.cases for q in c.reference["policy_reference"]["sections"]}
+        mapping = {str(UUID(int=i)): q for i, q in enumerate(sorted(required), 3)}
+        cfg = dict(company=tenant, dataset=data.digest, sections=mapping,
                    external_judge=True, faq_version=version, scoped_index="fixture")
         cur = Mock()
         cur.__iter__ = Mock(side_effect=lambda: next(rows))
-        rows = iter([iter([(DOCUMENT, version, 2, "2026-12-29")]), iter([(section,)])])
+        ref = data.policy
+        rows = iter([iter([(ref.document_id, version, ref.version, ref.effective_date)]),
+                     iter((section,) for section in mapping)])
         env = dict(EVAL_COMPANY=tenant, EVAL_POLICY_DSN="fake", EVAL_WRITER_DSN="local",
                    EVAL_JUDGE_KEY="fixture", EVAL_MAX_JUDGE_REQUESTS="1",
                    EVAL_INPUT_USD_PER_MILLION="1", EVAL_OUTPUT_USD_PER_MILLION="2",
