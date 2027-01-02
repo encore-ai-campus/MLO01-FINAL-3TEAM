@@ -9,11 +9,11 @@ from unittest.mock import Mock, patch
 import httpx
 
 from . import test_evaluator as fixtures
-from .__main__ import main
-from .dataset import load_dataset
-from .services import Services, grading, check_writer
-from .storage import Store
-from .versions import RunIdentity, agent_version, environment_version
+from evaluation.agent.__main__ import main
+from evaluation.agent.src.dataset import load_dataset
+from evaluation.agent.src.runner.services import Services, grading, check_writer
+from evaluation.agent.src.storage.storage import Store
+from evaluation.agent.src.versions import RunIdentity, agent_version, environment_version
 
 
 class Filters(unittest.TestCase):
@@ -137,7 +137,7 @@ class RunnerTests(unittest.TestCase):
         self.fail = {1}
         r = self.cli("run", "--case", "GD-01", code=1)
         self.services.prepare_retry.side_effect = Services(None).prepare_retry
-        with patch("evaluation.agent.services.approvals", return_value={"external_judge": False}):
+        with patch("evaluation.agent.src.runner.services.approvals", return_value={"external_judge": False}):
             self.assertEqual(self.cli("retry-judge", "--run-id", r["run_id"], code=1)["status"], "INVALID")
         self.assertEqual(len(self.fixture.requests), 3)
 
@@ -163,7 +163,7 @@ class RunnerTests(unittest.TestCase):
         self.fail = {1}
         r = self.cli("run", "--case", "GD-01", code=1)
         self.services.prepare_retry.side_effect = Services(None).prepare_retry
-        with patch("evaluation.agent.services.RULES_HASH", "new"):
+        with patch("evaluation.agent.src.runner.services.RULES_HASH", "new"):
             self.cli("retry-judge", "--run-id", r["run_id"], code=2)
         self.assertEqual(len(self.fixture.requests), 3)
         self.assertEqual(self.db.execute("""SELECT status FROM evaluation.evaluation_case
@@ -175,8 +175,8 @@ class WiringTests(unittest.TestCase):
         from contextlib import ExitStack
         from uuid import UUID
         from django.conf import settings
-        from .services import DOCUMENT
-        from .collector import runtime  # noqa: F401
+        from evaluation.agent.src.runner.services import DOCUMENT
+        from evaluation.agent.src.collector.collector import runtime  # noqa: F401
 
         data = load_dataset()
         tenant, version, section = [str(UUID(int=i)) for i in (1, 2, 3)]
@@ -192,9 +192,9 @@ class WiringTests(unittest.TestCase):
         with ExitStack() as stack:
             mock = lambda path, **kw: stack.enter_context(patch(path, **kw))
             stack.enter_context(patch.dict(os.environ, env))
-            mock("evaluation.agent.services.approvals", return_value=cfg)
-            mock("evaluation.agent.policy.Policy.snapshot", side_effect=lambda: nullcontext(cur))
-            endpoint = mock("evaluation.agent.collector.runtime.ENDPOINT", aws=True)
+            mock("evaluation.agent.src.runner.services.approvals", return_value=cfg)
+            mock("evaluation.agent.src.collector.policy.Policy.snapshot", side_effect=lambda: nullcontext(cur))
+            endpoint = mock("evaluation.agent.src.collector.collector.runtime.ENDPOINT", aws=True)
             endpoint.resolve_model.return_value = "test"
             mock("apps.semantic.client.index_request")
             mock("apps.semantic.client.query_embedding")
@@ -204,7 +204,7 @@ class WiringTests(unittest.TestCase):
                                     EMBEDDING_INDEX_URL="fixture", EMBEDDING_QUERY_TOKENIZER_FILE=__file__).items():
                 stack.enter_context(patch.object(settings, name, value, create=True))
             svc = Services(stack)
-            mock("evaluation.agent.services.httpx.Client")
+            mock("evaluation.agent.src.runner.services.httpx.Client")
             identity = svc.identity(data)
             self.assertEqual(json.loads(identity.agent.manifest_json)["model"], "test")
             svc.remaining = 0

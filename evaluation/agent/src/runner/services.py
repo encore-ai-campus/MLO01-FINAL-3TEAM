@@ -11,15 +11,16 @@ from hashlib import sha256
 import httpx
 import psycopg
 
-from .dataset import FAQ, load_dataset, unique_object
-from .evaluator import RULES_HASH
-from .judge import Judge, MODEL, PROMPT
+from evaluation.agent.src.dataset import FAQ, load_dataset, unique_object
+from evaluation.agent.src.evaluator.evaluator import RULES_HASH
+from evaluation.agent.src.evaluator.judge import Judge, MODEL, PROMPT
 from .runner import CheckError, Revoked, digest
-from .storage import Store
-from .versions import RunIdentity, agent_version, environment_version, file_hashes
+from evaluation.agent.src.storage.storage import Store
+from evaluation.agent.src.versions import RunIdentity, agent_version, environment_version, file_hashes
 
-ROOT = Path(__file__).resolve().parents[2]
-HERE = Path(__file__).resolve().parent
+PACKAGE = Path(__file__).resolve().parents[2]
+ROOT = PACKAGE.parents[1]
+SRC = PACKAGE / "src"
 WORKER = ROOT / "src/workers/agent"
 APPS = ROOT / "src/backend/apps"
 SKILL = APPS / "skills/policy"
@@ -35,7 +36,7 @@ def need(key):
 
 def grading():
     return dict(judge_model=MODEL, judge_effort="medium", judge_prompt=digest(PROMPT),
-                evaluator_code=file_hashes(ROOT, [HERE/"evaluator.py", HERE/"judge.py"]),
+                evaluator_code=file_hashes(ROOT, [SRC / "evaluator/evaluator.py", SRC / "evaluator/judge.py"]),
                 scoring_rules=RULES_HASH)
 
 
@@ -53,7 +54,7 @@ class Services:
         self.ready = False
 
     def setup(self, tenant, dataset_hash):
-        from .policy import Policy
+        from evaluation.agent.src.collector.policy import Policy
         cfg = approvals()
         if (cfg.get("company") != tenant or cfg.get("dataset") != dataset_hash
                 or cfg.get("external_judge") is not True or not cfg.get("sections")):
@@ -64,7 +65,7 @@ class Services:
             raise CheckError("separate policy credentials")
         self.policy = Policy(tenant, lambda: psycopg.connect(dsn, connect_timeout=5),
                              self.index, {(cfg["faq_version"], s): q for s, q in cfg["sections"].items()})
-        from .policy import PolicyDenied
+        from evaluation.agent.src.collector.policy import PolicyDenied
         try:
             with self.policy.snapshot():
                 pass
@@ -115,7 +116,7 @@ class Services:
         from django.conf import settings
         from config import embedding_settings
         from apps.semantic import client
-        from .collector import collect, runtime
+        from evaluation.agent.src.collector.collector import collect, runtime
         if not settings.configured:
             settings.configure(TIME_ZONE="Asia/Seoul", USE_TZ=True, **{
                 k: v for k, v in vars(embedding_settings).items() if k.startswith("EMBEDDING_")})
@@ -168,7 +169,9 @@ class Services:
             search=dict(k=k, tokenizer=sha256(tokenizer.read_bytes()).hexdigest(), mapping=digest(self.cfg["sections"]), limit=client.SEARCH_GROUP_LIMIT,
                         code=file_hashes(ROOT, [APPS/"chat/customer_policy.py", APPS/"chat/repository.py",
                             APPS/"semantic/client.py", APPS/"semantic/chunking.py",
-                            *[HERE/(name+".py") for name in ("collector","policy","runner","services","dataset","__main__")]])),
+                        SRC / "collector/collector.py", SRC / "collector/policy.py",
+                        SRC / "runner/runner.py", SRC / "runner/services.py",
+                        SRC / "dataset.py", PACKAGE / "__main__.py"])),
             index_revision=index_revision, embedding_revision=client.query_revision(), **grading())
         return RunIdentity(agent, env, git("rev-parse", "HEAD"), bool(git("status", "--porcelain")))
 

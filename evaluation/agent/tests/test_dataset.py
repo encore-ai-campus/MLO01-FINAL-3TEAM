@@ -4,8 +4,8 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from evaluation.agent.dataset import GOLDEN, SCENARIOS, load_dataset
-from evaluation.agent.versions import RunIdentity, agent_version, environment_version, file_hashes
+from evaluation.agent.src.dataset import GOLDEN, SCENARIOS, load_dataset
+from evaluation.agent.src.versions import RunIdentity, agent_version, environment_version, file_hashes
 
 
 class DatasetTests(unittest.TestCase):

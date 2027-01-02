@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from psycopg.types.json import Jsonb
 
-from .versions import canonical
+from evaluation.agent.src.versions import canonical
 
 
 def _digest(value):

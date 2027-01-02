@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 
 from . import test_storage
-from .display import preview
-from .test_evaluator import turn
-from .versions import RunIdentity, agent_version, environment_version
+from evaluation.agent.src.storage.display import preview
+from evaluation.agent.tests.test_evaluator import turn
+from evaluation.agent.src.versions import RunIdentity, agent_version, environment_version
 
-DOC = json.loads((Path(__file__).resolve().parents[2] /
+DOC = json.loads((Path(__file__).resolve().parents[3] /
                   "src/monitoring/grafana/dashboards/agent-evaluation.json").read_text())
 PANELS = {p["id"]: p for p in DOC["panels"] + [c for r in DOC["panels"] for c in r.get("panels", [])]}
 

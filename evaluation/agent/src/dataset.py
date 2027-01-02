@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-GOLDEN = Path(__file__).with_name("golden.jsonl")
+GOLDEN = Path(__file__).resolve().parents[1] / "datasets" / "golden.jsonl"
 FAQ = "https://ticats.xyz/settings/policies/49926dfb-b385-4a01-83b0-52d83004b639/"
 SCENARIOS = (
     "ASK", "SEARCH_ANSWER", "HANDOFF", "END", "MULTI_TURN",

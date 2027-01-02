@@ -191,4 +191,4 @@ KPI의 관측 대상 가용률은 Prometheus up의 비율이며 서비스 SLO가
   검토 후 공개한다. 자동 가림은 보조 수단이며 상세 승인 전에 원문과 평가 사유를 검토한다.
 - 생성기 수정 후 src/monitoring에서 `python build_dashboards.py`와
   `python -m unittest discover`를 실행한다. 저장소 루트에서 격리된 vip_upgrade_ci를
-  EVALUATION_TEST_DSN으로 지정해 `python -m unittest evaluation.agent.test_dashboard`를 실행한다.
+  EVALUATION_TEST_DSN으로 지정해 `python -m unittest evaluation.agent.tests.test_dashboard`를 실행한다.

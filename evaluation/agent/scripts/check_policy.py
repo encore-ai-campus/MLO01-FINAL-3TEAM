@@ -5,8 +5,10 @@ from uuid import UUID
 
 import psycopg
 
-from .policy import Policy
-from .test_collector import AgentInput, NOW, QUESTION, RULE, collect, model
+from evaluation.agent.src.collector.policy import Policy
+from evaluation.agent.src.collector.collector import collect
+from evaluation.agent.src.dataset import AgentInput
+from evaluation.agent.tests.fixtures import NOW, QUESTION, RULE, model
 
 
 def main():
