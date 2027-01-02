@@ -59,7 +59,7 @@
                   "check",
                   "feature_store"
                 ],
-                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:7f62cf701efb6ce3cd234a4d6c4735b0ec941caeb0841aa5f6389523e9db09a3",
+                "image": "ghcr.io/encore-ai-campus/mlo01-final-3team/vip-web@sha256:8f7eb5c483b87de4f4b62231e6c26b730654d413dbfef3ea6fc64ee3be489eb9",
                 "name": "migrate",
                 "resources": {
                   "limits": {
