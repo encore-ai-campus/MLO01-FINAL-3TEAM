@@ -16,7 +16,7 @@ REPLACEMENTS = {
 
 
 def check(query, dsn, role):
-    for name in ("env", "baseline_agent", "baseline_run", "target_agent", "target_run", "sample", "outcome"):
+    for name in ("env", "baseline_agent", "baseline_run", "target_agent", "target_run", "sample", "compare_sample", "outcome"):
         query = query.replace("${" + name + ":sqlstring}", "'NONE'")
     for old, value in REPLACEMENTS.items():
         query = query.replace(old, value)

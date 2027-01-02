@@ -22,19 +22,34 @@ SELECTED = f"{ENV} AND {TARGET} AND run_id::text=${{target_run:sqlstring}}"
 STAMP = "to_char(started_at AT TIME ZONE 'Asia/Seoul','YYYY.MM.DD HH24:MI:SS')"
 
 
+# Keep published versions stable. Register each new Agent prompt bundle by its full digest.
+SYSTEM_PROMPT_VERSIONS = {
+    "bc8714dde6aaa3578b55559dfa50ece0a99c9138ab7840ef548c4875ada7d2db": "v0.1",
+    "892761fa9df8ec89643d1335ae73048beb748e4671fbd9bc50d5920ada608601": "v1.0",
+}
+
+
+def prompt_version_sql(column):
+    versions = " ".join(f"WHEN '{digest}' THEN '{version}'" for digest, version in SYSTEM_PROMPT_VERSIONS.items())
+    return f"CASE {column} {versions} ELSE '미등록' END"
+
+
+PROMPT_VERSION = f"'System Prompt ' || {prompt_version_sql('prompt_hash')} || ' · ' || left(prompt_hash,12)"
+
+
 def variables():
     return [
         var("env", "기준 환경", f"""SELECT left(environment_version,15)||' · '||judge_model AS __text,
             environment_version AS __value FROM {SUMMARY} GROUP BY environment_version,judge_model
             ORDER BY max(started_at) DESC,environment_version"""),
-        var("target_agent", "기준 모델", f"""SELECT model_name||' · '||left(agent_version,13) AS __text,
-            agent_version AS __value FROM {SUMMARY} WHERE {ENV} GROUP BY agent_version,model_name
+        var("target_agent", "기준 모델", f"""SELECT model_name||' · '||{prompt_version_sql('prompt_hash')}||' · '||left(agent_version,13) AS __text,
+            agent_version AS __value FROM {SUMMARY} WHERE {ENV} GROUP BY agent_version,model_name,prompt_hash
             ORDER BY bool_or(eligible) DESC,max(started_at) DESC,agent_version"""),
         var("target_run", "평가 일시", f"""SELECT {STAMP}||' · '||expected_count||'건' AS __text,
             run_id::text AS __value FROM {SUMMARY} WHERE {ENV} AND {TARGET}
             ORDER BY eligible DESC,started_at DESC,run_id"""),
         *[dict(name=name,type="textbox",hide=2,query=value,current=dict(text=value,value=value),
-               skipUrlSync=False) for name,value in [("sample","ALL"),("outcome","ALL"),("baseline_run","NONE")]],
+               skipUrlSync=False) for name,value in [("sample","ALL"),("compare_sample","ALL"),("outcome","ALL"),("baseline_run","NONE")]],
     ]
 
 
@@ -78,7 +93,8 @@ PICKER = CTX + f"""
 SELECT CASE WHEN r.run_id=c.run_id THEN '🟢'
             WHEN r.run_id IN (SELECT run_id FROM candidate) THEN '🔵'
             ELSE '◯' END AS "선택",
-       r.model_name AS "모델", CASE r.finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE r.finetuning_version END AS "파인튜닝",
+       r.model_name AS "모델", {prompt_version_sql('r.prompt_hash')} AS "프롬프트 버전",
+       CASE r.finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE r.finetuning_version END AS "파인튜닝",
        coalesce((SELECT CASE max(aws) WHEN 'true' THEN 'AWS GPU' WHEN 'false' THEN '로컬 vLLM' END
                  FROM {CASES} f WHERE f.run_id=r.run_id)||' · ','')||r.judge_model||' · '||left(r.environment_version,10) AS "평가 환경",
        r.started_at AS "평가 일시",left(r.agent_version,11) AS "Agent 버전",
@@ -105,7 +121,7 @@ FROM chosen"""
 
 MODEL = [
     ("모델","model_name"),("파인튜닝","CASE finetuning_version WHEN 'BASE' THEN '기본 모델' ELSE finetuning_version END"),
-    ("시스템 프롬프트","left(prompt_hash,10)"),("코드 버전","left(code_hash,10)"),
+    ("프롬프트 버전",PROMPT_VERSION),("코드 버전","left(code_hash,10)"),
     ("Git 커밋","left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END"),
     ("Agent 버전","left(agent_version,13)")]
 ENV_FIELDS = [
@@ -131,11 +147,8 @@ def settings(fields, subject):
     WHERE a.side='A' ORDER BY a.ord"""
 
 
-DETAIL = CTX + f"""
- , details AS (
-SELECT run_id,ord,label,content FROM {CASES} f
-
-CROSS JOIN LATERAL (VALUES
+# Keep both drilldowns on the same redacted view, with independent case selectors.
+DETAIL_ROWS = """CROSS JOIN LATERAL (VALUES
  (1,'고객 대화',display->>'conversation'),
  (2,'기대 도구와 인자',(expected->>'tool')||' · '||(expected->'tool_arguments')::text),
  (3,'기대 결과',expected->>'criterion'),
@@ -144,21 +157,36 @@ CROSS JOIN LATERAL (VALUES
  (6,'실제 검색 근거',display->>'evidence'),
  (7,'최종 응대',display->>'final'),
  (8,'평가 사유',(SELECT string_agg(key||' · '||(value->>'reason'), E'\\n' ORDER BY key)
-    FROM jsonb_each(metrics) WHERE value->>'reason' IS NOT NULL))
-) v(ord,label,content)
-WHERE case_id=${{sample:sqlstring}} AND (run_id IN (SELECT run_id FROM chosen) OR run_id IN (SELECT run_id FROM b))
-), shown AS (
- SELECT ord,label,content AS current_value,
- (SELECT d.content FROM details d JOIN b USING(run_id) WHERE d.ord=cur.ord) AS other_value
- FROM details cur JOIN chosen USING(run_id)
+    FROM jsonb_each(metrics) WHERE value->>'reason' IS NOT NULL)),
+ (9,'평가 결과',CASE WHEN task_success THEN '🟢 성공' WHEN NOT task_success THEN '🔴 실패' ELSE '미채점' END)
+) v(ord,label,content)"""
+
+SINGLE_DETAIL = f"""
+SELECT label AS "항목",content AS "평가 내용"
+FROM {CASES} f JOIN (SELECT run_id FROM {SUMMARY} WHERE {SELECTED}) chosen USING(run_id)
+{DETAIL_ROWS}
+WHERE case_id=${{sample:sqlstring}}
+ORDER BY ord"""
+
+CASE_COMPARISON = CTX + f"""
+ , details AS (
+ SELECT run_id,ord,label,content FROM {CASES} f
+ {DETAIL_ROWS}
+ WHERE case_id=${{compare_sample:sqlstring}}
+   AND run_id IN (SELECT run_id FROM t UNION ALL SELECT run_id FROM b)
+ ), shown AS (
+ SELECT cur.ord,cur.label,cur.content AS current_value,other.content AS other_value
+ FROM details cur JOIN t USING(run_id)
+ JOIN (SELECT * FROM details JOIN b USING(run_id)) other ON other.ord=cur.ord
  UNION ALL
  SELECT row_number() OVER (ORDER BY a.case_id),a.case_id,
  a.actual_action||CASE WHEN a.task_success THEN ' · 성공' WHEN NOT a.task_success THEN ' · 실패' ELSE ' · 미채점' END,
  z.actual_action||CASE WHEN z.task_success THEN ' · 성공' WHEN NOT z.task_success THEN ' · 실패' ELSE ' · 미채점' END
- FROM {CASES} a JOIN chosen USING(run_id)
- LEFT JOIN {CASES} z ON z.case_id=a.case_id AND z.run_id=(SELECT run_id FROM b)
- WHERE ${{sample:sqlstring}}='ALL'
-) SELECT label AS "항목",current_value AS "🟢 기준 모델",other_value AS "🔵 비교 모델" FROM shown ORDER BY ord"""
+ FROM {CASES} a JOIN t USING(run_id)
+ JOIN {CASES} z ON z.case_id=a.case_id AND z.run_id=(SELECT run_id FROM b)
+ WHERE ${{compare_sample:sqlstring}}='ALL'
+) SELECT label AS "항목",current_value AS "🟢 기준 모델",other_value AS "🔵 비교 모델",
+ CASE WHEN ${{compare_sample:sqlstring}}='ALL' THEN label ELSE 'ALL' END AS next_sample FROM shown ORDER BY ord"""
 
 
 def panel(i, title, pos, query, kind="table", unit=None, **kwargs):
@@ -191,9 +219,9 @@ INFO = CTX + f""", info AS (
  WHERE run_id IN (SELECT run_id FROM chosen) GROUP BY run_id
 ) SELECT label AS "항목",content AS "값" FROM chosen LEFT JOIN info USING(run_id)
 CROSS JOIN LATERAL (VALUES """
-AGENT = INFO + """
+AGENT = INFO + f"""
  (1,'모델',model_name),(2,'파인튜닝',CASE WHEN finetuning_version='BASE' THEN '기본 모델' ELSE finetuning_version END),
- (3,'프롬프트',left(prompt_hash,12)),(4,'코드',left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END),
+ (3,'프롬프트 버전',{PROMPT_VERSION}),(4,'코드',left(git_commit_sha,8)||CASE WHEN dirty THEN ' · 변경 포함' ELSE '' END),
  (5,'평가 일시',to_char(started_at AT TIME ZONE 'Asia/Seoul','YYYY.MM.DD HH24:MI:SS')||' KST')
 ) v(ord,label,content) ORDER BY ord"""
 ENVIRONMENT = INFO + """
@@ -207,6 +235,8 @@ ENVIRONMENT = INFO + """
 
 def build():
     panels = [panel(16,"기준 모델",(0,0,12,7),AGENT),panel(6,"기준 환경",(12,0,12,7),ENVIRONMENT)]
+    panels[0]["description"] = "System Prompt 버전과 Agent 프롬프트 묶음의 해시 앞 12자리를 표시합니다. 버전 번호가 없는 해시는 미등록으로 표시합니다."
+    override(panels[0],"값",**{"custom.wrapText":True})
     for p in panels:
         override(p,"항목",**{"custom.width":115})
         p["options"]["showHeader"] = False
@@ -269,14 +299,20 @@ def build():
     override(cases,"결과",mappings=[dict(type="value",options={v:dict(color=c,text=v) for v,c in
             zip(["성공","실패","미채점"],["green","red","orange"])})],**{"custom.width":85,"custom.cellOptions":{"type":"color-text"}})
     panels.append(cases)
-    notice = panel(19,"🟢 기준 모델　　🔵 비교 모델　　◯ 선택 가능",(0,41,24,3),NOTICE)
+    single = panel(14,"사례 상세 · ${sample:text}",(0,41,24,14),SINGLE_DETAIL)
+    override(single,"항목",**{"custom.width":155})
+    override(single,"평가 내용",**{"custom.wrapText":True})
+    single["fieldConfig"]["defaults"]["noValue"] = "—"
+    single["options"]["noDataMessage"] = "사례별 결과에서 ID를 선택하세요."
+    panels.append(row(17,"선택한 사례 상세",40,[single]))
+    notice = panel(19,"🟢 기준 모델　　🔵 비교 모델　　◯ 선택 가능",(0,42,24,3),NOTICE)
     notice["options"]["showHeader"] = False
     override(notice,"안내",**{"custom.wrapText":True})
-    history = panel(12,"비교 모델 선택",(0,44,24,6),PICKER,
+    history = panel(12,"비교 모델 선택",(0,45,24,6),PICKER,
         description="상단에서 기준 모델을 바꾸세요. 빈 원을 누르면 비교 모델이 선택되고 파란 원을 다시 누르면 선택이 풀립니다.")
     for col in ("pick","env_id","agent_id","run_id"):
         override(history,col,**{"custom.hidden":True})
-    for col,width in [("모델",175),("평가 환경",290)]:
+    for col,width in [("모델",175),("프롬프트 버전",135),("평가 환경",290)]:
         override(history,col,**{"custom.filterable":True,"custom.width":width})
     override(history,"평가 일시",**{"custom.width":185})
     override(history,"파인튜닝",**{"custom.width":110})
@@ -285,8 +321,8 @@ def build():
         '/d/voc-agent-evaluation?${__url_time_range}&var-env=${__data.fields["env_id"]}'
         '&var-target_agent=${__data.fields["agent_id"]}&var-target_run=${__data.fields["run_id"]}'
         '&var-baseline_run=${__data.fields["pick"]}&${outcome:queryparam}&var-sample=ALL'))],**{"custom.width":65,"custom.align":"center"})
-    model = panel(10,"모델 구성 비교",(0,50,12,8),settings(MODEL,"모델"))
-    env = panel(20,"평가 환경 비교",(12,50,12,8),settings(ENV_FIELDS,"환경"))
+    model = panel(10,"모델 구성 비교",(0,51,12,8),settings(MODEL,"모델"))
+    env = panel(20,"평가 환경 비교",(12,51,12,8),settings(ENV_FIELDS,"환경"))
     for config,subject in ((model,"모델"),(env,"환경")):
         config["description"] = "= 동일한 설정　≠ 다른 설정　— 비교 대상 없음"
         override(config,"항목",**{"custom.width":116})
@@ -296,21 +332,25 @@ def build():
             **{"custom.width":64,"custom.align":"center","custom.cellOptions":{"type":"color-text"}})
         for role in ("🟢 기준","🔵 비교"):
             override(config,f"{role} {subject}",**{"custom.wrapText":True})
-    compare = panel(9,"지표별 비교",(0,58,24,14),COMPARE,
+    compare = panel(9,"지표별 비교",(0,59,24,14),COMPARE,
         description="달성률 (획득 점수/평가 수) · 차이는 기준 모델에서 비교 모델을 뺀 값입니다. 한쪽이라도 평가 대상이 없으면 차이는 —로 표시합니다.")
     for column in ("🟢 기준 모델","🔵 비교 모델","달성률 차이(%p)"):
         override(compare,column,**{"custom.align":"center"})
-    detail = panel(14,"사례별 응대 비교",(0,72,24,12),DETAIL)
-    override(detail,"항목",**{"custom.width":165})
+    detail = panel(15,"사례별 응대 비교",(0,73,24,12),CASE_COMPARISON,
+        description="사례 ID로 두 모델의 응대를 비교합니다. 상세에서 항목을 누르면 전체 목록으로 돌아갑니다.")
+    detail["options"]["noDataMessage"] = "같은 환경에서 비교할 전체 평가를 선택하세요."
+    override(detail,"항목",links=[dict(title="사례 비교 또는 전체 목록",
+        url=CURRENT+'&${outcome:queryparam}&var-compare_sample=${__data.fields["next_sample"]}')],**{"custom.width":165})
+    override(detail,"next_sample",**{"custom.hidden":True})
     for column in ("🟢 기준 모델","🔵 비교 모델"):
         override(detail,column,**{"custom.wrapText":True})
-    trend = panel(7,"같은 환경의 응대 성공률 추이",(0,84,24,7),f"""
+    trend = panel(7,"같은 환경의 응대 성공률 추이",(0,85,24,7),f"""
         SELECT started_at AS "time",success_rate AS value,model_name||' · '||left(agent_version,11) AS metric
         FROM {SUMMARY} WHERE {ENV} AND eligible AND started_at {PERIOD} ORDER BY started_at,run_id""","timeseries","percentunit")
     trend["fieldConfig"]["defaults"].update(min=0,max=1,custom=dict(drawStyle="line",showPoints="always",pointSize=7))
     for table in (model,env,compare,detail):
         table["fieldConfig"]["defaults"]["noValue"] = "—"
-    panels.append(row(18,"평가 비교",40,[notice,history,model,env,compare,detail,trend]))
+    panels.append(row(18,"평가 비교",41,[notice,history,model,env,compare,detail,trend]))
     return dict(uid="voc-agent-evaluation", title="Agent Evaluation · 로컬 평가", tags=["VoC","Agent"],
                 schemaVersion=41,version=2,editable=False,timezone="Asia/Seoul",
                 time={"from":"now-30d","to":"now"},refresh="",links=[],

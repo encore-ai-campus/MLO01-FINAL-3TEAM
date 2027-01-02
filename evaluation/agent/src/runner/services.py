@@ -14,6 +14,7 @@ import psycopg
 from evaluation.agent.src.dataset import load_dataset, unique_object
 from evaluation.agent.src.evaluator.evaluator import RULES_HASH
 from evaluation.agent.src.evaluator.judge import Judge, MODEL, PROMPT
+from evaluation.agent.src.evaluator.codex import CodexJudge, cli_version
 from .runner import CheckError, Revoked, digest
 from evaluation.agent.src.storage.storage import Store
 from evaluation.agent.src.versions import RunIdentity, agent_version, environment_version, file_hashes
@@ -33,9 +34,25 @@ def need(key):
     return value
 
 
+def provider():
+    name = os.getenv("EVAL_JUDGE_PROVIDER", "openai")
+    if name not in ("openai", "codex"):
+        raise CheckError("EVAL_JUDGE_PROVIDER")
+    return name
+
+
 def grading():
-    return dict(judge_model=MODEL, judge_effort="medium", judge_prompt=digest(PROMPT),
-                evaluator_code=file_hashes(ROOT, [SRC / "evaluator/evaluator.py", SRC / "evaluator/judge.py"]),
+    files = [SRC / "evaluator/evaluator.py", SRC / "evaluator/judge.py"]
+    model = MODEL
+    if provider() == "codex":
+        files.append(SRC / "evaluator/codex.py")
+        try:
+            version = cli_version()
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise CheckError("Codex CLI or ChatGPT login") from exc
+        model = f"{version} / {MODEL}"
+    return dict(judge_model=model, judge_effort="medium", judge_prompt=digest(PROMPT),
+                evaluator_code=file_hashes(ROOT, files),
                 scoring_rules=RULES_HASH)
 
 
@@ -71,12 +88,18 @@ class Services:
         except PolicyDenied as exc:
             raise Revoked("policy scope") from exc
         self.remaining = int(need("EVAL_MAX_JUDGE_REQUESTS"))
-        self.rates = [Decimal(need("EVAL_" + key + "_USD_PER_MILLION")) for key in ("INPUT", "OUTPUT")]
-        if self.remaining <= 0 or not all(v.is_finite() and v > 0 for v in self.rates):
+        if self.remaining <= 0:
             raise CheckError("judge budget")
-        self.client = self.stack.enter_context(httpx.Client(trust_env=False, headers={
-            "Authorization": "Bearer " + need("EVAL_JUDGE_KEY")}))
-        self.judge = Judge(client=self, policy=self.policy, approve=self.approve)
+        if provider() == "codex":
+            self.rates = None
+            self.judge = CodexJudge(client=self, policy=self.policy, approve=self.approve)
+        else:
+            self.rates = [Decimal(need("EVAL_" + key + "_USD_PER_MILLION")) for key in ("INPUT", "OUTPUT")]
+            if not all(v.is_finite() and v > 0 for v in self.rates):
+                raise CheckError("judge budget")
+            self.client = self.stack.enter_context(httpx.Client(trust_env=False, headers={
+                "Authorization": "Bearer " + need("EVAL_JUDGE_KEY")}))
+            self.judge = Judge(client=self, policy=self.policy, approve=self.approve)
         self.ready = True
 
     def post(self, *args, **kwargs):
@@ -85,7 +108,7 @@ class Services:
 
     def price(self, attempt):
         usage = attempt.get("usage") or {}
-        if "input_tokens" in usage and "output_tokens" in usage:
+        if self.rates and "input_tokens" in usage and "output_tokens" in usage:
             return str((usage["input_tokens"] * self.rates[0] + usage["output_tokens"] * self.rates[1]) / 1000000)
         return None
 
@@ -97,7 +120,18 @@ class Services:
                 and not re.search(r"(?i)https?://|@|bearer\s|sk-[a-z0-9_-]{12,}|(?:\d[ -]?){10,}",
                                   json.dumps(data, ensure_ascii=False)))
 
+    @staticmethod
+    def configure_settings():
+        from django.conf import settings
+        from config import embedding_settings
+        if not settings.configured:
+            settings.configure(TIME_ZONE="Asia/Seoul", USE_TZ=True, **{
+                k: v for k, v in vars(embedding_settings).items() if k.startswith("EMBEDDING_")})
+        return settings
+
     def prepare_retry(self, env, ref, required):
+        # Policy rechecks use Django localdate even when the collector is skipped.
+        self.configure_settings()
         if any(env.get(key) != value for key, value in grading().items()):
             raise CheckError("judge version mismatch")
         self.setup(env["tenant"], env["dataset"])
@@ -132,13 +166,9 @@ class Services:
         return client.search(query, company, kind, versions=versions)
 
     def identity(self, dataset):
-        from django.conf import settings
-        from config import embedding_settings
         from apps.semantic import client
         from evaluation.agent.src.collector.collector import collect, runtime
-        if not settings.configured:
-            settings.configure(TIME_ZONE="Asia/Seoul", USE_TZ=True, **{
-                k: v for k, v in vars(embedding_settings).items() if k.startswith("EMBEDDING_")})
+        settings = self.configure_settings()
         self.collect = collect
         initial = not self.ready
         if initial:

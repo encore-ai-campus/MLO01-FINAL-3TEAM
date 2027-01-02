@@ -169,6 +169,31 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.db.execute("""SELECT status FROM evaluation.evaluation_case
             WHERE run_id=%s""", (r["run_id"],)).fetchone()[0], "JUDGE_FAILED")
 
+    def test_regrade_preserves_source(self):
+        self.fail = {1}
+        source = self.cli("run", code=1)["run_id"]
+        self.fail.clear()
+        self.services.collect = Mock(side_effect=AssertionError("unexpected model call"))
+        new = self.cli("regrade", "--run-id", source)
+        self.assertNotEqual(new["run_id"], source)
+        self.assertEqual(new["completion"]["numerator"], 20)
+        self.services.collect.assert_not_called()
+        rows = self.db.execute("""SELECT status, execution_result FROM evaluation.evaluation_case
+            WHERE case_id='GD-01' AND run_id IN (%s,%s) ORDER BY status""",
+            (source, new["run_id"])).fetchall()
+        self.assertEqual([s for s, _ in rows], ["JUDGE_FAILED", "SCORED"])
+        self.assertEqual([len(r["judge_attempts"]) for _, r in rows], [3, 1])
+        self.assertEqual(rows[1][1]["source_run_id"], source)
+
+    def test_no_partial_or_tampered_regrade(self):
+        partial = self.cli("run", "--case", "GD-01")
+        self.cli("regrade", "--run-id", partial["run_id"], code=2)
+        source = self.cli("run")["run_id"]
+        self.db.execute("""UPDATE evaluation.evaluation_case SET execution_result=execution_result-'input_hash'
+            WHERE run_id=%s AND case_id='GD-20'""", (source,))
+        self.cli("regrade", "--run-id", source, code=2)
+        self.services.prepare_retry.assert_not_called()
+
 
 class WiringTests(unittest.TestCase):
     def test_policy_mismatch_blocks_run(self):

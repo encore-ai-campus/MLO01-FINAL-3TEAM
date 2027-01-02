@@ -7,6 +7,7 @@ from uuid import UUID
 from evaluation.agent.src.dataset import SCENARIOS, load_dataset
 from evaluation.agent.src.runner.runner import CheckError, retry, run, summary
 from evaluation.agent.src.runner.services import live
+from evaluation.agent.src.runner.regrade import regrade
 
 
 def main(argv=None, *, connect=live):
@@ -16,6 +17,7 @@ def main(argv=None, *, connect=live):
     selection.add_argument("--case")
     selection.add_argument("--scenario", choices=SCENARIOS)
     commands.add_parser("retry-judge", allow_abbrev=False).add_argument("--run-id", required=True, type=UUID)
+    commands.add_parser("regrade", allow_abbrev=False).add_argument("--run-id", required=True, type=UUID)
     args = parser.parse_args(argv)
     try:
         if args.command == "run":
@@ -25,6 +27,8 @@ def main(argv=None, *, connect=live):
         with connect() as (store, services):
             if args.command == "run":
                 key = run(store, data, services, case_id=args.case, scenario=args.scenario)
+            elif args.command == "regrade":
+                key = regrade(store, args.run_id, load_dataset(), services)
             else:
                 key = retry(store, args.run_id, services)
             report = summary(store.db, key)

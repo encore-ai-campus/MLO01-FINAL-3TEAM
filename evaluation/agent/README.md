@@ -75,8 +75,8 @@ qa_policy 역할로 위 뷰를 만든 일회성 테스트 전용이다. PGPORT�
 python -m unittest evaluation.agent.tests.test_evaluator
 ```
 
-- 실행마다 Judge를 새로 만든다. 인증된 동기 httpx.Client(전송 재시도 0), 회사에 고정한 Policy,
-  외부 제공 승인 함수 approve(case, refs, data)를 주입한다. 승인 함수는 전송할 합성 대화와 정답,
+- 실행마다 Judge를 새로 만든다. 회사에 고정한 Policy와
+  외부 제공 승인 함수 approve(case, refs, data)를 주입한다. API 방식은 인증된 동기 httpx.Client를 사용한다. 승인 함수는 전송할 합성 대화와 정답,
   최종 문구, 실제 근거까지 외부 제공 및 개인정보 기준에 맞는지 매번 확인하고 명시적으로 True를 반환해야 한다.
   권한 조회 장애는 예외로, 승인 거부는 False로 구분한다. 실제 호출 전 모델 권한과 비용을 확인한다.
 - `report = evaluate(case, result, judge, k=k)`는 수집된 EXECUTED 결과만 채점한다. K를 지정하지 않으면
@@ -109,8 +109,26 @@ python -m evaluation.agent retry-judge --run-id <UUID>
 |EVAL_COMPANY, EVAL_APPROVAL_FILE|기업 UUID와 외부 전송 승인 JSON 파일의 로컬 경로|
 |EVAL_K, EVAL_INDEX_REVISION|상위 문단 수 1~6, 실제 검색 인덱스 리비전|
 |EVAL_MODEL_REVISION, EVAL_FINETUNING|확인한 불변 모델 리비전과 BASE 또는 체크포인트. 미확인 시 생략하고 비교 제외|
-|EVAL_JUDGE_KEY, EVAL_MAX_JUDGE_REQUESTS|Judge 전용 인증 키, 이번 명령의 최대 HTTP 요청 수. 재시도 포함|
-|EVAL_INPUT_USD_PER_MILLION, EVAL_OUTPUT_USD_PER_MILLION|확인한 입력·출력 100만 토큰당 USD 단가. 캐시 할인 미반영 추정치|
+|EVAL_JUDGE_PROVIDER|기본값은 `openai`. ChatGPT 로그인 기반 채점은 `codex`|
+|EVAL_MAX_JUDGE_REQUESTS|명령당 최대 Judge 호출 수. API 재시도 또는 Codex 프로세스 실행 기준|
+|EVAL_JUDGE_KEY|OpenAI API 방식에서만 필요한 Judge 전용 인증 키|
+|EVAL_INPUT_USD_PER_MILLION, EVAL_OUTPUT_USD_PER_MILLION|OpenAI API 방식에서만 필요한 입력·출력 100만 토큰당 USD 단가. 캐시 할인 미반영 추정치|
+
+### Codex CLI와 저장 결과 재채점
+
+`codex login status`가 ChatGPT 로그인을 표시하는 환경에서 실행한다. Codex CLI 0.180.0으로 검증했다.
+아래 명령은 공통 DB 연결, 외부 전송 승인 파일, 호출 상한 설정이 필요하다.
+
+```sh
+export EVAL_JUDGE_PROVIDER=codex
+python -m evaluation.agent regrade --run-id <원본-UUID>
+python -m evaluation.agent retry-judge --run-id <새-UUID>
+```
+
+- `regrade`는 전체 실행 한 건의 저장 응답을 새 실행으로 채점한다. 원본이 COMPLETED 또는 INCOMPLETE이고 모든 사례의 실행 결과가 있어야 한다. 같은 데이터셋, 문항 스냅샷, 입력 해시, 회사 및 현재 공개 정책 권한을 확인한다. 수집기, 추론 서버, 검색 인덱스를 호출하지 않는다.
+- 원래 Agent 버전과 커밋, 응답, 검색 근거, 지연 시간을 유지한다. 각 결과의 `source_run_id`에 직전 원본을 남기고 Judge 호출 기록은 새로 시작한다. CLI 버전과 모델명, 채점 코드가 평가 환경에 반영된다. 같은 환경에서 다시 채점한 두 실행을 Grafana에서 비교한다.
+- 부분 실패 시 새 실행 ID로 `retry-judge`를 호출한다. 같은 Judge 환경에서 실패한 사례만 처리한다. `run`에도 같은 제공자 설정을 적용할 수 있다.
+- Codex는 의미 평가가 필요한 사례마다 별도 임시 폴더에서 `codex exec --ephemeral`을 실행한다. 승인된 합성 입력과 공개 근거를 표준 입력으로 전달한다. 로그인 오류나 실행 실패 시 API로 자동 전환하지 않는다. CLI가 보고한 토큰 수를 저장하며 구독 사용량에 API 단가를 적용하지 않는다.
 
 Agent는 기존 Worker의 VOC_LLM_PROVIDER 및 vLLM 설정을 사용한다. 검색은
 VOC_EMBEDDING_POLICY_QUERY_URL, VOC_EMBEDDING_INDEX_URL, VOC_EMBEDDING_QUERY_REVISION,

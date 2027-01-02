@@ -49,7 +49,11 @@ def decode(response, data, contract):
     if (message["type"] != "message" or message.get("status", "completed") != "completed"
             or content["type"] != "output_text"):
         raise ValueError
-    result = json.loads(content["text"], object_pairs_hook=unique_object)
+    return decode_text(content["text"], data, contract)
+
+
+def decode_text(text, data, contract):
+    result = json.loads(text, object_pairs_hook=unique_object)
     if not Draft202012Validator(contract).is_valid(result) or not result["reason"].strip():
         raise ValueError
     seen = {}
@@ -124,6 +128,19 @@ class Judge:
                 return False
         return self.approve(case, refs, data) is True
 
+    def preflight(self, case, result, data):
+        try:
+            if not self.allowed(case, result, data):
+                return "DENIED"
+        except Exception as exc:
+            return "DENIED" if type(exc).__name__ == "PolicyDenied" else "ACCESS_CHECK_UNAVAILABLE"
+        if self.stopped:
+            return "SKIPPED_AFTER_JUDGE_ERROR"
+        if getattr(self.client, "remaining", None) == 0:
+            self.stopped = True
+            return "BUDGET"
+        return None
+
     def evaluate(self, case, result, data):
         contract = schema(data)
         body = dict(model=MODEL, reasoning={"effort": "medium"}, store=False,
@@ -131,20 +148,8 @@ class Judge:
                     text={"format": dict(type="json_schema", name="evaluation", strict=True, schema=contract)})
         verdict = Verdict()
         for i in range(3):
-            try:
-                if not self.allowed(case, result, data):
-                    verdict.error = "DENIED"
-                    break
-            except Exception as exc:
-                # Approval services can fail independently of the model.
-                verdict.error = "DENIED" if type(exc).__name__ == "PolicyDenied" else "ACCESS_CHECK_UNAVAILABLE"
-                break
-            if getattr(self.client, "remaining", None) == 0 and not self.stopped:
-                self.stopped = True
-                verdict.error = "BUDGET"
-                break
-            if self.stopped:
-                verdict.error = "SKIPPED_AFTER_JUDGE_ERROR"
+            verdict.error = self.preflight(case, result, data)
+            if verdict.error:
                 break
             attempt = {"attempt": i + 1, "model": MODEL, "usage": None, "cost_usd": None}
             verdict.attempts.append(attempt)
