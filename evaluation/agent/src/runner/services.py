@@ -11,7 +11,7 @@ from hashlib import sha256
 import httpx
 import psycopg
 
-from evaluation.agent.src.dataset import FAQ, load_dataset, unique_object
+from evaluation.agent.src.dataset import load_dataset, unique_object
 from evaluation.agent.src.evaluator.evaluator import RULES_HASH
 from evaluation.agent.src.evaluator.judge import Judge, MODEL, PROMPT
 from .runner import CheckError, Revoked, digest
@@ -24,7 +24,6 @@ SRC = PACKAGE / "src"
 WORKER = ROOT / "src/workers/agent"
 APPS = ROOT / "src/backend/apps"
 SKILL = APPS / "skills/policy"
-DOCUMENT = FAQ.rstrip("/").split("/")[-1]
 
 
 def need(key):
@@ -94,17 +93,37 @@ class Services:
         cfg = approvals()
         return (self.cfg == cfg and case.reference["source"] == "SYNTHETIC"
                 and all(h["version_id"] == cfg["faq_version"] and h["section_id"] in cfg["sections"]
-                        and h["document_id"] == DOCUMENT for h in refs)
+                        and h["document_id"] == self.reference.document_id for h in refs)
                 and not re.search(r"(?i)https?://|@|bearer\s|sk-[a-z0-9_-]{12,}|(?:\d[ -]?){10,}",
                                   json.dumps(data, ensure_ascii=False)))
 
-    def prepare_retry(self, env):
+    def prepare_retry(self, env, ref, required):
         if any(env.get(key) != value for key, value in grading().items()):
             raise CheckError("judge version mismatch")
         self.setup(env["tenant"], env["dataset"])
-        if (not any(p["version_id"] == self.cfg["faq_version"] for p in env["policies"])
+        if (not self.matches_policy(ref, env["policies"])
                 or env["search"].get("mapping") != digest(self.cfg["sections"])):
             raise Revoked("approved FAQ version")
+        self.validate_policy(ref, required)
+        self.reference = ref
+
+    def validate_policy(self, ref, required):
+        with self.policy.snapshot() as cur:
+            cur.execute("SELECT document_id,version_id,version_no,effective_from FROM evaluation_policy.agent_versions")
+            policies = [dict(document_id=str(d), version_id=str(v), number=n, effective=str(day))
+                        for d, v, n, day in cur]
+            cur.execute("SELECT section_id FROM evaluation_policy.agent_sections WHERE version_id=%s",
+                        (self.cfg["faq_version"],))
+            sections = {str(row[0]) for row in cur}
+        approved = self.cfg["sections"]
+        if (not self.matches_policy(ref, policies) or not set(approved) <= sections
+                or not required <= set(approved.values())):
+            raise CheckError("FAQ version or mapping")
+        return policies
+
+    def matches_policy(self, ref, policies):
+        return any(p["document_id"] == ref.document_id and p["version_id"] == self.cfg["faq_version"]
+                   and p["number"] == ref.version and p["effective"] == ref.effective_date for p in policies)
 
     def index(self, query, company, kind, *, versions):
         from apps.semantic import client
@@ -131,18 +150,9 @@ class Services:
         k = int(need("EVAL_K"))
         if not 1 <= k <= 6:
             raise CheckError("EVAL_K")
-        with self.policy.snapshot() as cur:
-            cur.execute("SELECT document_id,version_id,version_no,effective_from FROM evaluation_policy.agent_versions")
-            policies = [dict(document_id=str(d), version_id=str(v), number=n, effective=str(date))
-                        for d, v, n, date in cur]
-            cur.execute("SELECT section_id FROM evaluation_policy.agent_sections WHERE version_id=%s",
-                        (self.cfg["faq_version"],))
-            sections = {str(row[0]) for row in cur}
-        ref = dataset.cases[0].reference["policy_reference"]
-        if (not any(p["document_id"] == DOCUMENT and p["version_id"] == self.cfg["faq_version"]
-                    and p["number"] == ref["version"] and p["effective"] == ref["effective_date"] for p in policies)
-                or not set(self.cfg["sections"]) <= sections):
-            raise CheckError("FAQ version or mapping")
+        required = {q for c in dataset.cases for q in c.reference["policy_reference"]["sections"]}
+        policies = self.validate_policy(dataset.policy, required)
+        self.reference = dataset.policy
         endpoint = runtime.ENDPOINT
         if endpoint.aws and not initial:
             endpoint.invalidate(self.model)

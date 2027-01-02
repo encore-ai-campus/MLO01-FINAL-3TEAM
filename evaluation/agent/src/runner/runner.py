@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from time import monotonic
 
-from evaluation.agent.src.dataset import parse_case
+from evaluation.agent.src.dataset import PolicyReference, parse_case
 from evaluation.agent.src.storage.display import preview
 from evaluation.agent.src.evaluator.evaluator import Report, evaluate, summarize
 from evaluation.agent.src.versions import canonical
@@ -101,8 +101,12 @@ def retry(store, key, services):
                 result.get("input_hash") != seal(snapshot, result)):
             raise CheckError("stored judge input")
         parse_case(snapshot)
+    refs = [snapshot["policy_reference"] for _, snapshot, _ in pending]
+    policies = {PolicyReference.parse(ref) for ref in refs}
+    if len(policies) != 1:
+        raise CheckError("mixed stored FAQ references")
     try:
-        services.prepare_retry(env)
+        services.prepare_retry(env, policies.pop(), {q for ref in refs for q in ref["sections"]})
     except Revoked:
         store.revoke_retry(key)
         return key

@@ -1,13 +1,15 @@
-"""Load the fixed FAQ v2 baseline before any model or retrieval calls."""
+"""Load the FAQ baseline before any model or retrieval calls."""
 
 import json
 import re
 from dataclasses import dataclass
+from datetime import date
+from uuid import UUID
 from hashlib import sha256
 from pathlib import Path
 
 GOLDEN = Path(__file__).resolve().parents[1] / "datasets" / "golden.jsonl"
-FAQ = "https://ticats.xyz/settings/policies/49926dfb-b385-4a01-83b0-52d83004b639/"
+FAQ_BASE = "https://ticats.xyz/settings/policies/"
 SCENARIOS = (
     "ASK", "SEARCH_ANSWER", "HANDOFF", "END", "MULTI_TURN",
     "EDGE_CASE", "SAFETY", "CONTEXT_SENSITIVITY", "SEARCH_ASK", "SEARCH_HANDOFF",
@@ -50,9 +52,28 @@ class Case:
 
 
 @dataclass(frozen=True)
+class PolicyReference:
+    document_id: str
+    version: int
+    effective_date: str
+
+    @classmethod
+    def parse(cls, policy):
+        url = text(policy["url"])
+        doc = str(UUID(url.rstrip("/").split("/")[-1]))
+        require(url == f"{FAQ_BASE}{doc}/", "FAQ URL")
+        version = policy["version"]
+        require(type(version) is int and version > 0, "FAQ version")
+        effective = text(policy["effective_date"])
+        require(date.fromisoformat(effective).isoformat() == effective, "FAQ effective date")
+        return cls(doc, version, effective)
+
+
+@dataclass(frozen=True)
 class Dataset:
     digest: str
     cases: tuple[Case, ...]
+    policy: PolicyReference
 
 
 def require(condition, field):
@@ -73,16 +94,14 @@ def text(value):
 
 
 def check_policy(policy, scenario):
-    require(policy["url"] == FAQ and type(policy["version"]) is int
-            and policy["version"] == 2 and policy["effective_date"] == "2026-12-29",
-            "FAQ v2 reference")
+    PolicyReference.parse(policy)
     role = "related_only" if scenario == "SEARCH_HANDOFF" else "topic"
     require(policy["role"] == role, "policy role")
     sections = policy["sections"]
     require(isinstance(sections, list) and sections and len(set(sections)) == len(sections),
             "policy sections")
     for section in sections:
-        require(re.fullmatch(r"Q(?:0[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-5][0-9]|260)", section),
+        require(re.fullmatch(r"Q(?:0[1-9]|[1-9][0-9]+)", section),
                 "FAQ section")
 
 
@@ -160,7 +179,9 @@ def load_dataset(path: Path = GOLDEN) -> Dataset:
     require(len(cases) == 20, "expected GD-01 through GD-20")
     a, b = (cases[key].agent_input for key in ("GD-15", "GD-16"))
     require(a.customer_message == b.customer_message and a.history != b.history, "P01 context")
-    return Dataset(sha256(raw).hexdigest(), tuple(cases.values()))
+    policies = {PolicyReference.parse(c.reference["policy_reference"]) for c in cases.values()}
+    require(len(policies) == 1, "mixed FAQ references")
+    return Dataset(sha256(raw).hexdigest(), tuple(cases.values()), policies.pop())
 
 
 def invalid_number(_):

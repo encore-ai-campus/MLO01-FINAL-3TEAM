@@ -47,7 +47,12 @@ class DatasetTests(unittest.TestCase):
             (15, "conversation_history", self.dataset.cases[14].reference["conversation_history"]),
             (6, "conversation_history", [{"role": "system", "content": "x"}] * 2),
             (16, "expected.missing_information", None), (18, "expected.handoff", False),
-            (18, "policy_reference.role", "topic"), (0, "policy_reference.sections", ["Q261"]),
+            (18, "policy_reference.role", "topic"), (0, "policy_reference.sections", ["Q00"]),
+            (1, "policy_reference.version", 4), (1, "policy_reference.version", True),
+            (1, "policy_reference.version", 0), (1, "policy_reference.effective_date", "2027-02-29"),
+            (1, "policy_reference.effective_date", "2027-01-02"),
+            (1, "policy_reference.url", "https://ticats.xyz/settings/policies/not-a-uuid/"),
+            (1, "policy_reference.url", "https://ticats.xyz/settings/policies/00000000-0000-4000-8000-000000000001/"),
             (4, "expected.tool_arguments.reason", "INVALID"), (6, "target_only", True),
         ]:
             with self.subTest(path=path):
@@ -61,6 +66,18 @@ class DatasetTests(unittest.TestCase):
                 self.path.write_text("\n".join(lines), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     load_dataset(self.path)
+
+    def test_future_policy(self):
+        rows = [json.loads(line) for line in GOLDEN.read_text().splitlines()]
+        for row in rows:
+            row["policy_reference"].update(version=4, effective_date="2028-02-29",
+                url="https://ticats.xyz/settings/policies/00000000-0000-4000-8000-000000000001/")
+        rows[0]["policy_reference"]["sections"] = ["Q521"]
+        self.path.write_text("\n".join(map(json.dumps, rows)))
+        policy = load_dataset(self.path).policy
+        self.assertEqual(policy.version, 4)
+        self.assertEqual(policy.effective_date, "2028-02-29")
+        self.assertTrue(policy.document_id.endswith("0001"))
 
     def test_invalid_file(self):
         data = GOLDEN.read_bytes()
