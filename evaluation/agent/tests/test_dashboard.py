@@ -110,12 +110,48 @@ class Dashboard(unittest.TestCase):
         self.assertFalse(self.query(9, base, invalid))
         self.assertFalse(self.query(1, base, target, target_run="x' OR '1'='1"))
 
+    def test_environment_and_run_pickers(self):
+        base = self.seed("Base", tenant="picker-a")
+        target = self.seed("Target", tenant="picker-a")
+        other = self.seed("Other", tenant="picker-b")
+        self.seed(kind="INCOMPLETE", tenant="picker-b")
+        partial = self.seed(kind="PARTIAL", tenant="picker-a")
+        incomplete = self.seed(kind="INCOMPLETE", tenant="picker-a")
+
+        environments = self.query(21, base, target)
+        self.assertEqual(environments[0][0], "🟢")
+        self.assertEqual(environments[0][-4:], (target[2], target[0], target[1], base[1]))
+        alternatives = [row for row in environments if row[-4] == other[2]]
+        self.assertEqual([row[-4:] for row in alternatives], [(other[2], other[0], other[1], "NONE")])
+
+        runs = self.query(22, base, target)
+        self.assertEqual(runs[0][:2], ("🟢", "Target"))
+        self.assertEqual(runs[0][4:6], ("미등록", "미등록"))
+        self.assertTrue(all(row[-4] == target[2] for row in runs))
+        choices = {row[-2]: row[-1] for row in runs}
+        self.assertEqual(choices[base[1]], target[1])
+        self.assertEqual(choices[target[1]], base[1])
+        self.assertEqual(choices[partial[1]], "NONE")
+        self.assertEqual(choices[incomplete[1]], "NONE")
+        self.assertNotIn(other[1], choices)
+        self.assertEqual(self.query(22, base, incomplete)[0][-2], incomplete[1])
+        config = {row[0]: row[-1] for row in self.query(10, base, target)}
+        for label in ("도구 설명", "도구 스키마"):
+            self.assertEqual(config[label], "—")
+
     def test_case_links_and_approved_detail(self):
         def link(panel, name):
             overrides = PANELS[panel]["fieldConfig"]["overrides"]
             return next(prop["value"][0]["url"] for field in overrides if field["matcher"]["options"] == name
                         for prop in field["properties"] if prop["id"] == "links")
 
+        for panel in (21, 22):
+            url = link(panel, "선택")
+            for key, column in (("env", "env_id"), ("target_agent", "agent_id"),
+                                ("target_run", "run_id"), ("baseline_run", "pick")):
+                self.assertIn(f'var-{key}=${{__data.fields["{column}"]}}', url)
+            for key in ("sample", "compare_sample", "outcome"):
+                self.assertIn(f"var-{key}=ALL", url)
         self.assertIn("var-sample=${__value.raw}&viewPanel=14", link(13, "ID"))
         self.assertIn("var-compare_sample=", link(15, "항목"))
         self.assertNotIn("viewPanel", link(15, "항목"))
