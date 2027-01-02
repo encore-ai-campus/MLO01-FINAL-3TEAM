@@ -1,17 +1,40 @@
-# Agent 평가용 Golden Dataset
+# Agent 평가
+
+| 경로 | 역할 |
+| --- | --- |
+| [datasets/golden.jsonl](datasets/golden.jsonl) | 합성 문의 20건과 기대 결과 |
+| [src/dataset.py](src/dataset.py), [src/versions.py](src/versions.py) | 입력 검증과 버전 계산 |
+| [src/collector](src/collector/) | Agent 실행과 정책 검색 근거 수집 |
+| [src/evaluator](src/evaluator/) | 규칙 기반 채점과 Judge 호출 |
+| [src/runner](src/runner/) | 실행, 재채점, 외부 서비스 연결 |
+| [src/storage](src/storage/) | DB 저장과 대시보드용 결과 구성 |
+| [sql](sql/), [scripts](scripts/) | 정책 조회 권한 설정 예시와 격리 검증 |
+| [tests](tests/) | 회귀 테스트와 합성 입력 |
+
+저장소 루트에서 `python -m evaluation.agent --help`로 실행 옵션을 확인한다. 실제 평가 전 [로컬 Runner](#로컬-runner)의 설정과 비용 안내를 확인한다.
+
+Worker와 backend 의존성을 설치한 환경에서 다음 명령으로 전체 테스트를 탐색한다. 폐기용 DB 연결 정보가 없으면 DB 테스트는 건너뛴다.
+
+```sh
+PYTHONPATH=src:src/backend python -m unittest discover -s evaluation/agent/tests -t .
+```
+
+평가 환경 해시에는 코드의 상대 경로와 내용이 포함된다. 디렉터리 변경 전후에는 같은 데이터셋과 Agent를 사용해도 평가 환경 버전이 달라진다. 이전 실행의 Judge 재시도는 해당 실행 당시의 코드에서 진행한다.
+
+## Golden Dataset
 
 저장소 루트에서 Python 3.10 이상으로 실행한다. 표준 라이브러리만 사용하며 네트워크 호출은 없다.
 
 ```bash
-python3 -m unittest -v evaluation.agent.test_dataset
-python3 -c 'from evaluation.agent.dataset import load_dataset; d = load_dataset(); print(len(d.cases), d.digest)'
+python3 -m unittest -v evaluation.agent.tests.test_dataset
+python3 -c 'from evaluation.agent.src.dataset import load_dataset; d = load_dataset(); print(len(d.cases), d.digest)'
 ```
 
 FAQ v2를 바탕으로 만든 합성 문의 20건이다. PENDING은 사람의 정답 검토가 남았다는 뜻이다. GD-07·08은 END 선택과 확정, 추가 발송·이관 없음, 질문 수 유지, ANSWERED 상태와 마지막 고객 메시지 수신 시각 기준 72시간 만료를 확인한다. 종료 사유는 수집만 한다. GD-15와 GD-16은 마지막 발화가 같은 맥락 비교용이다. GD-19와 GD-20의 related_only 문항은 확답 근거로 쓰지 않는다.
 
 Runner는 필터링 전에 load_dataset()으로 전체 파일을 검증한다. case.agent_input만 실행 어댑터로 넘긴다. messages()는 대화 순서대로 새 목록을 만든다. case.reference와 expected_decisions는 결과 저장과 채점에만 쓴다.
 
-versions.py의 agent_version과 environment_version에 실제 실행 구성을 전달한다. file_hashes는 저장소 기준의 명시적인 코드·프롬프트 파일 목록만 받는다. 비밀값이나 환경 변수 전체를 구성에 넣지 않는다. 호출자는 모델 리비전과 체크포인트를 확인하고 미확인 값은 UNKNOWN으로 전달한다. 누락 경로는 Version.missing으로 확인한다. RunIdentity는 실행마다 새 UUID를 만들며 Git 커밋과 변경 여부는 버전 해시에서 제외한다. 종료 시 unchanged로 변경을 확인한다. 실제 구성 수집과 저장은 후속 Runner 및 DB 작업에 속한다.
+versions.py의 agent_version과 environment_version에 실제 실행 구성을 전달한다. file_hashes는 저장소 기준의 명시적인 코드·프롬프트 파일 목록만 받는다. 비밀값이나 환경 변수 전체를 구성에 넣지 않는다. 호출자는 모델 리비전과 체크포인트를 확인하고 미확인 값은 UNKNOWN으로 전달한다. 누락 경로는 Version.missing으로 확인한다. RunIdentity는 실행마다 새 UUID를 만들며 Git 커밋과 변경 여부는 버전 해시에서 제외한다. 종료 시 unchanged로 변경을 확인한다. 실제 구성은 Runner가 수집해 실행 정보와 함께 저장한다.
 
 ## PostgreSQL 저장
 
@@ -27,7 +50,7 @@ start → record → score → finish 순서로 사용한다. 환경 변경 시 
 저장소 루트에서 Worker 및 backend 의존성을 설치한 Python으로 실행한다.
 
 ```sh
-PYTHONPATH=src:src/backend python -m unittest evaluation.agent.test_collector
+PYTHONPATH=src:src/backend python -m unittest evaluation.agent.tests.test_collector
 ```
 
 Runner는 합성 데이터만 사용해 `collect(case.agent_input, policy=policy, now=aware_datetime)`를 호출한다.
@@ -39,8 +62,8 @@ retrieval은 분해된 질문별 후보와 생성 근거를 구별한다. 공개
 
 Policy에는 고정 회사 UUID 문자열, 전용 읽기 연결 팩토리, 동일 회사로 접근을 제한한 검색 함수,
 (버전 UUID 문자열, 문단 UUID 문자열)별 FAQ 매핑을 제공한다. 검색 함수는 기존 semantic.search 규약을 따른다.
-policy_views.sql은 DBA용 일회성 예시이며 마이그레이션에 포함되지 않는다. 운영 Worker 계정을 재사용하지 않는다.
-check_policy.py는 빈 로컬 vip_eval_ci에 schema-order.txt를 적용하고 고정 회사 UUID(int=1)와
+`sql/policy_views.sql`은 DBA용 일회성 예시이며 마이그레이션에 포함되지 않는다. 운영 Worker 계정을 재사용하지 않는다.
+`python -m evaluation.agent.scripts.check_policy`는 빈 로컬 vip_eval_ci에 schema-order.txt를 적용하고 고정 회사 UUID(int=1)와
 qa_policy 역할로 위 뷰를 만든 일회성 테스트 전용이다. PGPORT로 임시 DB 포트를 지정한다.
 합성 문서를 생성하고 공개를 철회하므로 실행 후 임시 DB 전체를 폐기한다.
 
@@ -49,7 +72,7 @@ qa_policy 역할로 위 뷰를 만든 일회성 테스트 전용이다. PGPORT�
 저장소 루트에서 httpx와 jsonschema가 설치된 Python으로 실행한다. HTTP 테스트는 MockTransport만 사용한다.
 
 ```sh
-python -m unittest evaluation.agent.test_evaluator
+python -m unittest evaluation.agent.tests.test_evaluator
 ```
 
 - 실행마다 Judge를 새로 만든다. 인증된 동기 httpx.Client(전송 재시도 0), 회사에 고정한 Policy,
@@ -111,5 +134,5 @@ retry-judge는 기존 스냅샷과 ENV를 사용한다. Agent·인덱스 호출 
 표준 출력은 실행 ID, 상태, 분모별 지표, 실패·미채점 ID와 추정 비용을 담은 JSON이다.
 사용량을 확인할 수 없는 시도가 있으면 비용은 null이다. 종료 코드 0은 채점 완료(오답 포함),
 1은 미완료 또는 무효, 2는 인자·설정·실행 오류다. 실 API를 사용하지 않는 테스트는
-`python -m unittest evaluation.agent.test_runner`로 실행한다. DB 통합 테스트는 폐기용
+`python -m unittest evaluation.agent.tests.test_runner`로 실행한다. DB 통합 테스트는 폐기용
 vip_upgrade_ci에만 EVALUATION_TEST_DSN을 설정한 경우 실행된다.

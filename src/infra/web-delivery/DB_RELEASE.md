@@ -405,7 +405,7 @@ Develop local release의 PostgreSQL 16 fixture에서 verify-db-ci.sh, verify-upg
 
 ```bash
 EVALUATION_TEST_DSN=postgresql://postgres:fixture@localhost/vip_upgrade_ci \
-  python -m unittest evaluation.agent.test_dataset evaluation.agent.test_storage
+  python -m unittest evaluation.agent.tests.test_dataset evaluation.agent.tests.test_storage
 ```
 
 상세 공개 기본값은 false다. 승인된 실행만 DBA가 해당 run_id의 detail_visible을

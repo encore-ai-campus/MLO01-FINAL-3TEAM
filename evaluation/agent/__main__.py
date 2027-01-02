@@ -4,9 +4,9 @@ import json
 import sys
 from uuid import UUID
 
-from .dataset import SCENARIOS, load_dataset
-from .runner import CheckError, retry, run, summary
-from .services import live
+from evaluation.agent.src.dataset import SCENARIOS, load_dataset
+from evaluation.agent.src.runner.runner import CheckError, retry, run, summary
+from evaluation.agent.src.runner.services import live
 
 
 def main(argv=None, *, connect=live):

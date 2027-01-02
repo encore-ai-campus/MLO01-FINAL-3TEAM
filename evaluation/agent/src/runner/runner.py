@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from time import monotonic
 
-from .dataset import parse_case
-from .display import preview
-from .evaluator import Report, evaluate, summarize
-from .versions import canonical
+from evaluation.agent.src.dataset import parse_case
+from evaluation.agent.src.storage.display import preview
+from evaluation.agent.src.evaluator.evaluator import Report, evaluate, summarize
+from evaluation.agent.src.versions import canonical
 
 
 class CheckError(Exception):

@@ -1,26 +1,13 @@
 """Synthetic provider, real graph and worker safety checks."""
 import json
 import unittest
-from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 from apps.semantic import Unavailable
-from .collector import collect
-from .dataset import AgentInput, load_dataset
-from .policy import Policy, PolicyDenied
-
-NOW = datetime(2027, 1, 1, tzinfo=timezone.utc)
-QUESTION = "어제 구매한 미사용 상품의 환불 규정이 궁금해요."
-RULE = "미사용 상품은 구매 후 7일 이내에 환불할 수 있습니다."
-
-
-def model(payload, timeout):
-    if payload.get("tools"):
-        return {"name": "SEARCH", "arguments": {"query": QUESTION, "tool_reason_code": "POLICY_LOOKUP",
-                "decision_context": {"policy_topic": "REFUND"}}}, {}
-    key, = payload["structured_outputs"]["json"]["required"]
-    return {key: {"complete": True, "parts": [{"question": QUESTION}], "evidence": [1],
-                  "lines": [1], "claims": [{"text": RULE, "lines": [1]}]}[key]}, {}
+from evaluation.agent.src.collector.collector import collect
+from evaluation.agent.src.dataset import AgentInput, load_dataset
+from evaluation.agent.src.collector.policy import Policy, PolicyDenied
+from .fixtures import NOW, QUESTION, RULE, model
 
 
 class CollectorTests(unittest.TestCase):

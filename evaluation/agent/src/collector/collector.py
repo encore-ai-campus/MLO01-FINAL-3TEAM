@@ -12,7 +12,7 @@ from workers.agent import runtime
 from workers.agent.domain import Conversation, tool_evidence
 from workers.agent.worker import Job
 
-from .dataset import AgentInput
+from evaluation.agent.src.dataset import AgentInput
 from .policy import Policy, PolicyDenied
 
 

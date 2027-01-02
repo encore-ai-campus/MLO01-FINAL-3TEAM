@@ -5,15 +5,15 @@ import os
 import unittest
 from dataclasses import replace
 
-from evaluation.agent.dataset import load_dataset
-from evaluation.agent.versions import RunIdentity, agent_version, environment_version
+from evaluation.agent.src.dataset import load_dataset
+from evaluation.agent.src.versions import RunIdentity, agent_version, environment_version
 
 
 @unittest.skipUnless(os.getenv("EVALUATION_TEST_DSN"), "requires isolated vip_upgrade_ci")
 class StorageTests(unittest.TestCase):
     def setUp(self):
         import psycopg
-        from evaluation.agent.storage import Store
+        from evaluation.agent.src.storage.storage import Store
         self.Store = Store
         self.psycopg = psycopg
         self.data = load_dataset()
@@ -105,7 +105,7 @@ class StorageTests(unittest.TestCase):
         # Simulate an old writer with inconsistent denormalized fields.
         from uuid import uuid4
         from psycopg.types.json import Jsonb
-        from evaluation.agent.versions import _version
+        from evaluation.agent.src.versions import _version
         for field, prefix, column in (("agent", "AG", "model_name"),
                                       ("environment", "ENV", "judge_model")):
             version = getattr(self.run_info, field)
@@ -130,9 +130,9 @@ class StorageTests(unittest.TestCase):
                 "SELECT 1 FROM evaluation.evaluation_run WHERE run_id=%s", (candidate.run_id,)).fetchone())
 
     def test_partial_judge_preserves_task(self):
-        from .test_evaluator import turn
-        from .evaluator import evaluate
-        from .judge import Verdict
+        from evaluation.agent.tests.test_evaluator import turn
+        from evaluation.agent.src.evaluator.evaluator import evaluate
+        from evaluation.agent.src.evaluator.judge import Verdict
         from unittest.mock import Mock
         self.store.start(self.run_info, self.data, scenario="SEARCH_HANDOFF")
         for n in (19, 20):

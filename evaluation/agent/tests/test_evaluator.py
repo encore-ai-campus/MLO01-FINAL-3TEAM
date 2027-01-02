@@ -5,9 +5,9 @@ from unittest.mock import Mock
 
 import httpx
 
-from .dataset import load_dataset
-from .evaluator import evaluate, summarize
-from .judge import Judge
+from evaluation.agent.src.dataset import load_dataset
+from evaluation.agent.src.evaluator.evaluator import evaluate, summarize
+from evaluation.agent.src.evaluator.judge import Judge
 
 CASES = load_dataset().cases
 
